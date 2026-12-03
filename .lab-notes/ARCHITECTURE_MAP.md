@@ -7,7 +7,7 @@ Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with 
 - `src/crystalline.cr` (9): Entrypoint (`Crystalline.init`).
 - `src/crystalline/main.cr` (112): Server capabilities, `crystal env` setup, logger init.
 - `src/crystalline/controller.cr` (188): LSP request router and startup warm-up (`PreludeIndex`, `recalculate_dependencies`, initial `compile`).
-- `src/crystalline/workspace.cr` (878): Open document tracking, `didChange` cache invalidation, query cache (`@query_cache`), compile/fallback orchestration.
+- `src/crystalline/workspace.cr` (839): Open document tracking, `didChange` and `didSave` cache invalidation, generation-checked query cache (`@query_cache`), compile/fallback orchestration.
 - `src/crystalline/diagnostics.cr` (74): Diagnostic collection and `publishDiagnostics` formatting.
 - `src/crystalline/project.cr` (155), `text_document.cr` (127), `result_cache.cr` (44), `broken_source_fixer.cr` (898).
 
@@ -22,7 +22,7 @@ Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with 
 - `query.cr` (835): Merges project index, per-file dirty overlay, secondary prelude index, and memoized method lookups.
 - `resolver.cr` (834): Maps cursor tokens and receiver expressions to resolved receiver types.
 - `definitions.cr` (543), `completion.cr` (375), `hover.cr` (249): Interactive LSP feature handlers built on `Query` + `Resolver` + `Inference`.
-- `prelude_index.cr` (359), `contracts.cr` (302), `type_utils.cr` (292), `summary.cr` (132): Disk-cached stdlib index, enumerable/block contracts, type parsing, restriction summaries.
+- `prelude_index.cr` (371), `contracts.cr` (302), `type_utils.cr` (292), `summary.cr` (132): Disk-cached stdlib index, enumerable/block contracts, type parsing, restriction summaries.
 - Additional lightweight features: `semantic_tokens.cr` (399), `signature_help.cr` (393), `occurrences.cr` (284), `selection_range.cr` (192), `workspace_symbol.cr` (143), `folding_range.cr` (123), `document_highlight.cr` (24).
 
 ## Crystal 1.22.3 Reference Source
@@ -30,7 +30,15 @@ When fixing Crystal type lookup, method dispatch, generic instantiation, or macr
 
 ## Compiler State Ownership
 
-`Workspace` owns the latest compile result in `ResultCache` and the last successful semantic result in `@semantic_cache`. These can reference the same result. Edits invalidate the result cache while preserving semantic fallback. Dirty buffers and source modification times guard fallback requests. Successful publication replaces the semantic result, summary, and index, then clears cached queries.
+`Workspace` owns the latest compile result in `ResultCache`, the last successful semantic result in `@semantic_cache`, and `@project_generation`. Edits, closes, and saves invalidate `ResultCache` while keeping `@semantic_cache` guarded by dirty flags and source modification times. Document saves and closes also reset `Project#source_index`, increment `@project_generation`, and clear `@query_cache`. Publishing a top-level or full project snapshot updates `Project#semantic_summary` and `Project#lightweight_index`, increments `@project_generation`, clears `@query_cache`, and warms open-document queries.
+
+## Startup Handoff and Prelude Publication
+
+`Controller#when_ready` starts `PreludeIndex.ensure_loaded` on the compile context, runs `Workspace#recalculate_dependencies` (top-level semantic pass) per project, and then runs the full `Workspace#compile` per entry point.
+
+Before `ensure_loaded` finishes loading the binary cache or generating the full prelude index, interactive requests call `PreludeIndex.available`. When `@@index` is still empty, `available` acquires `@@early_mutex` and parses `EARLY_SOURCE_FILES` plus `uri/**/*.cr` once, publishing that early index only if `@@index` is still nil so it can never overwrite a concurrently published full prelude. When `ensure_loaded` later publishes the full prelude index, `@@generation` increments. `Workspace#lightweight_query_for` keys `@query_cache` on document version, prelude generation, and `@project_generation`, and skips caching if `@project_generation` or the document version changed while building the query.
+
+On a cold cache LavinMQ probe, the first request before startup compilation still runs `Project#source_index` across 487 files (measured at 287 ms total in a release probe and 415 ms unoptimized for `source_index` alone versus 78 ms for early prelude parsing), while subsequent cached lightweight requests stay under 16 ms. Targeted `prelude_index_spec.cr` and `workspace_interactive_spec.cr` pass all 26 examples after removing 89 net lines from `prelude_index.cr` and `workspace.cr`.
 
 `Project` owns a parsed source index for cold requests, a compiler-derived index, and a semantic summary. Queries share those snapshots and overlay individual dirty documents. `PreludeIndex` owns the shared standard library index and its publication generation.
 

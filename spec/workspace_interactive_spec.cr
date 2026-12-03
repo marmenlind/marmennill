@@ -633,6 +633,29 @@ describe Crystalline::Workspace do
     end
   end
 
+  it "refreshes cached queries when saving updates the project source index" do
+    source = "def demo\n  1\nend\n"
+
+    with_workspace_document(source) do |server, workspace, uri|
+      document = workspace.opened_documents[uri.to_s].not_nil!
+      first_query = workspace.send_lightweight_query_for_test(document).not_nil!
+      first_query.find_type("SavedProjectType").should be_nil
+
+      extra_path = File.join(File.dirname(uri.decoded_path), "extra.cr")
+      File.write(extra_path, "class SavedProjectType\nend\n")
+      workspace.save_document(
+        server,
+        LSP::DidSaveTextDocumentParams.new(
+          text_document: LSP::TextDocumentIdentifier.new(uri: uri.to_s),
+        ),
+      )
+
+      refreshed_query = workspace.send_lightweight_query_for_test(document).not_nil!
+      refreshed_query.should_not be(first_query)
+      refreshed_query.find_type("SavedProjectType").should_not be_nil
+    end
+  end
+
   it "filters error-tolerant artifacts from the stdlib llvm wrapper" do
     llvm_error = Crystal::TypeException.new(
       "bogus conversion",

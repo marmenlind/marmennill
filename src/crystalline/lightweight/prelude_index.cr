@@ -20,10 +20,10 @@ module Crystalline::Lightweight
     MAGIC          = "CPLI"
     FORMAT_VERSION = 10_u8
 
-    # Returns the prelude index, or nil while it is being generated on the
-    # first run. Never blocks.
+    EARLY_SOURCE_FILES = %w(array.cr bool.cr hash.cr int.cr int32.cr object.cr reference.cr string.cr uri.cr)
+
     def self.get : Index?
-      @@mutex.synchronize { @@index }
+      snapshot[0]
     end
 
     def self.snapshot : {Index?, UInt64}
@@ -36,17 +36,23 @@ module Crystalline::Lightweight
 
       @@early_mutex.synchronize do
         current = snapshot
-        if current[0].nil? && (index = generate_early_source_index)
-          publish(index)
+        return current if current[0]
+
+        if index = generate_early_source_index
+          publish(index, only_if_empty: true)
+        else
+          snapshot
         end
-        snapshot
       end
     end
 
-    private def self.publish(index : Index)
+    private def self.publish(index : Index?, *, only_if_empty : Bool = false) : {Index?, UInt64}
       @@mutex.synchronize do
-        @@index = index
-        @@generation += 1
+        if !only_if_empty || @@index.nil?
+          @@index = index
+          @@generation += 1
+        end
+        {@@index, @@generation}
       end
     end
 
@@ -65,8 +71,7 @@ module Crystalline::Lightweight
             LSP::Log.info { "[prelude] loaded #{index.types.size} types from cache" }
           else
             LSP::Log.info { "[prelude] generating prelude index (first run)..." }
-            source_index = generate_source_index
-            if index = generate(source_index)
+            if index = generate
               save_to_cache(index)
               publish(index)
               LSP::Log.info { "[prelude] generated and cached #{index.types.size} types" }
@@ -112,38 +117,11 @@ module Crystalline::Lightweight
         location = read_optional_location(io)
         name_location = read_optional_location(io)
         type = TypeInfo.new(name, kind, nil, location, name_location)
-        method_count = io.read_bytes(UInt32)
-        method_count.times do
-          method_name = read_string(io)
-          return_type = read_optional_string(io)
-          class_method = io.read_bytes(UInt8) == 1
-          is_macro = io.read_bytes(UInt8) == 1
-          args = [] of ArgInfo
-          arg_count = io.read_bytes(UInt8)
-          arg_count.times do
-            arg_name = read_string(io)
-            restriction = read_optional_string(io)
-            args << ArgInfo.new(name: arg_name, restriction: restriction, splat: io.read_bytes(UInt8) == 1)
-          end
-          type.methods << MethodInfo.new(
-            name: method_name,
-            owner: name,
-            args: args,
-            return_type: return_type,
-            class_method: class_method,
-            macro: is_macro,
-            free_vars: read_string_list(io),
-            block_restriction: read_optional_string(io),
-            # Method locations let go-to-definition jump into the stdlib.
-            location: read_optional_location(io),
-            double_splat: read_optional_arg(io),
-            block_arg: read_optional_arg(io),
-          )
+        io.read_bytes(UInt32).times do
+          type.methods << read_method(io, name, has_macro: true)
         end
-        parent_count = io.read_bytes(UInt32)
-        parent_count.times { type.parent_types << read_string(io) }
-        delegate_count = io.read_bytes(UInt32)
-        delegate_count.times do
+        io.read_bytes(UInt32).times { type.parent_types << read_string(io) }
+        io.read_bytes(UInt32).times do
           delegate_name = read_string(io)
           type.delegates[delegate_name] = read_string(io)
         end
@@ -153,30 +131,8 @@ module Crystalline::Lightweight
         index.types[name] = type
       end
 
-      top_level_count = io.read_bytes(UInt32)
-      top_level_count.times do
-        method_name = read_string(io)
-        return_type = read_optional_string(io)
-        class_method = io.read_bytes(UInt8) == 1
-        args = [] of ArgInfo
-        arg_count = io.read_bytes(UInt8)
-        arg_count.times do
-          arg_name = read_string(io)
-          restriction = read_optional_string(io)
-          args << ArgInfo.new(name: arg_name, restriction: restriction, splat: io.read_bytes(UInt8) == 1)
-        end
-        index.top_level_methods << MethodInfo.new(
-          name: method_name,
-          owner: "::",
-          args: args,
-          return_type: return_type,
-          class_method: class_method,
-          free_vars: read_string_list(io),
-          block_restriction: read_optional_string(io),
-          location: read_optional_location(io),
-          double_splat: read_optional_arg(io),
-          block_arg: read_optional_arg(io),
-        )
+      io.read_bytes(UInt32).times do
+        index.top_level_methods << read_method(io, "::", has_macro: false)
       end
 
       index
@@ -194,27 +150,10 @@ module Crystalline::Lightweight
       index.types.each_value do |type|
         write_string(io, type.name)
         io.write_bytes(type.kind.value.to_u8)
-        # Type locations let go-to-definition jump into the stdlib.
         write_optional_location(io, type.location)
         write_optional_location(io, type.name_location)
         io.write_bytes(type.methods.size.to_u32)
-        type.methods.each do |method|
-          write_string(io, method.name)
-          write_optional_string(io, method.return_type)
-          io.write_bytes(method.class_method ? 1_u8 : 0_u8)
-          io.write_bytes(method.macro ? 1_u8 : 0_u8)
-          io.write_bytes(method.args.size.to_u8)
-          method.args.each do |arg|
-            write_string(io, arg.name)
-            write_optional_string(io, arg.restriction)
-            io.write_bytes(arg.splat ? 1_u8 : 0_u8)
-          end
-          write_string_list(io, method.free_vars)
-          write_optional_string(io, method.block_restriction)
-          write_optional_location(io, method.location)
-          write_optional_arg(io, method.double_splat)
-          write_optional_arg(io, method.block_arg)
-        end
+        type.methods.each { |method| write_method(io, method, include_macro: true) }
         io.write_bytes(type.parent_types.size.to_u32)
         type.parent_types.each { |parent_name| write_string(io, parent_name) }
         io.write_bytes(type.delegates.size.to_u32)
@@ -226,28 +165,58 @@ module Crystalline::Lightweight
       end
 
       io.write_bytes(index.top_level_methods.size.to_u32)
-      index.top_level_methods.each do |method|
-        write_string(io, method.name)
-        write_optional_string(io, method.return_type)
-        io.write_bytes(method.class_method ? 1_u8 : 0_u8)
-        io.write_bytes(method.args.size.to_u8)
-        method.args.each do |arg|
-          write_string(io, arg.name)
-          write_optional_string(io, arg.restriction)
-          io.write_bytes(arg.splat ? 1_u8 : 0_u8)
-        end
-        write_string_list(io, method.free_vars)
-        write_optional_string(io, method.block_restriction)
-        write_optional_location(io, method.location)
-        write_optional_arg(io, method.double_splat)
-        write_optional_arg(io, method.block_arg)
-      end
+      index.top_level_methods.each { |method| write_method(io, method, include_macro: false) }
 
       temp_path = "#{path}.tmp"
       File.write(temp_path, io.to_s)
       File.rename(temp_path, path)
     rescue ex
       LSP::Log.warn(exception: ex) { "[prelude] cache save failed: #{ex.message}" }
+    end
+
+    private def self.read_method(io : IO::Memory, owner : String, *, has_macro : Bool) : MethodInfo
+      method_name = read_string(io)
+      return_type = read_optional_string(io)
+      class_method = io.read_bytes(UInt8) == 1
+      is_macro = has_macro ? (io.read_bytes(UInt8) == 1) : false
+      args = Array.new(io.read_bytes(UInt8)) do
+        ArgInfo.new(
+          name: read_string(io),
+          restriction: read_optional_string(io),
+          splat: io.read_bytes(UInt8) == 1,
+        )
+      end
+      MethodInfo.new(
+        name: method_name,
+        owner: owner,
+        args: args,
+        return_type: return_type,
+        class_method: class_method,
+        macro: is_macro,
+        free_vars: read_string_list(io),
+        block_restriction: read_optional_string(io),
+        location: read_optional_location(io),
+        double_splat: read_optional_arg(io),
+        block_arg: read_optional_arg(io),
+      )
+    end
+
+    private def self.write_method(io : IO::Memory, method : MethodInfo, *, include_macro : Bool)
+      write_string(io, method.name)
+      write_optional_string(io, method.return_type)
+      io.write_bytes(method.class_method ? 1_u8 : 0_u8)
+      io.write_bytes(method.macro ? 1_u8 : 0_u8) if include_macro
+      io.write_bytes(method.args.size.to_u8)
+      method.args.each do |arg|
+        write_string(io, arg.name)
+        write_optional_string(io, arg.restriction)
+        io.write_bytes(arg.splat ? 1_u8 : 0_u8)
+      end
+      write_string_list(io, method.free_vars)
+      write_optional_string(io, method.block_restriction)
+      write_optional_location(io, method.location)
+      write_optional_arg(io, method.double_splat)
+      write_optional_arg(io, method.block_arg)
     end
 
     private def self.read_string(io : IO::Memory) : String
@@ -332,11 +301,6 @@ module Crystalline::Lightweight
     # built on the compiler (like this LSP itself) would otherwise have no
     # lightweight info for those receivers until the first compile.
     def self.generate : Index?
-      source_index = generate_source_index
-      generate(source_index)
-    end
-
-    private def self.generate(source_index : Index?) : Index?
       path = File.join(Dir.tempdir, "crystalline-prelude-#{Random::Secure.hex(8)}.cr")
       File.write(path, "puts \"hello\"\n")
       Crystalline::EnvironmentConfig.run
@@ -347,66 +311,52 @@ module Crystalline::Lightweight
         top_level: true,
         ignore_diagnostics: true,
       )
-      index = result.try { |r| Index.from_program(r.program) }
-      return unless index
+      compiled = result.try { |r| Index.from_program(r.program) }
+      return unless compiled
 
-      index = index.try { |compiled| source_index ? Index.merge([compiled, source_index.not_nil!]) : compiled }
-      index
+      source_index = generate_source_index
+      source_index ? Index.merge([compiled, source_index]) : compiled
     ensure
       File.delete(path) if path && File.exists?(path)
     end
 
-    private def self.generate_source_index : Index?
-      compiler_indexes = [] of Index
-      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
-        # The distribution's stdlib and compiler sources: parsing them (in
-        # addition to the compiled snapshot) covers types the trivial
-        # program never instantiates (`URI`, `Set`, `Channel`, ...) with
-        # their full method lists.
-        Dir.glob(File.join(path_entry, "**", "*.cr")).sort.each do |file|
-          next if file.includes?("/compiler/")
-          if file_index = Index.from_source(File.read(file), file)
-            compiler_indexes << file_index
-          end
-        end
-
-        compiler_dir = File.join(path_entry, "compiler")
-        next unless Dir.exists?(compiler_dir)
-
-        Dir.glob(File.join(compiler_dir, "**", "*.cr")).sort.each do |file|
-          if file_index = Index.from_source(File.read(file), file)
-            compiler_indexes << file_index
-          end
+    private def self.merge_source_files(files : Enumerable(String), indexes : Array(Index))
+      files.each do |file|
+        next unless File.file?(file)
+        if index = Index.from_source(File.read(file), file)
+          indexes << index
         end
       end
-      compiler_indexes.empty? ? nil : Index.merge(compiler_indexes)
+    end
+
+    private def self.generate_source_index : Index?
+      indexes = [] of Index
+      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
+        stdlib_files = Dir.glob(File.join(path_entry, "**", "*.cr")).sort.reject(&.includes?("/compiler/"))
+        merge_source_files(stdlib_files, indexes)
+
+        compiler_dir = File.join(path_entry, "compiler")
+        merge_source_files(Dir.glob(File.join(compiler_dir, "**", "*.cr")).sort, indexes) if Dir.exists?(compiler_dir)
+      end
+      indexes.empty? ? nil : Index.merge(indexes)
     end
 
     private def self.generate_early_source_index : Index?
       indexes = [] of Index
       Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
-        files = %w(array.cr bool.cr hash.cr int.cr int32.cr object.cr reference.cr string.cr uri.cr)
-          .map { |file| File.join(path_entry, file) }
+        files = EARLY_SOURCE_FILES.map { |file| File.join(path_entry, file) }
         files.concat(Dir.glob(File.join(path_entry, "uri", "**", "*.cr")).sort)
-        files.each do |file|
-          next unless File.file?(file)
-          if index = Index.from_source(File.read(file), file)
-            indexes << index
-          end
-        end
+        merge_source_files(files, indexes)
       end
       indexes.empty? ? nil : Index.merge(indexes)
     end
 
-    def self.generate_source_index_for_test : Index?
+    def self.early_source_index_for_test : Index?
       generate_early_source_index
     end
 
-    def self.replace_for_test(index : Index?)
-      @@mutex.synchronize do
-        @@index = index
-        @@generation += 1
-      end
+    def self.replace_for_test(index : Index?, *, only_if_empty : Bool = false) : {Index?, UInt64}
+      publish(index, only_if_empty: only_if_empty)
     end
 
     # Test hooks: exercise the cache format with an explicit path.

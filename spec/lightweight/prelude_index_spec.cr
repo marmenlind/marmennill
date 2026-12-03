@@ -5,10 +5,36 @@ require "../../src/crystalline/lightweight/prelude_index"
 
 describe Crystalline::Lightweight::PreludeIndex do
   it "provides a source-derived stdlib index before semantic generation" do
-    index = Crystalline::Lightweight::PreludeIndex.generate_source_index_for_test
+    index = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test
     index.should_not be_nil
     index.not_nil!.types["URI"]?.should_not be_nil
     index.not_nil!.types["String"]?.should_not be_nil
+  end
+
+  it "does not overwrite a published prelude with an empty-only early index" do
+    previous = Crystalline::Lightweight::PreludeIndex.snapshot[0]
+    begin
+      Crystalline::Lightweight::PreludeIndex.replace_for_test(nil)
+
+      early = Crystalline::Lightweight::Index.new
+      early.types["EarlyOnly"] = Crystalline::Lightweight::TypeInfo.new("EarlyOnly", Crystalline::Lightweight::TypeKind::Class)
+      published, early_gen = Crystalline::Lightweight::PreludeIndex.replace_for_test(early, only_if_empty: true)
+      published.should be(early)
+
+      full = Crystalline::Lightweight::Index.new
+      full.types["FullPrelude"] = Crystalline::Lightweight::TypeInfo.new("FullPrelude", Crystalline::Lightweight::TypeKind::Class)
+      published_full, full_gen = Crystalline::Lightweight::PreludeIndex.replace_for_test(full)
+      published_full.should be(full)
+      full_gen.should be > early_gen
+
+      late_early = Crystalline::Lightweight::Index.new
+      late_early.types["LateEarly"] = Crystalline::Lightweight::TypeInfo.new("LateEarly", Crystalline::Lightweight::TypeKind::Class)
+      after, after_gen = Crystalline::Lightweight::PreludeIndex.replace_for_test(late_early, only_if_empty: true)
+      after.should be(full)
+      after_gen.should eq(full_gen)
+    ensure
+      Crystalline::Lightweight::PreludeIndex.replace_for_test(previous)
+    end
   end
 
   it "round-trips the prelude index through the cache format" do

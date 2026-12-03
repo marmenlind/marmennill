@@ -21,7 +21,8 @@ class Crystalline::Workspace
   # Lightweight queries per open document, keyed by (uri, version). Each one
   # shares the project index and overlays only the document's own source, so
   # rebuilding one is cheap and must not happen per request.
-  @query_cache = {} of String => {Int32, UInt64, Crystalline::Lightweight::Query}
+  @query_cache = {} of String => {Int32, UInt64, UInt64, Crystalline::Lightweight::Query}
+  @project_generation = 0_u64
   @query_cache_lock = Mutex.new
   # Guards @opened_documents against the background query warm-up, which runs
   # on the compile execution context while the main context mutates the map.
@@ -67,21 +68,14 @@ class Crystalline::Workspace
       opened_document.update_contents(content_changes, version: params.text_document.version)
     }
 
-    @result_cache.invalidate(file_uri)
-    invalidate_project_caches(parsed_uri, document)
-    @query_cache_lock.synchronize { @query_cache.delete(file_uri) }
+    invalidate_document_caches(file_uri, parsed_uri, document)
   end
 
   def close_document(server : LSP::Server, params : LSP::DidCloseTextDocumentParams)
     file_uri = params.text_document.uri
     parsed_uri = URI.parse(file_uri)
     document = @documents_mutex.synchronize { @opened_documents.delete(params.text_document.uri) }
-    @result_cache.invalidate(file_uri)
-    # The parsed source index snapshots disk state: a saved or closed file
-    # may have changed on disk, so the next query rebuilds it.
-    project_for_file(parsed_uri).try(&.source_index = nil)
-    invalidate_project_caches(parsed_uri, document)
-    @query_cache_lock.synchronize { @query_cache.delete(file_uri) }
+    invalidate_document_caches(file_uri, parsed_uri, document, clear_source_index: true)
     Diagnostics.new.init_value(file_uri).publish(server) unless document.try(&.project?)
   end
 
@@ -91,11 +85,7 @@ class Crystalline::Workspace
     document = @opened_documents[file_uri]?
 
     document.try &.mark_saved
-    @result_cache.invalidate(file_uri)
-    # The file changed on disk: the parsed source index is stale until it
-    # is rebuilt (or the compile replaces it with the semantic index).
-    project_for_file(parsed_uri).try(&.source_index = nil)
-    invalidate_project_caches(parsed_uri, document)
+    invalidate_document_caches(file_uri, parsed_uri, document, clear_source_index: true)
   end
 
   def format_document(params : LSP::DocumentFormattingParams) : {String, TextDocument}?
@@ -126,20 +116,8 @@ class Crystalline::Workspace
     lib_path = project.default_lib_path
     Analysis.compile(server, target, lib_path: lib_path, ignore_diagnostics: true, wants_doc: true, top_level: true, compiler_flags: project.flags).try { |result|
       project.dependencies = result.program.requires
-      # Build the summary and index off the event loop: they walk the whole
-      # typed program. The top-level pass gives the compiler-derived method
-      # restrictions and block contracts within seconds, before the full
-      # compile finishes.
-      summary, index = Analysis.run_dedicated do
-        {
-          Crystalline::Lightweight::Summary.from_result(result),
-          Crystalline::Lightweight::Index.from_program(result.program),
-        }
-      end
-      project.semantic_summary = summary
-      project.lightweight_index = index
-      @query_cache_lock.synchronize { @query_cache.clear }
-      warm_query_cache
+      summary, index = build_lightweight_snapshot(result)
+      publish_project_snapshot(project, summary, index)
     }
   rescue
     nil
@@ -229,25 +207,16 @@ class Crystalline::Workspace
         @result_cache.set(target_string, result, unless_invalidated_since: compilation_start)
 
         if result && !top_level && !@result_cache.invalidated?(target_string)
-          # Build the summary and index off the event loop: they walk the
-          # whole typed program.
-          summary, index = Analysis.run_dedicated do
-            {
-              Crystalline::Lightweight::Summary.from_result(result),
-              Crystalline::Lightweight::Index.from_program(result.program),
-            }
-          end
-
-          # A client event may have invalidated the compile while the
-          # index/summary were being built: only publish when still relevant.
-          unless @result_cache.invalidated?(target_string)
+          if project
+            summary, index = build_lightweight_snapshot(result)
+            unless @result_cache.invalidated?(target_string)
+              @semantic_cache[target_string] = result
+              stamp_compiled_sources(result)
+              publish_project_snapshot(project, summary, index)
+            end
+          else
             @semantic_cache[target_string] = result
             stamp_compiled_sources(result)
-            project.try &.semantic_summary = summary
-            project.try { |p| p.lightweight_index = index }
-            # The project index changed: cached lightweight queries are stale.
-            @query_cache_lock.synchronize { @query_cache.clear }
-            warm_query_cache
           end
         end
 
@@ -275,66 +244,67 @@ class Crystalline::Workspace
     end
   end
 
-  private def project_for_file(file_uri : URI) : Project?
-    Project.best_fit_for_file(@projects, file_uri)
+  private def project_for_file(file_uri : URI, *, require_dependency = true) : Project?
+    Project.best_fit_for_file(@projects, file_uri, require_dependency: require_dependency)
+  end
+
+  private def build_lightweight_snapshot(result : Crystal::Compiler::Result)
+    Analysis.run_dedicated do
+      {
+        Crystalline::Lightweight::Summary.from_result(result),
+        Crystalline::Lightweight::Index.from_program(result.program),
+      }
+    end
+  end
+
+  private def publish_project_snapshot(
+    project : Project,
+    summary : Crystalline::Lightweight::Summary,
+    index : Crystalline::Lightweight::Index,
+  )
+    project.semantic_summary = summary
+    project.lightweight_index = index
+    @query_cache_lock.synchronize do
+      @project_generation += 1
+      @query_cache.clear
+    end
+    warm_query_cache
   end
 
   private def lightweight_query_for(document : TextDocument) : Crystalline::Lightweight::Query?
     cache_key = document.uri.to_s
+    version = document.version_number
     prelude, prelude_generation = Crystalline::Lightweight::PreludeIndex.available
-    @query_cache_lock.synchronize do
-      if cached = @query_cache[cache_key]?
-        return cached[2] if cached[0] == document.version_number && cached[1] == prelude_generation
-      end
+    project_generation, cached = @query_cache_lock.synchronize do
+      {@project_generation, @query_cache[cache_key]?}
+    end
+    if cached && cached[0] == version && cached[1] == prelude_generation && cached[2] == project_generation
+      return cached[3]
     end
 
-    query = if project = document.project? || Project.best_fit_for_file(@projects, document.uri, require_dependency: false)
-              if project_index = project.lightweight_index
-                if document.dirty? || !project.dependencies.includes?(document.uri.decoded_path)
-                  # The buffer diverges from what was compiled, or the file is
-                  # not part of the compiled program at all (e.g. a new file
-                  # not yet required): overlay the source index on top of the
-                  # project index. The overlay is a small per-file index; the
-                  # project index is shared across documents instead of being
-                  # copied per keystroke.
-                  source_index = Crystalline::Lightweight::Index.from_source(fix_source(document.contents), document.uri.decoded_path)
-                  Crystalline::Lightweight::Query.new(project_index, project.semantic_summary, secondary: prelude, overlay: source_index)
-                else
-                  # A clean dependency buffer matches the compiled sources:
-                  # the project index is authoritative, no overlay needed.
-                  Crystalline::Lightweight::Query.new(project_index, project.semantic_summary, secondary: prelude)
-                end
+    project = document.project? || project_for_file(document.uri, require_dependency: false)
+    query = if project_index = project.try(&.lightweight_index)
+              overlay = if document.dirty? || !project.not_nil!.dependencies.includes?(document.uri.decoded_path)
+                          Crystalline::Lightweight::Index.from_source(fix_source(document.contents), document.uri.decoded_path)
+                        end
+              Crystalline::Lightweight::Query.new(project_index, project.not_nil!.semantic_summary, overlay: overlay, secondary: prelude)
+            elsif source_index = Crystalline::Lightweight::Index.from_source(fix_source(document.contents), document.uri.decoded_path)
+              if project_index = project.try(&.source_index)
+                Crystalline::Lightweight::Query.new(project_index, overlay: source_index, secondary: prelude)
+              elsif prelude
+                Crystalline::Lightweight::Query.new(prelude, overlay: source_index)
+              else
+                Crystalline::Lightweight::Query.new(source_index)
               end
             end
 
-    query ||= begin
-      source_index = Crystalline::Lightweight::Index.from_source(fix_source(document.contents), document.uri.decoded_path)
-      if source_index
-        # Before the project index exists (no compile yet), the base index
-        # is the project's own source files parsed from disk, so receivers
-        # of project types (e.g. `workspace`) resolve from the very first
-        # keystroke. The stdlib prelude is layered underneath.
-        project_index = document.project?.try(&.source_index)
-        project_index ||= Project.best_fit_for_file(@projects, document.uri, require_dependency: false).try(&.source_index)
-        if project_index
-          if prelude
-            Crystalline::Lightweight::Query.new(project_index, secondary: prelude, overlay: source_index)
-          else
-            Crystalline::Lightweight::Query.new(project_index, overlay: source_index)
-          end
-        elsif prelude
-          Crystalline::Lightweight::Query.new(prelude, overlay: source_index)
-        else
-          Crystalline::Lightweight::Query.new(source_index)
-        end
-      end
-    end
-
     @query_cache_lock.synchronize do
-      if query
-        @query_cache[cache_key] = {document.version_number, prelude_generation, query}
-      else
-        @query_cache.delete(cache_key)
+      if @project_generation == project_generation && document.version_number == version
+        if query
+          @query_cache[cache_key] = {version, prelude_generation, project_generation, query}
+        else
+          @query_cache.delete(cache_key)
+        end
       end
     end
     query
@@ -361,23 +331,47 @@ class Crystalline::Workspace
     end
   end
 
-  private def invalidate_project_caches(file_uri : URI, document : TextDocument?)
-    cache_keys = Set(String).new
+  private def invalidate_document_caches(
+    file_uri : String,
+    parsed_uri : URI,
+    document : TextDocument?,
+    *,
+    clear_source_index : Bool = false,
+  )
+    @result_cache.invalidate(file_uri)
+    project = project_for_file(parsed_uri)
+    (project || document.try(&.project?)).try(&.source_index = nil) if clear_source_index
 
-    document.try(&.project?).try(&.entry_point?).try { |entry|
-      cache_keys << entry.to_s
-    }
-
-    project_for_file(file_uri).try(&.entry_point?).try { |entry|
-      cache_keys << entry.to_s
-    }
-
-    # The semantic cache is intentionally kept across edits: it holds the
-    # last successful compile and semantic_cache_allowed? refuses to serve
-    # it for files that changed since.
-    cache_keys.each do |cache_key|
-      @result_cache.invalidate(cache_key)
+    doc_project = document.try(&.project?)
+    doc_project.try(&.entry_point?).try { |entry| @result_cache.invalidate(entry.to_s) }
+    if project && project != doc_project
+      project.entry_point?.try { |entry| @result_cache.invalidate(entry.to_s) }
     end
+
+    @query_cache_lock.synchronize do
+      if clear_source_index
+        @project_generation += 1
+        @query_cache.clear
+      else
+        @query_cache.delete(file_uri)
+      end
+    end
+  end
+
+  private def semantic_result_for(feature : String, file_uri : URI, position : LSP::Position) : Crystal::Compiler::Result?
+    unless semantic_cache_allowed?(file_uri)
+      LSP::Log.info { "[#{feature}] bail on dirty buffer: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
+      return
+    end
+
+    result = @semantic_cache[semantic_cache_key(file_uri)]?
+    unless result
+      LSP::Log.info { "[#{feature}] bail without compile: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
+      return
+    end
+
+    LSP::Log.info { "[#{feature}] semantic cache hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
+    result
   end
 
   private def semantic_cache_allowed?(file_uri : URI) : Bool
@@ -447,18 +441,7 @@ class Crystalline::Workspace
       end
     end
 
-    unless semantic_cache_allowed?(file_uri)
-      LSP::Log.info { "[hover] bail on dirty buffer: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
-      return
-    end
-
-    result = @semantic_cache[semantic_cache_key(file_uri)]?
-    unless result
-      LSP::Log.info { "[hover] bail without compile: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
-      return
-    end
-
-    LSP::Log.info { "[hover] semantic cache hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
+    return unless result = semantic_result_for("hover", file_uri, position)
     location = Crystal::Location.new(
       file_uri.decoded_path,
       line_number: position.line + 1,
@@ -542,18 +525,7 @@ class Crystalline::Workspace
       LSP::Log.info { "[definitions] lightweight miss: #{file_uri.decoded_path}:#{position.line}:#{position.character} reason=#{reason}" }
     end
 
-    unless semantic_cache_allowed?(file_uri)
-      LSP::Log.info { "[definitions] bail on dirty buffer: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
-      return
-    end
-
-    result = @semantic_cache[semantic_cache_key(file_uri)]?
-    unless result
-      LSP::Log.info { "[definitions] bail without compile: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
-      return
-    end
-
-    LSP::Log.info { "[definitions] semantic cache hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
+    return unless result = semantic_result_for("definitions", file_uri, position)
 
     location = Crystal::Location.new(
       file_uri.decoded_path,
@@ -635,18 +607,7 @@ class Crystalline::Workspace
       column_number: completion_context.analysis_column,
     )
 
-    unless semantic_cache_allowed?(file_uri)
-      LSP::Log.info { "[completion] bail on dirty buffer: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
-      return
-    end
-
-    result = @semantic_cache[semantic_cache_key(file_uri)]?
-    unless result
-      LSP::Log.info { "[completion] bail without compile: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
-      return
-    end
-
-    LSP::Log.info { "[completion] semantic cache hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
+    return unless result = semantic_result_for("completion", file_uri, position)
 
     nodes, _ = Analysis.nodes_at_cursor(result, location)
     nodes.last?.try do |n|
