@@ -26,6 +26,7 @@ module Crystalline::Lightweight
     @methods_cache : Hash(String, Array(MethodInfo))? = nil
     @contracts_cache : Hash(String, Array(MethodContract))? = nil
     @all_type_names_cache : Array(String)? = nil
+    @generic_candidates_cache : Hash(String, Array(String))? = nil
     @subtype_methods_cache : Hash(String, Array(MethodInfo))? = nil
     @subtypes_index : Hash(String, Array(String))? = nil
     # The inference walker's untyped-arg seeding result per def (keyed by
@@ -738,6 +739,11 @@ module Crystalline::Lightweight
     end
 
     private def generic_candidate_names(base_name : String) : Array(String)
+      cache = (@generic_candidates_cache ||= {} of String => Array(String))
+      if cached = cache[base_name]?
+        return cached
+      end
+
       prefix = "#{base_name}("
       candidates = @index.types.each_key.select { |name| name.starts_with?(prefix) }.to_a
       if overlay = @overlay
@@ -749,7 +755,7 @@ module Crystalline::Lightweight
       if summary = @summary
         candidates.concat(summary.types.each_key.select { |name| name.starts_with?(prefix) }.to_a)
       end
-      candidates.uniq
+      cache[base_name] = candidates.uniq
     end
 
     private def specialize_method(method : MethodInfo, owner_name : String, mapping : Hash(String, String)) : MethodInfo
