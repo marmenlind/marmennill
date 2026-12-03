@@ -2,6 +2,14 @@ require "compiler/crystal/syntax"
 require "./type_utils"
 
 module Crystalline::Lightweight
+  def self.source_location(location : Crystal::Location?) : Crystal::Location?
+    if location && location.filename.is_a?(Crystal::VirtualFile)
+      Crystal::Location.new(location.original_filename, location.line_number, location.column_number)
+    else
+      location
+    end
+  end
+
   enum TypeKind
     Class
     Module
@@ -56,6 +64,8 @@ module Crystalline::Lightweight
     property forward_missing_to : String?
 
     def initialize(@name : String, @kind : TypeKind, @doc : String? = nil, @location : Crystal::Location? = nil, @name_location : Crystal::Location? = nil)
+      @location = Lightweight.source_location(@location)
+      @name_location = Lightweight.source_location(@name_location)
     end
   end
 
@@ -1013,8 +1023,8 @@ module Crystalline::Lightweight
         class_method: class_method,
         macro: is_macro,
         doc: definition.doc,
-        location: definition.location,
-        name_location: definition.responds_to?(:name_location) ? definition.name_location : nil,
+        location: Lightweight.source_location(definition.location),
+        name_location: Lightweight.source_location(definition.name_location),
         name_size: definition.name.to_s.size,
         free_vars: free_vars,
         block_restriction: block_restriction,

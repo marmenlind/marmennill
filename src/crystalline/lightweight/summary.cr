@@ -94,8 +94,8 @@ module Crystalline::Lightweight
         return_type: return_type,
         class_method: class_method,
         doc: typed_def.doc,
-        location: typed_def.location,
-        name_location: typed_def.name_location,
+        location: Lightweight.source_location(typed_def.location),
+        name_location: Lightweight.source_location(typed_def.name_location),
         name_size: typed_def.name.to_s.size,
       )
 
