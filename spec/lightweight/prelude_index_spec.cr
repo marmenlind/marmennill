@@ -4,6 +4,13 @@ require "../../src/crystalline/main"
 require "../../src/crystalline/lightweight/prelude_index"
 
 describe Crystalline::Lightweight::PreludeIndex do
+  it "provides a source-derived stdlib index before semantic generation" do
+    index = Crystalline::Lightweight::PreludeIndex.generate_source_index_for_test
+    index.should_not be_nil
+    index.not_nil!.types["URI"]?.should_not be_nil
+    index.not_nil!.types["String"]?.should_not be_nil
+  end
+
   it "round-trips the prelude index through the cache format" do
     original = Crystalline::Lightweight::PreludeIndex.generate
     original.should_not be_nil

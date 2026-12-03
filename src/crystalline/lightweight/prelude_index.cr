@@ -12,8 +12,10 @@ module Crystalline::Lightweight
   # background.
   module PreludeIndex
     @@mutex = Mutex.new
+    @@early_mutex = Mutex.new
     @@index : Index? = nil
     @@loading = false
+    @@generation = 0_u64
 
     MAGIC          = "CPLI"
     FORMAT_VERSION = 10_u8
@@ -24,6 +26,30 @@ module Crystalline::Lightweight
       @@mutex.synchronize { @@index }
     end
 
+    def self.snapshot : {Index?, UInt64}
+      @@mutex.synchronize { {@@index, @@generation} }
+    end
+
+    def self.available : {Index?, UInt64}
+      current = snapshot
+      return current if current[0]
+
+      @@early_mutex.synchronize do
+        current = snapshot
+        if current[0].nil? && (index = generate_early_source_index)
+          publish(index)
+        end
+        snapshot
+      end
+    end
+
+    private def self.publish(index : Index)
+      @@mutex.synchronize do
+        @@index = index
+        @@generation += 1
+      end
+    end
+
     # Loads the cached index, or generates it in the background. Safe to call
     # from the startup path.
     def self.ensure_loaded
@@ -32,16 +58,17 @@ module Crystalline::Lightweight
         @@loading = true
       end
 
-      spawn do
+      Crystalline::Analysis.run_background do
         begin
           if index = load_from_cache
-            @@mutex.synchronize { @@index = index }
+            publish(index)
             LSP::Log.info { "[prelude] loaded #{index.types.size} types from cache" }
           else
             LSP::Log.info { "[prelude] generating prelude index (first run)..." }
-            if index = generate
+            source_index = generate_source_index
+            if index = generate(source_index)
               save_to_cache(index)
-              @@mutex.synchronize { @@index = index }
+              publish(index)
               LSP::Log.info { "[prelude] generated and cached #{index.types.size} types" }
             end
           end
@@ -305,6 +332,11 @@ module Crystalline::Lightweight
     # built on the compiler (like this LSP itself) would otherwise have no
     # lightweight info for those receivers until the first compile.
     def self.generate : Index?
+      source_index = generate_source_index
+      generate(source_index)
+    end
+
+    private def self.generate(source_index : Index?) : Index?
       path = File.join(Dir.tempdir, "crystalline-prelude-#{Random::Secure.hex(8)}.cr")
       File.write(path, "puts \"hello\"\n")
       Crystalline::EnvironmentConfig.run
@@ -318,6 +350,13 @@ module Crystalline::Lightweight
       index = result.try { |r| Index.from_program(r.program) }
       return unless index
 
+      index = index.try { |compiled| source_index ? Index.merge([compiled, source_index.not_nil!]) : compiled }
+      index
+    ensure
+      File.delete(path) if path && File.exists?(path)
+    end
+
+    private def self.generate_source_index : Index?
       compiler_indexes = [] of Index
       Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
         # The distribution's stdlib and compiler sources: parsing them (in
@@ -340,11 +379,34 @@ module Crystalline::Lightweight
           end
         end
       end
-      index = Index.merge([index] + compiler_indexes) unless compiler_indexes.empty?
+      compiler_indexes.empty? ? nil : Index.merge(compiler_indexes)
+    end
 
-      index
-    ensure
-      File.delete(path) if path && File.exists?(path)
+    private def self.generate_early_source_index : Index?
+      indexes = [] of Index
+      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
+        files = %w(array.cr bool.cr hash.cr int.cr int32.cr object.cr reference.cr string.cr uri.cr)
+          .map { |file| File.join(path_entry, file) }
+        files.concat(Dir.glob(File.join(path_entry, "uri", "**", "*.cr")).sort)
+        files.each do |file|
+          next unless File.file?(file)
+          if index = Index.from_source(File.read(file), file)
+            indexes << index
+          end
+        end
+      end
+      indexes.empty? ? nil : Index.merge(indexes)
+    end
+
+    def self.generate_source_index_for_test : Index?
+      generate_early_source_index
+    end
+
+    def self.replace_for_test(index : Index?)
+      @@mutex.synchronize do
+        @@index = index
+        @@generation += 1
+      end
     end
 
     # Test hooks: exercise the cache format with an explicit path.

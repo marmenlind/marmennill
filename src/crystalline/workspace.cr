@@ -21,7 +21,7 @@ class Crystalline::Workspace
   # Lightweight queries per open document, keyed by (uri, version). Each one
   # shares the project index and overlays only the document's own source, so
   # rebuilding one is cheap and must not happen per request.
-  @query_cache = {} of String => {Int32, Crystalline::Lightweight::Query}
+  @query_cache = {} of String => {Int32, UInt64, Crystalline::Lightweight::Query}
   @query_cache_lock = Mutex.new
   # Guards @opened_documents against the background query warm-up, which runs
   # on the compile execution context while the main context mutates the map.
@@ -281,9 +281,10 @@ class Crystalline::Workspace
 
   private def lightweight_query_for(document : TextDocument) : Crystalline::Lightweight::Query?
     cache_key = document.uri.to_s
+    prelude, prelude_generation = Crystalline::Lightweight::PreludeIndex.available
     @query_cache_lock.synchronize do
       if cached = @query_cache[cache_key]?
-        return cached[1] if cached[0] == document.version_number
+        return cached[2] if cached[0] == document.version_number && cached[1] == prelude_generation
       end
     end
 
@@ -297,11 +298,11 @@ class Crystalline::Workspace
                   # project index is shared across documents instead of being
                   # copied per keystroke.
                   source_index = Crystalline::Lightweight::Index.from_source(fix_source(document.contents), document.uri.decoded_path)
-                  Crystalline::Lightweight::Query.new(project_index, project.semantic_summary, secondary: Crystalline::Lightweight::PreludeIndex.get, overlay: source_index)
+                  Crystalline::Lightweight::Query.new(project_index, project.semantic_summary, secondary: prelude, overlay: source_index)
                 else
                   # A clean dependency buffer matches the compiled sources:
                   # the project index is authoritative, no overlay needed.
-                  Crystalline::Lightweight::Query.new(project_index, project.semantic_summary, secondary: Crystalline::Lightweight::PreludeIndex.get)
+                  Crystalline::Lightweight::Query.new(project_index, project.semantic_summary, secondary: prelude)
                 end
               end
             end
@@ -316,12 +317,12 @@ class Crystalline::Workspace
         project_index = document.project?.try(&.source_index)
         project_index ||= Project.best_fit_for_file(@projects, document.uri, require_dependency: false).try(&.source_index)
         if project_index
-          if prelude = Crystalline::Lightweight::PreludeIndex.get
+          if prelude
             Crystalline::Lightweight::Query.new(project_index, secondary: prelude, overlay: source_index)
           else
             Crystalline::Lightweight::Query.new(project_index, overlay: source_index)
           end
-        elsif prelude = Crystalline::Lightweight::PreludeIndex.get
+        elsif prelude
           Crystalline::Lightweight::Query.new(prelude, overlay: source_index)
         else
           Crystalline::Lightweight::Query.new(source_index)
@@ -331,7 +332,7 @@ class Crystalline::Workspace
 
     @query_cache_lock.synchronize do
       if query
-        @query_cache[cache_key] = {document.version_number, query}
+        @query_cache[cache_key] = {document.version_number, prelude_generation, query}
       else
         @query_cache.delete(cache_key)
       end

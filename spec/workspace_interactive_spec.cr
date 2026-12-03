@@ -608,6 +608,31 @@ describe Crystalline::Workspace do
     end
   end
 
+  it "rebuilds cached queries when the prelude is published" do
+    source = "def demo(value : PreludeProbe)\nend\n"
+
+    with_workspace_document(source) do |_server, workspace, _uri|
+      prelude_index = Crystalline::Lightweight::PreludeIndex.snapshot[0]
+      Crystalline::Lightweight::PreludeIndex.replace_for_test(nil)
+      begin
+        document = workspace.opened_documents.values.first
+        first_query = workspace.send_lightweight_query_for_test(document).not_nil!
+        first_query.find_type("PreludeProbe").should be_nil
+        workspace.send_lightweight_query_for_test(document).should be(first_query)
+
+        published = Crystalline::Lightweight::Index.new
+        published.types["PreludeProbe"] = Crystalline::Lightweight::TypeInfo.new("PreludeProbe", Crystalline::Lightweight::TypeKind::Class)
+        Crystalline::Lightweight::PreludeIndex.replace_for_test(published)
+
+        refreshed_query = workspace.send_lightweight_query_for_test(document).not_nil!
+        refreshed_query.should_not be(first_query)
+        refreshed_query.find_type("PreludeProbe").should_not be_nil
+      ensure
+        Crystalline::Lightweight::PreludeIndex.replace_for_test(prelude_index)
+      end
+    end
+  end
+
   it "filters error-tolerant artifacts from the stdlib llvm wrapper" do
     llvm_error = Crystal::TypeException.new(
       "bogus conversion",

@@ -47,6 +47,11 @@ module Crystalline::Analysis
     result
   end
 
+  def self.run_background(&block : -> T) : Nil forall T
+    spawn_dedicated { block.call }
+    nil
+  end
+
   # Compile a target *file_uri*.
   def self.compile(server : LSP::Server, file_uri : URI, *, lib_path : String? = nil, file_overrides : Hash(String, String)? = nil, ignore_diagnostics = false, wants_doc = false, fail_fast = false, top_level = false, compiler_flags : Array(String) = [] of String) : Crystal::Compiler::Result?
     if file_uri.scheme == "file"
