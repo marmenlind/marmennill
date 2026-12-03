@@ -748,4 +748,39 @@ describe Crystalline::Lightweight::Inference do
     # The index records no ivars; the ||= block's hash literal types it.
     inference.not_nil!.types_for_instance_var("@values").should eq(["Hash(String, String)"])
   end
+
+  it "terminates cleanly when a same-file method recurses inside a block" do
+    source = <<-CRYSTAL
+      class Worker
+        def fetch(items : Array(String))
+          items.each do |item|
+            next if item.empty?
+            fetch([item])
+          end
+        end
+
+        def run(items : Array(String))
+          out = fetch(items)
+          items.each do |item|
+            probe_target = item
+          end
+        end
+      end
+    CRYSTAL
+
+    index = build_lightweight_index(source)
+    lines = source.lines(chomp: false)
+    line_number = lines.index! { |line| line.includes?("probe_target = item") }
+    cursor = lines[line_number].index("item").not_nil! + "item".size
+
+    inference = Crystalline::Lightweight::Inference.for(
+      source,
+      line_number + 1,
+      cursor + 1,
+      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+    )
+
+    inference.should_not be_nil
+    inference.not_nil!.types_for("item").should eq(["String"])
+  end
 end

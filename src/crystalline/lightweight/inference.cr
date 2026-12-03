@@ -20,6 +20,7 @@ module Crystalline::Lightweight
     @pending_definition : Crystal::Def? = nil
     @pending_untyped : Array(Crystal::Arg)? = nil
     @pending_types : Hash(String, Array(String))? = nil
+    @visiting_same_file_defs = Set(UInt64).new
 
     def self.for(source : String, line : Int32, column : Int32, query : Query) : self?
       new(source, line, column, query).run
@@ -988,6 +989,7 @@ module Crystalline::Lightweight
     # locals must not leak into the caller's scope: the whole walk runs on a
     # saved state that is restored before returning.
     private def same_file_def_last_expression_types(def_node : Crystal::Def) : Array(String)
+      return [] of String unless @visiting_same_file_defs.add?(def_node.object_id)
       body = def_node.body
       # `begin ... rescue ... ensure` bodies (compile's channel dance):
       # the value is the body's last expression.
@@ -1004,6 +1006,7 @@ module Crystalline::Lightweight
         end
       ensure
         restore_state(saved_state)
+        @visiting_same_file_defs.delete(def_node.object_id)
       end
     end
 
