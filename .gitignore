@@ -5,3 +5,5 @@
 *.dwarf
 /test*
 .vscode
+bin/
+.lab-notes/
