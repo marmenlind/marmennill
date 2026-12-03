@@ -99,8 +99,9 @@ module Crystalline::Lightweight
 
       return normalized if known_type_name?(normalized)
 
+      suffix = "::#{normalized}"
       suffix_matches = all_type_names.select do |candidate|
-        candidate == normalized || candidate.ends_with?("::#{normalized}")
+        candidate == normalized || candidate.ends_with?(suffix)
       end
       if suffix_matches.size == 1
         suffix_matches.first
@@ -737,15 +738,16 @@ module Crystalline::Lightweight
     end
 
     private def generic_candidate_names(base_name : String) : Array(String)
-      candidates = @index.types.keys.select { |name| name.starts_with?("#{base_name}(") }
+      prefix = "#{base_name}("
+      candidates = @index.types.each_key.select { |name| name.starts_with?(prefix) }.to_a
       if overlay = @overlay
-        candidates.concat(overlay.types.keys.select { |name| name.starts_with?("#{base_name}(") })
+        candidates.concat(overlay.types.each_key.select { |name| name.starts_with?(prefix) }.to_a)
       end
       if secondary = @secondary
-        candidates.concat(secondary.types.keys.select { |name| name.starts_with?("#{base_name}(") })
+        candidates.concat(secondary.types.each_key.select { |name| name.starts_with?(prefix) }.to_a)
       end
       if summary = @summary
-        candidates.concat(summary.types.keys.select { |name| name.starts_with?("#{base_name}(") })
+        candidates.concat(summary.types.each_key.select { |name| name.starts_with?(prefix) }.to_a)
       end
       candidates.uniq
     end
