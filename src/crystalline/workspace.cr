@@ -580,14 +580,15 @@ class Crystalline::Workspace
     text_document = @opened_documents[file_uri.to_s]?
     return unless text_document
 
-    document_lines = fix_source(text_document.contents).lines(chomp: false)
+    source = fix_source(text_document.contents)
+    document_lines = source.lines(chomp: false)
     completion_context = CompletionContext.detect(document_lines[position.line], position.character, trigger_character)
     return unless completion_context
 
     trigger_character = completion_context.trigger_character
 
     if query = lightweight_query_for(text_document)
-      completion_items, reason = Crystalline::Lightweight::Completion.complete_and_reason(document_lines.join, position.line, completion_context, query)
+      completion_items, reason = Crystalline::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query)
       if completion_items
         # A resolved completion may legitimately be empty (e.g. no ivars
         # match a fragment): only a miss (nil) falls through to the

@@ -7,6 +7,36 @@ private def doc(contents : String)
 end
 
 describe Crystalline::TextDocument do
+  it "reuses text until an applied change, including drained queued changes" do
+    document = doc("a😀b\r\n")
+    original = document.contents
+    document.contents.should be(original)
+    range = LSP::Range.new(
+      start: LSP::Position.new(line: 0, character: 3),
+      end: LSP::Position.new(line: 0, character: 4),
+    )
+    document.update_contents([{"c", range}], version: 1)
+    applied = document.contents
+    applied.should eq("a😀c\r\n")
+    applied.should_not be(original)
+    document.contents.should be(applied)
+
+    document.update_contents([{"d", range}], version: 3)
+    document.contents.should be(applied)
+    document.update_contents([{"e", range}], version: 2)
+    drained = document.contents
+    drained.should eq("a😀d\r\n")
+    drained.should_not be(applied)
+    document.contents.should be(drained)
+
+    document.update_contents([{"full\n", nil}], version: 4)
+    document.contents.should eq("full\n")
+    document.contents.should_not be(drained)
+    document.contents = "direct\n"
+    document.contents.should eq("direct\n")
+    document.contents.should be(document.contents)
+  end
+
   it "computes EOF position for empty contents" do
     document = doc("")
 

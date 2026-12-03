@@ -5,6 +5,7 @@ require "./project"
 class Crystalline::TextDocument
   getter uri : URI
   @inner_contents : Array(String) = [] of String
+  @contents : String?
   getter! version : Int32
 
   # The client-assigned version, or 0 when the client never sent one.
@@ -25,10 +26,11 @@ class Crystalline::TextDocument
 
   def contents=(contents : String)
     @inner_contents = contents.lines(chomp: false)
+    @contents = contents
   end
 
   def contents : String
-    @inner_contents.join
+    @contents ||= @inner_contents.join
   end
 
   def lines_nb : Int32
@@ -116,6 +118,7 @@ class Crystalline::TextDocument
       str << prefix << contents << suffix
     }.lines(chomp: false)
     @inner_contents = (@inner_contents[...range.start.line]? || [] of String) + replacement_lines + (@inner_contents[range.end.line + 1...]? || [] of String)
+    @contents = nil
     @version = version if version
   end
 
