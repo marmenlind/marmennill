@@ -9,6 +9,11 @@ describe Crystalline::Lightweight::PreludeIndex do
     index.should_not be_nil
     index.not_nil!.types["URI"]?.should_not be_nil
     index.not_nil!.types["String"]?.should_not be_nil
+    index.not_nil!.types["JSON::Any"]?.should_not be_nil
+    index.not_nil!.types["File"]?.should_not be_nil
+    index.not_nil!.types["FileUtils"]?.should_not be_nil
+    index.not_nil!.types["Indexable(T)"]?.should_not be_nil
+    index.not_nil!.types["IO"]?.should_not be_nil
   end
 
   it "does not overwrite a published prelude with an empty-only early index" do

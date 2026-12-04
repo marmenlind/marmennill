@@ -20,7 +20,7 @@ module Crystalline::Lightweight
     MAGIC          = "CPLI"
     FORMAT_VERSION = 10_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr bool.cr hash.cr int.cr int32.cr object.cr reference.cr string.cr uri.cr)
+    EARLY_SOURCE_FILES = %w(array.cr bool.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr int.cr int32.cr io.cr json.cr kernel.cr log.cr object.cr primitives.cr raise.cr reference.cr string.cr uri.cr)
 
     def self.get : Index?
       snapshot[0]
@@ -345,7 +345,10 @@ module Crystalline::Lightweight
       indexes = [] of Index
       Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
         files = EARLY_SOURCE_FILES.map { |file| File.join(path_entry, file) }
-        files.concat(Dir.glob(File.join(path_entry, "uri", "**", "*.cr")).sort)
+        %w(file json uri).each do |directory|
+          files.concat(Dir.glob(File.join(path_entry, directory, "**", "*.cr")).sort)
+        end
+        files << File.join(path_entry, "http", "headers.cr")
         merge_source_files(files, indexes)
       end
       indexes.empty? ? nil : Index.merge(indexes)
