@@ -7,7 +7,7 @@ Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with 
 - `src/crystalline.cr` (9): Entrypoint (`Crystalline.init`).
 - `src/crystalline/main.cr` (112): Server capabilities, `crystal env` setup, logger init.
 - `src/crystalline/controller.cr` (188): LSP request router and startup warm-up (`PreludeIndex`, `recalculate_dependencies`, initial `compile`).
-- `src/crystalline/workspace.cr` (839): Open document tracking, `didChange` and `didSave` cache invalidation, generation-checked query cache (`@query_cache`), compile/fallback orchestration.
+- `src/crystalline/workspace.cr` (864): Open document tracking, `didChange` and `didSave` cache invalidation, generation-checked query cache (`@query_cache`), cold relative-require indexing, compile/fallback orchestration.
 - `src/crystalline/diagnostics.cr` (74): Diagnostic collection and `publishDiagnostics` formatting.
 - `src/crystalline/project.cr` (155), `text_document.cr` (127), `result_cache.cr` (44), `broken_source_fixer.cr` (898).
 
@@ -39,6 +39,8 @@ When fixing Crystal type lookup, method dispatch, generic instantiation, or macr
 Before `ensure_loaded` finishes loading the binary cache or generating the full prelude index, interactive requests call `PreludeIndex.available`. When `@@index` is still empty, `available` acquires `@@early_mutex` and parses `EARLY_SOURCE_FILES` plus `uri/**/*.cr` once, publishing that early index only if `@@index` is still nil so it can never overwrite a concurrently published full prelude. When `ensure_loaded` later publishes the full prelude index, `@@generation` increments. `Workspace#lightweight_query_for` keys `@query_cache` on document version, prelude generation, and `@project_generation`, and skips caching if `@project_generation` or the document version changed while building the query.
 
 On a cold cache LavinMQ probe, the first request before startup compilation still runs `Project#source_index` across 487 files (measured at 287 ms total in a release probe and 415 ms unoptimized for `source_index` alone versus 78 ms for early prelude parsing), while subsequent cached lightweight requests stay under 16 ms. Targeted `prelude_index_spec.cr` and `workspace_interactive_spec.cr` pass all 26 examples after removing 89 net lines from `prelude_index.cr` and `workspace.cr`.
+
+Before a project snapshot publishes, `Workspace#lightweight_query_for` combines `Project#source_index` (when present) with `Workspace#relative_require_index`. That traversal snapshots `@opened_documents` once under `@documents_mutex`, starts from the open document's path and buffer contents, follows relative `require` paths within the project root boundary while tracking visited files in `seen`, and acquires, indexes, and scans each visited dependency from a single source read (preferring open sibling buffers over disk). Opening, editing, saving, or closing a project document increments `@project_generation` and clears `@query_cache` so dependent queries refresh.
 
 `Project` owns a parsed source index for cold requests, a compiler-derived index, and a semantic summary. Queries share those snapshots and overlay individual dirty documents. `PreludeIndex` owns the shared standard library index and its publication generation.
 

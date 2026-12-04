@@ -116,6 +116,49 @@ describe Crystalline::Workspace do
     end
   end
 
+  it "resolves transitive nested relative requires with cycle and boundary guards" do
+    parent = File.join(Dir.tempdir, "crystalline-relative-transitive-#{Random::Secure.hex(8)}")
+    root = File.join(parent, "app")
+    nested_dir = File.join(root, "sub")
+    Dir.mkdir_p(nested_dir)
+    main_path = File.join(root, "main.cr")
+    a_path = File.join(root, "a.cr")
+    nested_path = File.join(nested_dir, "sub.cr")
+    b_path = File.join(root, "b.cr")
+    outside_path = File.join(parent, "outside.cr")
+
+    main_source = "require \"./a\"\nDeepThing.new\nOutsideThing.new\n"
+    File.write(main_path, main_source)
+    File.write(a_path, "require \"./sub\"\nrequire \"../outside\"\n")
+    File.write(nested_path, "require \"../b\"\n")
+    File.write(b_path, "require \"./a\"\nrequire \"./main\"\nclass DeepThing\nend\n")
+    File.write(outside_path, "class OutsideThing\nend\n")
+
+    begin
+      Crystalline::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Crystalline::Workspace.new(server, "file://#{root}")
+      main_uri = URI.parse("file://#{main_path}")
+      workspace.opened_documents[main_uri.to_s] = Crystalline::TextDocument.new(main_uri, workspace.projects.first?, main_source)
+
+      deep_locations = workspace.definitions(server, main_uri, LSP::Position.new(line: 1, character: 3)).as(Array(LSP::Location))
+      deep_locations.first.uri.should eq("file://#{b_path}")
+      deep_locations.first.range.start.line.should eq(2)
+
+      workspace.definitions(server, main_uri, LSP::Position.new(line: 2, character: 3)).should be_nil
+
+      b_uri = URI.parse("file://#{b_path}")
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: b_uri.to_s, language_id: "crystal", version: 1, text: "require \"./a\"\n\n\nclass DeepThing\nend\n"),
+      ))
+      edited_locations = workspace.definitions(server, main_uri, LSP::Position.new(line: 1, character: 3)).as(Array(LSP::Location))
+      edited_locations.first.uri.should eq("file://#{b_path}")
+      edited_locations.first.range.start.line.should eq(3)
+    ensure
+      FileUtils.rm_rf(parent)
+    end
+  end
+
   it "does not compile unsupported completion requests without a semantic cache" do
     source = <<-CRYSTAL
       class Greeter
