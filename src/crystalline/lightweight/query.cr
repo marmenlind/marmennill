@@ -97,6 +97,16 @@ module Crystalline::Lightweight
 
       return normalized if find_type(normalized)
 
+      if normalized.includes?("::") && !normalized.includes?('(')
+        head, _, rest = normalized.partition("::")
+        if (scope = resolve_type_name(head, namespace)) && !scope.includes?('(')
+          resolved = rest.split("::").reduce(scope.as(String?)) do |current, segment|
+            current.try { |name| lookup_member(name, segment, Set(String).new) }
+          end
+          return resolved if resolved
+        end
+      end
+
       suffix = "::#{normalized}"
       suffix_matches = all_type_names.select do |candidate|
         candidate == normalized || candidate.ends_with?(suffix)
@@ -123,6 +133,26 @@ module Crystalline::Lightweight
         # specialization (`Channel(T)`), like the index keys it.
         generic_candidate_names(normalized).min_by?(&.size)
       end
+    end
+
+    def parent_types_for(name : String) : Array(String)
+      parents = [] of String
+      @secondary.try(&.types[name]?).try { |type| parents.concat(type.parent_types) }
+      @index.types[name]?.try { |type| parents.concat(type.parent_types) }
+      @overlay.try(&.types[name]?).try { |type| parents.concat(type.parent_types) }
+      parents.uniq!.reverse!
+    end
+
+    private def lookup_member(scope : String, segment : String, visited : Set(String)) : String?
+      return unless visited.add?(scope)
+      candidate = "#{scope}::#{segment}"
+      return candidate if find_type(candidate)
+      parent_types_for(scope).each do |parent|
+        if found = lookup_member(resolve_parent_name(parent, scope), segment, visited)
+          return found
+        end
+      end
+      nil
     end
 
     private def common_prefix_length(name_a : String, name_b : String) : Int32
