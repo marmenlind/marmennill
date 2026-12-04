@@ -65,6 +65,57 @@ private def mark_workspace_document_dirty(document : Crystalline::TextDocument, 
 end
 
 describe Crystalline::Workspace do
+  it "resolves cold relative requires from open sibling buffers and disk" do
+    root = File.join(Dir.tempdir, "crystalline-relative-require-#{Random::Secure.hex(8)}")
+    Dir.mkdir_p(root)
+    main_path = File.join(root, "main.cr")
+    helper_path = File.join(root, "helper.cr")
+    main_source = "require \"./helper\"\nSiblingThing.new\n"
+    File.write(main_path, main_source)
+    File.write(helper_path, "class SiblingThing\nend\n")
+
+    begin
+      Crystalline::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Crystalline::Workspace.new(server, "file://#{root}")
+      main_uri = URI.parse("file://#{main_path}")
+      workspace.opened_documents[main_uri.to_s] = Crystalline::TextDocument.new(main_uri, workspace.projects.first?, main_source)
+      position = LSP::Position.new(line: 1, character: 5)
+      locations = workspace.definitions(server, main_uri, position).as(Array(LSP::Location))
+      locations.first.uri.should eq("file://#{helper_path}")
+      locations.first.range.start.line.should eq(0)
+
+      first_query = workspace.send_lightweight_query_for_test(workspace.opened_documents[main_uri.to_s]).not_nil!
+      workspace.send_lightweight_query_for_test(workspace.opened_documents[main_uri.to_s]).should be(first_query)
+
+      helper_uri = URI.parse("file://#{helper_path}")
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: helper_uri.to_s, language_id: "crystal", version: 1, text: "\nclass SiblingThing\nend\n"),
+      ))
+      second_query = workspace.send_lightweight_query_for_test(workspace.opened_documents[main_uri.to_s]).not_nil!
+      second_query.should_not be(first_query)
+      locations = workspace.definitions(server, main_uri, position).as(Array(LSP::Location))
+      locations.first.range.start.line.should eq(1)
+
+      workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+        text_document: LSP::VersionedTextDocumentIdentifier.new(uri: helper_uri.to_s, version: 2),
+        content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: "\n\nclass SiblingThing\nend\n")],
+      ))
+      third_query = workspace.send_lightweight_query_for_test(workspace.opened_documents[main_uri.to_s]).not_nil!
+      third_query.should_not be(second_query)
+      locations = workspace.definitions(server, main_uri, position).as(Array(LSP::Location))
+      locations.first.range.start.line.should eq(2)
+
+      workspace.close_document(server, LSP::DidCloseTextDocumentParams.new(text_document: LSP::TextDocumentIdentifier.new(uri: helper_uri.to_s)))
+      fourth_query = workspace.send_lightweight_query_for_test(workspace.opened_documents[main_uri.to_s]).not_nil!
+      fourth_query.should_not be(third_query)
+      locations = workspace.definitions(server, main_uri, position).as(Array(LSP::Location))
+      locations.first.range.start.line.should eq(0)
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
   it "does not compile unsupported completion requests without a semantic cache" do
     source = <<-CRYSTAL
       class Greeter

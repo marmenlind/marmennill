@@ -54,6 +54,7 @@ class Crystalline::Workspace
     project = project_for_file(uri)
     document = TextDocument.new(uri, project, params.text_document.text)
     @documents_mutex.synchronize { @opened_documents[raw_uri] = document }
+    invalidate_document_caches(raw_uri, uri, document, clear_source_index: true)
   end
 
   def update_document(server : LSP::Server, params : LSP::DidChangeTextDocumentParams)
@@ -289,8 +290,15 @@ class Crystalline::Workspace
                         end
               Crystalline::Lightweight::Query.new(project_index, project.not_nil!.semantic_summary, overlay: overlay, secondary: prelude)
             elsif source_index = Crystalline::Lightweight::Index.from_source(fix_source(document.contents), document.uri.decoded_path)
-              if project_index = project.try(&.source_index)
-                Crystalline::Lightweight::Query.new(project_index, overlay: source_index, secondary: prelude)
+              project_index = project.try(&.source_index)
+              required_index = relative_require_index(document)
+              base_index = if project_index && required_index
+                             Crystalline::Lightweight::Index.merge([project_index, required_index])
+                           else
+                             project_index || required_index
+                           end
+              if base_index
+                Crystalline::Lightweight::Query.new(base_index, overlay: source_index, secondary: prelude)
               elsif prelude
                 Crystalline::Lightweight::Query.new(prelude, overlay: source_index)
               else
@@ -349,13 +357,51 @@ class Crystalline::Workspace
     end
 
     @query_cache_lock.synchronize do
-      if clear_source_index
+      if clear_source_index || project || doc_project
         @project_generation += 1
         @query_cache.clear
       else
         @query_cache.delete(file_uri)
       end
     end
+  end
+
+  private def relative_require_index(document : TextDocument) : Crystalline::Lightweight::Index?
+    root = document.uri.decoded_path
+    base = Path[root].parent
+    boundary = (document.project? || project_for_file(document.uri, require_dependency: false)).try(&.root_uri.decoded_path) || base.to_s
+    seen = Set(String).new([root])
+    pending = [root]
+    indexes = [] of Crystalline::Lightweight::Index
+    until pending.empty?
+      path = pending.pop
+      source = path == root ? document.contents : (opened_source(path) || (File.read(path) if File.file?(path)))
+      next unless source
+      source.scan(/^\s*require\s+["'](\.[^"']*)["']/) do |match|
+        required_base = Path[Path[path].parent, match[1]].normalize
+        required = required_base.to_s
+        required = "#{required}.cr" unless required.ends_with?(".cr")
+        unless File.file?(required) || opened_source(required)
+          nested = Path[required_base, "#{required_base.basename}.cr"].to_s
+          required = nested if File.file?(nested) || opened_source(nested)
+        end
+        next unless Path[required].relative_to?(boundary)
+        next unless seen.add?(required)
+        pending << required
+        next if required == root
+        required_source = opened_source(required) || (File.read(required) if File.file?(required))
+        if required_source
+          if index = Crystalline::Lightweight::Index.from_source(fix_source(required_source), required)
+            indexes << index
+          end
+        end
+      end
+    end
+    indexes.empty? ? nil : Crystalline::Lightweight::Index.merge(indexes)
+  end
+
+  private def opened_source(path : String) : String?
+    @opened_documents.values.find { |opened| opened.uri.decoded_path == path }.try(&.contents)
   end
 
   private def semantic_result_for(feature : String, file_uri : URI, position : LSP::Position) : Crystal::Compiler::Result?
