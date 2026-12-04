@@ -97,12 +97,11 @@ module Crystalline::Lightweight
         location: Lightweight.source_location(typed_def.location),
         name_location: Lightweight.source_location(typed_def.name_location),
         name_size: typed_def.name.to_s.size,
+        yields: !!typed_def.block_arity,
       )
 
       existing_index = summary_type.methods.index do |existing|
-        existing.name == method.name &&
-          existing.class_method == method.class_method &&
-          existing.args.map(&.restriction) == method.args.map(&.restriction)
+        Index.same_method?(existing, method)
       end
 
       if existing_index

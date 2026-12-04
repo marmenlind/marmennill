@@ -172,7 +172,7 @@ describe Crystalline::Lightweight::Index do
 
     hover = index.types["LSP::HoverRequest"]?.should_not be_nil
     hover.methods.map(&.name).should contain("params")
-    hover.parent_types.should contain("RequestMessage(Hover | ::Nil)")
+    hover.superclass.should eq("RequestMessage(Hover | ::Nil)")
   end
 
   it "types accessor initializers from their of-clause" do
@@ -312,7 +312,7 @@ describe Crystalline::Lightweight::Index do
     CRYSTAL
 
     sub = index.types["Sub"]?.should_not be_nil
-    sub.parent_types.should contain("Base")
+    sub.superclass.should eq("Base")
     sub.parent_types.should contain("Mixin")
   end
 
@@ -325,10 +325,12 @@ describe Crystalline::Lightweight::Index do
     CRYSTAL
 
     plain = index.types["Plain"]?.should_not be_nil
-    plain.parent_types.should contain("Reference")
+    plain.superclass.should be_nil
+    query = Crystalline::Lightweight::Query.new(index)
+    query.parent_types_for(plain.name).should eq(["Reference"])
 
     pair = index.types["Pair"]?.should_not be_nil
-    pair.parent_types.should_not contain("Reference")
+    query.parent_types_for(pair.name).should eq(["Struct"])
   end
 
   it "synthesizes a class-method new from initialize" do

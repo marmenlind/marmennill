@@ -62,7 +62,7 @@ describe Crystalline::Lightweight::PreludeIndex do
       string_type = loaded.types["String"].should_not be_nil
       string_type.methods.map(&.name).should contain("upcase")
       string_type.methods.map(&.name).should contain("split")
-      string_type.parent_types.should contain("Reference")
+      string_type.superclass.should eq("Reference")
 
       # Restrictions and return types survive the round trip.
       to_i = string_type.methods.find(&.name.==("to_i"))
@@ -94,10 +94,12 @@ describe "Crystalline::Lightweight::PreludeIndex cache" do
       name: "each_entry",
       owner: "CacheProbe",
       args: [
-        Crystalline::Lightweight::ArgInfo.new(name: "name", restriction: "String"),
+        Crystalline::Lightweight::ArgInfo.new(name: "name", restriction: "String", optional: true, external_name: "with"),
         Crystalline::Lightweight::ArgInfo.new(name: "values", restriction: "Int32", splat: true),
       ],
       return_type: "Nil",
+      yields: true,
+      returns_block: true,
       double_splat: Crystalline::Lightweight::ArgInfo.new(name: "options", restriction: "String"),
       block_arg: Crystalline::Lightweight::ArgInfo.new(name: "block", restriction: "Int32"),
     )
@@ -118,6 +120,10 @@ describe "Crystalline::Lightweight::PreludeIndex cache" do
 
       method = loaded.types["CacheProbe"].methods.first
       method.args.map { |arg| {arg.name, arg.splat} }.should eq([{"name", false}, {"values", true}])
+      method.args.first.optional.should be_true
+      method.args.first.external_name.should eq("with")
+      method.yields.should be_true
+      method.returns_block.should be_true
       method.double_splat.not_nil!.name.should eq("options")
       method.double_splat.not_nil!.restriction.should eq("String")
       method.block_arg.not_nil!.name.should eq("block")

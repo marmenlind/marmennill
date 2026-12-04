@@ -600,3 +600,100 @@ describe Crystalline::Lightweight::Definitions do
     end
   end
 end
+
+describe "indexed call dispatch" do
+  it "resolves cross-file inherited overloads, aliases and shorthand receivers" do
+    directory = File.expand_path("../fixtures/inherited_dispatch", __DIR__)
+    path = File.join(directory, "main.cr")
+    uri = URI.parse("file://#{path}")
+    output = IO::Memory.new
+    Process.run("crystal", ["run", path], output: output).success?.should be_true
+    output.to_s.lines.should eq(%w(plain2 block2 named plain2 block3 entry entry entry entry entry 42 first1 last first3 plain2 block2 12 plain2 key))
+    source = File.read(path)
+    index = Crystalline::Lightweight::Index.merge(["parent.cr", "main.cr"].map do |name|
+      file = File.join(directory, name)
+      Crystalline::Lightweight::Index.from_source(File.read(file), file).not_nil!
+    end)
+    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+    result = Crystalline::Analysis.compile(server, uri, lib_path: File.join(Dir.current, "lib")).not_nil!
+    [
+      Crystalline::Lightweight::Query.new(index, secondary: early),
+      Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.from_program(result.program),
+        Crystalline::Lightweight::Summary.from_result(result), secondary: early),
+    ].each do |query|
+      {
+        17 => {"label", "parent.cr", 4},
+        21 => {"select_item", "parent.cr", 18},
+        22 => {"select_item", "parent.cr", 22},
+        23 => {"select_item", "main.cr", 4},
+        24 => {"select_item", "parent.cr", 18},
+        25 => {"select_item", "parent.cr", 22},
+        26 => {"label", "parent.cr", 4},
+        27 => {"label", "parent.cr", 4},
+        28 => {"label", "parent.cr", 4},
+        33 => {"label", "parent.cr", 4},
+        34 => {"around", "parent.cr", 29},
+        45 => {"rank", "parent.cr", 46},
+        46 => {"rank", "parent.cr", 52},
+        47 => {"rank", "parent.cr", 46},
+        55 => {"select_item", "parent.cr", 18},
+        59 => {"select_item", "parent.cr", 22},
+        65 => {"[", "main.cr", 50},
+        73 => {"select_item", "parent.cr", 18},
+        74 => {"select_item", "main.cr", 68},
+      }.each do |row, (name, filename, expected)|
+        line = source.lines[row - 1]
+        column = line.index!(name)
+        locations = Crystalline::Lightweight::Definitions.definitions(source, uri, row - 1, column, query)
+        locations.try(&.map { |location| {File.basename(location.uri), location.range.start.line + 1} }).should eq([{filename, expected}]), line
+        if row == 34
+          hover = Crystalline::Lightweight::Hover.hover(source, row - 1, column, query).not_nil!
+          hover.contents.as(LSP::MarkupContent).value.should contain("#around() : Int32")
+        end
+        next unless name == "label"
+        hover = Crystalline::Lightweight::Hover.hover(source, row - 1, column, query)
+        (hover.try(&.contents.as(LSP::MarkupContent).value) || "").should contain("#label() : String"), line
+        context = Crystalline::CompletionContext.detect(line, column + 1, nil).not_nil!
+        items = Crystalline::Lightweight::Completion.complete(source, row - 1, context, query)
+        items.try(&.any? { |item| item.filter_text == name }).should be_true, line
+      end
+    end
+  end
+
+  it "resolves bracket, block and iterator calls through the cold prelude" do
+    path = File.expand_path("../fixtures/inherited_dispatch/stdlib.cr", __DIR__)
+    source = File.read(path)
+    uri = URI.parse("file://#{path}")
+    output = IO::Memory.new
+    Process.run("crystal", ["run", path], output: output).success?.should be_true
+    output.to_s.lines.should eq(%w(one two item item locked locked one one))
+    index = Crystalline::Lightweight::Index.from_source(source, uri.path).not_nil!
+    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    query = Crystalline::Lightweight::Query.new(index, secondary: early)
+    bracket = source.lines[12].index!('[')
+    indexed = Crystalline::Lightweight::Definitions.definitions(source, uri, 12, bracket, query).not_nil!
+    indexed.map(&.range.start.line).should eq([109])
+    {
+       7 => {"synchronize", "sync/mutex.cr", 28},
+       8 => {"each", "indexable.cr", 493},
+       9 => {"each", "indexable.cr", 510},
+      13 => {"as_s", "json/any.cr", 247},
+      14 => {"as_s", "json/any.cr", 247},
+      18 => {"each", "indexable.cr", 493},
+      21 => {"each", "indexable.cr", 493},
+      22 => {"synchronize", "sync/mutex.cr", 28},
+      25 => {"synchronize", "sync/mutex.cr", 28},
+      26 => {"as_s", "json/any.cr", 247},
+      29 => {"as_s", "json/any.cr", 247},
+    }.each do |row, (name, target, expected)|
+      line = source.lines[row - 1]
+      column = line.index!(name)
+      locations = Crystalline::Lightweight::Definitions.definitions(source, uri, row - 1, column, query)
+      locations.try(&.map { |loc| {loc.uri.ends_with?(target), loc.range.start.line + 1} }).should eq([{true, expected}]), line
+      context = Crystalline::CompletionContext.detect(line, column + 1, nil).not_nil!
+      items = Crystalline::Lightweight::Completion.complete(source, row - 1, context, query)
+      items.try(&.any? { |item| item.filter_text == name }).should be_true, line
+    end
+  end
+end

@@ -260,24 +260,24 @@ class Crystalline::Workspace
     warm_query_cache
   end
 
-  private def lightweight_query_for(document : TextDocument) : Crystalline::Lightweight::Query?
+  private def lightweight_query_for(document : TextDocument, completion_source : String? = nil) : Crystalline::Lightweight::Query?
     cache_key = document.uri.to_s
     version = document.version_number
     prelude, prelude_generation = Crystalline::Lightweight::PreludeIndex.available
     project_generation, cached = @query_cache_lock.synchronize do
       {@project_generation, @query_cache[cache_key]?}
     end
-    if cached && cached[0] == version && cached[1] == prelude_generation && cached[2] == project_generation
+    if !completion_source && cached && cached[0] == version && cached[1] == prelude_generation && cached[2] == project_generation
       return cached[3]
     end
 
     project = document.project? || project_for_file(document.uri, require_dependency: false)
     query = if project_index = project.try(&.lightweight_index)
               overlay = if document.dirty? || !project.not_nil!.dependencies.includes?(document.uri.decoded_path)
-                          Crystalline::Lightweight::Index.from_source(fix_source(document.contents), document.uri.decoded_path)
+                          Crystalline::Lightweight::Index.from_source(completion_source || fix_source(document.contents), document.uri.decoded_path)
                         end
               Crystalline::Lightweight::Query.new(project_index, project.not_nil!.semantic_summary, overlay: overlay, secondary: prelude)
-            elsif source_index = Crystalline::Lightweight::Index.from_source(fix_source(document.contents), document.uri.decoded_path)
+            elsif source_index = Crystalline::Lightweight::Index.from_source(completion_source || fix_source(document.contents), document.uri.decoded_path)
               indexes = [project.try(&.source_index), relative_require_index(document, project)].compact
               base_index = indexes.size <= 1 ? indexes.first? : Crystalline::Lightweight::Index.merge(indexes)
               if base_index
@@ -289,6 +289,7 @@ class Crystalline::Workspace
               end
             end
 
+    return query if completion_source
     @query_cache_lock.synchronize do
       if @project_generation == project_generation && document.version_number == version
         if query
@@ -604,14 +605,23 @@ class Crystalline::Workspace
     text_document = @opened_documents[file_uri.to_s]?
     return unless text_document
 
-    source = fix_source(text_document.contents)
-    document_lines = source.lines(chomp: false)
-    completion_context = CompletionContext.detect(document_lines[position.line], position.character, trigger_character)
+    source = text_document.contents
+    line = source.lines[position.line]?
+    return unless line
+    completion_context = CompletionContext.detect(line, position.character, trigger_character)
     return unless completion_context
+    incomplete_method = completion_context.trigger_character == "." && position.character == PositionUtils.char_to_utf16_index(line, line.size) &&
+                        line[completion_context.analysis_column..].in?(".as", ".as?", ".is_a?", ".responds_to?")
+    if incomplete_method
+      lines = source.lines
+      lines[position.line] = line[0...completion_context.replace_start]
+      source = lines.join("\n")
+    end
+    source = fix_source(source)
 
     trigger_character = completion_context.trigger_character
 
-    if query = lightweight_query_for(text_document)
+    if query = lightweight_query_for(text_document, incomplete_method ? source : nil)
       completion_items, reason = Crystalline::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query)
       if completion_items
         # A resolved completion may legitimately be empty (e.g. no ivars

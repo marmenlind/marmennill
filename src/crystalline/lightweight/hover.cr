@@ -51,7 +51,6 @@ module Crystalline::Lightweight
         # hovers instead of building a bogus receiver.
         line_prefix = line[0, start_index - 1]
         receiver = Resolver.receiver_from_line_prefix(@source, @line_number, line_prefix)
-        return {nil, "empty method receiver"} if receiver.empty?
 
         hover = hover_for_method(receiver, token, start_index - 1)
         return {hover, hover ? "resolved" : "no lightweight method hover for receiver '#{receiver}' and method '#{token}'"}
@@ -80,7 +79,7 @@ module Crystalline::Lightweight
       if Resolver.local_name?(token)
         # A bare name may be a self-call (e.g. a `getter!` used without an
         # explicit receiver): resolve it as a method on the enclosing type.
-        hover = hover_for_local(token) || hover_for_method("self", token, start_index) || hover_for_top_level_method(token)
+        hover = hover_for_local(token) || hover_for_method("self", token, start_index - 1) || hover_for_top_level_method(token)
         return {hover, hover ? "resolved" : "could not infer local or top-level method '#{token}'"}
       end
 
@@ -111,16 +110,24 @@ module Crystalline::Lightweight
       build_hover(signatures, doc) unless signatures.empty?
     end
 
-    private def binary_operator_hover(op_call : Resolver::BinaryOperatorCall, matches : Array({String, Array(MethodInfo)})) : {LSP::Hover?, String}
+    private def binary_operator_hover(op_call : Resolver::OperatorCall, matches : Array({String, Array(MethodInfo)})) : {LSP::Hover?, String}
       hover = build_method_hover(matches)
       {hover, hover ? "resolved" : "no lightweight binary operator hover for '#{op_call.name}'"}
     end
 
     private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
-      type_names, class_method = Resolver.receiver_types(@source, @line_number, analysis_column, receiver, @query)
+      type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, @query)
       matches = type_names.map do |type_name|
-        {type_name, @query.methods_named(type_name, method_name, class_method: class_method) +
-                    @query.methods_named(type_name, "#{method_name}=", class_method: class_method)}
+        methods = @query.methods_named(type_name, method_name, class_method: class_method) +
+                  @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
+        if call && inference && call.name == method_name
+          methods = inference.applicable_methods(methods, type_name, call).map do |method|
+            next method unless method.returns_block
+            types = inference.method_return_types(method, call, type_name)
+            types.empty? ? method : method.copy_with(return_type: types.join(" | "))
+          end
+        end
+        {type_name, methods}
       end
       build_method_hover(matches) || SPECIAL_METHOD_HOVERS[method_name]?.try { |signature| build_hover([signature], nil) }
     end

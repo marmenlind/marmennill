@@ -1,4 +1,5 @@
 require "./index"
+require "./overload_resolution"
 require "./contracts"
 require "./type_utils"
 require "./summary"
@@ -139,11 +140,12 @@ module Crystalline::Lightweight
     end
 
     def parent_types_for(name : String) : Array(String)
-      parents = [] of String
-      @secondary.try(&.types[name]?).try { |type| parents.concat(type.parent_types) }
-      @index.types[name]?.try { |type| parents.concat(type.parent_types) }
-      @overlay.try(&.types[name]?).try { |type| parents.concat(type.parent_types) }
-      parents.uniq!.reverse!
+      layers = [@overlay.try(&.types[name]?), @index.types[name]?, @secondary.try(&.types[name]?)].compact
+      parents = layers.reverse_each.reduce([] of String) { |parents, layer| (layer.parent_types - parents) + parents }
+      if superclass = layers.compact_map(&.superclass).first? || layers.first?.try(&.default_superclass)
+        parents << superclass
+      end
+      parents
     end
 
     private def lookup_member(scope : String, segment : String, visited : Set(String)) : String?
@@ -185,10 +187,6 @@ module Crystalline::Lightweight
       methods
     end
 
-    # Replaces nil method returns with the summary's compiler-inferred
-    # returns for the same name and arity (the summary is keyed per
-    # instantiation, so its returns are already concrete — no free-var
-    # substitution; the arity guard keeps overloads distinct).
     private def fill_summary_returns(methods : Array(MethodInfo), type_name : String) : Array(MethodInfo)
       return methods unless @summary
       summary_methods = summary_types_for(type_name).flat_map(&.methods)
@@ -199,15 +197,15 @@ module Crystalline::Lightweight
         summary_methods = summary_types_for(type_name.gsub("(::", "(")).flat_map(&.methods)
       end
       return methods if summary_methods.empty?
-      summary_returns = {} of String => String
+      summary_returns = {} of {String, Bool, Bool, Crystal::Location?, Int32} => String
       summary_methods.each do |sm|
         next unless return_type = sm.return_type
-        key = "#{sm.name}:#{sm.class_method}:#{sm.args.size}"
+        key = {sm.name, sm.class_method, sm.yields, sm.location, sm.location ? 0 : sm.args.size}
         summary_returns[key] = return_type unless summary_returns.has_key?(key)
       end
       methods.map do |method|
         next method unless method.return_type.nil?
-        key = "#{method.name}:#{method.class_method}:#{method.args.size}"
+        key = {method.name, method.class_method, method.yields, method.location, method.location ? 0 : method.args.size}
         if return_type = summary_returns[key]?
           method.copy_with(return_type: return_type)
         else
@@ -297,7 +295,7 @@ module Crystalline::Lightweight
       selected = [] of MethodInfo
 
       candidates.each do |method|
-        next unless spec = binary_arg_specificity(arg_type, arg_depths, method, receiver_type)
+        next unless spec = arg_specificity(arg_type, arg_depths, method, receiver_type, method.args.first?.try(&.restriction))
         depth = depths[method.owner]? || Int32::MAX
         if depth < best_depth || (depth == best_depth && spec > best_spec)
           best_depth = depth
@@ -311,8 +309,7 @@ module Crystalline::Lightweight
       selected
     end
 
-    private def binary_arg_specificity(arg_type : String, arg_depths : Hash(String, Int32), method : MethodInfo, receiver_type : String) : Int32?
-      restriction = method.args.first?.try(&.restriction)
+    private def arg_specificity(arg_type : String, arg_depths : Hash(String, Int32), method : MethodInfo, receiver_type : String, restriction : String?) : Int32?
       return 1 if restriction.nil? || restriction.empty? || restriction == "_"
 
       parts = TypeUtils.expand_type_names(restriction)
@@ -446,8 +443,8 @@ module Crystalline::Lightweight
     end
 
     def instance_var_types_for(type_name : String, var_name : String) : Array(String)
-      summary_types_for(type_name).each do |summary_type|
-        if types = summary_type.instance_vars[var_name]?
+      type_hierarchy_depths(type_name).each_key do |owner|
+        if types = vars_for(owner, class_var: false)[var_name]?
           return types
         end
       end
@@ -530,26 +527,22 @@ module Crystalline::Lightweight
       visited << visit_key
 
       methods = [] of MethodInfo
-      parent_types = [] of String
       owner_name = nil
       mapping = nil
 
       if type = @index.types[type_name]?
         methods.concat(select_methods(type.methods, type, class_method, include_macros))
-        parent_types.concat(type.parent_types)
         merge_delegated_methods(type, methods, class_method, include_macros, visited, nil, type_name)
       elsif specialization = generic_template_for(type_name)
         owner_name, mapping = specialization
         if generic_type = @index.types[owner_name]?
           methods.concat(specialize_methods(select_methods(generic_type.methods, generic_type, class_method, include_macros), type_name, mapping))
-          parent_types.concat(specialize_parents(generic_type.parent_types, mapping))
         end
         if delegating_type = @overlay.try(&.types[owner_name]?) || generic_type || @secondary.try(&.types[owner_name]?)
           merge_delegated_methods(delegating_type, methods, class_method, include_macros, visited, mapping, type_name)
         end
       elsif type = find_type(type_name)
         methods.concat(select_methods(type.methods, type, class_method, include_macros))
-        parent_types.concat(type.parent_types)
       end
 
       # A project type may shadow a stdlib type of the same name (e.g. the
@@ -558,7 +551,6 @@ module Crystalline::Lightweight
       # surface stays available on the extended type.
       if secondary_type = @secondary.try(&.types[owner_name || type_name]?)
         methods = merge_methods(methods, specialize_methods(select_methods(secondary_type.methods, secondary_type, class_method, include_macros), type_name, mapping))
-        parent_types.concat(specialize_parents(secondary_type.parent_types, mapping))
       end
 
       # A dirty-buffer overlay redefines methods of a type: a same-signature
@@ -574,11 +566,9 @@ module Crystalline::Lightweight
             methods << method
           end
         end
-        parent_types.concat(specialize_parents(overlay_type.parent_types, mapping))
       end
 
-      parent_types.uniq!
-      parent_types.each do |parent_type|
+      specialize_parents(parent_types_for(owner_name || type_name), mapping).each do |parent_type|
         resolved_parent = resolve_parent_name(parent_type, type_name)
         # An alias to a union (`alias Value = Int8 | Int16 | ...`): split
         # it so each member's inherited methods (`Number#to_i32`) resolve
@@ -715,17 +705,12 @@ module Crystalline::Lightweight
     private def subtypes_index : Hash(String, Array(String))
       @subtypes_index ||= begin
         index = {} of String => Array(String)
-        all_indexes = [@index]
-        @secondary.try { |secondary| all_indexes << secondary }
-        @overlay.try { |overlay| all_indexes << overlay }
-        all_indexes.each do |idx|
-          idx.types.each do |name, type|
-            type.parent_types.each do |parent|
-              bare = parent.split("::").last?
-              (index[parent] ||= [] of String) << name
-              if bare && bare != parent
-                (index[bare] ||= [] of String) << name
-              end
+        all_type_names.each do |name|
+          parent_types_for(name).each do |parent|
+            bare = parent.split("::").last?
+            (index[parent] ||= [] of String) << name
+            if bare && bare != parent
+              (index[bare] ||= [] of String) << name
             end
           end
         end
@@ -903,23 +888,11 @@ module Crystalline::Lightweight
     end
 
     private def specialize_method(method : MethodInfo, owner_name : String, mapping : Hash(String, String)) : MethodInfo
-      MethodInfo.new(
-        name: method.name,
+      method.copy_with(
         owner: owner_name,
-        args: method.args.map { |arg|
-          ArgInfo.new(name: arg.name, restriction: substitute_type_vars(arg.restriction, mapping), splat: arg.splat)
-        },
+        args: method.args.map { |arg| arg.copy_with(restriction: substitute_type_vars(arg.restriction, mapping)) },
         return_type: substitute_type_vars(method.return_type, mapping),
-        class_method: method.class_method,
-        macro: method.macro,
-        doc: method.doc,
-        location: method.location,
-        name_location: method.name_location,
-        name_size: method.name_size,
-        free_vars: method.free_vars,
-        block_restriction: method.block_restriction.try { |restriction| substitute_type_vars(restriction, mapping) },
-        double_splat: method.double_splat,
-        block_arg: method.block_arg,
+        block_restriction: substitute_type_vars(method.block_restriction, mapping),
       )
     end
 
@@ -934,9 +907,7 @@ module Crystalline::Lightweight
     # the parent against the enclosing type's namespace so the hierarchy
     # walk reaches the indexed entry instead of silently returning empty.
     private def resolve_parent_name(parent_type : String, type_name : String) : String
-      base_name = parent_type.split('(').first?
-      return parent_type if base_name && base_name.includes?("::")
-      namespace = type_name.rpartition("::").first?
+      namespace = type_name.partition('(').first.rpartition("::").first
       resolve_type_name(parent_type, namespace: namespace) || parent_type
     end
 
@@ -946,22 +917,18 @@ module Crystalline::Lightweight
 
       # Index the base by identity so the merge is O(n + m) instead of a
       # linear scan per method (the subtype fallback merges thousands).
-      existing_index = {} of String => Int32
+      existing_index = {} of MethodInfo::Signature => Int32
       merged.each_with_index do |method, index|
-        existing_index[method_merge_key(method)] = index
+        existing_index[method.signature_key] = index
       end
 
       summary_methods.each do |summary_method|
-        key = method_merge_key(summary_method)
+        key = summary_method.signature_key
         if index = existing_index[key]?
           existing = merged[index]
-          merged[index] = MethodInfo.new(
-            name: existing.name,
-            owner: existing.owner,
-            args: existing.args.empty? ? summary_method.args : existing.args,
-            return_type: summary_method.return_type || existing.return_type,
-            class_method: existing.class_method,
-            macro: existing.macro,
+          next if existing.owner != summary_method.owner
+          merged[index] = existing.copy_with(
+            return_type: existing.return_type || summary_method.return_type,
             doc: existing.doc || summary_method.doc,
             location: existing.location || summary_method.location,
             name_location: existing.name_location || summary_method.name_location,
@@ -970,6 +937,7 @@ module Crystalline::Lightweight
             block_restriction: existing.block_restriction || summary_method.block_restriction,
             double_splat: existing.double_splat || summary_method.double_splat,
             block_arg: existing.block_arg || summary_method.block_arg,
+            returns_block: existing.returns_block || summary_method.returns_block,
           )
         else
           existing_index[key] = merged.size
@@ -978,10 +946,6 @@ module Crystalline::Lightweight
       end
 
       merged
-    end
-
-    private def method_merge_key(method : MethodInfo) : String
-      "#{method.name}:#{method.class_method}:#{method.args.map(&.restriction).join("|")}"
     end
   end
 end

@@ -49,13 +49,12 @@ module Crystalline::Lightweight
 
     private def complete_methods : Array(LSP::CompletionItem)?
       receiver = receiver_expression
-      return if receiver.empty?
 
-      type_names, class_method = resolve_receiver(receiver)
+      type_names, class_method = Resolver.receiver_call(@source, @line_number, @context.analysis_column, receiver, @query)
       return if type_names.empty?
 
       items = [] of LSP::CompletionItem
-      seen = Set(String).new
+      seen = Set({String, MethodInfo::Signature}).new
       # One BFS per receiver type, then per-method hash lookups: ranking
       # per method with its own BFS made completion O(methods × scan).
       ranks = method_ranks(type_names)
@@ -69,14 +68,7 @@ module Crystalline::Lightweight
           methods = methods + @query.subtype_methods_for(type_name, class_method: class_method, include_macros: false)
         end
         methods.each do |method|
-          # Keep overloads distinct. The key must include the args'
-          # names, not just restrictions: `foo()` and `foo(x)` (an
-          # untyped arg) both join to the same empty signature string,
-          # which would silently drop one overload.
-          args_signature = method.args.map { |arg| "#{arg.name}:#{arg.restriction}" }.join(",")
-          key = "#{method.owner}:#{method.class_method}:#{method.name}(#{args_signature})"
-          next if seen.includes?(key)
-          seen << key
+          next unless seen.add?({method.owner, method.signature_key})
           items << method_completion_item(method, hierarchy_rank: ranks[method.owner]?)
         end
       end
@@ -196,10 +188,6 @@ module Crystalline::Lightweight
       end
 
       items
-    end
-
-    private def resolve_receiver(receiver : String) : {Array(String), Bool}
-      Resolver.receiver_types(@source, @line_number, @context.analysis_column, receiver, @query)
     end
 
     private def receiver_expression : String
@@ -341,7 +329,10 @@ module Crystalline::Lightweight
         else
           arg.name
         end
-      end.join(", ")
+      end
+      if method.yields
+        args << (method.block_restriction.try { |type| "& : #{type}" } || "&")
+      end
 
       signature = String.build do |str|
         if include_owner
@@ -350,7 +341,7 @@ module Crystalline::Lightweight
         end
 
         str << method.name
-        str << "(#{args})"
+        str << "(#{args.join(", ")})"
         str << " : #{method.return_type}" if method.return_type
       end
 

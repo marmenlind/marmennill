@@ -895,3 +895,35 @@ describe Crystalline::Workspace do
     end
   end
 end
+
+describe Crystalline::Workspace do
+  it "completes truncated shorthand and cast-name prefixes in a dirty document" do
+    source = "require \"json\"\nparsed = JSON.parse(%({\"tags\":[\"one\"]}))\n"
+    with_workspace_document(source) do |server, workspace, uri|
+      document = workspace.opened_documents[uri.to_s]
+      ["parsed[\"tags\"].as", "parsed[\"tags\"].as_a.map(&.as"].each_with_index do |line, index|
+        mark_workspace_document_dirty(document, source + line + "\n", index + 1)
+        result = workspace.completion(server, uri, LSP::Position.new(line: 2, character: line.size), nil)
+        result.as(LSP::CompletionList).items.map(&.filter_text).should contain("as_s")
+      end
+    end
+  end
+end
+
+describe Crystalline::Workspace do
+  it "resolves the complete method name at EOF in an unfinished def" do
+    path = File.expand_path("fixtures/inherited_dispatch/greet.cr", __DIR__)
+    output = IO::Memory.new
+    Process.run("crystal", ["run", path], output: output).success?.should be_true
+    output.to_s.chomp.should eq("HELLO")
+    source = File.read(path)
+    with_workspace_document(source) do |server, workspace, uri|
+      unfinished = source.lines.first(2).join("\n")
+      mark_workspace_document_dirty(workspace.opened_documents[uri.to_s], unfinished)
+      position = LSP::Position.new(line: 1, character: 9)
+      locations = workspace.definitions(server, uri, position).as(Array(LSP::Location))
+      locations.map { |loc| {File.basename(loc.uri), loc.range.start.line + 1} }.should eq([{"string.cr", 1416}])
+      workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.should contain("String#upcase")
+    end
+  end
+end

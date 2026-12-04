@@ -13,7 +13,48 @@ module Crystalline::Lightweight
     RANGE_SEGMENT = "__lightweight_range__"
     CAST_SEGMENT = "__lightweight_cast__"
 
-    def receiver_types(source : String, line_number : Int32, analysis_column : Int32, receiver : String, query : Query) : {Array(String), Bool}
+    private class CallAtPosition < Crystal::Visitor
+      getter call : Crystal::Call?
+
+      def initialize(@line : Int32, @column : Int32)
+      end
+
+      def visit_any(node)
+        !@call && !((start = node.location) && start.line_number > @line) &&
+          !((finish = node.end_location) && finish.line_number < @line)
+      end
+
+      def visit(node : Crystal::Call)
+        if (location = node.name_location) && location.line_number == @line && location.column_number == @column
+          @call = node
+        end
+        !@call
+      end
+
+      def visit(node)
+        true
+      end
+    end
+
+    def call_at(inference : Inference?, line : Int32, column : Int32) : Crystal::Call?
+      return unless ast = inference.try(&.ast)
+      finder = CallAtPosition.new(line, column)
+      ast.accept(finder)
+      finder.call
+    end
+
+    def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query)
+      inference = Inference.for(source, line + 1, column + 2, query)
+      call = call_at(inference, line + 1, column + 2)
+      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || obj.is_a?(Crystal::Call) || obj.is_a?(Crystal::Expressions))
+        types = inference.infer_types(obj).reject(&.==("Nil"))
+        return {types, binary_receiver_class_method?(obj.single_expression, inference, query), call, inference} unless types.empty?
+      end
+      types, class_method = receiver_types(source, line, column, receiver, query, inference)
+      {types, class_method, call, inference}
+    end
+
+    def receiver_types(source : String, line_number : Int32, analysis_column : Int32, receiver : String, query : Query, inference : Inference? = nil) : {Array(String), Bool}
       # A quoted-string root (`"= #{a.b}".colorize`) contains dots inside
       # the interpolation: split on dots only outside quotes so the root
       # stays the whole literal.
@@ -36,7 +77,7 @@ module Crystalline::Lightweight
       end
       return {[] of String, false} if segments.empty?
 
-      type_names, class_method = root_receiver_types(source, line_number, analysis_column, segments.shift, query)
+      type_names, class_method = root_receiver_types(source, line_number, analysis_column, segments.shift, query, inference)
       return {[] of String, class_method} if type_names.empty?
 
       index = 0
@@ -444,10 +485,10 @@ module Crystalline::Lightweight
 
     OPERATOR_CHARS = {'<', '>', '=', '!', '+', '-', '*', '/', '%', '&', '|', '^', '~'}
 
-    record BinaryOperatorCall, receiver : Crystal::ASTNode, name : String, argument : Crystal::ASTNode, location : Crystal::Location
+    record OperatorCall, receiver : Crystal::ASTNode, name : String, argument : Crystal::ASTNode, location : Crystal::Location, index_call : Crystal::Call? = nil
 
     class OperatorCallFinder < Crystal::Visitor
-      getter call : BinaryOperatorCall?
+      getter call : OperatorCall?
 
       def initialize(@line : Int32, @column : Int32)
       end
@@ -456,7 +497,10 @@ module Crystalline::Lightweight
         if !@call && (receiver = Lightweight.call_receiver(node)) && node.args.size == 1 && node.named_args.nil? &&
            Lightweight.binary_operator?(node.name) && (location = node.name_location) &&
            location.line_number == @line && @column >= location.column_number && @column < location.column_number + node.name.size
-          @call = BinaryOperatorCall.new(receiver, node.name, node.args.first, location)
+          @call = OperatorCall.new(receiver, node.name, node.args.first, location)
+        elsif node.name.in?("[]", "[]?", "[]=") && (obj = node.obj) && (arg = node.args.first?) &&
+              (location = node.name_location) && location.line_number == @line && location.column_number == @column
+          @call = OperatorCall.new(obj, node.name, arg, location, node)
         end
         !@call
       end
@@ -464,7 +508,7 @@ module Crystalline::Lightweight
       def visit(node : Crystal::OpAssign)
         if !@call && Lightweight.binary_operator?(node.op) && (location = node.name_location) &&
            location.line_number == @line && @column >= location.column_number && @column < location.column_number + node.op.size + 1
-          @call = BinaryOperatorCall.new(node.target, node.op, node.value, location)
+          @call = OperatorCall.new(node.target, node.op, node.value, location)
         end
         !@call
       end
@@ -474,10 +518,10 @@ module Crystalline::Lightweight
       end
     end
 
-    def binary_operator_at_cursor(source : String, line : String, line_number : Int32, column_number : Int32, query : Query, mask : SourceMask, *, allow_preceding : Bool = false) : {BinaryOperatorCall, Array({String, Array(MethodInfo)})}?
+    def binary_operator_at_cursor(source : String, line : String, line_number : Int32, column_number : Int32, query : Query, mask : SourceMask, *, allow_preceding : Bool = false) : {OperatorCall, Array({String, Array(MethodInfo)})}?
       return if line.empty?
       index = PositionUtils.utf16_to_char_index(line, column_number)
-      op_index = if line[index]?.try(&.in?(OPERATOR_CHARS))
+      op_index = if line[index]? == '[' || line[index]?.try(&.in?(OPERATOR_CHARS))
                    index
                  elsif allow_preceding && index > 0 && line[index - 1]?.try(&.in?(OPERATOR_CHARS))
                    index - 1
@@ -497,7 +541,12 @@ module Crystalline::Lightweight
         class_method = binary_receiver_class_method?(op_call.receiver, inference, query)
         arg_types = inference.infer_types(op_call.argument)
         receiver_types.each do |type_name|
-          methods = query.match_binary_operator(type_name, op_call.name, arg_types, class_method: class_method)
+          methods = if call = op_call.index_call
+                      found = query.methods_named(type_name, call.name, class_method: class_method)
+                      inference.applicable_methods(found, type_name, call)
+                    else
+                      query.match_binary_operator(type_name, op_call.name, arg_types, class_method: class_method)
+                    end
           matches << {type_name, methods} unless methods.empty?
         end
       end
@@ -563,7 +612,7 @@ module Crystalline::Lightweight
       !!(name =~ /\A[A-Z][a-zA-Z0-9_]*(?:::[A-Z][a-zA-Z0-9_]*)*\z/)
     end
 
-    private def root_receiver_types(source : String, line_number : Int32, analysis_column : Int32, receiver : String, query : Query) : {Array(String), Bool}
+    private def root_receiver_types(source : String, line_number : Int32, analysis_column : Int32, receiver : String, query : Query, inference : Inference? = nil) : {Array(String), Bool}
       # A negation receiver (`!@result_cache`) resolves like the operand.
       receiver = receiver.lchop('!')
 
@@ -597,7 +646,7 @@ module Crystalline::Lightweight
         return {["Char"], false}
       end
 
-      inference = Inference.for(
+      inference ||= Inference.for(
         source,
         line_number + 1,
         analysis_column + 1,
@@ -636,7 +685,7 @@ module Crystalline::Lightweight
 
       if instance_var_name?(receiver)
         return {
-          (inference ? inference.types_for_instance_var(receiver) : [] of String).reject(&.==("Nil")).select { |type_name| receiver_type_known?(type_name, query) },
+          (inference ? inference.instance_var_types_for(receiver) : [] of String).reject(&.==("Nil")).select { |type_name| receiver_type_known?(type_name, query) },
           false,
         }
       end
@@ -753,7 +802,7 @@ module Crystalline::Lightweight
     private def constant_shell_type?(resolved_name : String, query : Query) : Bool
       type = query.find_type_info(resolved_name)
       return false unless type
-      type.methods.empty? && type.parent_types.empty?
+      type.kind.constant? && type.methods.empty? && type.parent_types.empty?
     end
 
     # A Constant-kind entry (`LSP::Log = ::Log.for(self)`) carries the

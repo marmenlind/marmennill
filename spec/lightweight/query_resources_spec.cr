@@ -156,10 +156,10 @@ describe Crystalline::Lightweight::Query do
     base = Crystalline::Lightweight::Index.new
     base.types["Parent"] = Crystalline::Lightweight::TypeInfo.new("Parent", Crystalline::Lightweight::TypeKind::Class)
     box_bare = Crystalline::Lightweight::TypeInfo.new("Box", Crystalline::Lightweight::TypeKind::Class)
-    box_bare.parent_types << "Parent"
+    box_bare.superclass = "Parent"
     base.types["Box"] = box_bare
     box_generic = Crystalline::Lightweight::TypeInfo.new("Box(T)", Crystalline::Lightweight::TypeKind::Class)
-    box_generic.parent_types << "Parent"
+    box_generic.superclass = "Parent"
     box_generic.methods << Crystalline::Lightweight::MethodInfo.new(
       name: "make",
       owner: "Box(T)",

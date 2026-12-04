@@ -96,8 +96,10 @@ module Crystalline::Lightweight
           if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query)
             if type_names = inference.self_types[0]?
               unless type_names.empty?
+                call = Resolver.call_at(inference, @line_number + 1, start_index + 1)
                 method_infos = type_names.flat_map do |type_name|
-                  query.methods_for(type_name, class_method: inference.class_method_context?).select(&.name.==(token))
+                  found = query.methods_for(type_name, class_method: inference.class_method_context?).select(&.name.==(token))
+                  call ? inference.applicable_methods(found, type_name, call) : found
                 end
                 if locations = build_method_locations(method_infos)
                   return {locations, "resolved self-call"}
@@ -114,13 +116,13 @@ module Crystalline::Lightweight
       {nil, "unsupported definitions token '#{token}'"}
     end
 
-    private def binary_operator_definitions(op_call : Resolver::BinaryOperatorCall, matches : Array({String, Array(MethodInfo)})) : {Array(LSP::Location)?, String}
+    private def binary_operator_definitions(op_call : Resolver::OperatorCall, matches : Array({String, Array(MethodInfo)})) : {Array(LSP::Location)?, String}
       locations = build_method_locations(matches.flat_map(&.[1]))
       {locations, locations ? "resolved" : "no lightweight binary operator definitions for '#{op_call.name}'"}
     end
 
     private def locations_for_method(receiver : String, method_name : String, analysis_column : Int32, query : Query) : Array(LSP::Location)?
-      type_names, class_method = Resolver.receiver_types(@source, @line_number, analysis_column, receiver, query)
+      type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query)
       return if type_names.empty?
 
       method_infos = type_names.flat_map do |type_name|
@@ -131,6 +133,9 @@ module Crystalline::Lightweight
           # Assignment targets hover the setter (`parser.filename` matches
           # the `filename=` def): jump to it the same way.
           found = query.methods_named(type_name, "#{method_name}=", class_method: class_method)
+        end
+        if call && inference && call.name == method_name
+          found = inference.applicable_methods(found, type_name, call)
         end
         found
       end

@@ -18,9 +18,9 @@ module Crystalline::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 12_u8
+    FORMAT_VERSION = 15_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr bool.cr channel.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr int.cr int32.cr io.cr io/error.cr json.cr kernel.cr log.cr object.cr primitives.cr raise.cr reference.cr string.cr uri.cr)
+    EARLY_SOURCE_FILES = %w(array.cr bool.cr channel.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr int32.cr io.cr io/error.cr json.cr kernel.cr log.cr object.cr primitives.cr raise.cr reference.cr string.cr uri.cr value.cr)
 
     def self.get : Index?
       snapshot[0]
@@ -120,6 +120,7 @@ module Crystalline::Lightweight
         io.read_bytes(UInt32).times do
           type.methods << read_method(io, name, has_macro: true)
         end
+        type.superclass = read_optional_string(io)
         io.read_bytes(UInt32).times { type.parent_types << read_string(io) }
         io.read_bytes(UInt32).times do
           delegate_name = read_string(io)
@@ -154,6 +155,7 @@ module Crystalline::Lightweight
         write_optional_location(io, type.name_location)
         io.write_bytes(type.methods.size.to_u32)
         type.methods.each { |method| write_method(io, method, include_macro: true) }
+        write_optional_string(io, type.superclass)
         io.write_bytes(type.parent_types.size.to_u32)
         type.parent_types.each { |parent_name| write_string(io, parent_name) }
         io.write_bytes(type.delegates.size.to_u32)
@@ -184,6 +186,8 @@ module Crystalline::Lightweight
           name: read_string(io),
           restriction: read_optional_string(io),
           splat: io.read_bytes(UInt8) == 1,
+          optional: io.read_bytes(UInt8) == 1,
+          external_name: read_optional_string(io),
         )
       end
       MethodInfo.new(
@@ -198,6 +202,8 @@ module Crystalline::Lightweight
         location: read_optional_location(io),
         double_splat: read_optional_arg(io),
         block_arg: read_optional_arg(io),
+        yields: io.read_bytes(UInt8) == 1,
+        returns_block: io.read_bytes(UInt8) == 1,
       )
     end
 
@@ -211,12 +217,16 @@ module Crystalline::Lightweight
         write_string(io, arg.name)
         write_optional_string(io, arg.restriction)
         io.write_bytes(arg.splat ? 1_u8 : 0_u8)
+        io.write_bytes(arg.optional ? 1_u8 : 0_u8)
+        write_optional_string(io, arg.external_name)
       end
       write_string_list(io, method.free_vars)
       write_optional_string(io, method.block_restriction)
       write_optional_location(io, method.location)
       write_optional_arg(io, method.double_splat)
       write_optional_arg(io, method.block_arg)
+      io.write_bytes(method.yields ? 1_u8 : 0_u8)
+      io.write_bytes(method.returns_block ? 1_u8 : 0_u8)
     end
 
     private def self.read_string(io : IO::Memory) : String

@@ -85,7 +85,13 @@ module Crystalline::Lightweight
     name : String,
     restriction : String?,
     # True for a splat argument (`*args`).
-    splat : Bool = false
+    splat : Bool = false,
+    optional : Bool = false,
+    external_name : String? = nil do
+    def keyword
+      external_name || name
+    end
+  end
 
   record MethodInfo,
     name : String,
@@ -102,7 +108,15 @@ module Crystalline::Lightweight
     block_restriction : String? = nil,
     # `**args` and `&block` arguments, which `Def#args` does not include.
     double_splat : ArgInfo? = nil,
-    block_arg : ArgInfo? = nil
+    block_arg : ArgInfo? = nil,
+    yields : Bool = false,
+    returns_block : Bool = false do
+    alias Signature = Tuple(String, Bool, Bool, Array(ArgInfo), ArgInfo?)
+
+    def signature_key : Signature
+      {name, class_method, yields, args, double_splat}
+    end
+  end
 
   class TypeInfo
     getter name : String
@@ -110,7 +124,9 @@ module Crystalline::Lightweight
     getter doc : String?
     getter methods = [] of MethodInfo
     getter subtypes = [] of String
+    property superclass : String?
     getter parent_types = [] of String
+
     getter location : Crystal::Location?
     getter name_location : Crystal::Location?
     getter ivars = {} of String => Array(String)
@@ -125,6 +141,18 @@ module Crystalline::Lightweight
     def initialize(@name : String, @kind : TypeKind, @doc : String? = nil, @location : Crystal::Location? = nil, @name_location : Crystal::Location? = nil)
       @location = Lightweight.source_location(@location)
       @name_location = Lightweight.source_location(@name_location)
+    end
+
+    def default_superclass : String?
+      case name
+      when "Object"             then nil
+      when "Reference", "Value" then "Object"
+      when "Struct"             then "Value"
+      else
+        return "Reference" if kind.class?
+        return "Struct" if kind.struct?
+        nil
+      end
     end
   end
 
@@ -144,7 +172,7 @@ module Crystalline::Lightweight
       indexes.each do |index|
         index.types.each do |name, type|
           if existing = merged.types[name]?
-            type.methods.each do |method|
+            type.methods.reverse_each do |method|
               if existing_index = existing.methods.index { |m| same_method?(m, method) }
                 # The compiled (semantic) def often drops the block
                 # restriction (`(T -> _)`); the source-derived one carries
@@ -162,20 +190,12 @@ module Crystalline::Lightweight
                 if existing.methods[existing_index].return_type.nil? && method.return_type
                   existing.methods[existing_index] = method
                 end
-                # The compiler expands splat arguments when it specializes a
-                # method (`push(*values)` becomes `push(value : Int32)`): the
-                # signature a user wrote is the useful one.
-                existing_method = existing.methods[existing_index]
-                if method.args.any?(&.splat) && existing_method.args.none?(&.splat)
-                  existing.methods[existing_index] = method
-                elsif method.double_splat && existing_method.double_splat.nil?
-                  existing.methods[existing_index] = method
-                end
               else
-                existing.methods << method
+                existing.methods.unshift(method)
               end
             end
-            type.parent_types.each { |p| existing.parent_types << p unless existing.parent_types.includes?(p) }
+            existing.superclass ||= type.superclass
+            existing.parent_types.replace((type.parent_types - existing.parent_types) + existing.parent_types)
             type.subtypes.each { |s| existing.subtypes << s unless existing.subtypes.includes?(s) }
             type.ivars.each { |k, v| (existing.ivars[k] ||= [] of String).concat(v).uniq! }
             type.class_vars.each { |k, v| (existing.class_vars[k] ||= [] of String).concat(v).uniq! }
@@ -195,11 +215,7 @@ module Crystalline::Lightweight
     # The location is deliberately not compared: a same-signature method
     # from a newer source wins when its location differs.
     def self.same_method?(left : MethodInfo, right : MethodInfo) : Bool
-      left.name == right.name &&
-        left.owner == right.owner &&
-        left.class_method == right.class_method &&
-        left.macro == right.macro &&
-        left.args.map(&.restriction) == right.args.map(&.restriction)
+      left.owner == right.owner && left.macro == right.macro && left.signature_key == right.signature_key
     end
 
     def self.from_program(program : Crystal::Program) : self
@@ -307,20 +323,7 @@ module Crystalline::Lightweight
       when Crystal::ClassDef
         type_name = qualify_type_name(generic_type_name(node.name, node.type_vars), namespace)
         type_info = (@types[type_name] ||= TypeInfo.new(type_name, node.struct? ? TypeKind::Struct : TypeKind::Class, node.doc, node.location, node.name_location))
-        if superclass = node.superclass
-          superclass_name = superclass.to_s
-          type_info.parent_types << superclass_name unless type_info.parent_types.includes?(superclass_name)
-        elsif node.struct?
-          # A struct without a superclass implicitly extends Struct
-          # (and thus Reference/Object): record it so `try`,
-          # `not_nil!`, ... resolve on structs.
-          type_info.parent_types << "Struct" unless type_info.parent_types.includes?("Struct")
-        else
-          # A class without a superclass implicitly extends Reference (and
-          # thus Object): record it so Object's methods (`not_nil!`, `try`,
-          # ...) resolve on every class.
-          type_info.parent_types << "Reference" unless type_info.parent_types.includes?("Reference")
-        end
+        type_info.superclass ||= node.superclass.try(&.to_s)
         index_syntax_type_body(type_info, node.body, type_name)
         # `new` is compiler-synthesized from `initialize`: synthesize a
         # class method so `Class.` completion and hovers offer it.
@@ -711,7 +714,7 @@ module Crystalline::Lightweight
     # (e.g. `process_result` from `Crystal::TypedDefProcessor`).
     private def index_include(node : Crystal::Include | Crystal::Extend, type_info : TypeInfo)
       name = node.name.to_s
-      type_info.parent_types << name unless type_info.parent_types.includes?(name)
+      type_info.parent_types.unshift(name) unless type_info.parent_types.includes?(name)
     end
 
     # `new` is compiler-synthesized from `initialize`: synthesize a class
@@ -776,10 +779,6 @@ module Crystalline::Lightweight
 
       record_name = qualify_type_name(first.to_s, type_name)
       record_info = (@types[record_name] ||= TypeInfo.new(record_name, TypeKind::Struct, call.doc, call.location, first.name_location))
-      # The record macro expands into a `Struct` subclass: record the
-      # implicit parent so `Object`/`Reference` methods (`try`,
-      # `not_nil!`, ...) resolve on records.
-      record_info.parent_types << "Struct" unless record_info.parent_types.includes?("Struct")
 
       fields = [] of {String, String?}
       call.args[1..].each do |arg|
@@ -1046,8 +1045,10 @@ module Crystalline::Lightweight
         end
       end
 
+      type_info.superclass = type.superclass.try(&.to_s)
       type.parents.try &.each do |parent_type|
         parent_name = parent_type.to_s
+        next if parent_name == type_info.superclass
         type_info.parent_types << parent_name unless type_info.parent_types.includes?(parent_name)
       end
 
@@ -1090,6 +1091,8 @@ module Crystalline::Lightweight
           name: arg.name.to_s,
           restriction: arg.restriction.try(&.to_s),
           splat: splat_index == index,
+          optional: !!arg.default_value,
+          external_name: arg.external_name == arg.name ? nil : arg.external_name,
         )
       end
 
@@ -1116,6 +1119,7 @@ module Crystalline::Lightweight
         location = name_location = location.expanded_location
       end
 
+      yields = definition.is_a?(Crystal::Def) && !!definition.block_arity
       MethodInfo.new(
         name: definition.name.to_s,
         owner: owner,
@@ -1131,12 +1135,33 @@ module Crystalline::Lightweight
         block_restriction: block_restriction,
         double_splat: double_splat,
         block_arg: block_arg,
+        yields: yields,
+        returns_block: yields && return_type.nil? && returns_block?(definition.body),
       )
     end
 
     # `**kwargs` / `&block` arguments, which live outside `Def#args`.
     private def arg_info_for(arg : Crystal::Arg) : ArgInfo
       ArgInfo.new(name: arg.name.to_s, restriction: arg.restriction.try(&.to_s))
+    end
+
+    private def returns_block?(body : Crystal::ASTNode)
+      value = body
+      loop do
+        case value
+        when Crystal::Expressions
+          value = value.expressions.last? || return false
+        when Crystal::ExceptionHandler
+          return false if value.rescues || value.else
+          value = value.body
+        when Crystal::Yield
+          finder = Crystal::ReturnGatherer.new
+          body.accept(finder)
+          return finder.returns.empty?
+        else
+          return false
+        end
+      end
     end
 
     private def ivars_for(type_name : String) : Hash(String, Array(String))

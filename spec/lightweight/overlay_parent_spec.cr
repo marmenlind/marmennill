@@ -108,3 +108,39 @@ describe "parent edges across an unsaved reopening" do
     depths["Greeting"]?.should eq(1)
   end
 end
+
+describe "a superclass declared in another file" do
+  it "resolves to_s through saved and dirty reopenings" do
+    directory = File.expand_path("../fixtures/inherited_dispatch", __DIR__)
+    base = File.join(directory, "base.cr")
+    path = File.join(directory, "reopening.cr")
+    source = File.read(path)
+    output = IO::Memory.new
+    Process.run("crystal", ["run", path], output: output).success?.should be_true
+    output.to_s.chomp.should eq("base")
+
+    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    read_index = ->(file : String) { Crystalline::Lightweight::Index.from_source(File.read(file), file).not_nil! }
+    reopen = read_index.call(path)
+    uri = URI.parse("file://#{path}")
+    server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+    result = Crystalline::Analysis.compile(server, uri).not_nil!
+    compiled = Crystalline::Lightweight::Index.from_program(result.program)
+    summary = Crystalline::Lightweight::Summary.from_result(result)
+    queries = [
+      Crystalline::Lightweight::Query.new(compiled, summary, overlay: reopen, secondary: early),
+      Crystalline::Lightweight::Query.new(read_index.call(base), overlay: reopen, secondary: early),
+      Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.merge([base, path].map(&read_index)), secondary: early),
+      Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.merge([path, base].map(&read_index)), secondary: early),
+    ]
+    queries.each do |query|
+      query.parent_types_for("Sub").should eq(["Base"])
+      row = source.lines.index!("puts Sub.new.to_s")
+      column = source.lines[row].index!("to_s")
+      locations = Crystalline::Lightweight::Definitions.definitions(source, uri, row, column, query).not_nil!
+      locations.map { |loc| {URI.parse(loc.uri).path, loc.range.start.line + 1} }.should eq([{base, 2}])
+      hover = Crystalline::Lightweight::Hover.hover(source, row, column, query).not_nil!
+      hover.contents.as(LSP::MarkupContent).value.should contain("Base#to_s() : String")
+    end
+  end
+end

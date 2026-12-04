@@ -86,6 +86,8 @@ module Crystalline::Lightweight
       return local_types unless local_types.empty?
 
       if type_name = @current_type_name
+        inherited = @query.instance_var_types_for(type_name, name)
+        return inherited unless inherited.empty?
         @query.methods_for(type_name, class_method: class_method_context?).each do |method|
           if method.name == name.lchop('@') && (return_type = method.return_type)
             return resolve_type_names(TypeUtils.expand_type_names(return_type))
@@ -578,7 +580,7 @@ module Crystalline::Lightweight
         # block, keep them out of the outer scope (only the body's effects
         # on ivars and pre-existing locals survive).
         merged = @local_types
-        unless contains_cursor?(block)
+        unless block_contains_cursor?(block)
           # The assignment sits in the begin block: if it raised before
           # assigning, the variable is nil — guard with try.
           merged = merged.reject { |name, _| seeded_arg_names.try(&.includes?(name)) == true }
@@ -805,11 +807,19 @@ module Crystalline::Lightweight
       (nil_types + right_types).uniq
     end
 
-    private def infer_call_types(node : Crystal::Call) : Array(String)
-      infer_call_types_inner(node)
+    def applicable_methods(methods : Array(MethodInfo), receiver : String, call : Crystal::Call)
+      @query.applicable_methods(methods, receiver, call) { |arg| infer_types(arg) }
     end
 
-    private def infer_call_types_inner(node : Crystal::Call) : Array(String)
+    def method_return_types(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
+      if method.returns_block && (block = call.block)
+        return infer_block_result_types(call, block, [receiver])
+      end
+      return [] of String unless return_type = TypeUtils.substitute_free_vars(method.return_type, method.free_vars, receiver)
+      expanded_return_types(return_type, receiver, method.owner)
+    end
+
+    private def infer_call_types(node : Crystal::Call) : Array(String)
       if node.name == "new"
         if object = node.obj
           if type_name = type_expression_name(object)
@@ -858,49 +868,13 @@ module Crystalline::Lightweight
         return (block_types + ["Nil"]).uniq unless block_types.empty?
       end
 
-      # `File.open(..., &)`-style methods declare a bare `&` (no typed
-      # block restriction) and the no-block overload's `: self` return
-      # wins the index merge — but with a block they yield and return
-      # the block's value (`shards_yaml = File.open(path) do |file| ... end`
-      # is the opened file's parse, not the File itself). When the call
-      # has a block, no overload carries a typed block restriction, and
-      # the recorded return is the receiver itself, the block result is
-      # the value.
-      if (block = node.block) && node.name != "new"
-        unless object_types.empty?
-          methods = object_types.flat_map do |type_name|
-            @query.methods_named(type_name, node.name, class_method: false) +
-              @query.methods_named(type_name, node.name, class_method: true)
-          end
-          if methods.any? && methods.none?(&.block_restriction)
-            # Only `open`-style methods (`File.open`, `IO.open`) declare
-            # a bare `&` and return the block's value; other bare-&
-            # methods with a `: self`-annotated return (`String.build`)
-            # ignore the block's value and are structurally identical
-            # in the index, so the name is the discriminator.
-            if node.name == "open" && methods.any? { |method| method.return_type == "self" }
-              block_types = infer_block_result_types(node, block, object_types)
-              return block_types unless block_types.empty?
-            end
-          end
-        end
-      end
-
       # A class-method call on a type path (`Inference.for(...)`,
       # `Project.best_fit_for_file`): resolve the type against the
       # enclosing namespace and look up the class method's return type.
-      if node.name != "new"
-        if object = node.obj
-          if type_name = type_expression_name(object)
-            if resolved = @query.resolve_type_name(type_name, namespace: @current_type_name)
-              @query.methods_named(resolved, node.name, class_method: true).each do |method|
-                if (return_type = method.return_type)
-                  return expanded_return_types(return_type, resolved, method.owner)
-                end
-              end
-            end
-          end
-        end
+      if node.name != "new" && (object = node.obj) && (resolved = type_expression_name(object))
+        found = @query.methods_named(resolved, node.name, class_method: true)
+        types = applicable_methods(found, resolved, node).flat_map { |method| method_return_types(method, node, resolved) }
+        return types.uniq unless types.empty?
       end
 
       if object = node.obj
@@ -923,15 +897,10 @@ module Crystalline::Lightweight
                     else
                       found = @query.methods_named(type_name, node.name, class_method: false) +
                               @query.methods_named(type_name, node.name, class_method: true)
-                      call_arg_count = node.args.size + (node.named_args.try(&.size) || 0)
-                      matching = found.select { |method| method.args.size == call_arg_count }
-                      matching.empty? ? found : matching
+                      applicable_methods(found, type_name, node)
                     end
           methods.each do |method|
-            if (return_type = method.return_type)
-              return_type = TypeUtils.substitute_free_vars(return_type, method.free_vars, type_name)
-              return_types.concat(expanded_return_types(return_type, type_name, method.owner))
-            end
+            return_types.concat(method_return_types(method, node, type_name))
           end
         end
       else
@@ -946,10 +915,9 @@ module Crystalline::Lightweight
             end
           end
         elsif type_name = @current_type_name
-          @query.methods_named(type_name, node.name, class_method: class_method_context?).each do |method|
-            if (return_type = method.return_type)
-              return_types.concat(expanded_return_types(return_type, type_name, method.owner))
-            end
+          found = @query.methods_named(type_name, node.name, class_method: class_method_context?)
+          applicable_methods(found, type_name, node).each do |method|
+            return_types.concat(method_return_types(method, node, type_name))
           end
         end
 
@@ -1169,7 +1137,7 @@ module Crystalline::Lightweight
         # split it so the nil branch is actually removed.
         return object_types.flat_map { |t| TypeUtils.expand_type_names(t) }
           .reject { |t| t == "Nil" || t == "::Nil" }.uniq
-      when "tap", "each", "each_with_index"
+      when "tap", "each_with_index"
         return object_types.uniq
       when "reverse_each"
         # `arr.reverse_each.find { ... }` chains on the enumerator; the
@@ -1177,7 +1145,7 @@ module Crystalline::Lightweight
         return object_types.uniq if node.block.nil?
       when "[]"
         # `arr[1..]` slices (returns the array), `arr[1]` indexes (element).
-        return object_types.uniq if node.args.first?.is_a?(Crystal::RangeLiteral)
+        return object_types.uniq if node.args.first?.is_a?(Crystal::RangeLiteral) && object_types.all? { |type| TypeUtils.array_element_types(type) }
       when "each_with_object"
         return node.args.first?.try { |arg| infer_types(arg) } || [] of String
       when "select", "reject"
