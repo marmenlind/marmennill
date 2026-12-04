@@ -19,9 +19,15 @@ describe Crystalline::Project do
       Crystalline::Project.best_fit_for_file([project], URI.parse("file://#{dependency_path}")).should eq(project)
       Crystalline::Project.best_fit_for_file([project], URI.parse("file://#{unrelated_path}")).should be_nil
 
-      # Lightweight queries may opt into a pure path-based fit.
       Crystalline::Project.best_fit_for_file([project], URI.parse("file://#{unrelated_path}"), require_dependency: false).should eq(project)
       Crystalline::Project.best_fit_for_file([project], URI.parse("file://#{dependency_path}"), require_dependency: false).should eq(project)
+
+      outside = URI.parse("file://#{File.dirname(root)}/shared.cr")
+      Crystalline::Project.best_fit_for_file([project], outside, require_dependency: false).should be_nil
+      Crystalline::Project.best_fit_for_file([project], outside).should be_nil
+      project.dependencies << outside.decoded_path
+      Crystalline::Project.best_fit_for_file([project], outside).should eq(project)
+      Crystalline::Project.best_fit_for_file([project], outside, require_dependency: false).should be_nil
     ensure
       FileUtils.rm_rf(root)
     end

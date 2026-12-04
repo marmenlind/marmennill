@@ -65,58 +65,76 @@ private def mark_workspace_document_dirty(document : Crystalline::TextDocument, 
 end
 
 describe Crystalline::Workspace do
-  it "resolves cold relative requires from open sibling buffers and disk" do
-    root = File.join(Dir.tempdir, "crystalline-relative-require-#{Random::Secure.hex(8)}")
-    Dir.mkdir_p(root)
-    main_path = File.join(root, "main.cr")
-    helper_path = File.join(root, "helper.cr")
-    main_source = "require \"./helper\"\nSiblingThing.new\n"
-    File.write(main_path, main_source)
-    File.write(helper_path, "class SiblingThing\nend\n")
+  {
+    {"../../shared", "../shared.cr", "SharedWidget"},
+    {"./widgets/**", "custom/widgets/deep/leaf.cr", "LeafWidget"},
+    {"../src/bridge", "src/indexed.cr", "IndexedWidget"},
+  }.each do |required, sibling, type_name|
+    it "refreshes cold definition ranges through #{required} before dependencies publish" do
+      parent = File.join(Dir.tempdir, "crystalline-relative-require-#{Random::Secure.hex(8)}")
+      root = File.join(parent, "app")
+      main_path = File.join(root, "custom", "main.cr")
+      sibling_path = File.expand_path(sibling, root)
+      main_source = "require \"./first\"\nrequire \"#{required}\"\n#{type_name}.new\n"
+      sibling_source = "class #{type_name}\nend\n"
+      begin
+        Dir.mkdir_p(File.dirname(main_path))
+        Dir.mkdir_p(File.dirname(sibling_path))
+        Dir.mkdir_p(File.join(root, "src"))
+        File.write(File.join(root, "shard.yml"), "name: app\ntargets:\n  app:\n    main: src/entry.cr\n")
+        File.write(File.join(root, "src", "entry.cr"), "")
+        if required == "../src/bridge"
+          File.write(File.join(root, "src", "bridge.cr"), "require \"./indexed\"")
+        end
+        File.write(File.join(root, "custom", "first.cr"), "")
+        File.write(main_path, main_source)
+        File.write(sibling_path, sibling_source)
+        Process.run("crystal", ["build", "--no-codegen", main_path], error: STDERR).success?.should be_true
 
-    begin
-      Crystalline::EnvironmentConfig.run
-      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Crystalline::Workspace.new(server, "file://#{root}")
-      main_uri = URI.parse("file://#{main_path}")
-      workspace.opened_documents[main_uri.to_s] = Crystalline::TextDocument.new(main_uri, workspace.projects.first?, main_source)
-      position = LSP::Position.new(line: 1, character: 5)
-      locations = workspace.definitions(server, main_uri, position).as(Array(LSP::Location))
-      locations.first.uri.should eq("file://#{helper_path}")
-      locations.first.range.start.line.should eq(0)
+        Crystalline::EnvironmentConfig.run
+        server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+        workspace = Crystalline::Workspace.new(server, "file://#{root}")
+        project = workspace.projects.first
+        project.entry_point?.should_not be_nil
+        project.dependencies.size.should eq(1)
+        main_uri = URI.parse("file://#{main_path}")
+        sibling_uri = "file://#{sibling_path}"
+        open = ->(uri : String, source : String) do
+          workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+            text_document: LSP::TextDocumentItem.new(uri: uri, language_id: "crystal", version: 1, text: source),
+          ))
+        end
+        check_range = ->(line : Int32) do
+          position = LSP::Position.new(line: 2, character: 3)
+          locations = workspace.definitions(server, main_uri, position).as(Array(LSP::Location))
+          locations.map { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} }
+            .should eq([{sibling_uri, line, 6, line, 6 + type_name.size}])
+        end
 
-      first_query = workspace.send_lightweight_query_for_test(workspace.opened_documents[main_uri.to_s]).not_nil!
-      workspace.send_lightweight_query_for_test(workspace.opened_documents[main_uri.to_s]).should be(first_query)
-
-      helper_uri = URI.parse("file://#{helper_path}")
-      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
-        text_document: LSP::TextDocumentItem.new(uri: helper_uri.to_s, language_id: "crystal", version: 1, text: "\nclass SiblingThing\nend\n"),
-      ))
-      second_query = workspace.send_lightweight_query_for_test(workspace.opened_documents[main_uri.to_s]).not_nil!
-      second_query.should_not be(first_query)
-      locations = workspace.definitions(server, main_uri, position).as(Array(LSP::Location))
-      locations.first.range.start.line.should eq(1)
-
-      workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
-        text_document: LSP::VersionedTextDocumentIdentifier.new(uri: helper_uri.to_s, version: 2),
-        content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: "\n\nclass SiblingThing\nend\n")],
-      ))
-      third_query = workspace.send_lightweight_query_for_test(workspace.opened_documents[main_uri.to_s]).not_nil!
-      third_query.should_not be(second_query)
-      locations = workspace.definitions(server, main_uri, position).as(Array(LSP::Location))
-      locations.first.range.start.line.should eq(2)
-
-      workspace.close_document(server, LSP::DidCloseTextDocumentParams.new(text_document: LSP::TextDocumentIdentifier.new(uri: helper_uri.to_s)))
-      fourth_query = workspace.send_lightweight_query_for_test(workspace.opened_documents[main_uri.to_s]).not_nil!
-      fourth_query.should_not be(third_query)
-      locations = workspace.definitions(server, main_uri, position).as(Array(LSP::Location))
-      locations.first.range.start.line.should eq(0)
-    ensure
-      FileUtils.rm_rf(root)
+        open.call(main_uri.to_s, main_source)
+        check_range.call(0)
+        document = workspace.opened_documents[main_uri.to_s]
+        cached = workspace.send_lightweight_query_for_test(document).not_nil!
+        workspace.send_lightweight_query_for_test(document).should be(cached)
+        disk_index = project.source_index.not_nil!
+        open.call(sibling_uri, "\n" + sibling_source)
+        check_range.call(1)
+        project.source_index.should be(disk_index)
+        workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+          text_document: LSP::VersionedTextDocumentIdentifier.new(uri: sibling_uri, version: 2),
+          content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: "\n\n" + sibling_source)],
+        ))
+        check_range.call(2)
+        project.source_index.should be(disk_index)
+        workspace.close_document(server, LSP::DidCloseTextDocumentParams.new(text_document: LSP::TextDocumentIdentifier.new(uri: sibling_uri)))
+        check_range.call(0)
+      ensure
+        FileUtils.rm_rf(parent)
+      end
     end
   end
 
-  it "resolves transitive nested relative requires with cycle and boundary guards" do
+  it "follows transitive relative requires and shallow wildcards once per file" do
     parent = File.join(Dir.tempdir, "crystalline-relative-transitive-#{Random::Secure.hex(8)}")
     root = File.join(parent, "app")
     nested_dir = File.join(root, "sub")
@@ -124,14 +142,17 @@ describe Crystalline::Workspace do
     main_path = File.join(root, "main.cr")
     a_path = File.join(root, "a.cr")
     nested_path = File.join(nested_dir, "sub.cr")
-    b_path = File.join(root, "b.cr")
+    flat_dir = File.join(root, "flat")
+    Dir.mkdir_p(File.join(flat_dir, "deep"))
+    b_path = File.join(flat_dir, "b.cr")
     outside_path = File.join(parent, "outside.cr")
 
-    main_source = "require \"./a\"\nDeepThing.new\nOutsideThing.new\n"
+    main_source = "require \"./a\"\nDeepThing.new\nOutsideThing.new\nIgnoredThing.new\n"
     File.write(main_path, main_source)
     File.write(a_path, "require \"./sub\"\nrequire \"../outside\"\n")
-    File.write(nested_path, "require \"../b\"\n")
-    File.write(b_path, "require \"./a\"\nrequire \"./main\"\nclass DeepThing\nend\n")
+    File.write(nested_path, "require \"../flat/*\"\n")
+    File.write(File.join(flat_dir, "deep", "ignored.cr"), "class IgnoredThing\nend\n")
+    File.write(b_path, "require \"../a\"\nrequire \"../main\"\nclass DeepThing\nend\n<<-TEXT\nrequire \"./deep/ignored\"\nTEXT\n")
     File.write(outside_path, "class OutsideThing\nend\n")
 
     begin
@@ -145,17 +166,48 @@ describe Crystalline::Workspace do
       deep_locations.first.uri.should eq("file://#{b_path}")
       deep_locations.first.range.start.line.should eq(2)
 
-      workspace.definitions(server, main_uri, LSP::Position.new(line: 2, character: 3)).should be_nil
+      outside = workspace.definitions(server, main_uri, LSP::Position.new(line: 2, character: 3)).as(Array(LSP::Location))
+      outside.map(&.uri).should eq(["file://#{outside_path}"])
+      workspace.definitions(server, main_uri, LSP::Position.new(line: 3, character: 3)).should be_nil
 
       b_uri = URI.parse("file://#{b_path}")
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
-        text_document: LSP::TextDocumentItem.new(uri: b_uri.to_s, language_id: "crystal", version: 1, text: "require \"./a\"\n\n\nclass DeepThing\nend\n"),
+        text_document: LSP::TextDocumentItem.new(uri: b_uri.to_s, language_id: "crystal", version: 1, text: "require \"../a\"\n\n\nclass DeepThing\nend\n"),
       ))
       edited_locations = workspace.definitions(server, main_uri, LSP::Position.new(line: 1, character: 3)).as(Array(LSP::Location))
       edited_locations.first.uri.should eq("file://#{b_path}")
       edited_locations.first.range.start.line.should eq(3)
     ensure
       FileUtils.rm_rf(parent)
+    end
+  end
+
+  it "includes unsaved wildcard matches and recovers imports from an incomplete dependency" do
+    source = "require \"../widgets/**\"\nNewWidget.new\nRecoveredWidget.new\nIgnoredWidget.new\n"
+    with_workspace_document(source) do |server, workspace, uri|
+      root = workspace.projects.first.root_uri.decoded_path
+      widgets = File.join(root, "widgets")
+      Dir.mkdir_p(widgets)
+      File.symlink(widgets, File.join(widgets, "loop"))
+      File.write(File.join(widgets, "partial.cr"), <<-CRYSTAL)
+        class 123
+        require "../recovered"
+        <<-TEXT
+        require "../ignored"
+        TEXT
+        CRYSTAL
+      File.write(File.join(root, "recovered.cr"), "class RecoveredWidget\nend")
+      File.write(File.join(root, "ignored.cr"), "class IgnoredWidget\nend")
+      new_uri = "file://#{widgets}/new.cr"
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: new_uri, language_id: "crystal", version: 1, text: "class NewWidget\nend"),
+      ))
+
+      new_widget = workspace.definitions(server, uri, LSP::Position.new(line: 1, character: 2)).as(Array(LSP::Location))
+      new_widget.map(&.uri).should eq([new_uri])
+      recovered = workspace.definitions(server, uri, LSP::Position.new(line: 2, character: 2)).as(Array(LSP::Location))
+      recovered.map(&.uri).should eq(["file://#{root}/recovered.cr"])
+      workspace.definitions(server, uri, LSP::Position.new(line: 3, character: 2)).should be_nil
     end
   end
 

@@ -537,6 +537,7 @@ module Crystalline::Lightweight
         end
       elsif type = find_type(type_name)
         methods.concat(select_methods(type.methods, type, class_method, include_macros))
+        merge_delegated_methods(type, methods, class_method, include_macros, visited, nil, type_name)
       end
 
       # A project type may shadow a stdlib type of the same name (e.g. the

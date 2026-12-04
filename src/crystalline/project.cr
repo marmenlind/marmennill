@@ -13,18 +13,26 @@ class Crystalline::Project
   property semantic_summary : Crystalline::Lightweight::Summary?
   # The dependencies of the project, meaning the list of files required by the compilation target (entry point).
   property dependencies : Set(String) = Set(String).new
+
+  record SourceIndex, index : Lightweight::Index, relative_requires : Hash(String, Array(String))
+
   # Parse-only index of the project's own source files (src/ + lib/), built
   # lazily before the first compile so receivers of project types resolve
   # during the cold-start window. Invalidated when a project file is saved
   # or closed.
-  @source_index : Crystalline::Lightweight::Index?
+  @source_index : SourceIndex?
+  @source_index_lock = Mutex.new
 
-  def source_index : Crystalline::Lightweight::Index?
-    @source_index ||= build_source_index
+  def source_snapshot : SourceIndex?
+    @source_index_lock.synchronize { @source_index ||= build_source_index }
   end
 
-  def source_index=(index : Crystalline::Lightweight::Index?)
-    @source_index = index
+  def source_index : Lightweight::Index?
+    source_snapshot.try(&.index)
+  end
+
+  def clear_source_index
+    @source_index_lock.synchronize { @source_index = nil }
   end
 
   # Determines the project entry point.
@@ -94,15 +102,13 @@ class Crystalline::Project
     end
   end
 
-  # Finds the path-wise distance to the given file URI. If the file URI is not a
-  # dependency of this workspace's entry point, returns nil unless
-  # *require_dependency* is false (a pure path-based fit used by lightweight
-  # queries, which never drives compile targeting or cache invalidation).
   def distance_to_dependency(file_uri : URI, *, require_dependency = true) : Int32?
     relative = Path[file_uri.decoded_path].relative_to?(root_uri.decoded_path)
     return nil if relative.nil?
 
-    if require_dependency && dependencies.present? && !dependencies.includes?(file_uri.decoded_path)
+    if require_dependency && dependencies.present?
+      return nil unless dependencies.includes?(file_uri.decoded_path)
+    elsif relative.parts.first? == ".."
       return nil
     end
 
@@ -117,7 +123,7 @@ class Crystalline::Project
   # Parses every project source file (src/ + lib/) into a single index.
   # No semantic pass: type names, method signatures and docs only, which is
   # enough to complete receivers like `workspace` before the first compile.
-  private def build_source_index : Crystalline::Lightweight::Index?
+  private def build_source_index : SourceIndex?
     files = [] of String
     root = @root_uri.decoded_path
 
@@ -128,17 +134,20 @@ class Crystalline::Project
     files.concat(Dir.glob(Path[lib_dir, "*", "src", "**", "*.cr"]).sort) if Dir.exists?(lib_dir)
 
     indexes = [] of Crystalline::Lightweight::Index
+    relative_requires = {} of String => Array(String)
     files.each do |file|
       next unless File.file?(file)
-      if index = Crystalline::Lightweight::Index.from_source(File.read(file), file)
+      requires = [] of String
+      if index = Lightweight::Index.from_source(File.read(file), file, requires)
         indexes << index
+        relative_requires[file] = requires
       end
     end
 
     return if indexes.empty?
 
     LSP::Log.info { "[project] source index: #{indexes.size} files for #{root}" }
-    Crystalline::Lightweight::Index.merge(indexes)
+    SourceIndex.new(Lightweight::Index.merge(indexes), relative_requires)
   end
 
   # Finds the best-fitting project to use for the given file. By default only

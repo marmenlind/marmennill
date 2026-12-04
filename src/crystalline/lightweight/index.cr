@@ -251,7 +251,7 @@ module Crystalline::Lightweight
       end
     end
 
-    def self.from_source(source : String, filename : String? = nil) : self?
+    def self.from_source(source : String, filename : String? = nil, relative_requires : Array(String)? = nil) : self?
       parser = Crystal::Parser.new(source)
       parser.wants_doc = true
       # The parser defaults locations to an empty filename: leave it alone
@@ -260,7 +260,7 @@ module Crystalline::Lightweight
       ast = parser.parse
 
       new.tap do |index|
-        index.index_syntax_node(ast)
+        index.index_syntax_node(ast, relative_requires: relative_requires)
         index.index_stdlib_raise(ast) if Lightweight.stdlib_raise_source?(filename)
         index.index_stdlib_primitives(ast) if Lightweight.stdlib_source?(filename, "primitives.cr")
       end
@@ -323,10 +323,12 @@ module Crystalline::Lightweight
       end
     end
 
-    protected def index_syntax_node(node : Crystal::ASTNode, namespace : String? = nil)
+    protected def index_syntax_node(node : Crystal::ASTNode, namespace : String? = nil, relative_requires : Array(String)? = nil)
       case node
       when Crystal::Expressions
-        node.expressions.each { |expression| index_syntax_node(expression, namespace) }
+        node.expressions.each { |expression| index_syntax_node(expression, namespace, relative_requires) }
+      when Crystal::Require
+        relative_requires.try(&.push(node.string)) if node.string.starts_with?('.')
       when Crystal::Assign
         index_constant(node, namespace)
         # `COLORS = %w(...)` — a top-level word-list constant that macro
