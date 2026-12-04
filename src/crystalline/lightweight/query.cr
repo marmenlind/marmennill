@@ -240,7 +240,7 @@ module Crystalline::Lightweight
         depth = depths[current]
         type = find_type_info(current)
         next unless type
-        type.parent_types.each do |parent|
+        parent_types_for(type.name).each do |parent|
           next if depths.has_key?(parent)
           depths[parent] = depth + 1
           queue << parent
@@ -416,20 +416,22 @@ module Crystalline::Lightweight
 
       methods = [] of MethodInfo
       parent_types = [] of String
+      owner_name = nil
+      mapping = nil
 
       if type = @index.types[type_name]?
         methods.concat(select_methods(type.methods, type, class_method, include_macros))
         parent_types.concat(type.parent_types)
         merge_delegated_methods(type, methods, class_method, include_macros, visited, nil, type_name)
-      elsif specialization = generic_specialization_for(type_name)
-        generic_type, mapping = specialization
-        methods.concat(select_methods(generic_type.methods, generic_type, class_method, include_macros).map { |method|
-          specialize_method(method, owner_name: type_name, mapping: mapping)
-        })
-        parent_types.concat(generic_type.parent_types.map do |parent_type|
-          substitute_type_vars(parent_type, mapping).not_nil!
-        end)
-        merge_delegated_methods(generic_type, methods, class_method, include_macros, visited, mapping, type_name)
+      elsif specialization = generic_template_for(type_name)
+        owner_name, mapping = specialization
+        if generic_type = @index.types[owner_name]?
+          methods.concat(specialize_methods(select_methods(generic_type.methods, generic_type, class_method, include_macros), type_name, mapping))
+          parent_types.concat(specialize_parents(generic_type.parent_types, mapping))
+        end
+        if delegating_type = @overlay.try(&.types[owner_name]?) || generic_type || @secondary.try(&.types[owner_name]?)
+          merge_delegated_methods(delegating_type, methods, class_method, include_macros, visited, mapping, type_name)
+        end
       elsif type = find_type(type_name)
         methods.concat(select_methods(type.methods, type, class_method, include_macros))
         parent_types.concat(type.parent_types)
@@ -439,16 +441,16 @@ module Crystalline::Lightweight
       # `class URI` extension in ext/uri.cr, which has no superclass):
       # merge the secondary's methods and parents so the full stdlib
       # surface stays available on the extended type.
-      if secondary_type = @secondary.try(&.types[type_name]?)
-        methods = merge_methods(methods, select_methods(secondary_type.methods, secondary_type, class_method, include_macros))
-        parent_types.concat(secondary_type.parent_types)
+      if secondary_type = @secondary.try(&.types[owner_name || type_name]?)
+        methods = merge_methods(methods, specialize_methods(select_methods(secondary_type.methods, secondary_type, class_method, include_macros), type_name, mapping))
+        parent_types.concat(specialize_parents(secondary_type.parent_types, mapping))
       end
 
       # A dirty-buffer overlay redefines methods of a type: a same-signature
       # method wins when its location differs from the indexed one (the
       # user edited the definition), otherwise the indexed method is kept.
-      if overlay_type = @overlay.try(&.types[type_name]?)
-        overlay_methods = select_methods(overlay_type.methods, overlay_type, class_method, include_macros)
+      if overlay_type = @overlay.try(&.types[owner_name || type_name]?)
+        overlay_methods = specialize_methods(select_methods(overlay_type.methods, overlay_type, class_method, include_macros), type_name, mapping)
         overlay_methods.each do |method|
           if existing_index = methods.index { |existing| Index.same_method?(existing, method) }
             existing = methods[existing_index]
@@ -457,7 +459,7 @@ module Crystalline::Lightweight
             methods << method
           end
         end
-        parent_types.concat(overlay_type.parent_types)
+        parent_types.concat(specialize_parents(overlay_type.parent_types, mapping))
       end
 
       parent_types.uniq!
@@ -659,6 +661,22 @@ module Crystalline::Lightweight
         matches = method.class_method == class_method || (class_method && type.kind == TypeKind::Module)
         matches && (include_macros || !method.macro)
       end
+    end
+
+    private def generic_template_for(type_name : String) : {String, Hash(String, String)}?
+      generic_specialization(type_name) do |candidate_name|
+        candidate_name if @overlay.try(&.types.has_key?(candidate_name)) || @index.types.has_key?(candidate_name) || @secondary.try(&.types.has_key?(candidate_name))
+      end
+    end
+
+    private def specialize_methods(methods : Array(MethodInfo), type_name : String, mapping : Hash(String, String)?) : Array(MethodInfo)
+      return methods unless mapping
+      methods.map { |method| specialize_method(method, owner_name: type_name, mapping: mapping) }
+    end
+
+    private def specialize_parents(parents : Array(String), mapping : Hash(String, String)?) : Array(String)
+      return parents unless mapping
+      parents.map { |parent| substitute_type_vars(parent, mapping).not_nil! }
     end
 
     private def generic_specialization_for(type_name : String) : {TypeInfo, Hash(String, String)}?
