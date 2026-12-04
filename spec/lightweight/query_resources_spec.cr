@@ -67,6 +67,10 @@ class Crystalline::Lightweight::Query
   def candidate_names_for_spec(name : String)
     generic_candidate_names(name)
   end
+
+  def candidates_by_size_for_spec(name : String)
+    generic_candidates_by_size(name)
+  end
 end
 
 describe Crystalline::Lightweight::Query do
@@ -108,5 +112,64 @@ describe Crystalline::Lightweight::Query do
       first.find_type_info("Added").should be_nil
       first.methods_for("Box(Int32)").find(&.name.==("value")).not_nil!.return_type.should eq("Int32")
     end
+  end
+
+  it "preserves insertion order for specialization while caching shortest-first candidates" do
+    base = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
+      class Box(First, Second)
+        def pair : First
+        end
+      end
+    CRYSTAL
+    overlay = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
+      class Box(T)
+        def short : T
+        end
+      end
+    CRYSTAL
+    secondary = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
+      class Box(A, B)
+        def fallback : A
+        end
+      end
+    CRYSTAL
+    query = Crystalline::Lightweight::Query.new(base, overlay: overlay, secondary: secondary)
+
+    insertion = query.candidate_names_for_spec("Box")
+    insertion.should eq(["Box(First, Second)", "Box(T)", "Box(A, B)"])
+
+    by_size = query.candidates_by_size_for_spec("Box")
+    by_size.should eq(["Box(T)", "Box(A, B)", "Box(First, Second)"])
+
+    query.resolve_type_name("Box").should eq("Box(T)")
+    query.find_type_info("Box").not_nil!.name.should eq("Box(T)")
+    query.methods_for("Box").map(&.name).should eq(["short"])
+    query.methods_for("Box(Int32, String)").map(&.name).should eq(["pair"])
+
+    20.times do
+      query.candidate_names_for_spec("Box").should be(insertion)
+      query.candidates_by_size_for_spec("Box").should be(by_size)
+    end
+  end
+
+  it "falls back to generic class methods when a bare type has empty parents" do
+    base = Crystalline::Lightweight::Index.new
+    base.types["Parent"] = Crystalline::Lightweight::TypeInfo.new("Parent", Crystalline::Lightweight::TypeKind::Class)
+    box_bare = Crystalline::Lightweight::TypeInfo.new("Box", Crystalline::Lightweight::TypeKind::Class)
+    box_bare.parent_types << "Parent"
+    base.types["Box"] = box_bare
+    box_generic = Crystalline::Lightweight::TypeInfo.new("Box(T)", Crystalline::Lightweight::TypeKind::Class)
+    box_generic.parent_types << "Parent"
+    box_generic.methods << Crystalline::Lightweight::MethodInfo.new(
+      name: "make",
+      owner: "Box(T)",
+      args: [] of Crystalline::Lightweight::ArgInfo,
+      return_type: "Box(T)",
+      class_method: true,
+    )
+    base.types["Box(T)"] = box_generic
+
+    query = Crystalline::Lightweight::Query.new(base)
+    query.methods_for("Box", class_method: true).map(&.name).should eq(["make"])
   end
 end

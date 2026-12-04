@@ -27,6 +27,7 @@ module Crystalline::Lightweight
     @contracts_cache : Hash(String, Array(MethodContract))? = nil
     @all_type_names_cache : Array(String)? = nil
     @generic_candidates_cache : Hash(String, Array(String))? = nil
+    @generic_candidates_by_size_cache : Hash(String, Array(String))? = nil
     @subtype_methods_cache : Hash(String, Array(MethodInfo))? = nil
     @subtypes_index : Hash(String, Array(String))? = nil
     # The inference walker's untyped-arg seeding result per def (keyed by
@@ -55,9 +56,9 @@ module Crystalline::Lightweight
     # exist, prefer the template so `Hash#empty?`-style lookups resolve.
     private def preferred_type(name : String) : TypeInfo?
       exact = @index.types[name]? || @secondary.try(&.types[name]?)
-      return exact unless exact
+      return exact unless exact && !name.includes?('(')
 
-      candidate_name = generic_candidate_names(name).sort_by(&.size).first?
+      candidate_name = generic_candidate_names(name).min_by?(&.size)
       return exact unless candidate_name
 
       candidate = @index.types[candidate_name]? || @secondary.try(&.types[candidate_name]?)
@@ -68,19 +69,15 @@ module Crystalline::Lightweight
     # specialization (`Dispatcher` → `Dispatcher(T)`), which is how the
     # source index keys generic classes.
     def find_type_info(name : String) : TypeInfo?
-      find_type(name) || begin
-        found = nil
-        # Try every candidate, not just the shortest: the summary's
-        # generic keys (`Proc(T)`) can shadow the real template
-        # (`Proc(*T, R)`) in an index, and the shadow may not resolve.
-        generic_candidate_names(name.split('(').first? || name).sort_by(&.size).each do |candidate|
-          if type = find_type(candidate)
-            found = type
-            break
-          end
-        end
-        found
+      if type = find_type(name)
+        return type
       end
+      generic_candidates_by_size(name.partition('(').first).each do |candidate|
+        if type = find_type(candidate)
+          return type
+        end
+      end
+      nil
     end
 
     def resolve_type_name(name : String, namespace : String? = nil) : String?
@@ -94,11 +91,11 @@ module Crystalline::Lightweight
       if namespace
         namespace_candidates(namespace).each do |prefix|
           candidate = "#{prefix}::#{normalized}"
-          return candidate if known_type_name?(candidate)
+          return candidate if find_type(candidate)
         end
       end
 
-      return normalized if known_type_name?(normalized)
+      return normalized if find_type(normalized)
 
       suffix = "::#{normalized}"
       suffix_matches = all_type_names.select do |candidate|
@@ -124,7 +121,7 @@ module Crystalline::Lightweight
       elsif suffix_matches.empty? && !normalized.includes?('(')
         # A bare generic name (`Channel`) resolves to its first
         # specialization (`Channel(T)`), like the index keys it.
-        generic_candidate_names(normalized).sort_by(&.size).first?
+        generic_candidate_names(normalized).min_by?(&.size)
       end
     end
 
@@ -145,23 +142,6 @@ module Crystalline::Lightweight
       end
 
       methods = methods_for(type_name, class_method: class_method, include_macros: include_macros, visited: Set(String).new)
-      if methods.empty?
-        if !type_name.includes?('(')
-          # The source index keys generic classes as `Dispatcher(T)`: a bare
-          # `Dispatcher` lookup falls back to the first specialization so
-          # self-calls, getters and hovers resolve on generic types too.
-          generic_candidate_names(type_name).sort_by(&.size).each do |candidate|
-            methods = methods_for(candidate, class_method: class_method, include_macros: include_macros, visited: Set(String).new)
-            break unless methods.empty?
-          end
-        end
-        if methods.empty? && (base_name = type_name.split('(').first?) && base_name != type_name
-          # A specialization like `Proc(String, URI, String)` (e.g. the
-          # target of an alias) resolves through the generic template
-          # `Proc(*T, R)`.
-          methods = methods_for(base_name, class_method: class_method, include_macros: include_macros, visited: Set(String).new)
-        end
-      end
       # The compiled index records macro-generated defs (delegate
       # passthroughs like `def shift(*args, **kwargs)`) with no declared
       # return type; the semantic summary captured the compiler-inferred
@@ -339,27 +319,24 @@ module Crystalline::Lightweight
     end
 
     def instance_vars_for(type_name : String) : Hash(String, Array(String))
-      summary_types_for(type_name).each do |summary_type|
-        return normalize_ivar_keys(summary_type.instance_vars, class_var: false) if summary_type.instance_vars.any?
-      end
-
-      ivars = (overlay_type(type_name) || @index.types[type_name]? || @secondary.try(&.types[type_name]?)).try(&.ivars)
-      return {} of String => Array(String) unless ivars
-
-      # Parsed types are best-effort (`Mutex` for `Mutex.new`): resolve them
-      # against the merged index so they match what methods_for expects.
-      ivars.transform_values { |types| types.map { |t| resolve_type_name(t, namespace: type_name) || t }.uniq }
+      vars_for(type_name, class_var: false)
     end
 
     def class_vars_for(type_name : String) : Hash(String, Array(String))
+      vars_for(type_name, class_var: true)
+    end
+
+    private def vars_for(type_name : String, *, class_var : Bool) : Hash(String, Array(String))
       summary_types_for(type_name).each do |summary_type|
-        return normalize_ivar_keys(summary_type.class_vars, class_var: true) if summary_type.class_vars.any?
+        vars = class_var ? summary_type.class_vars : summary_type.instance_vars
+        return normalize_ivar_keys(vars, class_var: class_var) if vars.any?
       end
 
-      class_vars = (overlay_type(type_name) || @index.types[type_name]? || @secondary.try(&.types[type_name]?)).try(&.class_vars)
-      return {} of String => Array(String) unless class_vars
+      type = overlay_type(type_name) || @index.types[type_name]? || @secondary.try(&.types[type_name]?)
+      vars = type.try { |entry| class_var ? entry.class_vars : entry.ivars }
+      return {} of String => Array(String) unless vars
 
-      class_vars.transform_values { |types| types.map { |t| resolve_type_name(t, namespace: type_name) || t }.uniq }
+      vars.transform_values { |types| types.map { |t| resolve_type_name(t, namespace: type_name) || t }.uniq }
     end
 
     # The compiled program keys ivars without the `@` prefix; the inference
@@ -368,23 +345,13 @@ module Crystalline::Lightweight
       vars.transform_keys { |key| key.starts_with?("@") ? key : (class_var ? "@@#{key}" : "@#{key}") }.transform_values(&.dup)
     end
 
-    private def known_type_name?(name : String) : Bool
-      find_type(name) != nil
-    end
-
     private def all_type_names : Array(String)
       @all_type_names_cache ||= begin
-        names = @index.types.keys
-        if secondary = @secondary
-          names += secondary.types.keys
+        names = [] of String
+        each_type_source do |types|
+          types.each_key { |name| names << name }
         end
-        if overlay = @overlay
-          names += overlay.types.keys
-        end
-        if summary = @summary
-          names += summary.types.keys
-        end
-        names.uniq
+        names.uniq!
       end
     end
 
@@ -453,8 +420,6 @@ module Crystalline::Lightweight
       if overlay_type = @overlay.try(&.types[type_name]?)
         overlay_methods = select_methods(overlay_type.methods, overlay_type, class_method, include_macros)
         overlay_methods.each do |method|
-          next unless method.class_method == class_method && (include_macros || !method.macro)
-
           if existing_index = methods.index { |existing| Index.same_method?(existing, method) }
             existing = methods[existing_index]
             methods[existing_index] = method if existing.location != method.location
@@ -486,18 +451,17 @@ module Crystalline::Lightweight
       summary_types_for(type_name).each do |summary_type|
         methods = merge_methods(methods, summary_type.methods.select(&.class_method.==(class_method)))
       end
-      if methods.empty? && parent_types.empty?
+      if methods.empty?
         if !type_name.includes?('(')
           # The source index keys generic classes as `Dispatcher(T)`: a
           # bare `Dispatcher` lookup falls back to the first
           # specialization so self-calls, getters and hovers resolve on
           # generic types too.
-          generic_candidate_names(type_name).sort_by(&.size).each do |candidate|
+          generic_candidates_by_size(type_name).each do |candidate|
             methods = methods_for(candidate, class_method: class_method, include_macros: include_macros, visited: visited)
             break unless methods.empty?
           end
-        end
-        if methods.empty? && (base_name = type_name.split('(').first?) && base_name != type_name
+        elsif !(base_name = type_name.partition('(').first).empty?
           # A specialization like `Proc(String, URI, String)` (e.g. the
           # target of an alias) resolves through the generic template
           # `Proc(*T, R)`.
@@ -745,17 +709,34 @@ module Crystalline::Lightweight
       end
 
       prefix = "#{base_name}("
-      candidates = @index.types.each_key.select { |name| name.starts_with?(prefix) }.to_a
+      candidates = [] of String
+      each_type_source do |types|
+        types.each_key do |name|
+          candidates << name if name.starts_with?(prefix)
+        end
+      end
+      cache[base_name] = candidates.uniq!
+    end
+
+    private def generic_candidates_by_size(base_name : String) : Array(String)
+      candidates = generic_candidate_names(base_name)
+      return candidates if candidates.size <= 1
+
+      cache = (@generic_candidates_by_size_cache ||= {} of String => Array(String))
+      cache[base_name] ||= candidates.sort_by(&.size)
+    end
+
+    private def each_type_source(&)
+      yield @index.types
       if overlay = @overlay
-        candidates.concat(overlay.types.each_key.select { |name| name.starts_with?(prefix) }.to_a)
+        yield overlay.types
       end
       if secondary = @secondary
-        candidates.concat(secondary.types.each_key.select { |name| name.starts_with?(prefix) }.to_a)
+        yield secondary.types
       end
       if summary = @summary
-        candidates.concat(summary.types.each_key.select { |name| name.starts_with?(prefix) }.to_a)
+        yield summary.types
       end
-      cache[base_name] = candidates.uniq
     end
 
     private def specialize_method(method : MethodInfo, owner_name : String, mapping : Hash(String, String)) : MethodInfo

@@ -19,7 +19,7 @@ Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with 
 ### Lightweight Query Engine (`src/crystalline/lightweight/`)
 - `inference.cr` (2224): Per-def AST type inference walker, local/ivar seeding, call/block return inference, same-file fallback.
 - `index.cr` (1227): Extracts `TypeInfo` and `MethodInfo` from both `Crystal::Program` and source ASTs.
-- `query.cr` (835): Merges project index, per-file dirty overlay, secondary prelude index, and memoized method lookups.
+- `query.cr` (825): Merges project index, per-file dirty overlay, secondary prelude index, and memoized method lookups.
 - `resolver.cr` (834): Maps cursor tokens and receiver expressions to resolved receiver types.
 - `definitions.cr` (543), `completion.cr` (375), `hover.cr` (249): Interactive LSP feature handlers built on `Query` + `Resolver` + `Inference`.
 - `prelude_index.cr` (371), `contracts.cr` (302), `type_utils.cr` (292), `summary.cr` (132): Disk-cached stdlib index, enumerable/block contracts, type parsing, restriction summaries.
@@ -41,6 +41,8 @@ Before `ensure_loaded` finishes loading the binary cache or generating the full 
 On a cold cache LavinMQ probe, the first request before startup compilation still runs `Project#source_index` across 487 files (measured at 287 ms total in a release probe and 415 ms unoptimized for `source_index` alone versus 78 ms for early prelude parsing), while subsequent cached lightweight requests stay under 16 ms. Targeted `prelude_index_spec.cr` and `workspace_interactive_spec.cr` pass all 26 examples after removing 89 net lines from `prelude_index.cr` and `workspace.cr`.
 
 `Project` owns a parsed source index for cold requests, a compiler-derived index, and a semantic summary. Queries share those snapshots and overlay individual dirty documents. `PreludeIndex` owns the shared standard library index and its publication generation.
+
+Each `Query` instance is immutable after construction and owns its per-query lookup caches (`@methods_cache`, `@contracts_cache`, `@all_type_names_cache`, `@generic_candidates_cache`, `@generic_candidates_by_size_cache`, `@subtype_methods_cache`, `@subtypes_index`, and `@untyped_arg_types`). `generic_candidate_names` scans `@index`, `@overlay`, `@secondary`, and `@summary` once per base name and preserves insertion order for `generic_specialization`. Shortest-name selection uses `min_by?(&.size)` in `preferred_type` and `resolve_type_name` without sorting, while `find_type_info` and `methods_for` reuse `generic_candidates_by_size`, which returns the cached array directly for zero or one candidate and caches `sort_by(&.size)` only when multiple candidates exist.
 
 Lightweight indexes and summaries store source locations without compiler macro objects. A compiler `Location` can reference a `VirtualFile`, whose macro owner leads back to the compiler program. `Lightweight.source_location` replaces that link with the original filename while preserving line and column values, matching the existing disk cache format. Compiler AST locations remain intact for semantic fallback.
 
