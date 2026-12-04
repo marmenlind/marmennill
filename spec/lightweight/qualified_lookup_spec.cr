@@ -93,4 +93,33 @@ describe "qualified lookup through included modules" do
     query.parent_types_for("App").should eq(["Other", "Proto"])
     query.resolve_type_name("App::Frame::Ok").should eq("Other::Frame::Ok")
   end
+
+  it "resolves lexically shadowed and root-qualified generic templates over shorter summary instances" do
+    indexed = source_index(<<-CRYSTAL)
+      class A
+      end
+
+      class Wrapper(Element)
+        def initialize(@value : Element)
+        end
+      end
+
+      module Domain
+        class Wrapper(Value)
+          def initialize(@value : Value)
+          end
+        end
+      end
+      CRYSTAL
+    summary = Crystalline::Lightweight::Summary.new
+    ["Wrapper(A)", "Wrapper(A).class", "Domain::Wrapper(A)", "Domain::Wrapper(A).class"].each do |name|
+      summary.types[name] = Crystalline::Lightweight::SummaryType.new(name)
+    end
+    query = Crystalline::Lightweight::Query.new(indexed, summary)
+    query.resolve_type_name("Wrapper").should eq("Wrapper(Element)")
+    query.resolve_type_name("Wrapper", namespace: "Domain").should eq("Domain::Wrapper(Value)")
+    query.resolve_type_name("::Wrapper", namespace: "Domain").should eq("Wrapper(Element)")
+    query.resolve_type_name("Domain::Wrapper").should eq("Domain::Wrapper(Value)")
+    query.resolve_type_name("::Domain::Wrapper", namespace: "Domain").should eq("Domain::Wrapper(Value)")
+  end
 end

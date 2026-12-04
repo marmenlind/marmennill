@@ -373,6 +373,10 @@ module Crystalline::Lightweight
                         end
           next unless member_name
           type_info.subtypes << member_name unless type_info.subtypes.includes?(member_name)
+          member_location = member.is_a?(Crystal::Assign) ? member.target.location : member.location
+          member_full_name = "#{type_name}::#{member_name}"
+          member_info = (@types[member_full_name] ||= TypeInfo.new(member_full_name, TypeKind::Constant, member.doc, member_location, member_location))
+          member_info.parent_types << type_name unless member_info.parent_types.includes?(type_name)
 
           predicate = "#{member_name.underscore}?"
           next if type_info.methods.any? { |m| m.name == predicate }
@@ -614,7 +618,7 @@ module Crystalline::Lightweight
              else
                name
              end
-      type_info = (@types[name] ||= TypeInfo.new(name, TypeKind::Constant, location: target.location, name_location: target.location))
+      type_info = (@types[name] ||= TypeInfo.new(name, TypeKind::Constant, node.doc, target.location, target.location))
       if (value_type = constant_value_type_name(node.value)) && !type_info.parent_types.includes?(value_type)
         type_info.parent_types << value_type
       end
@@ -1087,11 +1091,7 @@ module Crystalline::Lightweight
       # resolves `LSP::Log.info` through the value type's instance methods
       # instead of the class-method view on the empty shell.
       if type.is_a?(Crystal::Const)
-        # `type?` (not `type`): macro-only constants (e.g. `SI_PREFIXES`
-        # in stdlib humanize.cr) never get their value bound, and the
-        # compiler's `type` getter raises a BUG on them.
-        if value_type = type.value.try(&.type?)
-          value_type_name = value_type.to_s
+        if value_type_name = type.value.try(&.type?).try(&.to_s) || type.value.try { |value| constant_value_type_name(value) }
           type_info.parent_types << value_type_name unless type_info.parent_types.includes?(value_type_name)
         end
       end

@@ -29,6 +29,7 @@ module Crystalline::Lightweight
     @all_type_names_cache : Array(String)? = nil
     @generic_candidates_cache : Hash(String, Array(String))? = nil
     @generic_candidates_by_size_cache : Hash(String, Array(String))? = nil
+    @generic_template_cache : Hash(String, String?)? = nil
     @subtype_methods_cache : Hash(String, Array(MethodInfo))? = nil
     @subtypes_index : Hash(String, Array(String))? = nil
     # The inference walker's untyped-arg seeding result per def (keyed by
@@ -59,10 +60,10 @@ module Crystalline::Lightweight
       exact = @index.types[name]? || @secondary.try(&.types[name]?)
       return exact unless exact && !name.includes?('(')
 
-      candidate_name = generic_candidate_names(name).min_by?(&.size)
+      candidate_name = generic_template_name(name)
       return exact unless candidate_name
 
-      candidate = @index.types[candidate_name]? || @secondary.try(&.types[candidate_name]?)
+      candidate = @overlay.try(&.types[candidate_name]?) || @index.types[candidate_name]? || @secondary.try(&.types[candidate_name]?)
       candidate && candidate.methods.size > exact.methods.size ? candidate : exact
     end
 
@@ -92,16 +93,19 @@ module Crystalline::Lightweight
       # bare-known fast path.
       if namespace && !global
         namespace_candidates(namespace).each do |prefix|
-          candidate = "#{prefix}::#{normalized}"
-          return candidate if find_type(candidate)
+          if found = declared_type_name("#{prefix}::#{normalized}")
+            return found
+          end
         end
       end
 
-      return normalized if find_type(normalized)
+      if found = declared_type_name(normalized)
+        return found
+      end
 
       if normalized.includes?("::") && !normalized.includes?('(')
         head, _, rest = normalized.partition("::")
-        if (scope = global ? (find_type(head) ? head : nil) : resolve_type_name(head, namespace)) && !scope.includes?('(')
+        if (scope = global ? declared_type_name(head) : resolve_type_name(head, namespace)) && !scope.includes?('(')
           resolved = rest.split("::").reduce(scope.as(String?)) do |current, segment|
             current.try { |name| lookup_member(name, segment, Set(String).new) }
           end
@@ -133,10 +137,54 @@ module Crystalline::Lightweight
         end
         common_prefix_length(best, namespace) > 0 ? best : nil
       elsif suffix_matches.empty? && !normalized.includes?('(')
-        # A bare generic name (`Channel`) resolves to its first
-        # specialization (`Channel(T)`), like the index keys it.
-        generic_candidate_names(normalized).min_by?(&.size)
+        generic_template_name(normalized)
       end
+    end
+
+    private def declared_type_name(candidate : String) : String?
+      if candidate.includes?('(')
+        return candidate if find_type(candidate)
+        return nil
+      end
+      if type = find_type(candidate)
+        return type.name
+      end
+      generic_template_name(candidate)
+    end
+
+    private def generic_template_name(base_name : String) : String?
+      cache = (@generic_template_cache ||= {} of String => String?)
+      return cache[base_name] if cache.has_key?(base_name)
+
+      prefix = "#{base_name}("
+      open = prefix.bytesize - 1
+      best : String? = nil
+      {@index.types, @overlay.try(&.types), @secondary.try(&.types)}.each do |types|
+        next unless types
+        types.each_key do |name|
+          next unless name.starts_with?(prefix) && simple_generic_suffix?(name, open)
+          best = name if best.nil? || name.size < best.size
+        end
+      end
+      cache[base_name] = best
+    end
+
+    private def simple_generic_suffix?(name : String, open : Int32) : Bool
+      return false unless name.ends_with?(')')
+      bytes = name.to_slice
+      depth = 0
+      index = open
+      while index < bytes.size
+        byte = bytes[index]
+        if byte == '('.ord
+          depth += 1
+        elsif byte == ')'.ord
+          depth -= 1
+          return false if depth == 0 && index < bytes.size - 1
+        end
+        index += 1
+      end
+      depth == 0
     end
 
     def parent_types_for(name : String) : Array(String)
@@ -150,8 +198,9 @@ module Crystalline::Lightweight
 
     private def lookup_member(scope : String, segment : String, visited : Set(String)) : String?
       return unless visited.add?(scope)
-      candidate = "#{scope}::#{segment}"
-      return candidate if find_type(candidate)
+      if found = declared_type_name("#{scope}::#{segment}")
+        return found
+      end
       parent_types_for(scope).each do |parent|
         if found = lookup_member(resolve_parent_name(parent, scope), segment, visited)
           return found

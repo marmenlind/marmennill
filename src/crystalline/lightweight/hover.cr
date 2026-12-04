@@ -61,9 +61,10 @@ module Crystalline::Lightweight
         return {hover, hover ? "resolved" : "could not infer self type"}
       end
 
-      if Resolver.type_name?(token)
-        hover = hover_for_type(token)
-        return {hover, hover ? "resolved" : "unknown lightweight type '#{token}'"}
+      type_token = token.rchop('?')
+      if Resolver.type_name?(type_token.lchop("::"))
+        hover = hover_for_type(type_token, start_index, end_index, line)
+        return {hover, hover ? "resolved" : "unknown lightweight type '#{type_token}'"}
       end
 
       if Resolver.instance_var_name?(token)
@@ -132,21 +133,387 @@ module Crystalline::Lightweight
       build_method_hover(matches) || SPECIAL_METHOD_HOVERS[method_name]?.try { |signature| build_hover([signature], nil) }
     end
 
-    private def hover_for_type(type_name : String) : LSP::Hover?
-      # Resolve against the enclosing namespace so a bare type name (e.g.
-      # `Workspace` inside `Crystalline::Controller`) finds its full name.
-      if inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query)
-        if resolved = @query.resolve_type_name(type_name, namespace: inference.current_type_name)
-          if type = @query.find_type(resolved)
-            return build_hover([type.name], type.doc)
+    private class PathContext < Crystal::Visitor
+      getter? found = false
+      getter value_position : Bool? = nil
+      getter namespace : String? = nil
+      getter fallback_namespace : String? = nil
+
+      def initialize(@line : Int32, @column : Int32)
+        @in_type_args = 0
+        @namespace_stack = [] of String
+      end
+
+      def visit(node : Crystal::ASTNode)
+        return false if @found
+        case node
+        when Crystal::Path
+          if (loc = node.location) && loc.line_number == @line
+            end_col = node.end_location.try(&.column_number) || (loc.column_number + node.to_s.size - 1)
+            if @column >= loc.column_number && @column <= end_col
+              @found = true
+              @value_position = (@in_type_args == 0)
+              @namespace = @namespace_stack.last?
+            end
           end
+          false
+        when Crystal::ClassDef
+          return false if outside_line?(node)
+          with_type_args do
+            node.name.accept(self)
+            node.superclass.try &.accept(self)
+          end
+          enter_namespace(node.name.to_s) { node.body.accept(self) } unless @found
+          false
+        when Crystal::ModuleDef, Crystal::LibDef
+          return false if outside_line?(node)
+          with_type_args { node.name.accept(self) }
+          enter_namespace(node.name.to_s) { node.body.accept(self) } unless @found
+          false
+        when Crystal::CStructOrUnionDef
+          return false if outside_line?(node)
+          enter_namespace(node.name) { node.body.accept(self) }
+          false
+        when Crystal::EnumDef
+          return false if outside_line?(node)
+          with_type_args do
+            node.name.accept(self)
+            node.base_type.try &.accept(self)
+          end
+          enter_namespace(node.name.to_s) { node.members.each &.accept(self) } unless @found
+          false
+        when Crystal::AnnotationDef
+          return false if outside_line?(node)
+          with_type_args { node.name.accept(self) }
+          false
+        when Crystal::Alias
+          with_type_args do
+            node.name.accept(self)
+            node.value.accept(self)
+          end
+          false
+        when Crystal::Def
+          return false if outside_line?(node)
+          with_type_args do
+            node.receiver.try &.accept(self)
+            node.return_type.try &.accept(self)
+          end
+          node.args.each &.accept(self)
+          node.double_splat.try &.accept(self)
+          node.block_arg.try &.accept(self)
+          node.body.accept(self)
+          false
+        when Crystal::Macro
+          !outside_line?(node)
+        when Crystal::Rescue
+          with_type_args { node.types.try &.each &.accept(self) }
+          node.body.accept(self)
+          false
+        when Crystal::Generic
+          node.name.accept(self)
+          with_type_args do
+            node.type_vars.each &.accept(self)
+            node.named_args.try &.each &.accept(self)
+          end
+          false
+        when Crystal::ArrayLiteral
+          node.name.try &.accept(self)
+          node.elements.each &.accept(self)
+          with_type_args { node.of.try &.accept(self) }
+          false
+        when Crystal::HashLiteral
+          node.name.try &.accept(self)
+          node.entries.each do |entry|
+            entry.key.accept(self)
+            entry.value.accept(self)
+          end
+          if of = node.of
+            with_type_args do
+              of.key.accept(self)
+              of.value.accept(self)
+            end
+          end
+          false
+        when Crystal::Union, Crystal::ProcNotation, Crystal::Metaclass, Crystal::Include,
+             Crystal::Extend, Crystal::TypeDef, Crystal::ExternalVar, Crystal::SizeOf,
+             Crystal::InstanceSizeOf, Crystal::AlignOf, Crystal::InstanceAlignOf
+          with_type_args { node.accept_children(self) }
+          false
+        when Crystal::TypeDeclaration
+          node.var.accept(self)
+          with_type_args { node.declared_type.accept(self) }
+          node.value.try &.accept(self)
+          false
+        when Crystal::UninitializedVar
+          node.var.accept(self)
+          with_type_args { node.declared_type.accept(self) }
+          false
+        when Crystal::Arg
+          node.parsed_annotations.try &.each &.accept(self)
+          node.default_value.try &.accept(self)
+          with_type_args { node.restriction.try &.accept(self) }
+          false
+        when Crystal::IsA
+          node.obj.accept(self)
+          with_type_args { node.const.accept(self) }
+          false
+        when Crystal::Cast, Crystal::NilableCast
+          node.obj.accept(self)
+          with_type_args { node.to.accept(self) }
+          false
+        when Crystal::OffsetOf
+          with_type_args { node.offsetof_type.accept(self) }
+          node.offset.accept(self)
+          false
+        when Crystal::TypeOf
+          saved = @in_type_args
+          @in_type_args = 0
+          node.expressions.each &.accept(self)
+          @in_type_args = saved
+          false
+        when Crystal::FunDef
+          with_type_args do
+            node.args.each &.accept(self)
+            node.return_type.try &.accept(self)
+          end
+          node.body.try &.accept(self)
+          false
+        when Crystal::Annotation
+          with_type_args { node.path.accept(self) }
+          node.args.each &.accept(self)
+          node.named_args.try &.each &.accept(self)
+          false
+        when Crystal::ProcPointer
+          node.obj.try &.accept(self)
+          with_type_args { node.args.each &.accept(self) }
+          false
+        when Crystal::Case
+          node.cond.try &.accept(self)
+          if case_cond = node.cond
+            tuple_case = case_cond.is_a?(Crystal::TupleLiteral)
+            node.whens.each do |when_node|
+              when_node.conds.each { |cond| visit_when_cond(cond, tuple_case) }
+              when_node.body.accept(self)
+            end
+          else
+            node.whens.each &.accept(self)
+          end
+          node.else.try &.accept(self)
+          false
+        when Crystal::Call
+          if node.obj.nil? && node.name == "record" && ((first = node.args.first?).is_a?(Crystal::Path) || first.is_a?(Crystal::Generic))
+            with_type_args { first.accept(self) }
+            node.args[1..].each &.accept(self)
+            node.named_args.try &.each &.accept(self)
+            node.block_arg.try &.accept(self)
+            node.block.try &.accept(self)
+            false
+          else
+            true
+          end
+        else
+          true
         end
       end
 
-      type = @query.find_type(type_name)
+      private def enter_namespace(name : String, &)
+        qualified = if name.starts_with?("::")
+                      name.lchop("::")
+                    elsif parent = @namespace_stack.last?
+                      "#{parent}::#{name}"
+                    else
+                      name
+                    end
+        @fallback_namespace = qualified
+        @namespace_stack.push(qualified)
+        yield
+        @namespace_stack.pop
+      end
+
+      private def outside_line?(node : Crystal::ASTNode) : Bool
+        start = node.location
+        finish = node.end_location
+        !!((start && start.line_number > @line) || (finish && finish.line_number < @line))
+      end
+
+      private def with_type_args(&)
+        @in_type_args += 1
+        yield
+        @in_type_args -= 1
+      end
+
+      private def visit_when_cond(cond : Crystal::ASTNode, tuple_case : Bool)
+        case cond
+        when Crystal::Path, Crystal::Generic
+          with_type_args { cond.accept(self) }
+        when Crystal::Call
+          if cond.name == "class" && ((obj = cond.obj).is_a?(Crystal::Path) || obj.is_a?(Crystal::Generic))
+            with_type_args { obj.accept(self) }
+          else
+            cond.accept(self)
+          end
+        when Crystal::TupleLiteral
+          if tuple_case
+            cond.elements.each { |el| visit_when_cond(el, false) }
+          else
+            cond.accept(self)
+          end
+        else
+          cond.accept(self)
+        end
+      end
+    end
+
+    private def hover_for_type(type_name : String, start_index : Int32, end_index : Int32, line : String) : LSP::Hover?
+      namespace, ast_value_position = type_path_context(start_index + 1)
+      resolved = @query.resolve_type_name(type_name, namespace: namespace)
+      return unless resolved
+
+      type = @query.find_type(resolved)
       return unless type
 
-      build_hover([type.name], type.doc)
+      value_position = if ast_value_position.nil?
+                         tail = line[end_index..]?
+                         !!(tail && tail.starts_with?('.') && !tail.starts_with?(".class"))
+                       else
+                         ast_value_position
+                       end
+
+      label, doc = render_type_hover(type, value_position, type_name)
+      return unless label
+
+      build_hover([label], doc)
+    end
+
+    private def type_path_context(column : Int32) : {String?, Bool?}
+      parser = Crystal::Parser.new(@source)
+      parser.wants_doc = false
+      ast = parser.parse
+      finder = PathContext.new(@line_number + 1, column)
+      ast.accept(finder)
+      {finder.found? ? finder.namespace : finder.fallback_namespace, finder.value_position}
+    rescue Crystal::SyntaxException
+      {nil, nil}
+    end
+
+    private def render_type_hover(
+      type : TypeInfo,
+      value_position : Bool,
+      raw_name : String,
+      visited : Set(String) = Set(String).new,
+    ) : {String?, String?}
+      case type.kind
+      when TypeKind::Constant
+        {constant_hover_type(type, raw_name), type.doc}
+      when TypeKind::Alias
+        if visited.add?(type.name)
+          parents = @query.parent_types_for(type.name)
+          if parents.size == 1 && (target_raw = parents.first) != type.name
+            return render_alias_target(type, target_raw, value_position, visited)
+          end
+        end
+        {value_position ? "#{type.name}.class" : type.name, type.doc}
+      else
+        {format_type_label(type.name, type.kind, value_position), type.doc}
+      end
+    end
+
+    private def format_type_label(name : String, kind : TypeKind, value_position : Bool) : String
+      return name unless value_position
+      case kind
+      when TypeKind::Module
+        "#{name}:Module"
+      when TypeKind::Class, TypeKind::Struct, TypeKind::Enum
+        "#{name}.class"
+      else
+        name
+      end
+    end
+
+    private def render_alias_target(
+      alias_type : TypeInfo,
+      target_raw : String,
+      value_position : Bool,
+      visited : Set(String),
+    ) : {String?, String?}
+      namespace = enclosing_namespace(alias_type.name)
+      parts = TypeUtils.expand_type_names(target_raw)
+      if parts.size > 1
+        resolved_parts = parts.map { |part| resolve_non_constant_type(part, namespace) || part.lchop("::") }.uniq
+        joined = resolved_parts.join(" | ")
+        return {value_position ? "(#{joined}).class" : joined, alias_type.doc}
+      end
+
+      resolved_target = resolve_type_expression(target_raw, namespace)
+      if resolved_target.includes?('(')
+        if target_info = @query.find_type_info(resolved_target)
+          return {format_type_label(resolved_target, target_info.kind, value_position), alias_type.doc || target_info.doc}
+        end
+        return {resolved_target, alias_type.doc}
+      end
+
+      if target_info = @query.find_type(resolved_target)
+        target_label, target_doc = render_type_hover(target_info, value_position, resolved_target, visited)
+        return {target_label, alias_type.doc || target_doc}
+      end
+
+      {resolved_target, alias_type.doc}
+    end
+
+    private def resolve_type_expression(name : String, namespace : String?) : String
+      normalized = name.strip
+      if (open = normalized.index('(')) && normalized.ends_with?(')')
+        base = normalized[0, open]
+        resolved_base = (resolve_non_constant_type(base, namespace) || base.lchop("::")).partition('(').first
+        resolved_args = TypeUtils.split_top_level(normalized[open + 1...-1], ',').map do |arg|
+          resolve_type_expression(arg, namespace)
+        end
+        return "#{resolved_base}(#{resolved_args.join(", ")})"
+      end
+      resolve_non_constant_type(normalized, namespace) || normalized.lchop("::")
+    end
+
+    private def constant_hover_type(type : TypeInfo, raw_name : String) : String?
+      parents = @query.parent_types_for(type.name)
+      if raw_value_type = parents.first?
+        return format_constant_value_type(raw_value_type, enclosing_namespace(type.name))
+      end
+
+      if inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query)
+        types = inference.types_for(raw_name.lchop("::"))
+        return types.uniq.join(" | ") unless types.empty?
+      end
+
+      nil
+    end
+
+    private def format_constant_value_type(raw_value_type : String, namespace : String?) : String
+      return raw_value_type if raw_value_type.ends_with?(".class") || raw_value_type.ends_with?(":Module")
+      parts = TypeUtils.expand_type_names(raw_value_type)
+      if parts.size > 1
+        return parts.map { |part| resolve_type_expression(part, namespace) }.uniq.join(" | ")
+      end
+      resolve_type_expression(raw_value_type, namespace)
+    end
+
+    private def resolve_non_constant_type(name : String, namespace : String?) : String?
+      if resolved = @query.resolve_type_name(name, namespace: namespace)
+        if @query.find_type_info(resolved).try(&.kind) != TypeKind::Constant
+          return resolved
+        end
+      end
+      if namespace && !name.starts_with?("::")
+        if root = @query.resolve_type_name("::#{name}")
+          if @query.find_type_info(root).try(&.kind) != TypeKind::Constant
+            return root
+          end
+        end
+      end
+      nil
+    end
+
+    private def enclosing_namespace(full_name : String) : String?
+      full_name.includes?("::") ? full_name.rpartition("::").first : nil
     end
 
     private def hover_for_self : LSP::Hover?

@@ -868,4 +868,328 @@ describe Crystalline::Lightweight::Hover do
       hover_value(plus_hover).should_not contain("String#+")
     end
   end
+
+  it "hovers class-valued receivers, modules, constants, generics, aliases, and type annotations consistently with the compiler" do
+    Crystalline::EnvironmentConfig.run
+    early_index = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+
+    source = [
+      %(require "uri"),
+      %(require "json"),
+      %(require "http/headers"),
+      %(),
+      %(class A),
+      %(end),
+      %(),
+      %(\x23 Root error docs),
+      %(class Error < Exception),
+      %(end),
+      %(),
+      %(class Wrapper(Element)),
+      %(  def initialize(@value : Element)),
+      %(  end),
+      %(end),
+      %(),
+      %(NUM = "root"),
+      %(),
+      %(module Helper),
+      %(  def self.ping : Int32),
+      %(    1),
+      %(  end),
+      %(end),
+      %(),
+      %(struct Money),
+      %(  @cents : Int32),
+      %(  def initialize(@cents : Int32)),
+      %(  end),
+      %(end),
+      %(),
+      %(lib LibSample),
+      %(  type SampleInt = Int32),
+      %(  struct Point),
+      %(    x : Int32),
+      %(  end),
+      %(  fun calc(p : Point) : Int32),
+      %(end),
+      %(),
+      %(module Domain),
+      %(  \x23 Domain error docs),
+      %(  class Error < Exception),
+      %(  end),
+      %(),
+      %(  class TimeoutFault < Exception),
+      %(  end),
+      %(),
+      %(  class SubError < Error),
+      %(    include Helper),
+      %(    extend Helper),
+      %(    @ivar : Error?),
+      %(    @@cvar : Error?),
+      %(  end),
+      %(),
+      %(  class Wrapper(Value)),
+      %(    def initialize(@value : Value)),
+      %(    end),
+      %(  end),
+      %(),
+      %(  enum Color : UInt8),
+      %(    Red),
+      %(    Blue),
+      %(  end),
+      %(),
+      %(  record Entry, err : Error = Error.new),
+      %(),
+      %(  alias ErrAlias = Error),
+      %(  NUM = 42),
+      %(  ERR = Error.new),
+      %(),
+      %(  def self.demo(param : Error, meta : Error.class, box : Wrapper(Int32), union_arg : Error | TimeoutFault, fn : Error -> TimeoutFault, opt : Error = Error.new) : Color),
+      %(    local_err = Error.new),
+      %(    local_err),
+      %(    typed_local : Error = Error.new),
+      %(    uninit_err = uninitialized Error),
+      %(    root_err = ::Error.new),
+      %(    nested_w = Wrapper.new(A.new)),
+      %(    root_w = ::Wrapper.new(A.new)),
+      %(    arr = Array(Int32).new),
+      %(    bare_arr = Array.new(1, 0)),
+      %(    m = Money.new(100)),
+      %(    h = Helper.ping),
+      %(    c_type = Color.parse("Red")),
+      %(    c_val = Color::Red),
+      %(    n = NUM),
+      %(    rn = ::NUM),
+      %(    e_const = ERR),
+      %(    a_err = ErrAlias.new),
+      %(    u = URI.parse("https://example.com")),
+      %(    j = JSON.parse("{}")),
+      %(    hdr = HTTP::Headers{"A" => "B"}),
+      %(    checked = local_err.is_a?(Error)),
+      %(    cast_err = local_err.as(Error)),
+      %(    casted = local_err.as?(Error)),
+      %(    sz1 = sizeof(Error)),
+      %(    sz2 = instance_sizeof(Error)),
+      %(    al1 = alignof(Error)),
+      %(    al2 = instance_alignof(Error)),
+      %(    off = offsetof(Money, @cents)),
+      %(    typed_arr = [] of Error),
+      %(    typed_hash = {} of String => TimeoutFault),
+      %(    proc_lit = ->(px : Error) : TimeoutFault { TimeoutFault.new }),
+      %(    proc_ptr = ->Error.new),
+      %(    typeof_val = typeof(Error)),
+      %(    case local_err),
+      %(    when Error),
+      %(      nil),
+      %(    when TimeoutFault.class),
+      %(      nil),
+      %(    end),
+      %(    case {local_err, local_err}),
+      %(    when {Error, TimeoutFault}),
+      %(      nil),
+      %(    end),
+      %(    case),
+      %(    when Error.new.is_a?(Error)),
+      %(      nil),
+      %(    end),
+      %(    begin),
+      %(      raise Error.new),
+      %(    rescue problem : Error),
+      %(      raise TimeoutFault.new),
+      %(    rescue multi : Error | TimeoutFault),
+      %(      nil),
+      %(    rescue alias_ex : ErrAlias),
+      %(      nil),
+      %(    rescue mod_ex : Helper),
+      %(      nil),
+      %(    rescue Error),
+      %(      nil),
+      %(    end),
+      %(    Color::Red),
+      %(  end),
+      %(),
+      %(  def self.unused),
+      %(    flag = LATE_FLAG),
+      %(  end),
+      %(),
+      %(  private LATE_FLAG = 0x01u8),
+      %(end),
+      %(),
+      %(ctrl_class = Domain::Error),
+      %(ctrl_instance = Domain::Error.new),
+      %(ctrl_const = Domain::NUM),
+      %(ctrl_generic = Array),
+      %(ctrl_module = Helper),
+      %(ctrl_enum_val = Domain::Color::Red),
+      %(begin),
+      %(  raise Domain::Error.new),
+      %(rescue ctrl_rescued : Domain::Error),
+      %(  ctrl_rescued),
+      %(end),
+      %(begin),
+      %(  raise Domain::TimeoutFault.new),
+      %(rescue ctrl_leaf : Domain::TimeoutFault),
+      %(  ctrl_leaf),
+      %(end),
+      %(Domain.demo(Domain::Error.new, Domain::Error, Domain::Wrapper.new(1), Domain::Error.new, ->(e : Domain::Error) { Domain::TimeoutFault.new })),
+      %(Wrapper.new(A.new)),
+      %(Domain::Wrapper.new(A.new)),
+    ].join("\n") + "\n"
+
+    path = File.join(Dir.tempdir, "crystalline-type-hover-#{Random::Secure.hex(8)}.cr")
+    File.write(path, source)
+    begin
+      output = IO::Memory.new
+      Process.run("crystal", ["tool", "types", path], output: output).success?.should be_true
+      compiler_types = output.to_s
+      compiler_types.should contain("ctrl_class : Domain::Error.class")
+      compiler_types.should contain("ctrl_instance : Domain::Error\n")
+      compiler_types.should contain("ctrl_const : Int32")
+      compiler_types.should contain("ctrl_generic : Array(T).class")
+      compiler_types.should contain("ctrl_module : Helper:Module")
+      compiler_types.should contain("ctrl_enum_val : Domain::Color\n")
+      compiler_types.should contain("ctrl_rescued : Domain::Error+\n")
+      compiler_types.should contain("ctrl_leaf : Domain::TimeoutFault\n")
+
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      result = Crystalline::Analysis.compile(
+        server,
+        URI.parse("file://#{path}"),
+        lib_path: File.join(Dir.current, "lib"),
+        ignore_diagnostics: true,
+        wants_doc: true,
+      ).not_nil!
+
+      cold_query = Crystalline::Lightweight::Query.new(
+        Crystalline::Lightweight::Index.from_source(source, path).not_nil!,
+        secondary: early_index,
+      )
+      published_query = Crystalline::Lightweight::Query.new(
+        Crystalline::Lightweight::Index.from_program(result.program),
+        Crystalline::Lightweight::Summary.from_result(result),
+        secondary: prelude_index,
+      )
+
+      lines = source.lines(chomp: false)
+      cases = [
+        {"local_err = Error.new", "Error", 0, "Domain::Error.class", "Domain error docs"},
+        {"    local_err\n", "local_err", 0, "local_err : Domain::Error", "Domain error docs"},
+        {"typed_local : Error = Error.new", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"typed_local : Error = Error.new", "Error", 1, "Domain::Error.class", "Domain error docs"},
+        {"uninit_err = uninitialized Error", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"root_err = ::Error.new", "::Error", 0, "Error.class", "Root error docs"},
+        {"nested_w = Wrapper.new(A.new)", "Wrapper", 0, "Domain::Wrapper(Value).class", nil},
+        {"root_w = ::Wrapper.new(A.new)", "::Wrapper", 0, "Wrapper(Element).class", nil},
+        {"arr = Array(Int32).new", "Array", 0, "Array(T).class", nil},
+        {"arr = Array(Int32).new", "Int32", 0, "Int32", nil},
+        {"bare_arr = Array.new(1, 0)", "Array", 0, "Array(T).class", nil},
+        {"m = Money.new(100)", "Money", 0, "Money.class", nil},
+        {"h = Helper.ping", "Helper", 0, "Helper:Module", nil},
+        {"c_type = Color.parse", "Color", 0, "Domain::Color.class", nil},
+        {"c_val = Color::Red", "Color::Red", 0, "Domain::Color", nil},
+        {"n = NUM", "NUM", 0, "Int32", nil},
+        {"rn = ::NUM", "::NUM", 0, "String", nil},
+        {"e_const = ERR", "ERR", 0, "Domain::Error", nil},
+        {"flag = LATE_FLAG", "LATE_FLAG", 0, "UInt8", nil},
+        {"a_err = ErrAlias.new", "ErrAlias", 0, "Domain::Error.class", "Domain error docs"},
+        {"u = URI.parse", "URI", 0, "URI.class", nil},
+        {"j = JSON.parse", "JSON", 0, "JSON:Module", nil},
+        {"hdr = HTTP::Headers", "HTTP::Headers", 0, "HTTP::Headers.class", nil},
+        {"checked = local_err.is_a?(Error)", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"cast_err = local_err.as(Error)", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"casted = local_err.as?(Error)", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"sz1 = sizeof(Error)", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"sz2 = instance_sizeof(Error)", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"al1 = alignof(Error)", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"al2 = instance_alignof(Error)", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"off = offsetof(Money, @cents)", "Money", 0, "Money", nil},
+        {"typed_arr = [] of Error", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"typed_hash = {} of String => TimeoutFault", "TimeoutFault", 0, "Domain::TimeoutFault", nil},
+        {"proc_lit = ->(px : Error)", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"proc_lit = ->(px : Error)", "TimeoutFault", 0, "Domain::TimeoutFault", nil},
+        {"proc_lit = ->(px : Error)", "TimeoutFault", 1, "Domain::TimeoutFault.class", nil},
+        {"proc_ptr = ->Error.new", "Error", 0, "Domain::Error.class", "Domain error docs"},
+        {"typeof_val = typeof(Error)", "Error", 0, "Domain::Error.class", "Domain error docs"},
+        {"when Error\n", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"when TimeoutFault.class", "TimeoutFault", 0, "Domain::TimeoutFault", nil},
+        {"when {Error, TimeoutFault}", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"when {Error, TimeoutFault}", "TimeoutFault", 0, "Domain::TimeoutFault", nil},
+        {"when Error.new.is_a?(Error)", "Error", 0, "Domain::Error.class", "Domain error docs"},
+        {"when Error.new.is_a?(Error)", "Error", 1, "Domain::Error", "Domain error docs"},
+        {"rescue problem : Error", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"raise TimeoutFault.new", "TimeoutFault", 0, "Domain::TimeoutFault.class", nil},
+        {"rescue multi : Error | TimeoutFault", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"rescue multi : Error | TimeoutFault", "TimeoutFault", 0, "Domain::TimeoutFault", nil},
+        {"rescue alias_ex : ErrAlias", "ErrAlias", 0, "Domain::Error", "Domain error docs"},
+        {"rescue mod_ex : Helper", "Helper", 0, "Helper", nil},
+        {"rescue Error\n", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"class SubError < Error", "SubError", 0, "Domain::SubError", nil},
+        {"class SubError < Error", "Error", 1, "Domain::Error", "Domain error docs"},
+        {"include Helper", "Helper", 0, "Helper", nil},
+        {"extend Helper", "Helper", 0, "Helper", nil},
+        {"@ivar : Error?", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"@@cvar : Error?", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"enum Color : UInt8", "Color", 0, "Domain::Color", nil},
+        {"enum Color : UInt8", "UInt8", 0, "UInt8", nil},
+        {"record Entry, err : Error = Error.new", "Entry", 0, "Domain::Entry", nil},
+        {"record Entry, err : Error = Error.new", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"record Entry, err : Error = Error.new", "Error", 1, "Domain::Error.class", "Domain error docs"},
+        {"alias ErrAlias = Error", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"type SampleInt = Int32", "Int32", 0, "Int32", nil},
+        {"x : Int32", "Int32", 0, "Int32", nil},
+        {"fun calc(p : Point) : Int32", "Int32", 0, "Int32", nil},
+        {"def self.demo(param : Error", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"def self.demo(param : Error", "Error", 1, "Domain::Error", "Domain error docs"},
+        {"def self.demo(param : Error", "Wrapper", 0, "Domain::Wrapper(Value)", nil},
+        {"def self.demo(param : Error", "Int32", 0, "Int32", nil},
+        {"def self.demo(param : Error", "TimeoutFault", 0, "Domain::TimeoutFault", nil},
+        {"def self.demo(param : Error", "TimeoutFault", 1, "Domain::TimeoutFault", nil},
+        {"def self.demo(param : Error", "Error", 4, "Domain::Error", "Domain error docs"},
+        {"def self.demo(param : Error", "Error", 5, "Domain::Error.class", "Domain error docs"},
+        {"def self.demo(param : Error", "Color", 0, "Domain::Color", nil},
+      ]
+
+      [cold_query, published_query].each_with_index do |query, idx|
+        phase = idx == 0 ? "cold" : "published"
+        cases.each do |needle, token, occurrence, expected_type, expected_doc|
+          row = lines.index! { |item| item.includes?(needle) }
+          col = 0
+          (occurrence + 1).times do |step|
+            col = lines[row].index!(token, step == 0 ? 0 : col + 1)
+          end
+          hover = Crystalline::Lightweight::Hover.hover(source, row, col, query)
+          hover.should_not be_nil, "#{phase}: missing hover for #{token}##{occurrence} on #{needle.strip}"
+          value = hover_value(hover.not_nil!)
+          value.lines[1]?.should eq(expected_type), "#{phase}: wrong hover for #{token}##{occurrence} on #{needle.strip}"
+          if expected_doc
+            value.should contain(expected_doc), "#{phase}: missing doc for #{token}##{occurrence} on #{needle.strip}"
+          end
+        end
+      end
+
+      fun_row = lines.index! { |item| item.includes?("fun calc(p : Point) : Int32") }
+      point_hover = Crystalline::Lightweight::Hover.hover(source, fun_row, lines[fun_row].index!("Point"), published_query)
+      point_hover.should_not be_nil
+      hover_value(point_hover.not_nil!).lines[1]?.should eq("LibSample::Point")
+    ensure
+      File.delete(path) if File.exists?(path)
+    end
+  end
+
+  it "handles invalid typeof aliases cleanly without crashing" do
+    source = <<-CRYSTAL
+      alias Quantity = typeof(1)
+      value = Quantity
+      typed : Quantity = 1
+      CRYSTAL
+    indexed = Crystalline::Lightweight::Index.from_source(source).not_nil!
+    query = Crystalline::Lightweight::Query.new(indexed)
+
+    value_hover = Crystalline::Lightweight::Hover.hover(source, 1, 8, query)
+    value_hover.should_not be_nil
+    hover_value(value_hover.not_nil!).lines[1]?.should eq("typeof(1)")
+
+    typed_hover = Crystalline::Lightweight::Hover.hover(source, 2, 8, query)
+    typed_hover.should_not be_nil
+    hover_value(typed_hover.not_nil!).lines[1]?.should eq("typeof(1)")
+  end
 end
