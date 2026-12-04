@@ -31,6 +31,40 @@ private def build_program_definition_query(source : String)
 end
 
 describe Crystalline::Lightweight::Definitions do
+  it "resolves shadowed constants at declarations and references in source and compiled indexes" do
+    source = <<-CRYSTAL
+      Log = 1
+      module Outer
+        Log = 2
+        def self.value
+          {Log, ::Log, Outer::Log}
+        end
+      end
+      puts Outer.value
+    CRYSTAL
+
+    file_uri = URI.parse("file:///tmp/standalone.cr")
+    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    old_index = Crystalline::Lightweight::Index.from_source("Log = 0\nmodule Outer\n  Log = 0\nend", "/tmp/old.cr").not_nil!
+    queries = [
+      Crystalline::Lightweight::Query.new(source_index),
+      Crystalline::Lightweight::Query.new(old_index, overlay: source_index),
+      build_program_definition_query(source),
+    ]
+    queries.each do |query|
+      lines = source.lines
+      { {2, lines[2].index("Log").not_nil!, 2},
+       {4, lines[4].index("Log").not_nil!, 2},
+       {4, lines[4].index("::Log").not_nil! + 2, 0},
+       {4, lines[4].index("Outer::Log").not_nil! + 7, 2} }.each do |line, column, expected|
+        locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line, column, query)
+        locations.should_not be_nil
+        locations.not_nil!.first.range.start.line.should eq(expected)
+        locations.not_nil!.first.uri.should eq(file_uri.to_s) unless query == queries.last
+      end
+    end
+  end
+
   it "finds type definitions in standalone syntax-only files" do
     source = <<-CRYSTAL
       class Clazz

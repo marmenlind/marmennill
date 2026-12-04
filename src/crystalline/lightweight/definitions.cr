@@ -60,7 +60,7 @@ module Crystalline::Lightweight
         return {definitions, definitions ? "resolved" : "no lightweight method definitions for receiver '#{receiver}' and method '#{token}'"}
       end
 
-      if Resolver.type_name?(token)
+      if Resolver.type_name?(token.lchop("::"))
         definitions = locations_for_type(token)
         return {definitions, definitions ? "resolved" : "no lightweight type definition for '#{token}'"}
       end
@@ -155,6 +155,7 @@ module Crystalline::Lightweight
         end
       end
 
+      return if type_name.includes?("::")
       matches = type_defs.select do |info|
         info.name == type_name || info.name.split("::").last == type_name
       end

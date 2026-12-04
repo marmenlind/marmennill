@@ -179,6 +179,7 @@ module Crystalline::Lightweight
       when Crystal::Expressions
         node.expressions.each { |expression| index_syntax_node(expression, namespace) }
       when Crystal::Assign
+        index_constant(node, namespace)
         # `COLORS = %w(...)` — a top-level word-list constant that macro
         # loops iterate (`{% for name in COLORS %}`).
         index_constant_word_list(node)
@@ -443,6 +444,7 @@ module Crystalline::Lightweight
               index_shorthand_ivar_args(inner_def, type_info)
             elsif assign = expression.exp.as?(Crystal::Assign)
               index_constant_word_list(assign)
+              index_constant(assign, type_name)
             end
           when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::AnnotationDef
             index_nested_type(expression, type_info, type_name)
@@ -462,6 +464,7 @@ module Crystalline::Lightweight
           when Crystal::TypeDeclaration
             index_ivar_declaration(expression, type_info)
           when Crystal::Assign
+            index_constant(expression, type_name)
             index_ivar_assignment(expression, type_info)
           when Crystal::MacroIf
             # `{% if flag?(:preview_mt) %}` branches contain real code, but
@@ -481,6 +484,8 @@ module Crystalline::Lightweight
         if inner_def = node.exp.as?(Crystal::Def)
           type_info.methods << method_info_for(inner_def, owner: type_name, class_method: !inner_def.receiver.nil?)
           index_ivar_assignments(inner_def.body, type_info)
+        elsif assign = node.exp.as?(Crystal::Assign)
+          index_constant(assign, type_name)
         end
       when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::AnnotationDef
         # A body consisting of a single nested type is not wrapped in Expressions.
@@ -507,8 +512,22 @@ module Crystalline::Lightweight
       when Crystal::TypeDeclaration
         index_ivar_declaration(node, type_info)
       when Crystal::Assign
+        index_constant(node, type_name)
         index_ivar_assignment(node, type_info)
       end
+    end
+
+    private def index_constant(node : Crystal::Assign, namespace : String?)
+      return unless target = node.target.as?(Crystal::Path)
+      name = target.to_s
+      name = if name.starts_with?("::")
+               name.lchop("::")
+             elsif namespace
+               "#{namespace}::#{name}"
+             else
+               name
+             end
+      @types[name] ||= TypeInfo.new(name, TypeKind::Constant, location: target.location, name_location: target.location)
     end
 
     # Records class-level ivar declarations (`@x : T`), so receivers resolve

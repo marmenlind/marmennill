@@ -82,13 +82,14 @@ module Crystalline::Lightweight
 
     def resolve_type_name(name : String, namespace : String? = nil) : String?
       normalized = name.strip
+      global = normalized.starts_with?("::")
       normalized = normalized.lchop("::")
 
       # Lexical resolution: a name defined in the enclosing namespace
       # shadows the top-level one (`Priority::Value` beats the stdlib's
       # root `struct Value`), so try the qualified candidates before the
       # bare-known fast path.
-      if namespace
+      if namespace && !global
         namespace_candidates(namespace).each do |prefix|
           candidate = "#{prefix}::#{normalized}"
           return candidate if find_type(candidate)
@@ -99,13 +100,15 @@ module Crystalline::Lightweight
 
       if normalized.includes?("::") && !normalized.includes?('(')
         head, _, rest = normalized.partition("::")
-        if (scope = resolve_type_name(head, namespace)) && !scope.includes?('(')
+        if (scope = global ? (find_type(head) ? head : nil) : resolve_type_name(head, namespace)) && !scope.includes?('(')
           resolved = rest.split("::").reduce(scope.as(String?)) do |current, segment|
             current.try { |name| lookup_member(name, segment, Set(String).new) }
           end
           return resolved if resolved
         end
       end
+
+      return nil if global
 
       suffix = "::#{normalized}"
       suffix_matches = all_type_names.select do |candidate|
