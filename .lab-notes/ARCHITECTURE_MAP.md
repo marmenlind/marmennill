@@ -14,7 +14,7 @@ Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with 
 ### Official Compiler Integration
 - `src/crystalline/analysis/analysis.cr` (289): Dedicated compile context (`@@compile_context`), `top_level_semantic` and `error_tolerant_compile`, AST cursor lookups.
 - `src/crystalline/ext/compiler.cr` (226): In-memory `file_overrides` hook on `Crystal::Compiler`, `Program`, and `SemanticVisitor`.
-- `src/crystalline/ext/boehm.cr` (13): Boehm GC tuning hooks (currently commented out defaults).
+- GC initialization and collection policy come from Crystal’s standard `gc/boehm.cr`. The unused local GC wrapper and tuning declarations have been removed.
 
 ### Lightweight Query Engine (`src/crystalline/lightweight/`)
 - `inference.cr` (2224): Per-def AST type inference walker, local/ivar seeding, call/block return inference, same-file fallback.
@@ -62,7 +62,17 @@ The production build command passed. The targeted result cache, workspace, query
 
 The focused snapshot regression checks generated method definitions, typed return values, nested macro locations, unchanged coordinates, and unchanged compiler AST locations. Existing workspace tests cover dirty buffers, edits, saved files, query publication, and semantic fallback. No redundant tests were found in the inspected result cache, workspace, or query resource specs. The API review removed a name-location capability check because both Crystal 1.22.3 `Def` and `Macro` provide that property.
 
-Full-suite score and peak RSS remain the responsibility of Tier 0. The historical benchmark baseline was 1518.21 MB, with a target of at most 1366.39 MB. The live-heap probe measures ownership and must not be presented as a full-suite RSS result.
+The current suite baseline is 586.59 MB LavinMQ peak RSS and weighted score 0.4956. The current RSS target is at most 527.93 MB. Tier 0 measures the full suites. The older 1518.21 MB baseline and the long fallback probes above used different workloads and must not be compared with the current suite target. Live GC heap, process RSS, and suite peak RSS are separate measurements.
+
+## Startup GC consolidation
+
+The startup GC pass removes the unused 13-line `ext/boehm.cr` extension. Its `GC.init` override only called `previous_def`, its tuning calls were disabled, and none of its three extra declarations had callers. Crystal now owns the complete GC initialization API. This is a source deletion with unchanged collection policy, not a measured memory optimization. No lifecycle behavior changed, so no new regression spec was added.
+
+Reproduce the phase counters with `CRYSTAL_PATH=src:lib:/usr/share/crystal/src crystal run .lab-notes/startup_gc_probe.cr`. The probe waits up to 60 seconds for prelude publication, then measures dependency analysis, full compilation and snapshot publication, and ten semantic cursor queries. It replaces the client's progress acknowledgement with a direct callback because the standalone server has no connected client. It performs no forced collection. A warm prelude loaded in 80.49 ms with 29.64 MB allocated and four collections. Dependency publication took 2599.16 ms with 375.73 MB allocated and six collections. Full compilation and publication took 9193.03 ms with 1186.40 MB allocated and five collections. Process high-water RSS reached 1117.41 MiB at publication and 1148.85 MiB after the queries. Each query returned four nodes, allocated about 6.2 MB, took 106 to 119 ms, and caused no collection. Heap minus free bytes at these boundaries includes objects not yet reclaimed and does not establish retained graph size.
+
+The existing binary's cold LSP phase probe completed startup compilation at 9.04 seconds. Across 40 requests it reported median 111.07 ms, 18 requests over 200 ms, and peak RSS 1232.00 MiB. The run overlapped compiler processes, so latency is confounded by contention. The one 20-case smoke on the rebuilt binary also overlapped compiler processes. It returned 9 exact definitions, 10 matching hovers, 16 completion hits, and one fresh edit with no stale results, errors, or timeouts. Completion median was 93.39 ms. Smoke peak RSS was 348.11 MB before completed startup and does not validate the current suite RSS target. No latency or RSS improvement is claimed. Full-suite score neutrality remains for Tier 0.
+
+The optimized build passed and the snapshot resources, result cache, and workspace interactive specs passed all 27 examples. The five recent commits and the analysis, workspace, snapshot, query, and prelude paths were reviewed for simplification. No further safe deletion was identified in compiler publication guards or query fallback behavior. The inspected snapshot, result cache, and workspace specs protect distinct lifecycle or freshness behavior and were retained. No production names or signatures were added.
 
 ## Multi-Stage Roadmap
 1. Stage 1 (Latency and Memory): Profile and bring LavinMQ `p50` latency below 30 ms (`p95` < 150 ms) and peak RSS below 800 MB while preserving accuracy.
