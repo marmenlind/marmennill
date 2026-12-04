@@ -334,4 +334,189 @@ describe Crystalline::Lightweight::Definitions do
     locations.should_not be_nil
     locations.not_nil!.first.range.start.line.should eq(1)
   end
+
+  it "resolves binary operators across spacing, grouping, multiline, inheritance, overrides, overloads, and dirty overlays" do
+    source = <<-CRYSTAL
+      class Parent
+        def +(other : Int32) : self
+          self
+        end
+
+        def <<(other) : self
+          self
+        end
+
+        def ==(other : self) : Bool
+          true
+        end
+      end
+
+      class Child < Parent
+      end
+
+      class OverrideChild < Parent
+        def +(other : Int32) : self
+          self
+        end
+      end
+
+      class OverloadChild < Parent
+        def +(other : String) : String
+          other
+        end
+      end
+
+      class Outer
+        private class Buffer < Parent
+        end
+
+        def write(io : Buffer)
+          io << "a" << 1 << "b"
+        end
+      end
+
+      def foo! : Int32
+        1
+      end
+
+      def demo(x : Child, o : OverrideChild, v : OverloadChild, u)
+        x+1
+        x + 1
+        (x + 1) + 2
+        (x + 1) +
+          2
+        (o + 1) +
+          2
+        (v + 1) + "a"
+        x==x
+        foo!
+        u+1
+      end
+    CRYSTAL
+
+    file_uri = URI.parse("file:///tmp/operators.cr")
+    query = build_definition_query(source)
+    lines = source.lines(chomp: false)
+
+    parent_plus = lines.index! { |line| line.includes?("def +(other : Int32)") }
+    parent_lshift = lines.index! { |line| line.includes?("def <<(other)") }
+    parent_eq = lines.index! { |line| line.includes?("def ==(other : self)") }
+    override_plus = lines.index!(parent_plus + 1) { |line| line.includes?("def +(other : Int32)") }
+    overload_plus = lines.index! { |line| line.includes?("def +(other : String)") }
+    foo_bang = lines.index! { |line| line.includes?("def foo!") }
+
+    chain_line = lines.index! { |line| line.includes?(%(io << "a" << 1 << "b")) }
+    first_shift = lines[chain_line].index("<<").not_nil!
+    last_shift = lines[chain_line].rindex("<<").not_nil!
+    [first_shift, last_shift].each do |col|
+      locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, chain_line, col, query)
+      locs.should_not be_nil
+      locs.not_nil!.map(&.range.start.line).should eq([parent_lshift])
+    end
+
+    compact_line = lines.index! { |line| line.strip == "x+1" }
+    spaced_line = lines.index! { |line| line.strip == "x + 1" }
+    grouped_line = lines.index! { |line| line.strip == "(x + 1) + 2" }
+    multiline_line = lines.index! { |line| line.strip == "(x + 1) +" }
+    override_line = lines.index! { |line| line.strip == "(o + 1) +" }
+    overload_line = lines.index! { |line| line.strip == %((v + 1) + "a") }
+    eq_line = lines.index! { |line| line.strip == "x==x" }
+    bang_line = lines.index! { |line| line.strip == "foo!" }
+    untyped_line = lines.index! { |line| line.strip == "u+1" }
+
+    {
+      {compact_line, lines[compact_line].index("+").not_nil!, parent_plus},
+      {spaced_line, lines[spaced_line].index("+").not_nil!, parent_plus},
+      {grouped_line, lines[grouped_line].index("+").not_nil!, parent_plus},
+      {grouped_line, lines[grouped_line].rindex("+").not_nil!, parent_plus},
+      {multiline_line, lines[multiline_line].index("+").not_nil!, parent_plus},
+      {multiline_line, lines[multiline_line].rindex("+").not_nil!, parent_plus},
+      {override_line, lines[override_line].index("+").not_nil!, override_plus},
+      {override_line, lines[override_line].rindex("+").not_nil!, override_plus},
+      {overload_line, lines[overload_line].index("+").not_nil!, parent_plus},
+      {overload_line, lines[overload_line].rindex("+").not_nil!, overload_plus},
+      {eq_line, lines[eq_line].index("==").not_nil!, parent_eq},
+      {bang_line, lines[bang_line].index("!").not_nil!, foo_bang},
+    }.each do |line_num, col, expected_line|
+      locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
+      locs.should_not be_nil
+      locs.not_nil!.map(&.range.start.line).should eq([expected_line])
+    end
+
+    Crystalline::Lightweight::Definitions.definitions(source, file_uri, untyped_line, lines[untyped_line].index("+").not_nil!, query).should be_nil
+
+    dirty_source = source.sub(/class Child < Parent\n\s*end/, "class Child < Parent\n  def +(other : Int32) : self\n    self\n  end\nend")
+    base_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    overlay_index = Crystalline::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
+    dirty_query = Crystalline::Lightweight::Query.new(base_index, overlay: overlay_index)
+    dirty_lines = dirty_source.lines(chomp: false)
+    child_override = dirty_lines.index!(parent_plus + 1) { |line| line.includes?("def +(other : Int32)") }
+    dirty_compact = dirty_lines.index! { |line| line.strip == "x+1" }
+    dirty_locs = Crystalline::Lightweight::Definitions.definitions(dirty_source, file_uri, dirty_compact, dirty_lines[dirty_compact].index("+").not_nil!, dirty_query)
+    dirty_locs.should_not be_nil
+    dirty_locs.not_nil!.map(&.range.start.line).should eq([child_override])
+  end
+
+  it "resolves cold stdlib primitive, comparison, string, and io binary operators" do
+    Crystalline::EnvironmentConfig.run
+    early_index = Crystalline::Lightweight::PreludeIndex.available[0].not_nil!
+
+    source = <<-CRYSTAL
+      class Writer
+        private class Buffer < IO
+          def read(slice : Bytes) : Int32
+            0
+          end
+
+          def write(slice : Bytes) : Nil
+          end
+        end
+
+        MAX_LIMIT = 255
+
+        def initialize
+          @io = Buffer.new
+          @count = 0_i64
+        end
+
+        def emit(name : String)
+          io = @io
+          io << "# " << name << "\\n"
+          total = @count + 1_i64
+          over = name.bytesize > MAX_LIMIT
+          same = name == "ok"
+          joined = name + "!"
+          @count += 1_i64
+          {total, over, same, joined}
+        end
+      end
+    CRYSTAL
+
+    file_uri = URI.parse("file:///tmp/stdlib_ops.cr")
+    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    query = Crystalline::Lightweight::Query.new(source_index, secondary: early_index)
+    lines = source.lines(chomp: false)
+
+    shift_line = lines.index! { |line| line.includes?(%(io << "# " << name <<)) }
+    plus_line = lines.index! { |line| line.includes?("@count + 1_i64") }
+    gt_line = lines.index! { |line| line.includes?("name.bytesize > MAX_LIMIT") }
+    eq_line = lines.index! { |line| line.includes?(%(name == "ok")) }
+    str_plus_line = lines.index! { |line| line.includes?(%(name + "!")) }
+    op_assign_line = lines.index! { |line| line.includes?("@count += 1_i64") }
+
+    {
+      {shift_line, lines[shift_line].rindex("<<").not_nil!, "io.cr", 177},
+      {plus_line, lines[plus_line].index("+").not_nil!, "primitives.cr", 427},
+      {gt_line, lines[gt_line].index(">").not_nil!, "primitives.cr", 427},
+      {eq_line, lines[eq_line].index("==").not_nil!, "string.cr", 3076},
+      {str_plus_line, lines[str_plus_line].index("+").not_nil!, "string.cr", 3262},
+      {op_assign_line, lines[op_assign_line].index("+=").not_nil!, "primitives.cr", 427},
+    }.each do |line_num, col, expected_file, expected_line|
+      locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
+      locs.should_not be_nil
+      locs.not_nil!.size.should eq(1)
+      locs.not_nil!.first.uri.should end_with("/#{expected_file}")
+      locs.not_nil!.first.range.start.line.should eq(expected_line)
+    end
+  end
 end

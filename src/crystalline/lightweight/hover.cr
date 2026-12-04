@@ -26,8 +26,25 @@ module Crystalline::Lightweight
       line = @source.lines(chomp: false)[@line_number]?
       return {nil, "no line at cursor"} unless line
 
+      if op_index = Resolver.operator_cursor_index(line, @column_number)
+        unless SourceMask.new(@source).comment_or_string?(@line_number, op_index)
+          if op_result = Resolver.resolve_binary_operator(@source, @line_number, op_index, @query)
+            return binary_operator_hover(op_result[0], op_result[1])
+          end
+        end
+      end
+
       span = Resolver.token_span(line, @column_number)
-      return {nil, "no token at cursor"} unless span
+      unless span
+        if op_index = Resolver.operator_cursor_index(line, @column_number, allow_preceding: true)
+          unless SourceMask.new(@source).comment_or_string?(@line_number, op_index)
+            if op_result = Resolver.resolve_binary_operator(@source, @line_number, op_index, @query)
+              return binary_operator_hover(op_result[0], op_result[1])
+            end
+          end
+        end
+        return {nil, "no token at cursor"}
+      end
 
       start_index, end_index = span
       if SourceMask.new(@source).comment_or_string?(@line_number, start_index)
@@ -94,6 +111,19 @@ module Crystalline::Lightweight
       "as?"          => "as?(type : T.class) : T | Nil",
     }
 
+    private def binary_operator_hover(op_call : Resolver::BinaryOperatorCall, matches : Array({String, Array(MethodInfo)})) : {LSP::Hover?, String}
+      signatures = [] of String
+      doc : String? = nil
+      matches.each do |receiver_type, methods|
+        methods.each do |method|
+          signatures << format_method(method, include_owner: true, receiver_type: receiver_type)
+          doc ||= method.doc
+        end
+      end
+      return {nil, "no lightweight binary operator hover for '#{op_call.name}'"} if signatures.empty?
+      {build_hover(signatures, doc), "resolved"}
+    end
+
     private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
       type_names, class_method = Resolver.receiver_types(@source, @line_number, analysis_column, receiver, @query)
       if type_names.empty?
@@ -106,26 +136,24 @@ module Crystalline::Lightweight
         return
       end
 
-      methods = type_names.flat_map do |type_name|
-        # `parser.wants_doc = true` hovers the base name: also match the
-        # setter form (`wants_doc=`) so assignment targets resolve.
-        # methods_named falls back to the subtypes of compiler hierarchy
-        # roots (`Crystal::ASTNode#name` resolves through `Var`), the
-        # same fallback completion applies.
-        @query.methods_named(type_name, method_name, class_method: class_method) +
-          @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
+      signatures = [] of String
+      doc : String? = nil
+      type_names.each do |type_name|
+        found = @query.methods_named(type_name, method_name, class_method: class_method) +
+                @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
+        found.each do |method|
+          signatures << format_method(method, include_owner: true, receiver_type: type_name)
+          doc ||= method.doc
+        end
       end
-      if methods.empty?
+      if signatures.empty?
         if signature = SPECIAL_METHOD_HOVERS[method_name]?
           return build_hover([signature], nil)
         end
         return
       end
 
-      build_hover(
-        methods.map { |method| format_method(method, include_owner: true) },
-        methods.compact_map(&.doc).first?,
-      )
+      build_hover(signatures, doc)
     end
 
     private def hover_for_type(type_name : String) : LSP::Hover?
@@ -225,7 +253,7 @@ module Crystalline::Lightweight
       MARKDOWN
     end
 
-    private def format_method(method : MethodInfo, *, include_owner = false) : String
+    private def format_method(method : MethodInfo, *, include_owner = false, receiver_type : String? = nil) : String
       args = method.args.map do |arg|
         if restriction = arg.restriction
           "#{arg.name} : #{restriction}"
@@ -242,7 +270,15 @@ module Crystalline::Lightweight
 
         str << method.name
         str << "(#{args})"
-        str << " : #{method.return_type}" if method.return_type
+        if return_type = method.return_type
+          rendered_return = if receiver_type && (return_type == "self" || return_type.includes?("self"))
+                              parts = TypeUtils.expand_type_names(return_type)
+                              parts.includes?("self") ? parts.map { |t| t == "self" ? receiver_type : t }.join(" | ") : return_type
+                            else
+                              return_type
+                            end
+          str << " : #{rendered_return}"
+        end
       end
     end
   end

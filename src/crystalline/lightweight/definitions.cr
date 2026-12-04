@@ -42,8 +42,25 @@ module Crystalline::Lightweight
         end
       end
 
+      if (query = @query) && (op_index = Resolver.operator_cursor_index(line, @column_number))
+        unless SourceMask.new(@source).comment_or_string?(@line_number, op_index)
+          if op_result = Resolver.resolve_binary_operator(@source, @line_number, op_index, query)
+            return binary_operator_definitions(op_result[0], op_result[1])
+          end
+        end
+      end
+
       span = Resolver.token_span(line, @column_number)
-      return {nil, "no token at cursor"} unless span
+      unless span
+        if (query = @query) && (op_index = Resolver.operator_cursor_index(line, @column_number, allow_preceding: true))
+          unless SourceMask.new(@source).comment_or_string?(@line_number, op_index)
+            if op_result = Resolver.resolve_binary_operator(@source, @line_number, op_index, query)
+              return binary_operator_definitions(op_result[0], op_result[1])
+            end
+          end
+        end
+        return {nil, "no token at cursor"}
+      end
 
       start_index, end_index = span
       if SourceMask.new(@source).comment_or_string?(@line_number, start_index)
@@ -105,6 +122,14 @@ module Crystalline::Lightweight
       end
 
       {nil, "unsupported definitions token '#{token}'"}
+    end
+
+    private def binary_operator_definitions(op_call : Resolver::BinaryOperatorCall, matches : Array({String, Array(MethodInfo)})) : {Array(LSP::Location)?, String}
+      methods = matches.flat_map(&.[1])
+      if locations = build_method_locations(methods)
+        return {locations, "resolved"}
+      end
+      {nil, "no lightweight binary operator definitions for '#{op_call.name}'"}
     end
 
     private def locations_for_method(receiver : String, method_name : String, analysis_column : Int32, query : Query) : Array(LSP::Location)?
@@ -465,6 +490,7 @@ module Crystalline::Lightweight
         lsp_location(start_location, end_location)
       end
 
+      locations = locations.uniq
       locations.empty? ? nil : locations
     end
 
@@ -482,6 +508,7 @@ module Crystalline::Lightweight
         lsp_location(name_location, end_location)
       end
 
+      locations = locations.uniq
       locations.empty? ? nil : locations
     end
 
@@ -499,6 +526,7 @@ module Crystalline::Lightweight
         lsp_location(start_location, end_location)
       end
 
+      locations = locations.uniq
       locations.empty? ? nil : locations
     end
 
@@ -526,6 +554,8 @@ module Crystalline::Lightweight
         visit_defs(node.body, infos, qualify_type_name(node.name.to_s, namespace))
       when Crystal::ModuleDef
         visit_defs(node.body, infos, qualify_type_name(node.name.to_s, namespace))
+      when Crystal::VisibilityModifier
+        visit_defs(node.exp, infos, namespace)
       when Crystal::Def
         infos << DefInfo.new(owner: namespace, definition: node, class_method: !node.receiver.nil?)
       end

@@ -708,4 +708,87 @@ describe Crystalline::Lightweight::Hover do
     hover.should_not be_nil
     hover_value(hover.not_nil!).should contain("nil? : Bool")
   end
+
+  it "hovers binary operators across spacing, grouping, multiline, inherited self returns, overrides, and overloads" do
+    source = <<-CRYSTAL
+      class Parent
+        def +(other : Int32) : self
+          self
+        end
+
+        def <<(other) : self
+          self
+        end
+      end
+
+      class Child < Parent
+      end
+
+      class OverrideChild < Parent
+        def +(other : Int32) : self
+          self
+        end
+      end
+
+      class OverloadChild < Parent
+        def +(other : String) : String
+          other
+        end
+      end
+
+      class Outer
+        private class Buffer < Parent
+        end
+
+        def write(io : Buffer)
+          io << "a" << 1 << "b"
+        end
+      end
+
+      def demo(x : Child, o : OverrideChild, v : OverloadChild, u)
+        x+1
+        x + 1
+        (x + 1) + 2
+        (x + 1) +
+          2
+        (o + 1) +
+          2
+        (v + 1) + "a"
+        u+1
+      end
+    CRYSTAL
+
+    query = build_syntax_hover_query(source)
+    lines = source.lines(chomp: false)
+
+    chain_line = lines.index! { |line| line.includes?(%(io << "a" << 1 << "b")) }
+    compact_line = lines.index! { |line| line.strip == "x+1" }
+    spaced_line = lines.index! { |line| line.strip == "x + 1" }
+    grouped_line = lines.index! { |line| line.strip == "(x + 1) + 2" }
+    multiline_line = lines.index! { |line| line.strip == "(x + 1) +" }
+    override_line = lines.index! { |line| line.strip == "(o + 1) +" }
+    overload_line = lines.index! { |line| line.strip == %((v + 1) + "a") }
+    untyped_line = lines.index! { |line| line.strip == "u+1" }
+
+    {
+      {chain_line, lines[chain_line].index("<<").not_nil!, "Parent#<<(other) : Outer::Buffer"},
+      {chain_line, lines[chain_line].rindex("<<").not_nil!, "Parent#<<(other) : Outer::Buffer"},
+      {compact_line, lines[compact_line].index("+").not_nil!, "Parent#+(other : Int32) : Child"},
+      {spaced_line, lines[spaced_line].index("+").not_nil!, "Parent#+(other : Int32) : Child"},
+      {grouped_line, lines[grouped_line].index("+").not_nil!, "Parent#+(other : Int32) : Child"},
+      {grouped_line, lines[grouped_line].rindex("+").not_nil!, "Parent#+(other : Int32) : Child"},
+      {multiline_line, lines[multiline_line].index("+").not_nil!, "Parent#+(other : Int32) : Child"},
+      {multiline_line, lines[multiline_line].rindex("+").not_nil!, "Parent#+(other : Int32) : Child"},
+      {override_line, lines[override_line].index("+").not_nil!, "OverrideChild#+(other : Int32) : OverrideChild"},
+      {override_line, lines[override_line].rindex("+").not_nil!, "OverrideChild#+(other : Int32) : OverrideChild"},
+      {overload_line, lines[overload_line].index("+").not_nil!, "Parent#+(other : Int32) : OverloadChild"},
+      {overload_line, lines[overload_line].rindex("+").not_nil!, "OverloadChild#+(other : String) : String"},
+    }.each do |line_num, col, expected|
+      hover = Crystalline::Lightweight::Hover.hover(source, line_num, col, query)
+      hover.should_not be_nil
+      hover_value(hover.not_nil!).should contain(expected)
+    end
+
+    Crystalline::Lightweight::Hover.hover(source, untyped_line, lines[untyped_line].index("+").not_nil!, query).should be_nil
+  end
 end

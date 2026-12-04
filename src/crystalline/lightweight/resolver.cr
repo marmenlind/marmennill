@@ -441,6 +441,81 @@ module Crystalline::Lightweight
       char.ascii_alphanumeric? || char.in?('_', '?', '!', '@', ':')
     end
 
+    OPERATOR_CHARS = {'<', '>', '=', '!', '+', '-', '*', '/', '%', '&', '|', '^', '~'}
+
+    record BinaryOperatorCall, receiver : Crystal::ASTNode, name : String, argument : Crystal::ASTNode, location : Crystal::Location
+
+    class OperatorCallFinder < Crystal::Visitor
+      getter call : BinaryOperatorCall?
+
+      def initialize(@line : Int32, @column : Int32)
+      end
+
+      def visit(node : Crystal::Call)
+        if !@call && (obj = node.obj) && node.args.size == 1 && node.named_args.nil? &&
+           Lightweight.binary_operator?(node.name) && (location = node.name_location) &&
+           location.line_number == @line && @column >= location.column_number && @column < location.column_number + node.name.size
+          receiver = if Lightweight.comparison_operator?(node.name) && (prev = obj.as?(Crystal::Call)) &&
+                        Lightweight.comparison_operator?(prev.name) && (middle = prev.args.first?)
+                       middle
+                     else
+                       obj
+                     end
+          @call = BinaryOperatorCall.new(receiver, node.name, node.args.first, location)
+        end
+        !@call
+      end
+
+      def visit(node : Crystal::OpAssign)
+        if !@call && Lightweight.binary_operator?(node.op) && (location = node.name_location) &&
+           location.line_number == @line && @column >= location.column_number && @column < location.column_number + node.op.size + 1
+          @call = BinaryOperatorCall.new(node.target, node.op, node.value, location)
+        end
+        !@call
+      end
+
+      def visit(node : Crystal::ASTNode)
+        !@call
+      end
+    end
+
+    def operator_cursor_index(line : String, column_number : Int32, *, allow_preceding : Bool = false) : Int32?
+      return if line.empty?
+      index = PositionUtils.utf16_to_char_index(line, column_number)
+      return index if line[index]?.try(&.in?(OPERATOR_CHARS))
+      return index - 1 if allow_preceding && index > 0 && line[index - 1]?.try(&.in?(OPERATOR_CHARS))
+      nil
+    end
+
+    def resolve_binary_operator(source : String, line_number : Int32, op_index : Int32, query : Query) : {BinaryOperatorCall, Array({String, Array(MethodInfo)})}?
+      inference = Inference.for(source, line_number + 1, op_index + 1, query)
+      return unless inference && (ast = inference.ast)
+
+      finder = OperatorCallFinder.new(line_number + 1, op_index + 1)
+      ast.accept(finder)
+      return unless op_call = finder.call
+
+      receiver_types = inference.infer_types(op_call.receiver)
+      matches = [] of {String, Array(MethodInfo)}
+      unless receiver_types.empty?
+        class_method = binary_receiver_class_method?(op_call.receiver, inference, query)
+        arg_types = inference.infer_types(op_call.argument)
+        receiver_types.each do |type_name|
+          methods = query.match_binary_operator(type_name, op_call.name, arg_types, class_method: class_method)
+          matches << {type_name, methods} unless methods.empty?
+        end
+      end
+
+      {op_call, matches}
+    end
+
+    private def binary_receiver_class_method?(node : Crystal::ASTNode, inference : Inference, query : Query) : Bool
+      return false unless node.is_a?(Crystal::Path) || node.is_a?(Crystal::Generic)
+      return false unless resolved = query.resolve_type_name(node.to_s, namespace: inference.current_type_name)
+      type = query.find_type_info(resolved)
+      !(type && type.kind == TypeKind::Constant)
+    end
+
     # The token span around the cursor column (character-based), or nil
     # when the cursor is not on a token.
     def token_span(line : String, column_number : Int32) : {Int32, Int32}?
@@ -648,12 +723,7 @@ module Crystalline::Lightweight
           # concrete element types for the free vars so the chain keeps
           # `Array(X)` instead of an unresolvable `T`.
           return_type = TypeUtils.substitute_free_vars(method.return_type, method.free_vars, type_name)
-          # A `def ...; self; end` return (Colorize's macro-generated
-          # style setters) names the owner type.
-          return_type = method.owner if return_type == "self"
-          # Resolve bare return types (e.g. `ASTNode`) against the method's
-          # own namespace, the way the compiler would.
-          return_type_names(return_type, query, namespace: method.owner)
+          return_type_names(return_type, query, namespace: method.owner, self_type: type_name)
         end
       end
 
@@ -814,17 +884,14 @@ module Crystalline::Lightweight
       [] of String
     end
 
-    private def return_type_names(return_type : String?, query : Query, namespace : String? = nil) : Array(String)
+    private def return_type_names(return_type : String?, query : Query, namespace : String? = nil, self_type : String? = nil) : Array(String)
       return [] of String unless return_type
 
       TypeUtils.expand_type_names(return_type).compact_map do |type_name|
-        # `: self?`-style returns resolve to the method's owner.
         if type_name == "self"
-          next namespace ? namespace : nil
+          resolved_self = self_type || namespace
+          next resolved_self ? resolved_self : nil
         end
-        # Resolve plain names against the query (and the enclosing namespace
-        # when known, e.g. a getter's `Workspace` in `Crystalline::Controller`);
-        # generic/structured names (Array(T), Tuple(...)) are known as-is.
         resolved = query.resolve_type_name(type_name, namespace) || type_name
         next unless receiver_type_known?(resolved, query)
         resolved

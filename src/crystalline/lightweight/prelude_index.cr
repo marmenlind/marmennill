@@ -18,7 +18,7 @@ module Crystalline::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 11_u8
+    FORMAT_VERSION = 12_u8
 
     EARLY_SOURCE_FILES = %w(array.cr bool.cr channel.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr int.cr int32.cr io.cr io/error.cr json.cr kernel.cr log.cr object.cr primitives.cr raise.cr reference.cr string.cr uri.cr)
 

@@ -10,11 +10,57 @@ module Crystalline::Lightweight
     end
   end
 
-  def self.stdlib_raise_source?(filename : String?) : Bool
-    return false unless filename && filename.ends_with?("raise.cr")
-    Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).any? do |path|
-      filename == File.join(path, "raise.cr")
+  BINARY_OPERATORS = Set{
+    "<", "<=", ">", ">=", "<=>",
+    "==", "!=", "=~", "!~", "===",
+    "|", "^", "&",
+    "<<", ">>",
+    "+", "-", "&+", "&-",
+    "*", "/", "//", "%", "&*",
+    "**", "&**",
+  }
+
+  COMPARISON_OPERATORS = Set{"<=", "<", "!=", "==", "===", ">", ">="}
+
+  def self.binary_operator?(name : String) : Bool
+    BINARY_OPERATORS.includes?(name)
+  end
+
+  def self.comparison_operator?(name : String) : Bool
+    COMPARISON_OPERATORS.includes?(name)
+  end
+
+  def self.number_kind_name(kind : Crystal::NumberKind) : String
+    case kind
+    when .i8?   then "Int8"
+    when .i16?  then "Int16"
+    when .i32?  then "Int32"
+    when .i64?  then "Int64"
+    when .i128? then "Int128"
+    when .u8?   then "UInt8"
+    when .u16?  then "UInt16"
+    when .u32?  then "UInt32"
+    when .u64?  then "UInt64"
+    when .u128? then "UInt128"
+    when .f32?  then "Float32"
+    when .f64?  then "Float64"
+    else             "Int32"
     end
+  end
+
+  def self.stdlib_source?(filename : String?, basename : String) : Bool
+    return false unless filename && filename.ends_with?(basename)
+    Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).any? do |path|
+      filename == File.join(path, basename)
+    end
+  end
+
+  def self.stdlib_raise_source?(filename : String?) : Bool
+    stdlib_source?(filename, "raise.cr")
+  end
+
+  def self.stdlib_primitives_source?(filename : String?) : Bool
+    stdlib_source?(filename, "primitives.cr")
   end
 
   enum TypeKind
@@ -177,6 +223,7 @@ module Crystalline::Lightweight
       new.tap do |index|
         index.index_syntax_node(ast)
         index.index_stdlib_raise(ast) if Lightweight.stdlib_raise_source?(filename)
+        index.index_stdlib_primitives(ast) if Lightweight.stdlib_primitives_source?(filename)
       end
     rescue Crystal::SyntaxException
       nil
@@ -192,6 +239,54 @@ module Crystalline::Lightweight
         index_syntax_node(definition)
       end
     rescue Crystal::SyntaxException
+    end
+
+    protected def index_stdlib_primitives(ast : Crystal::ASTNode)
+      return unless ast.is_a?(Crystal::Expressions)
+      macro_loc = ast.expressions.find { |node| node.is_a?(Crystal::MacroIf) && node.cond.is_a?(Crystal::BoolLiteral) }.try(&.location)
+      return unless macro_loc
+
+      ints = %w(Int8 Int16 Int32 Int64 Int128 UInt8 UInt16 UInt32 UInt64 UInt128)
+      floats = %w(Float32 Float64)
+      nums = ints + floats
+      cmp_ops = %w(== != < <= > >=)
+      int_ops = %w(+ - * &+ &- &* | & ^)
+      float_ops = %w(+ - *)
+
+      nums.each do |num|
+        type_info = (@types[num] ||= TypeInfo.new(num, TypeKind::Struct))
+        nums.each do |other|
+          cmp_ops.each do |op|
+            type_info.methods << MethodInfo.new(op, num, [ArgInfo.new("other", other)], "Bool", location: macro_loc, name_location: macro_loc, name_size: op.size)
+          end
+        end
+      end
+
+      ints.each do |int|
+        type_info = @types[int]
+        ints.each do |other|
+          int_ops.each do |op|
+            type_info.methods << MethodInfo.new(op, int, [ArgInfo.new("other", other)], "self", location: macro_loc, name_location: macro_loc, name_size: op.size)
+          end
+        end
+        floats.each do |other|
+          float_ops.each do |op|
+            type_info.methods << MethodInfo.new(op, int, [ArgInfo.new("other", other)], other, location: macro_loc, name_location: macro_loc, name_size: op.size)
+          end
+        end
+      end
+
+      floats.each do |float|
+        type_info = @types[float]
+        nums.each do |other|
+          float_ops.each do |op|
+            type_info.methods << MethodInfo.new(op, float, [ArgInfo.new("other", other)], "self", location: macro_loc, name_location: macro_loc, name_size: op.size)
+          end
+        end
+        floats.each do |other|
+          type_info.methods << MethodInfo.new("/", float, [ArgInfo.new("other", other)], other, location: macro_loc, name_location: macro_loc, name_size: 1)
+        end
+      end
     end
 
     protected def index_syntax_node(node : Crystal::ASTNode, namespace : String? = nil)
@@ -453,68 +548,19 @@ module Crystalline::Lightweight
     protected def index_syntax_type_body(type_info : TypeInfo, node : Crystal::ASTNode, type_name : String)
       case node
       when Crystal::Expressions
-        node.expressions.each do |expression|
-          case expression
-          when Crystal::Def
-            type_info.methods << method_info_for(expression, owner: type_name, class_method: !expression.receiver.nil?)
-            index_ivar_assignments(expression.body, type_info)
-            index_shorthand_ivar_args(expression, type_info)
-          when Crystal::VisibilityModifier
-            # `private def` / `protected def` wrap the def in a VisibilityModifier.
-            if inner_def = expression.exp.as?(Crystal::Def)
-              type_info.methods << method_info_for(inner_def, owner: type_name, class_method: !inner_def.receiver.nil?)
-              index_ivar_assignments(inner_def.body, type_info)
-              index_shorthand_ivar_args(inner_def, type_info)
-            elsif assign = expression.exp.as?(Crystal::Assign)
-              index_constant_word_list(assign)
-              index_constant(assign, type_name)
-            end
-          when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::AnnotationDef
-            index_nested_type(expression, type_info, type_name)
-          when Crystal::Call
-            index_accessor_call(expression, type_info, type_name)
-            index_record_call(expression, type_name)
-            index_delegate_call(expression, type_info)
-          when Crystal::Alias
-            index_alias(expression, type_name)
-          when Crystal::Include, Crystal::Extend
-            index_include(expression, type_info)
-          when Crystal::Macro
-            # `macro finished` bodies (the LSP shard's request classes)
-            # expand into classes under this type's namespace: index
-            # them so `LSP::HoverRequest` and its accessors resolve.
-            index_macro_body(expression.body, type_name)
-          when Crystal::TypeDeclaration
-            index_ivar_declaration(expression, type_info)
-          when Crystal::Assign
-            index_constant(expression, type_name)
-            index_ivar_assignment(expression, type_info)
-          when Crystal::MacroIf
-            # `{% if flag?(:preview_mt) %}` branches contain real code, but
-            # the parser captures the branch as raw MacroLiteral text (it
-            # cannot evaluate the condition): re-parse each side and index
-            # it as type-body code (class vars, ivars, defs).
-            index_macro_branch(expression.then, type_info, type_name)
-            expression.else.try { |e| index_macro_branch(e, type_info, type_name) }
-          when Crystal::MacroFor
-            index_macro_for(expression, type_info, type_name)
-          end
-        end
+        node.expressions.each { |expression| index_syntax_type_body(type_info, expression, type_name) }
       when Crystal::Def
         type_info.methods << method_info_for(node, owner: type_name, class_method: !node.receiver.nil?)
         index_ivar_assignments(node.body, type_info)
+        index_shorthand_ivar_args(node, type_info)
       when Crystal::VisibilityModifier
-        if inner_def = node.exp.as?(Crystal::Def)
-          type_info.methods << method_info_for(inner_def, owner: type_name, class_method: !inner_def.receiver.nil?)
-          index_ivar_assignments(inner_def.body, type_info)
-        elsif assign = node.exp.as?(Crystal::Assign)
-          index_constant(assign, type_name)
+        if assign = node.exp.as?(Crystal::Assign)
+          index_constant_word_list(assign)
         end
+        index_syntax_type_body(type_info, node.exp, type_name)
       when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::AnnotationDef
-        # A body consisting of a single nested type is not wrapped in Expressions.
         index_nested_type(node, type_info, type_name)
       when Crystal::Call
-        # A body consisting of a single accessor macro call.
         index_accessor_call(node, type_info, type_name)
         index_record_call(node, type_name)
         index_delegate_call(node, type_info)
@@ -523,14 +569,11 @@ module Crystalline::Lightweight
       when Crystal::Include, Crystal::Extend
         index_include(node, type_info)
       when Crystal::Macro
-        # A body consisting of a single `macro finished` block.
         index_macro_body(node.body, type_name)
       when Crystal::MacroIf
-        # A body consisting of a single `{% if %}` branch.
         index_macro_branch(node.then, type_info, type_name)
         node.else.try { |e| index_macro_branch(e, type_info, type_name) }
       when Crystal::MacroFor
-        # A body consisting of a single `{% for %}` loop.
         index_macro_for(node, type_info, type_name)
       when Crystal::TypeDeclaration
         index_ivar_declaration(node, type_info)
@@ -550,7 +593,25 @@ module Crystalline::Lightweight
              else
                name
              end
-      @types[name] ||= TypeInfo.new(name, TypeKind::Constant, location: target.location, name_location: target.location)
+      type_info = (@types[name] ||= TypeInfo.new(name, TypeKind::Constant, location: target.location, name_location: target.location))
+      if (value_type = constant_value_type_name(node.value)) && !type_info.parent_types.includes?(value_type)
+        type_info.parent_types << value_type
+      end
+    end
+
+    private def constant_value_type_name(node : Crystal::ASTNode) : String?
+      case node
+      when Crystal::NumberLiteral then Lightweight.number_kind_name(node.kind)
+      when Crystal::StringLiteral then "String"
+      when Crystal::CharLiteral   then "Char"
+      when Crystal::BoolLiteral   then "Bool"
+      when Crystal::RegexLiteral  then "Regex"
+      when Crystal::SymbolLiteral then "Symbol"
+      when Crystal::Call
+        if node.name == "new" && (obj = node.obj)
+          obj.to_s if obj.is_a?(Crystal::Path) || obj.is_a?(Crystal::Generic)
+        end
+      end
     end
 
     # Records class-level ivar declarations (`@x : T`), so receivers resolve
@@ -592,7 +653,7 @@ module Crystalline::Lightweight
         node.to_s
       when Crystal::StringLiteral then "String"
       when Crystal::BoolLiteral   then "Bool"
-      when Crystal::NumberLiteral then "Number"
+      when Crystal::NumberLiteral then Lightweight.number_kind_name(node.kind)
       when Crystal::NilLiteral    then "Nil"
       when Crystal::ArrayLiteral
         # `@array = [] of Item(V)` — the `of` clause names the element
@@ -1059,8 +1120,9 @@ module Crystalline::Lightweight
 
       location = definition.location
       name_location = definition.name_location
-      if owner == "::" && definition.name == "raise" && location && location.filename.is_a?(Crystal::VirtualFile) &&
-         Lightweight.stdlib_raise_source?(location.original_filename)
+      if location && location.filename.is_a?(Crystal::VirtualFile) &&
+         (Lightweight.binary_operator?(definition.name.to_s) ||
+          (owner == "::" && definition.name == "raise" && Lightweight.stdlib_raise_source?(location.original_filename)))
         location = name_location = location.expanded_location
       end
 

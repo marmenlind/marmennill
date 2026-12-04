@@ -241,15 +241,128 @@ module Crystalline::Lightweight
       until queue.empty?
         current = queue.shift
         depth = depths[current]
-        type = find_type_info(current)
-        next unless type
-        parent_types_for(type.name).each do |parent|
-          next if depths.has_key?(parent)
-          depths[parent] = depth + 1
-          queue << parent
+        parents = if (specialization = generic_template_for(current))
+                    owner_name, mapping = specialization
+                    specialize_parents(parent_types_for(owner_name), mapping)
+                  elsif type = find_type_info(current)
+                    parent_types_for(type.name)
+                  else
+                    nil
+                  end
+        next unless parents
+        parents.each do |parent|
+          resolved = resolve_parent_name(parent, current)
+          unless depths.has_key?(resolved)
+            depths[resolved] = depth + 1
+            queue << resolved
+          end
         end
       end
       depths
+    end
+
+    def match_binary_operator(receiver_type : String, operator : String, arg_types : Array(String), *, class_method : Bool = false) : Array(MethodInfo)
+      all_methods = methods_named(receiver_type, operator, class_method: class_method)
+      return all_methods if all_methods.empty?
+
+      candidates = all_methods.select { |method| method.args.size == 1 }
+      candidates = all_methods.select { |method| method.args.size == 1 || method.args.any?(&.splat) } if candidates.empty?
+      candidates = all_methods if candidates.empty?
+      return candidates if candidates.size <= 1
+
+      depths = type_hierarchy_depths(receiver_type)
+      return filter_unshadowed_operators(candidates, depths) if arg_types.empty?
+
+      matched = [] of MethodInfo
+      arg_types.uniq.each do |arg_type|
+        best_binary_overloads(candidates, receiver_type, arg_type, depths).each do |method|
+          matched << method unless matched.any? { |existing| Index.same_method?(existing, method) && existing.location == method.location }
+        end
+      end
+
+      matched.empty? ? filter_unshadowed_operators(candidates, depths) : matched
+    end
+
+    private def unrestricted_binary_arg?(method : MethodInfo) : Bool
+      restriction = method.args.first?.try(&.restriction)
+      restriction.nil? || restriction.empty? || restriction == "_"
+    end
+
+    private def filter_unshadowed_operators(candidates : Array(MethodInfo), depths : Hash(String, Int32)) : Array(MethodInfo)
+      unrestricted_depth = candidates.select { |method| unrestricted_binary_arg?(method) }.min_of? { |method| depths[method.owner]? || Int32::MAX }
+      return candidates unless unrestricted_depth
+      candidates.select { |method| (depths[method.owner]? || Int32::MAX) <= unrestricted_depth }
+    end
+
+    private def best_binary_overloads(candidates : Array(MethodInfo), receiver_type : String, arg_type : String, depths : Hash(String, Int32)) : Array(MethodInfo)
+      arg_depths = type_hierarchy_depths(arg_type)
+      best_depth = Int32::MAX
+      best_spec = -1
+      selected = [] of MethodInfo
+
+      candidates.each do |method|
+        next unless spec = binary_arg_specificity(arg_type, arg_depths, method, receiver_type)
+        depth = depths[method.owner]? || Int32::MAX
+        if depth < best_depth || (depth == best_depth && spec > best_spec)
+          best_depth = depth
+          best_spec = spec
+          selected = [method]
+        elsif depth == best_depth && spec == best_spec
+          selected << method
+        end
+      end
+
+      selected
+    end
+
+    private def binary_arg_specificity(arg_type : String, arg_depths : Hash(String, Int32), method : MethodInfo, receiver_type : String) : Int32?
+      restriction = method.args.first?.try(&.restriction)
+      return 1 if restriction.nil? || restriction.empty? || restriction == "_"
+
+      parts = TypeUtils.expand_type_names(restriction)
+      best : Int32? = nil
+      parts.each do |part|
+        score = restriction_part_specificity(arg_type, arg_depths, part, method, receiver_type, parts.size == 1, Set(String).new)
+        best = score if score && (best.nil? || score > best)
+      end
+      best
+    end
+
+    private def restriction_part_specificity(arg_type : String, arg_depths : Hash(String, Int32), part : String, method : MethodInfo, receiver_type : String, single_part : Bool, visited : Set(String)) : Int32?
+      normalized = part.lchop("::")
+      return 1 if normalized == "_"
+
+      target = normalized == "self" ? receiver_type : (resolve_type_name(normalized, namespace: method.owner) || normalized)
+      return unless visited.add?(target)
+
+      if arg_type == target || arg_type.lchop("::") == target.lchop("::")
+        return single_part ? 100 : 80
+      end
+
+      if distance = arg_depths[target]?
+        return Math.max(10, 70 - distance)
+      end
+
+      if arg_type.includes?('(') && arg_type.partition('(').first == target.partition('(').first
+        return 50
+      end
+
+      if (info = find_type_info(target)) && info.kind == TypeKind::Alias
+        best : Int32? = nil
+        parent_types_for(info.name).each do |alias_parent|
+          TypeUtils.expand_type_names(alias_parent).each do |sub_part|
+            score = restriction_part_specificity(arg_type, arg_depths, sub_part, method, receiver_type, false, visited)
+            best = score if score && (best.nil? || score > best)
+          end
+        end
+        return best if best
+      end
+
+      if method.free_vars.includes?(normalized) || (normalized.size == 1 && normalized[0].ascii_uppercase? && find_type_info(target).nil?)
+        return 2
+      end
+
+      nil
     end
 
     def stdlib_raise_restriction(type_name : String, seen = Set(String).new) : String?

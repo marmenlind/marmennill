@@ -11,7 +11,7 @@ module Crystalline::Lightweight
     getter current_type_name : String?
     getter? class_method_context = false
     @current_type_body : Crystal::ASTNode? = nil
-    @ast : Crystal::ASTNode? = nil
+    getter ast : Crystal::ASTNode? = nil
     # Call sites whose untyped-arg values need the caller's locals: one
     # bounded walk of each caller infers them all (see
     # collect_pending_call_site_types).
@@ -158,6 +158,7 @@ module Crystalline::Lightweight
 
         return unless !apply_cursor_bounds || before_cursor?(node)
 
+        process_node(node.value, apply_cursor_bounds: apply_cursor_bounds) if node.value.is_a?(Crystal::Assign)
         types = infer_types(node.value)
         return if types.empty?
 
@@ -380,7 +381,7 @@ module Crystalline::Lightweight
           if resolved = @query.resolve_type_name(type_name, namespace: @current_type_name)
             @query.methods_named(resolved, node.name, class_method: true).each do |method|
               if (return_type = method.return_type)
-                expanded = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? method.owner : t }
+                expanded = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? resolved : t }
                 return resolve_type_names(expanded, method.owner).uniq
               end
             end
@@ -410,9 +411,15 @@ module Crystalline::Lightweight
         class_var_types_for(node.name)
       when Crystal::Self
         self_types[0]
+      when Crystal::Assign
+        infer_types(node.value)
       when Crystal::Path, Crystal::Generic
         if type_name = @query.resolve_type_name(node.to_s, namespace: @current_type_name)
-          [type_name]
+          if (type = @query.find_type_info(type_name)) && type.kind == TypeKind::Constant
+            type.parent_types.empty? ? [] of String : resolve_type_names([type.parent_types.first], type_name.rpartition("::").first?)
+          else
+            [type_name]
+          end
         else
           [] of String
         end
@@ -422,10 +429,14 @@ module Crystalline::Lightweight
         ["Bool"]
       when Crystal::CharLiteral
         ["Char"]
-      when Crystal::StringLiteral
+      when Crystal::StringLiteral, Crystal::StringInterpolation
         ["String"]
+      when Crystal::SymbolLiteral
+        ["Symbol"]
+      when Crystal::RegexLiteral
+        ["Regex"]
       when Crystal::NumberLiteral
-        [number_kind_name(node.kind)]
+        [Lightweight.number_kind_name(node.kind)]
       when Crystal::ArrayLiteral
         infer_array_literal_types(node)
       when Crystal::HashLiteral
@@ -818,7 +829,13 @@ module Crystalline::Lightweight
       # them once. Re-inferring per path made long block-carrying chains
       # (`a.map {...}.reject {...}.select {...}`) re-type the whole
       # sub-chain at every level — quadratic-to-exponential per request.
-      object_types = node.obj.try { |object| infer_types(object) } || [] of String
+      receiver_node = if Lightweight.comparison_operator?(node.name) && (prev = node.obj.as?(Crystal::Call)) &&
+                         Lightweight.comparison_operator?(prev.name) && (middle = prev.args.first?)
+                        middle
+                      else
+                        node.obj
+                      end
+      object_types = receiver_node.try { |object| infer_types(object) } || [] of String
 
       # `x.try { ... }` / `x.try &->URI.parse(String)`: the receiver is
       # yielded to the block (or proc) and the call evaluates to the
@@ -885,7 +902,7 @@ module Crystalline::Lightweight
               @query.methods_named(resolved, node.name, class_method: true).each do |method|
                 if (return_type = method.return_type)
                   # `: self?`-style returns resolve to the method's owner.
-                  return_types = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? method.owner : t }
+                  return_types = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? resolved : t }
                   return resolve_type_names(return_types, method.owner).uniq
                 end
               end
@@ -904,42 +921,48 @@ module Crystalline::Lightweight
 
       return_types = [] of String
 
-      if object = node.obj
+      if object = receiver_node
+        binary_arg_types = if Lightweight.binary_operator?(node.name) && node.args.size == 1 && node.named_args.nil?
+                             infer_types(node.args.first)
+                           end
         object_types.each do |type_name|
-          # A constant receiver (`Project.best_fit_for_file`) resolves to a
-          # class: look up class methods alongside instance methods.
-          methods = @query.methods_named(type_name, node.name, class_method: false) +
-                    @query.methods_named(type_name, node.name, class_method: true)
-          # Prefer overloads whose arity matches the call (`shift` vs
-          # `shift(n)` on a delegated array): the exact match names the
-          # value, the other overloads would type the local as the array
-          # itself. Falls back to all methods when no arity matches
-          # (optional/default args).
-          call_arg_count = node.args.size + (node.named_args || [] of Crystal::NamedArgument).size
-          if methods.any? { |method| method.args.size == call_arg_count }
-            methods = methods.select { |method| method.args.size == call_arg_count }
-          end
+          methods = if binary_arg_types
+                      @query.match_binary_operator(type_name, node.name, binary_arg_types)
+                    else
+                      found = @query.methods_named(type_name, node.name, class_method: false) +
+                              @query.methods_named(type_name, node.name, class_method: true)
+                      call_arg_count = node.args.size + (node.named_args || [] of Crystal::NamedArgument).size
+                      if found.any? { |method| method.args.size == call_arg_count }
+                        found.select { |method| method.args.size == call_arg_count }
+                      else
+                        found
+                      end
+                    end
           methods.each do |method|
             if (return_type = method.return_type)
-              # `Array(T)#+` returns `Array(T)`: substitute the receiver's
-              # concrete element types for the free vars so the local keeps
-              # `Array(X)` instead of an unresolvable `T`.
               return_type = TypeUtils.substitute_free_vars(return_type, method.free_vars, type_name)
-              # `: self?`-style returns resolve to the method's owner.
-              expanded = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? method.owner : t }
-              # Bare names (`Block`) resolve against the method's own
-              # namespace, the way the compiler would.
+              expanded = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? type_name : t }
               return_types.concat(resolve_type_names(expanded, method.owner))
             end
           end
         end
       else
-        # A bare call resolves against the enclosing type first (self call),
-        # then against top-level methods.
-        if type_name = @current_type_name
+        if node.name == "super" && (current_def = @current_def) && (type_name = @current_type_name)
+          namespace = type_name.rpartition("::").first?
+          @query.parent_types_for(type_name).each do |parent|
+            resolved_parent = @query.resolve_type_name(parent, namespace: namespace) || parent
+            @query.methods_named(resolved_parent, current_def.name, class_method: class_method_context?).each do |method|
+              if (return_type = method.return_type)
+                expanded = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? type_name : t }
+                return_types.concat(resolve_type_names(expanded, method.owner))
+              end
+            end
+          end
+        elsif type_name = @current_type_name
           @query.methods_named(type_name, node.name, class_method: class_method_context?).each do |method|
             if (return_type = method.return_type)
-              return_types.concat(resolve_type_names(TypeUtils.expand_type_names(return_type), method.owner))
+              expanded = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? type_name : t }
+              return_types.concat(resolve_type_names(expanded, method.owner))
             end
           end
         end
@@ -1297,24 +1320,6 @@ module Crystalline::Lightweight
 
     private def join_union_types(type_names : Array(String)) : String
       type_names.uniq.join(" | ")
-    end
-
-    private def number_kind_name(kind : Crystal::NumberKind) : String
-      case kind
-      when .i8?   then "Int8"
-      when .i16?  then "Int16"
-      when .i32?  then "Int32"
-      when .i64?  then "Int64"
-      when .i128? then "Int128"
-      when .u8?   then "UInt8"
-      when .u16?  then "UInt16"
-      when .u32?  then "UInt32"
-      when .u64?  then "UInt64"
-      when .u128? then "UInt128"
-      when .f32?  then "Float32"
-      when .f64?  then "Float64"
-      else             "Int32"
-      end
     end
 
     private def locate_context(node : Crystal::ASTNode) : Bool
