@@ -10,6 +10,13 @@ module Crystalline::Lightweight
     end
   end
 
+  def self.stdlib_raise_source?(filename : String?) : Bool
+    return false unless filename && filename.ends_with?("raise.cr")
+    Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).any? do |path|
+      filename == File.join(path, "raise.cr")
+    end
+  end
+
   enum TypeKind
     Class
     Module
@@ -169,9 +176,22 @@ module Crystalline::Lightweight
 
       new.tap do |index|
         index.index_syntax_node(ast)
+        index.index_stdlib_raise(ast) if Lightweight.stdlib_raise_source?(filename)
       end
     rescue Crystal::SyntaxException
       nil
+    end
+
+    protected def index_stdlib_raise(ast : Crystal::ASTNode)
+      return unless ast.is_a?(Crystal::Expressions)
+      ast.expressions.each do |node|
+        next unless node.is_a?(Crystal::MacroIf) && node.cond.to_s == "flag?(:wasm32)"
+        definition = Crystal::Parser.parse(macro_literal_source(node.then))
+        next unless definition.is_a?(Crystal::Def) && definition.name == "raise"
+        definition.location = definition.name_location = node.location
+        index_syntax_node(definition)
+      end
+    rescue Crystal::SyntaxException
     end
 
     protected def index_syntax_node(node : Crystal::ASTNode, namespace : String? = nil)
@@ -296,7 +316,15 @@ module Crystalline::Lightweight
     # type-body code, so class vars, ivars and defs inside the branch
     # resolve before the first compile.
     protected def index_macro_branch(node : Crystal::ASTNode, type_info : TypeInfo, type_name : String)
-      text = String.build do |io|
+      text = macro_literal_source(node)
+      return if text.strip.empty?
+      reparsed = Crystal::Parser.new(text).parse
+      index_syntax_type_body(type_info, reparsed, type_name)
+    rescue Crystal::SyntaxException
+    end
+
+    private def macro_literal_source(node : Crystal::ASTNode) : String
+      String.build do |io|
         case node
         when Crystal::Expressions
           node.expressions.each do |expression|
@@ -306,11 +334,6 @@ module Crystalline::Lightweight
           io << node.value
         end
       end
-      return if text.strip.empty?
-      reparsed = Crystal::Parser.new(text).parse
-      index_syntax_type_body(type_info, reparsed, type_name)
-    rescue Crystal::SyntaxException
-      # Spliced interpolations may not parse on their own: skip.
     end
 
     # `{% for name in %w(...) %}` loops over literal word lists generate
@@ -1034,6 +1057,13 @@ module Crystalline::Lightweight
       free_vars = definition.responds_to?(:free_vars) ? (definition.free_vars || [] of String).map(&.to_s) : [] of String
       block_restriction = definition.responds_to?(:block_arg) ? definition.block_arg.try(&.restriction.try(&.to_s)) : nil
 
+      location = definition.location
+      name_location = definition.name_location
+      if owner == "::" && definition.name == "raise" && location && location.filename.is_a?(Crystal::VirtualFile) &&
+         Lightweight.stdlib_raise_source?(location.original_filename)
+        location = name_location = location.expanded_location
+      end
+
       MethodInfo.new(
         name: definition.name.to_s,
         owner: owner,
@@ -1042,8 +1072,8 @@ module Crystalline::Lightweight
         class_method: class_method,
         macro: is_macro,
         doc: definition.doc,
-        location: Lightweight.source_location(definition.location),
-        name_location: Lightweight.source_location(definition.name_location),
+        location: Lightweight.source_location(location),
+        name_location: Lightweight.source_location(name_location),
         name_size: definition.name.to_s.size,
         free_vars: free_vars,
         block_restriction: block_restriction,

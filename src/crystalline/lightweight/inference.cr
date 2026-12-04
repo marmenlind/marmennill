@@ -348,7 +348,7 @@ module Crystalline::Lightweight
       end
     end
 
-    private def infer_types(node : Crystal::ASTNode) : Array(String)
+    def infer_types(node : Crystal::ASTNode) : Array(String)
       case node
       when Crystal::Expressions
         # Parenthesized expressions: the value is the last expression.

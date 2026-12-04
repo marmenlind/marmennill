@@ -252,6 +252,27 @@ module Crystalline::Lightweight
       depths
     end
 
+    def stdlib_raise_restriction(type_name : String, seen = Set(String).new) : String?
+      return unless seen.add?(type_name)
+      return type_name if type_name.in?("Exception", "String")
+      return unless type = find_type_info(type_name)
+      namespace = type.name.rpartition("::").first
+      parent_types_for(type.name).each do |parent|
+        next unless resolved = resolve_type_name(parent, namespace: namespace) || resolve_generic_parent_namespace(parent, namespace)
+        if restriction = stdlib_raise_restriction(resolved, seen)
+          return restriction
+        end
+      end
+      nil
+    end
+
+    private def resolve_generic_parent_namespace(parent : String, namespace : String) : String?
+      head, _, member = parent.lchop("::").partition("::")
+      return if member.empty?
+      owner = parent.starts_with?("::") ? find_type_info(head).try(&.name) : resolve_type_name(head, namespace: namespace)
+      resolve_type_name("::#{owner}::#{member}") if owner && owner.includes?('(')
+    end
+
     def top_level_methods : Array(MethodInfo)
       methods = @index.top_level_methods.dup
       if secondary_methods = @secondary.try(&.top_level_methods)

@@ -126,6 +126,53 @@ describe Crystalline::Lightweight::Definitions do
     locations.not_nil!.first.range.start.line.should eq(0)
   end
 
+  it "selects stdlib raise overloads before and after compiler publication while preserving shadowing" do
+    source = <<-CRYSTAL
+      class ClosedError < ::Channel::ClosedError
+      end
+
+      class Store
+        def close
+          raise ClosedError.new
+          raise("already closed")
+          raise IO::EOFError.new
+        end
+
+        def uncertain(error : String | ClosedError)
+          raise error
+        end
+      end
+
+      class RecoveringStore < Store
+        def raise(error : ClosedError)
+        end
+
+        def close
+          raise ClosedError.new
+          self.raise ClosedError.new
+        end
+      end
+    CRYSTAL
+
+    file_uri = URI.parse("file:///tmp/standalone.cr")
+    index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    prelude = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    cold_query = Crystalline::Lightweight::Query.new(index, secondary: prelude)
+
+    [cold_query, build_program_definition_query(source)].each do |query|
+      { {5, 242}, {6, 266}, {7, 242}, {20, 17}, {21, 17} }.each do |line, expected|
+        column = source.lines[line].index("raise").not_nil!
+        locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line, column, query).not_nil!
+        locations.map { |location| location.range.start.line + 1 }.should eq([expected])
+        locations.first.uri.ends_with?("/raise.cr").should eq(expected > 200)
+      end
+
+      column = source.lines[11].index("raise").not_nil!
+      locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, 11, column, query).not_nil!
+      locations.map { |location| location.range.start.line + 1 }.sort.should eq([242, 266])
+    end
+  end
+
   it "finds method definitions through richer helper chains" do
     source = <<-CRYSTAL
       class Greeter

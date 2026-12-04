@@ -100,7 +100,7 @@ module Crystalline::Lightweight
           end
         end
 
-        definitions = locations_for_top_level_method(token)
+        definitions = locations_for_top_level_method(token, inference, start_index)
         return {definitions, definitions ? "resolved" : "no lightweight top-level method definition for '#{token}'"}
       end
 
@@ -241,9 +241,44 @@ module Crystalline::Lightweight
       nil
     end
 
-    private def locations_for_top_level_method(method_name : String) : Array(LSP::Location)?
+    private class RaiseArgument < Crystal::Visitor
+      getter argument : Crystal::ASTNode?
+
+      def initialize(@line : Int32, @column : Int32)
+      end
+
+      def visit(node : Crystal::ASTNode)
+        @argument.nil?
+      end
+
+      def visit(node : Crystal::Call)
+        location = node.name_location || node.location
+        if node.name == "raise" && !node.obj && location && location.line_number == @line && location.column_number == @column &&
+           node.args.size == 1 && !node.named_args && !node.block && !node.block_arg
+          @argument = node.args.first
+        end
+        @argument.nil?
+      end
+    end
+
+    private def stdlib_raise_overload(methods : Array(MethodInfo), inference : Inference, column : Int32, query : Query) : MethodInfo?
+      return unless methods.size > 1 && methods.all? { |method| Lightweight.stdlib_raise_source?(method.location.try(&.original_filename)) }
+      finder = RaiseArgument.new(@line_number + 1, column + 1)
+      parsed_ast.accept(finder)
+      return unless argument = finder.argument
+      types = inference.infer_types(argument)
+      return unless types.size == 1
+      restriction = query.stdlib_raise_restriction(types.first)
+      methods.find { |method| method.args.first?.try(&.restriction) == restriction } if restriction
+    end
+
+    private def locations_for_top_level_method(method_name : String, inference : Inference?, column : Int32) : Array(LSP::Location)?
       if query = @query
-        method_locations = build_method_locations(query.top_level_methods.select(&.name.==(method_name)))
+        methods = query.top_level_methods.select(&.name.==(method_name))
+        if method_name == "raise" && inference && (overload = stdlib_raise_overload(methods, inference, column, query))
+          methods = [overload]
+        end
+        method_locations = build_method_locations(methods)
         return method_locations if method_locations
       end
 
