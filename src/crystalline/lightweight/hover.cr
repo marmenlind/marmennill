@@ -26,28 +26,16 @@ module Crystalline::Lightweight
       line = @source.lines(chomp: false)[@line_number]?
       return {nil, "no line at cursor"} unless line
 
-      if op_index = Resolver.operator_cursor_index(line, @column_number)
-        unless SourceMask.new(@source).comment_or_string?(@line_number, op_index)
-          if op_result = Resolver.resolve_binary_operator(@source, @line_number, op_index, @query)
-            return binary_operator_hover(op_result[0], op_result[1])
-          end
-        end
+      span = Resolver.token_span(line, @column_number)
+      mask = SourceMask.new(@source)
+      if op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, @query, mask, allow_preceding: span.nil?)
+        return binary_operator_hover(op_result[0], op_result[1])
       end
 
-      span = Resolver.token_span(line, @column_number)
-      unless span
-        if op_index = Resolver.operator_cursor_index(line, @column_number, allow_preceding: true)
-          unless SourceMask.new(@source).comment_or_string?(@line_number, op_index)
-            if op_result = Resolver.resolve_binary_operator(@source, @line_number, op_index, @query)
-              return binary_operator_hover(op_result[0], op_result[1])
-            end
-          end
-        end
-        return {nil, "no token at cursor"}
-      end
+      return {nil, "no token at cursor"} unless span
 
       start_index, end_index = span
-      if SourceMask.new(@source).comment_or_string?(@line_number, start_index)
+      if mask.comment_or_string?(@line_number, start_index)
         return {nil, "token inside comment or string"}
       end
 
@@ -111,7 +99,7 @@ module Crystalline::Lightweight
       "as?"          => "as?(type : T.class) : T | Nil",
     }
 
-    private def binary_operator_hover(op_call : Resolver::BinaryOperatorCall, matches : Array({String, Array(MethodInfo)})) : {LSP::Hover?, String}
+    private def build_method_hover(matches : Array({String, Array(MethodInfo)})) : LSP::Hover?
       signatures = [] of String
       doc : String? = nil
       matches.each do |receiver_type, methods|
@@ -120,40 +108,21 @@ module Crystalline::Lightweight
           doc ||= method.doc
         end
       end
-      return {nil, "no lightweight binary operator hover for '#{op_call.name}'"} if signatures.empty?
-      {build_hover(signatures, doc), "resolved"}
+      build_hover(signatures, doc) unless signatures.empty?
+    end
+
+    private def binary_operator_hover(op_call : Resolver::BinaryOperatorCall, matches : Array({String, Array(MethodInfo)})) : {LSP::Hover?, String}
+      hover = build_method_hover(matches)
+      {hover, hover ? "resolved" : "no lightweight binary operator hover for '#{op_call.name}'"}
     end
 
     private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
       type_names, class_method = Resolver.receiver_types(@source, @line_number, analysis_column, receiver, @query)
-      if type_names.empty?
-        # The receiver may be untyped (e.g. a local whose stdlib receiver
-        # type is not in the prelude index): the intrinsic predicates still
-        # exist on every type.
-        if signature = SPECIAL_METHOD_HOVERS[method_name]?
-          return build_hover([signature], nil)
-        end
-        return
+      matches = type_names.map do |type_name|
+        {type_name, @query.methods_named(type_name, method_name, class_method: class_method) +
+                    @query.methods_named(type_name, "#{method_name}=", class_method: class_method)}
       end
-
-      signatures = [] of String
-      doc : String? = nil
-      type_names.each do |type_name|
-        found = @query.methods_named(type_name, method_name, class_method: class_method) +
-                @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
-        found.each do |method|
-          signatures << format_method(method, include_owner: true, receiver_type: type_name)
-          doc ||= method.doc
-        end
-      end
-      if signatures.empty?
-        if signature = SPECIAL_METHOD_HOVERS[method_name]?
-          return build_hover([signature], nil)
-        end
-        return
-      end
-
-      build_hover(signatures, doc)
+      build_method_hover(matches) || SPECIAL_METHOD_HOVERS[method_name]?.try { |signature| build_hover([signature], nil) }
     end
 
     private def hover_for_type(type_name : String) : LSP::Hover?
@@ -271,7 +240,7 @@ module Crystalline::Lightweight
         str << method.name
         str << "(#{args})"
         if return_type = method.return_type
-          rendered_return = if receiver_type && (return_type == "self" || return_type.includes?("self"))
+          rendered_return = if receiver_type && return_type.includes?("self")
                               parts = TypeUtils.expand_type_names(return_type)
                               parts.includes?("self") ? parts.map { |t| t == "self" ? receiver_type : t }.join(" | ") : return_type
                             else

@@ -1,6 +1,7 @@
 require "./inference"
 require "./type_utils"
 require "./query"
+require "../source_mask"
 require "../position_utils"
 
 module Crystalline::Lightweight
@@ -452,15 +453,9 @@ module Crystalline::Lightweight
       end
 
       def visit(node : Crystal::Call)
-        if !@call && (obj = node.obj) && node.args.size == 1 && node.named_args.nil? &&
+        if !@call && (receiver = Lightweight.call_receiver(node)) && node.args.size == 1 && node.named_args.nil? &&
            Lightweight.binary_operator?(node.name) && (location = node.name_location) &&
            location.line_number == @line && @column >= location.column_number && @column < location.column_number + node.name.size
-          receiver = if Lightweight.comparison_operator?(node.name) && (prev = obj.as?(Crystal::Call)) &&
-                        Lightweight.comparison_operator?(prev.name) && (middle = prev.args.first?)
-                       middle
-                     else
-                       obj
-                     end
           @call = BinaryOperatorCall.new(receiver, node.name, node.args.first, location)
         end
         !@call
@@ -479,15 +474,16 @@ module Crystalline::Lightweight
       end
     end
 
-    def operator_cursor_index(line : String, column_number : Int32, *, allow_preceding : Bool = false) : Int32?
+    def binary_operator_at_cursor(source : String, line : String, line_number : Int32, column_number : Int32, query : Query, mask : SourceMask, *, allow_preceding : Bool = false) : {BinaryOperatorCall, Array({String, Array(MethodInfo)})}?
       return if line.empty?
       index = PositionUtils.utf16_to_char_index(line, column_number)
-      return index if line[index]?.try(&.in?(OPERATOR_CHARS))
-      return index - 1 if allow_preceding && index > 0 && line[index - 1]?.try(&.in?(OPERATOR_CHARS))
-      nil
-    end
+      op_index = if line[index]?.try(&.in?(OPERATOR_CHARS))
+                   index
+                 elsif allow_preceding && index > 0 && line[index - 1]?.try(&.in?(OPERATOR_CHARS))
+                   index - 1
+                 end
+      return unless op_index && !mask.comment_or_string?(line_number, op_index)
 
-    def resolve_binary_operator(source : String, line_number : Int32, op_index : Int32, query : Query) : {BinaryOperatorCall, Array({String, Array(MethodInfo)})}?
       inference = Inference.for(source, line_number + 1, op_index + 1, query)
       return unless inference && (ast = inference.ast)
 
@@ -512,8 +508,7 @@ module Crystalline::Lightweight
     private def binary_receiver_class_method?(node : Crystal::ASTNode, inference : Inference, query : Query) : Bool
       return false unless node.is_a?(Crystal::Path) || node.is_a?(Crystal::Generic)
       return false unless resolved = query.resolve_type_name(node.to_s, namespace: inference.current_type_name)
-      type = query.find_type_info(resolved)
-      !(type && type.kind == TypeKind::Constant)
+      query.find_type_info(resolved).try(&.kind) != TypeKind::Constant
     end
 
     # The token span around the cursor column (character-based), or nil
@@ -889,8 +884,7 @@ module Crystalline::Lightweight
 
       TypeUtils.expand_type_names(return_type).compact_map do |type_name|
         if type_name == "self"
-          resolved_self = self_type || namespace
-          next resolved_self ? resolved_self : nil
+          next self_type || namespace
         end
         resolved = query.resolve_type_name(type_name, namespace) || type_name
         next unless receiver_type_known?(resolved, query)

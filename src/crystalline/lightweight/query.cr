@@ -246,8 +246,6 @@ module Crystalline::Lightweight
                     specialize_parents(parent_types_for(owner_name), mapping)
                   elsif type = find_type_info(current)
                     parent_types_for(type.name)
-                  else
-                    nil
                   end
         next unless parents
         parents.each do |parent|
@@ -263,10 +261,10 @@ module Crystalline::Lightweight
 
     def match_binary_operator(receiver_type : String, operator : String, arg_types : Array(String), *, class_method : Bool = false) : Array(MethodInfo)
       all_methods = methods_named(receiver_type, operator, class_method: class_method)
-      return all_methods if all_methods.empty?
+      return all_methods if all_methods.size <= 1
 
       candidates = all_methods.select { |method| method.args.size == 1 }
-      candidates = all_methods.select { |method| method.args.size == 1 || method.args.any?(&.splat) } if candidates.empty?
+      candidates = all_methods.select { |method| method.args.any?(&.splat) } if candidates.empty?
       candidates = all_methods if candidates.empty?
       return candidates if candidates.size <= 1
 
@@ -283,13 +281,11 @@ module Crystalline::Lightweight
       matched.empty? ? filter_unshadowed_operators(candidates, depths) : matched
     end
 
-    private def unrestricted_binary_arg?(method : MethodInfo) : Bool
-      restriction = method.args.first?.try(&.restriction)
-      restriction.nil? || restriction.empty? || restriction == "_"
-    end
-
     private def filter_unshadowed_operators(candidates : Array(MethodInfo), depths : Hash(String, Int32)) : Array(MethodInfo)
-      unrestricted_depth = candidates.select { |method| unrestricted_binary_arg?(method) }.min_of? { |method| depths[method.owner]? || Int32::MAX }
+      unrestricted_depth = candidates.compact_map do |method|
+        restriction = method.args.first?.try(&.restriction)
+        depths[method.owner]? || Int32::MAX if restriction.nil? || restriction.empty? || restriction == "_"
+      end.min?
       return candidates unless unrestricted_depth
       candidates.select { |method| (depths[method.owner]? || Int32::MAX) <= unrestricted_depth }
     end
@@ -320,12 +316,7 @@ module Crystalline::Lightweight
       return 1 if restriction.nil? || restriction.empty? || restriction == "_"
 
       parts = TypeUtils.expand_type_names(restriction)
-      best : Int32? = nil
-      parts.each do |part|
-        score = restriction_part_specificity(arg_type, arg_depths, part, method, receiver_type, parts.size == 1, Set(String).new)
-        best = score if score && (best.nil? || score > best)
-      end
-      best
+      parts.compact_map { |part| restriction_part_specificity(arg_type, arg_depths, part, method, receiver_type, parts.size == 1, Set(String).new) }.max?
     end
 
     private def restriction_part_specificity(arg_type : String, arg_depths : Hash(String, Int32), part : String, method : MethodInfo, receiver_type : String, single_part : Bool, visited : Set(String)) : Int32?
@@ -335,33 +326,20 @@ module Crystalline::Lightweight
       target = normalized == "self" ? receiver_type : (resolve_type_name(normalized, namespace: method.owner) || normalized)
       return unless visited.add?(target)
 
-      if arg_type == target || arg_type.lchop("::") == target.lchop("::")
-        return single_part ? 100 : 80
-      end
-
+      return single_part ? 100 : 80 if arg_type.lchop("::") == target.lchop("::")
       if distance = arg_depths[target]?
         return Math.max(10, 70 - distance)
       end
-
-      if arg_type.includes?('(') && arg_type.partition('(').first == target.partition('(').first
-        return 50
-      end
+      return 50 if arg_type.includes?('(') && arg_type.partition('(').first == target.partition('(').first
 
       if (info = find_type_info(target)) && info.kind == TypeKind::Alias
-        best : Int32? = nil
-        parent_types_for(info.name).each do |alias_parent|
-          TypeUtils.expand_type_names(alias_parent).each do |sub_part|
-            score = restriction_part_specificity(arg_type, arg_depths, sub_part, method, receiver_type, false, visited)
-            best = score if score && (best.nil? || score > best)
-          end
-        end
+        best = parent_types_for(info.name).flat_map { |alias_parent| TypeUtils.expand_type_names(alias_parent) }.compact_map do |sub_part|
+          restriction_part_specificity(arg_type, arg_depths, sub_part, method, receiver_type, false, visited)
+        end.max?
         return best if best
       end
 
-      if method.free_vars.includes?(normalized) || (normalized.size == 1 && normalized[0].ascii_uppercase? && find_type_info(target).nil?)
-        return 2
-      end
-
+      return 2 if method.free_vars.includes?(normalized) || (normalized.size == 1 && normalized[0].ascii_uppercase? && find_type_info(target).nil?)
       nil
     end
 

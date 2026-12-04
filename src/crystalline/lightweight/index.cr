@@ -48,6 +48,16 @@ module Crystalline::Lightweight
     end
   end
 
+  def self.call_receiver(node : Crystal::Call) : Crystal::ASTNode?
+    obj = node.obj
+    if obj && comparison_operator?(node.name) && (prev = obj.as?(Crystal::Call)) &&
+       comparison_operator?(prev.name) && (middle = prev.args.first?)
+      middle
+    else
+      obj
+    end
+  end
+
   def self.stdlib_source?(filename : String?, basename : String) : Bool
     return false unless filename && filename.ends_with?(basename)
     Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).any? do |path|
@@ -57,10 +67,6 @@ module Crystalline::Lightweight
 
   def self.stdlib_raise_source?(filename : String?) : Bool
     stdlib_source?(filename, "raise.cr")
-  end
-
-  def self.stdlib_primitives_source?(filename : String?) : Bool
-    stdlib_source?(filename, "primitives.cr")
   end
 
   enum TypeKind
@@ -223,7 +229,7 @@ module Crystalline::Lightweight
       new.tap do |index|
         index.index_syntax_node(ast)
         index.index_stdlib_raise(ast) if Lightweight.stdlib_raise_source?(filename)
-        index.index_stdlib_primitives(ast) if Lightweight.stdlib_primitives_source?(filename)
+        index.index_stdlib_primitives(ast) if Lightweight.stdlib_source?(filename, "primitives.cr")
       end
     rescue Crystal::SyntaxException
       nil
@@ -260,31 +266,26 @@ module Crystalline::Lightweight
             type_info.methods << MethodInfo.new(op, num, [ArgInfo.new("other", other)], "Bool", location: macro_loc, name_location: macro_loc, name_size: op.size)
           end
         end
-      end
-
-      ints.each do |int|
-        type_info = @types[int]
-        ints.each do |other|
-          int_ops.each do |op|
-            type_info.methods << MethodInfo.new(op, int, [ArgInfo.new("other", other)], "self", location: macro_loc, name_location: macro_loc, name_size: op.size)
+        if ints.includes?(num)
+          ints.each do |other|
+            int_ops.each do |op|
+              type_info.methods << MethodInfo.new(op, num, [ArgInfo.new("other", other)], "self", location: macro_loc, name_location: macro_loc, name_size: op.size)
+            end
           end
-        end
-        floats.each do |other|
-          float_ops.each do |op|
-            type_info.methods << MethodInfo.new(op, int, [ArgInfo.new("other", other)], other, location: macro_loc, name_location: macro_loc, name_size: op.size)
+          floats.each do |other|
+            float_ops.each do |op|
+              type_info.methods << MethodInfo.new(op, num, [ArgInfo.new("other", other)], other, location: macro_loc, name_location: macro_loc, name_size: op.size)
+            end
           end
-        end
-      end
-
-      floats.each do |float|
-        type_info = @types[float]
-        nums.each do |other|
-          float_ops.each do |op|
-            type_info.methods << MethodInfo.new(op, float, [ArgInfo.new("other", other)], "self", location: macro_loc, name_location: macro_loc, name_size: op.size)
+        else
+          nums.each do |other|
+            float_ops.each do |op|
+              type_info.methods << MethodInfo.new(op, num, [ArgInfo.new("other", other)], "self", location: macro_loc, name_location: macro_loc, name_size: op.size)
+            end
           end
-        end
-        floats.each do |other|
-          type_info.methods << MethodInfo.new("/", float, [ArgInfo.new("other", other)], other, location: macro_loc, name_location: macro_loc, name_size: 1)
+          floats.each do |other|
+            type_info.methods << MethodInfo.new("/", num, [ArgInfo.new("other", other)], other, location: macro_loc, name_location: macro_loc, name_size: 1)
+          end
         end
       end
     end
@@ -558,14 +559,12 @@ module Crystalline::Lightweight
           index_constant_word_list(assign)
         end
         index_syntax_type_body(type_info, node.exp, type_name)
-      when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::AnnotationDef
+      when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::AnnotationDef, Crystal::Alias
         index_nested_type(node, type_info, type_name)
       when Crystal::Call
         index_accessor_call(node, type_info, type_name)
         index_record_call(node, type_name)
         index_delegate_call(node, type_info)
-      when Crystal::Alias
-        index_alias(node, type_name)
       when Crystal::Include, Crystal::Extend
         index_include(node, type_info)
       when Crystal::Macro
@@ -706,15 +705,6 @@ module Crystalline::Lightweight
     end
 
     ACCESSOR_MACROS = %w[getter setter property getter? setter? property? class_getter class_setter class_property class_getter? class_setter? class_property? getter! setter! property! class_getter! class_setter! class_property!]
-
-    # An alias (`alias Handler = Proc(...)`) inside a type or module body:
-    # index it like a top-level alias so receivers of the alias resolve.
-    private def index_alias(node : Crystal::Alias, type_name : String)
-      alias_name = qualify_type_name(node.name.to_s, type_name)
-      alias_info = (@types[alias_name] ||= TypeInfo.new(alias_name, TypeKind::Alias, node.doc, node.location, node.name_location))
-      aliased_name = node.value.to_s
-      alias_info.parent_types << aliased_name unless alias_info.parent_types.includes?(aliased_name)
-    end
 
     # `include Foo` / `extend Foo` make the module's methods available on
     # the type: record it as a parent so methods_for walks into it
@@ -997,7 +987,7 @@ module Crystalline::Lightweight
       end
     end
 
-    protected def index_nested_type(node : Crystal::ClassDef | Crystal::ModuleDef | Crystal::EnumDef | Crystal::AnnotationDef, type_info : TypeInfo, type_name : String)
+    protected def index_nested_type(node : Crystal::ClassDef | Crystal::ModuleDef | Crystal::EnumDef | Crystal::AnnotationDef | Crystal::Alias, type_info : TypeInfo, type_name : String)
       nested_name = qualify_type_name(node.name.to_s, type_name)
       type_info.subtypes << nested_name unless type_info.subtypes.includes?(nested_name)
       index_syntax_node(node, type_name)

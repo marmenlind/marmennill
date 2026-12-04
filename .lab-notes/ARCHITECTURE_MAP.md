@@ -9,7 +9,7 @@ Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with 
 - `src/crystalline/controller.cr` (188): LSP request router and startup warm-up (`PreludeIndex`, `recalculate_dependencies`, initial `compile`).
 - `src/crystalline/workspace.cr` (864): Open document tracking, `didChange` and `didSave` cache invalidation, generation-checked query cache (`@query_cache`), cold relative-require indexing, compile/fallback orchestration.
 - `src/crystalline/diagnostics.cr` (74): Diagnostic collection and `publishDiagnostics` formatting.
-- `src/crystalline/project.cr` (155), `text_document.cr` (127), `result_cache.cr` (44), `broken_source_fixer.cr` (898).
+- `src/crystalline/project.cr` (155), `text_document.cr` (130), `result_cache.cr` (44), `broken_source_fixer.cr` (898).
 
 ### Official Compiler Integration
 - `src/crystalline/analysis/analysis.cr` (289): Dedicated compile context (`@@compile_context`), `top_level_semantic` and `error_tolerant_compile`, AST cursor lookups.
@@ -17,12 +17,12 @@ Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with 
 - GC initialization and collection policy come from Crystal’s standard `gc/boehm.cr`. The unused local GC wrapper and tuning declarations have been removed.
 
 ### Lightweight Query Engine (`src/crystalline/lightweight/`)
-- `inference.cr` (2224): Per-def AST type inference walker, local/ivar seeding, call/block return inference, same-file fallback.
-- `index.cr` (1227): Extracts `TypeInfo` and `MethodInfo` from both `Crystal::Program` and source ASTs.
-- `query.cr` (825): Merges project index, per-file dirty overlay, secondary prelude index, and memoized method lookups.
-- `resolver.cr` (834): Maps cursor tokens and receiver expressions to resolved receiver types.
-- `definitions.cr` (543), `completion.cr` (375), `hover.cr` (249): Interactive LSP feature handlers built on `Query` + `Resolver` + `Inference`.
-- `prelude_index.cr` (371), `contracts.cr` (302), `type_utils.cr` (292), `summary.cr` (132): Disk-cached stdlib index, enumerable/block contracts, type parsing, restriction summaries.
+- `inference.cr` (2223): Per-def AST type inference walker, local/ivar seeding, call/block return inference, same-file fallback.
+- `index.cr` (1328): Extracts `TypeInfo` and `MethodInfo` from both `Crystal::Program` and source ASTs.
+- `query.cr` (987): Merges project index, per-file dirty overlay, secondary prelude index, and memoized method lookups.
+- `resolver.cr` (895): Maps cursor tokens, binary operators, and receiver expressions to resolved receiver types.
+- `definitions.cr` (591), `completion.cr` (375), `hover.cr` (254): Interactive LSP feature handlers built on `Query` + `Resolver` + `Inference`.
+- `prelude_index.cr` (374), `contracts.cr` (302), `type_utils.cr` (292), `summary.cr` (132): Disk-cached stdlib index, enumerable/block contracts, type parsing, restriction summaries.
 - Additional lightweight features: `semantic_tokens.cr` (399), `signature_help.cr` (393), `occurrences.cr` (284), `selection_range.cr` (192), `workspace_symbol.cr` (143), `folding_range.cr` (123), `document_highlight.cr` (24).
 
 ## Crystal 1.22.3 Reference Source
@@ -48,7 +48,15 @@ Each `Query` instance is immutable after construction and owns its per-query loo
 
 Lightweight indexes and summaries store source locations without compiler macro objects. A compiler `Location` can reference a `VirtualFile`, whose macro owner leads back to the compiler program. `Lightweight.source_location` replaces that link with the original filename while preserving line and column values, matching the existing disk cache format. Compiler AST locations remain intact for semantic fallback.
 
-## Stage 1 Measurements
+## Binary Operator Dispatch and Indexing Flow
+
+Both `Definitions` and `Hover` reuse a single `SourceMask` per request and call `Resolver.binary_operator_at_cursor` before falling back to token lookup. When the cursor is on an operator character (or directly after one when there is no token under the cursor), `Resolver` runs `Inference.for` at the operator location and visits the parsed AST with `OperatorCallFinder` to locate the enclosing `Crystal::Call` or `Crystal::OpAssign`. Chained comparisons (`a < b < c`) share `Lightweight.call_receiver` between `Resolver` and `Inference` so the middle operand becomes the receiver for the right-hand comparison.
+
+Once `OperatorCallFinder` returns a `BinaryOperatorCall`, `Resolver` infers the receiver and argument types and asks `Query#match_binary_operator` to pick the most specific matching overloads in the receiver's type hierarchy. Cold source indexing in `Index` adds primitive numeric operator signatures from `primitives.cr`, stdlib `raise` overloads from `raise.cr`, nested aliases as subtypes via `index_nested_type`, and lexical constant types. Source constant typing is intentionally restricted to literals and `.new` constructor calls so factory calls and method calls on literals never shadow compiled constant types with their receiver type. Non-macro `record` calls are ignored by `index_record_call` unless `node.obj` is nil and the first argument is a `Crystal::Path`.
+
+Repeated-open disk-index retention in `Workspace` did not help latency or memory in prior probes (runs `20261204-160030`, `20261204-161840`, and `20261204-163954`), and increased peak RSS. Keep the existing per-project index lifecycle unless new profiling shows a clear win.
+
+## Historical Stage 1 Measurements
 
 The retained state pass used independent LSP phase and compiler ownership probes on LavinMQ. Reproduce the ownership probe with `CRYSTAL_PATH=src:lib:/usr/share/crystal/src crystal run .lab-notes/retained_state_probe.cr`. Reproduce the LSP phase probe with `python3 .lab-notes/phase_probe.py`, which uses the installed `/harness/bench.py` client.
 
@@ -64,7 +72,7 @@ The production build command passed. The targeted result cache, workspace, query
 
 The focused snapshot regression checks generated method definitions, typed return values, nested macro locations, unchanged coordinates, and unchanged compiler AST locations. Existing workspace tests cover dirty buffers, edits, saved files, query publication, and semantic fallback. No redundant tests were found in the inspected result cache, workspace, or query resource specs. The API review removed a name-location capability check because both Crystal 1.22.3 `Def` and `Macro` provide that property.
 
-The current suite baseline is 586.59 MB LavinMQ peak RSS and weighted score 0.4956. The current RSS target is at most 527.93 MB. Tier 0 measures the full suites. The older 1518.21 MB baseline and the long fallback probes above used different workloads and must not be compared with the current suite target. Live GC heap, process RSS, and suite peak RSS are separate measurements.
+The 586.59 MB LavinMQ peak RSS and weighted score 0.4956 were historical Stage 1 measurements and are not current suite baselines. The older 1518.21 MB baseline and the long fallback probes above used different workloads and must not be compared with suite measurements. Live GC heap, process RSS, and suite peak RSS are separate measurements.
 
 ## Startup GC consolidation
 

@@ -791,4 +791,81 @@ describe Crystalline::Lightweight::Hover do
 
     Crystalline::Lightweight::Hover.hover(source, untyped_line, lines[untyped_line].index("+").not_nil!, query).should be_nil
   end
+
+  it "does not hover non-new constant calls with their receiver type" do
+    Crystalline::EnvironmentConfig.run
+    early_index = Crystalline::Lightweight::PreludeIndex.available[0].not_nil!
+
+    source = <<-CRYSTAL
+      class Product
+        def run : String
+          "ok"
+        end
+      end
+
+      class Builder
+        def self.build : Product
+          Product.new
+        end
+
+        def run : String
+          "wrong"
+        end
+      end
+
+      module App
+        RESULT = Builder.build
+        COUNT = "hello".size
+
+        def self.demo
+          RESULT.run
+          COUNT.to_s
+          COUNT + 1
+        end
+      end
+    CRYSTAL
+
+    lines = source.lines(chomp: false)
+    result_line = lines.index! { |line| line.includes?("RESULT.run") }
+    count_to_s_line = lines.index! { |line| line.includes?("COUNT.to_s") }
+    count_plus_line = lines.index! { |line| line.includes?("COUNT + 1") }
+
+    cold_index = Crystalline::Lightweight::Index.from_source(source).not_nil!
+    cold_query = Crystalline::Lightweight::Query.new(cold_index, secondary: early_index)
+    cold_result = Crystalline::Lightweight::Hover.hover(source, result_line, lines[result_line].index("run").not_nil!, cold_query)
+    if cold_result
+      hover_value(cold_result).should contain("Product#run() : String")
+      hover_value(cold_result).should_not contain("Builder#run")
+    end
+    cold_to_s = Crystalline::Lightweight::Hover.hover(source, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, cold_query)
+    if cold_to_s
+      hover_value(cold_to_s).should_not contain("String#to_s")
+    end
+    cold_plus = Crystalline::Lightweight::Hover.hover(source, count_plus_line, lines[count_plus_line].index("+").not_nil!, cold_query)
+    if cold_plus
+      hover_value(cold_plus).should_not contain("String#+")
+    end
+
+    compiled_index = Crystalline::Lightweight::Index.from_source(source).not_nil!
+    compiled_index.types["App::RESULT"].parent_types << "Product"
+    compiled_index.types["App::COUNT"].parent_types << "Int32"
+    dirty_source = source + "\n"
+    overlay_index = Crystalline::Lightweight::Index.from_source(dirty_source).not_nil!
+    dirty_query = Crystalline::Lightweight::Query.new(compiled_index, overlay: overlay_index, secondary: early_index)
+
+    result_hover = Crystalline::Lightweight::Hover.hover(dirty_source, result_line, lines[result_line].index("run").not_nil!, dirty_query)
+    result_hover.should_not be_nil
+    hover_value(result_hover.not_nil!).should contain("Product#run() : String")
+    hover_value(result_hover.not_nil!).should_not contain("Builder#run")
+
+    to_s_hover = Crystalline::Lightweight::Hover.hover(dirty_source, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, dirty_query)
+    if to_s_hover
+      hover_value(to_s_hover).should_not contain("String#to_s")
+    end
+
+    plus_hover = Crystalline::Lightweight::Hover.hover(dirty_source, count_plus_line, lines[count_plus_line].index("+").not_nil!, dirty_query)
+    if plus_hover
+      hover_value(plus_hover).should_not contain("String#+")
+    end
+  end
 end

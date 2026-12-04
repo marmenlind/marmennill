@@ -519,4 +519,84 @@ describe Crystalline::Lightweight::Definitions do
       locs.not_nil!.first.range.start.line.should eq(expected_line)
     end
   end
+
+  it "does not mis-type non-new factory or literal-call constants on cold or dirty queries" do
+    Crystalline::EnvironmentConfig.run
+    early_index = Crystalline::Lightweight::PreludeIndex.available[0].not_nil!
+
+    source = <<-CRYSTAL
+      class Product
+        def run : String
+          "ok"
+        end
+      end
+
+      class Builder
+        def self.build : Product
+          Product.new
+        end
+
+        def run : String
+          "wrong"
+        end
+      end
+
+      module App
+        RESULT = Builder.build
+        COUNT = "hello".size
+
+        def self.demo
+          RESULT.run
+          COUNT.to_s
+          COUNT + 1
+        end
+      end
+    CRYSTAL
+
+    file_uri = URI.parse("file:///tmp/constant_calls.cr")
+    lines = source.lines(chomp: false)
+    product_run = lines.index! { |line| line.includes?("def run : String") }
+    builder_run = lines.index!(product_run + 1) { |line| line.includes?("def run : String") }
+    result_line = lines.index! { |line| line.includes?("RESULT.run") }
+    count_to_s_line = lines.index! { |line| line.includes?("COUNT.to_s") }
+    count_plus_line = lines.index! { |line| line.includes?("COUNT + 1") }
+
+    cold_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    cold_query = Crystalline::Lightweight::Query.new(cold_index, secondary: early_index)
+    cold_result = Crystalline::Lightweight::Definitions.definitions(source, file_uri, result_line, lines[result_line].index("run").not_nil!, cold_query)
+    if cold_result
+      cold_result.map(&.range.start.line).should eq([product_run])
+      cold_result.map(&.range.start.line).should_not contain(builder_run)
+    end
+    cold_to_s = Crystalline::Lightweight::Definitions.definitions(source, file_uri, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, cold_query)
+    if cold_to_s
+      cold_to_s.each { |loc| loc.uri.should_not end_with("/string.cr") }
+    end
+    cold_plus = Crystalline::Lightweight::Definitions.definitions(source, file_uri, count_plus_line, lines[count_plus_line].index("+").not_nil!, cold_query)
+    if cold_plus
+      cold_plus.each { |loc| loc.uri.should_not end_with("/string.cr") }
+    end
+
+    compiled_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    compiled_index.types["App::RESULT"].parent_types << "Product"
+    compiled_index.types["App::COUNT"].parent_types << "Int32"
+    dirty_source = source + "\n"
+    overlay_index = Crystalline::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
+    dirty_query = Crystalline::Lightweight::Query.new(compiled_index, overlay: overlay_index, secondary: early_index)
+
+    result_locs = Crystalline::Lightweight::Definitions.definitions(dirty_source, file_uri, result_line, lines[result_line].index("run").not_nil!, dirty_query)
+    result_locs.should_not be_nil
+    result_locs.not_nil!.map(&.range.start.line).should eq([product_run])
+    result_locs.not_nil!.map(&.range.start.line).should_not contain(builder_run)
+
+    to_s_locs = Crystalline::Lightweight::Definitions.definitions(dirty_source, file_uri, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, dirty_query)
+    if to_s_locs
+      to_s_locs.each { |loc| loc.uri.should_not end_with("/string.cr") }
+    end
+
+    plus_locs = Crystalline::Lightweight::Definitions.definitions(dirty_source, file_uri, count_plus_line, lines[count_plus_line].index("+").not_nil!, dirty_query)
+    if plus_locs
+      plus_locs.each { |loc| loc.uri.should_not end_with("/string.cr") }
+    end
+  end
 end

@@ -381,8 +381,7 @@ module Crystalline::Lightweight
           if resolved = @query.resolve_type_name(type_name, namespace: @current_type_name)
             @query.methods_named(resolved, node.name, class_method: true).each do |method|
               if (return_type = method.return_type)
-                expanded = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? resolved : t }
-                return resolve_type_names(expanded, method.owner).uniq
+                return expanded_return_types(return_type, resolved, method.owner)
               end
             end
           end
@@ -829,12 +828,7 @@ module Crystalline::Lightweight
       # them once. Re-inferring per path made long block-carrying chains
       # (`a.map {...}.reject {...}.select {...}`) re-type the whole
       # sub-chain at every level — quadratic-to-exponential per request.
-      receiver_node = if Lightweight.comparison_operator?(node.name) && (prev = node.obj.as?(Crystal::Call)) &&
-                         Lightweight.comparison_operator?(prev.name) && (middle = prev.args.first?)
-                        middle
-                      else
-                        node.obj
-                      end
+      receiver_node = Lightweight.call_receiver(node)
       object_types = receiver_node.try { |object| infer_types(object) } || [] of String
 
       # `x.try { ... }` / `x.try &->URI.parse(String)`: the receiver is
@@ -901,9 +895,7 @@ module Crystalline::Lightweight
             if resolved = @query.resolve_type_name(type_name, namespace: @current_type_name)
               @query.methods_named(resolved, node.name, class_method: true).each do |method|
                 if (return_type = method.return_type)
-                  # `: self?`-style returns resolve to the method's owner.
-                  return_types = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? resolved : t }
-                  return resolve_type_names(return_types, method.owner).uniq
+                  return expanded_return_types(return_type, resolved, method.owner)
                 end
               end
             end
@@ -931,18 +923,14 @@ module Crystalline::Lightweight
                     else
                       found = @query.methods_named(type_name, node.name, class_method: false) +
                               @query.methods_named(type_name, node.name, class_method: true)
-                      call_arg_count = node.args.size + (node.named_args || [] of Crystal::NamedArgument).size
-                      if found.any? { |method| method.args.size == call_arg_count }
-                        found.select { |method| method.args.size == call_arg_count }
-                      else
-                        found
-                      end
+                      call_arg_count = node.args.size + (node.named_args.try(&.size) || 0)
+                      matching = found.select { |method| method.args.size == call_arg_count }
+                      matching.empty? ? found : matching
                     end
           methods.each do |method|
             if (return_type = method.return_type)
               return_type = TypeUtils.substitute_free_vars(return_type, method.free_vars, type_name)
-              expanded = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? type_name : t }
-              return_types.concat(resolve_type_names(expanded, method.owner))
+              return_types.concat(expanded_return_types(return_type, type_name, method.owner))
             end
           end
         end
@@ -953,16 +941,14 @@ module Crystalline::Lightweight
             resolved_parent = @query.resolve_type_name(parent, namespace: namespace) || parent
             @query.methods_named(resolved_parent, current_def.name, class_method: class_method_context?).each do |method|
               if (return_type = method.return_type)
-                expanded = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? type_name : t }
-                return_types.concat(resolve_type_names(expanded, method.owner))
+                return_types.concat(expanded_return_types(return_type, type_name, method.owner))
               end
             end
           end
         elsif type_name = @current_type_name
           @query.methods_named(type_name, node.name, class_method: class_method_context?).each do |method|
             if (return_type = method.return_type)
-              expanded = TypeUtils.expand_type_names(return_type).map { |t| t == "self" ? type_name : t }
-              return_types.concat(resolve_type_names(expanded, method.owner))
+              return_types.concat(expanded_return_types(return_type, type_name, method.owner))
             end
           end
         end
@@ -2108,6 +2094,11 @@ module Crystalline::Lightweight
       TypeUtils.expand_type_names(type_name).map { |name|
         resolve_type_name_deep(name, namespace)
       }.uniq
+    end
+
+    private def expanded_return_types(return_type : String, self_type : String, namespace : String? = nil) : Array(String)
+      expanded = TypeUtils.expand_type_names(return_type).map { |type| type == "self" ? self_type : type }
+      resolve_type_names(expanded, namespace).uniq
     end
 
     private def seed_type_vars_from_summary

@@ -42,28 +42,18 @@ module Crystalline::Lightweight
         end
       end
 
-      if (query = @query) && (op_index = Resolver.operator_cursor_index(line, @column_number))
-        unless SourceMask.new(@source).comment_or_string?(@line_number, op_index)
-          if op_result = Resolver.resolve_binary_operator(@source, @line_number, op_index, query)
-            return binary_operator_definitions(op_result[0], op_result[1])
-          end
+      span = Resolver.token_span(line, @column_number)
+      mask = SourceMask.new(@source)
+      if query = @query
+        if op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, query, mask, allow_preceding: span.nil?)
+          return binary_operator_definitions(op_result[0], op_result[1])
         end
       end
 
-      span = Resolver.token_span(line, @column_number)
-      unless span
-        if (query = @query) && (op_index = Resolver.operator_cursor_index(line, @column_number, allow_preceding: true))
-          unless SourceMask.new(@source).comment_or_string?(@line_number, op_index)
-            if op_result = Resolver.resolve_binary_operator(@source, @line_number, op_index, query)
-              return binary_operator_definitions(op_result[0], op_result[1])
-            end
-          end
-        end
-        return {nil, "no token at cursor"}
-      end
+      return {nil, "no token at cursor"} unless span
 
       start_index, end_index = span
-      if SourceMask.new(@source).comment_or_string?(@line_number, start_index)
+      if mask.comment_or_string?(@line_number, start_index)
         return {nil, "token inside comment or string"}
       end
 
@@ -125,11 +115,8 @@ module Crystalline::Lightweight
     end
 
     private def binary_operator_definitions(op_call : Resolver::BinaryOperatorCall, matches : Array({String, Array(MethodInfo)})) : {Array(LSP::Location)?, String}
-      methods = matches.flat_map(&.[1])
-      if locations = build_method_locations(methods)
-        return {locations, "resolved"}
-      end
-      {nil, "no lightweight binary operator definitions for '#{op_call.name}'"}
+      locations = build_method_locations(matches.flat_map(&.[1]))
+      {locations, locations ? "resolved" : "no lightweight binary operator definitions for '#{op_call.name}'"}
     end
 
     private def locations_for_method(receiver : String, method_name : String, analysis_column : Int32, query : Query) : Array(LSP::Location)?
@@ -490,8 +477,7 @@ module Crystalline::Lightweight
         lsp_location(start_location, end_location)
       end
 
-      locations = locations.uniq
-      locations.empty? ? nil : locations
+      locations.empty? ? nil : locations.uniq
     end
 
     private def build_locations(definitions : Array(Crystal::Def)) : Array(LSP::Location)?
@@ -508,8 +494,7 @@ module Crystalline::Lightweight
         lsp_location(name_location, end_location)
       end
 
-      locations = locations.uniq
-      locations.empty? ? nil : locations
+      locations.empty? ? nil : locations.uniq
     end
 
     private def build_type_locations(type_infos : Array(TypeDefInfo)) : Array(LSP::Location)?
@@ -526,8 +511,7 @@ module Crystalline::Lightweight
         lsp_location(start_location, end_location)
       end
 
-      locations = locations.uniq
-      locations.empty? ? nil : locations
+      locations.empty? ? nil : locations.uniq
     end
 
     private def lsp_location(start_location : Crystal::Location, end_location : Crystal::Location) : LSP::Location
@@ -550,9 +534,7 @@ module Crystalline::Lightweight
       case node
       when Crystal::Expressions
         node.expressions.each { |expression| visit_defs(expression, infos, namespace) }
-      when Crystal::ClassDef
-        visit_defs(node.body, infos, qualify_type_name(node.name.to_s, namespace))
-      when Crystal::ModuleDef
+      when Crystal::ClassDef, Crystal::ModuleDef
         visit_defs(node.body, infos, qualify_type_name(node.name.to_s, namespace))
       when Crystal::VisibilityModifier
         visit_defs(node.exp, infos, namespace)

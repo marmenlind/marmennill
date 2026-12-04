@@ -1262,4 +1262,28 @@ describe Crystalline::Lightweight::Completion do
     # Hash(String, Int32), whose methods complete.
     items.not_nil!.map(&.insert_text).compact.should contain("has_key?")
   end
+
+  it "does not complete bogus subtypes from non-macro record calls" do
+    source = <<-CRYSTAL
+      class Recorder
+        record("boot")
+      end
+
+      def demo
+        Recorder::
+      end
+    CRYSTAL
+
+    fixed = Crystalline::BrokenSourceFixer.fix(source)
+    query = build_syntax_query(fixed)
+    lines = fixed.lines(chomp: false)
+    line_number = source.lines.index! { |item| item.strip == "Recorder::" }
+    line = lines[line_number]
+    cursor = line.index("::").not_nil! + 2
+    context = Crystalline::CompletionContext.detect(line, cursor, ":")
+    context.should_not be_nil
+
+    items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
+    (items || [] of LSP::CompletionItem).should be_empty
+  end
 end

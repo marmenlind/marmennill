@@ -411,6 +411,33 @@ describe Crystalline::Lightweight::Index do
     make = store.methods.find(&.name.==("make")).should_not be_nil
     make.not_nil!.return_type.should eq("Foo")
   end
+
+  it "restricts source constant value typing to literals and .new constructors" do
+    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+      module App
+        RESULT = Builder.build
+        COUNT = "hello".size
+        DIRECT = Product.new
+        LIMIT = 42
+      end
+    CRYSTAL
+
+    index.types["App::RESULT"].parent_types.should be_empty
+    index.types["App::COUNT"].parent_types.should be_empty
+    index.types["App::DIRECT"].parent_types.should eq(["Product"])
+    index.types["App::LIMIT"].parent_types.should eq(["Int32"])
+  end
+
+  it "does not record bogus subtypes for non-macro record calls" do
+    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+      class Recorder
+        record("boot")
+        logger.record(Entry)
+      end
+    CRYSTAL
+
+    index.types["Recorder"].subtypes.should be_empty
+  end
 end
 
 describe "Crystalline::Lightweight::Index merge" do
