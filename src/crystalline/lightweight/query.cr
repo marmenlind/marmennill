@@ -363,16 +363,10 @@ module Crystalline::Lightweight
 
     def top_level_methods : Array(MethodInfo)
       methods = @index.top_level_methods.dup
-      if secondary_methods = @secondary.try(&.top_level_methods)
-        secondary_methods.each do |method|
-          next if methods.any? { |existing| Index.same_method?(existing, method) }
-          methods << method
-        end
-      end
-      if overlay_methods = @overlay.try(&.top_level_methods)
-        overlay_methods.each do |method|
-          next if methods.any? { |existing| Index.same_method?(existing, method) }
-          methods << method
+      [@secondary, @overlay].each do |layer|
+        next unless layer
+        layer.top_level_methods.each do |method|
+          methods << method unless methods.any? { |existing| Index.same_method?(existing, method) }
         end
       end
       methods

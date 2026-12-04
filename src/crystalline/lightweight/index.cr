@@ -143,6 +143,21 @@ module Crystalline::Lightweight
       @name_location = Lightweight.source_location(@name_location)
     end
 
+    def dup : self
+      copy = super
+      copy.duplicate_collections!
+      copy
+    end
+
+    protected def duplicate_collections!
+      @methods = @methods.dup
+      @subtypes = @subtypes.dup
+      @parent_types = @parent_types.dup
+      @ivars = @ivars.transform_values(&.dup)
+      @class_vars = @class_vars.transform_values(&.dup)
+      @delegates = @delegates.dup
+    end
+
     def default_superclass : String?
       case name
       when "Object"             then nil
@@ -195,14 +210,16 @@ module Crystalline::Lightweight
               end
             end
             existing.superclass ||= type.superclass
-            existing.parent_types.replace((type.parent_types - existing.parent_types) + existing.parent_types)
+            unless type.parent_types.empty?
+              existing.parent_types.replace((type.parent_types - existing.parent_types) + existing.parent_types)
+            end
             type.subtypes.each { |s| existing.subtypes << s unless existing.subtypes.includes?(s) }
             type.ivars.each { |k, v| (existing.ivars[k] ||= [] of String).concat(v).uniq! }
             type.class_vars.each { |k, v| (existing.class_vars[k] ||= [] of String).concat(v).uniq! }
             type.delegates.each { |k, v| existing.delegates[k] = v unless existing.delegates.has_key?(k) }
             existing.forward_missing_to ||= type.forward_missing_to
           else
-            merged.types[name] = type
+            merged.types[name] = type.dup
           end
         end
         merged.top_level_methods.concat(index.top_level_methods)
@@ -934,13 +951,7 @@ module Crystalline::Lightweight
     private def accessor_arg_info(arg : Crystal::ASTNode, type_info : TypeInfo) : {String?, String?}
       case arg
       when Crystal::TypeDeclaration
-        var_name = case var = arg.var
-                   when Crystal::Var         then var.name
-                   when Crystal::InstanceVar then var.name.lchop('@')
-                   when Crystal::ClassVar    then var.name.lchop("@@")
-                   else                           nil
-                   end
-        {var_name, arg.declared_type.to_s}
+        {accessor_target_name(arg.var), arg.declared_type.to_s}
       when Crystal::Assign
         # `getter projects = [] of Project`: the initializer names the var
         # and its `of` clause names the element/key-value types.

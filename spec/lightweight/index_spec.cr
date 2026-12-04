@@ -454,4 +454,109 @@ describe "Crystalline::Lightweight::Index merge" do
 
     method.args.map(&.splat).should eq([true])
   end
+
+  it "isolates merged type entries when reusing a base index across replacement overlays" do
+    base = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "base.cr").not_nil!
+      module BaseMixin; end
+
+      class BaseWidget
+        def base_only : Int32
+          1
+        end
+      end
+
+      class Widget < BaseWidget
+        include BaseMixin
+        class BaseNested; end
+        @items : Array(String) = [] of String
+        @@count : Int32 = 0
+        delegate size, to: @items
+
+        def own_method : Int32
+          1
+        end
+      end
+    CRYSTAL
+
+    overlay_a = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "overlay_a.cr").not_nil!
+      module AlphaMixin; end
+
+      class Widget
+        include AlphaMixin
+        class AlphaNested; end
+        @items : Array(Int32) = [] of Int32
+        @@count : String = ""
+        delegate push, to: @items
+        forward_missing_to @items
+
+        def alpha_only : String
+          "a"
+        end
+      end
+
+      class AlphaExtra
+        @tag : Int32 = 1
+      end
+    CRYSTAL
+
+    overlay_b = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "overlay_b.cr").not_nil!
+      module BetaMixin; end
+
+      class Widget
+        include BetaMixin
+        class BetaNested; end
+        @items : Array(Bool) = [] of Bool
+        @@count : Float64 = 0.0
+        delegate pop, to: @items
+        forward_missing_to @other
+
+        def beta_only : Bool
+          true
+        end
+      end
+    CRYSTAL
+
+    base_widget = base.types["Widget"]
+    orig_methods = base_widget.methods.map(&.name)
+    orig_parents = base_widget.parent_types.dup
+    orig_subtypes = base_widget.subtypes.dup
+    orig_ivars = base_widget.ivars.transform_values(&.dup)
+    orig_class_vars = base_widget.class_vars.transform_values(&.dup)
+    orig_delegates = base_widget.delegates.dup
+
+    first = Crystalline::Lightweight::Index.merge([base, overlay_a])
+    second = Crystalline::Lightweight::Index.merge([base, overlay_b])
+
+    base_widget.methods.map(&.name).should eq(orig_methods)
+    base_widget.parent_types.should eq(orig_parents)
+    base_widget.superclass.should eq("BaseWidget")
+    base_widget.subtypes.should eq(orig_subtypes)
+    base_widget.ivars.should eq(orig_ivars)
+    base_widget.class_vars.should eq(orig_class_vars)
+    base_widget.delegates.should eq(orig_delegates)
+    base_widget.forward_missing_to.should be_nil
+
+    first_widget = first.types["Widget"]
+    first_widget.superclass.should eq("BaseWidget")
+    first_widget.parent_types.should eq(["AlphaMixin", "BaseMixin"])
+    first_widget.methods.map(&.name).should eq(["alpha_only", "own_method", "new"])
+    first_widget.subtypes.should eq(["Widget::BaseNested", "Widget::AlphaNested"])
+    first_widget.ivars["@items"].should eq(["Array(String)", "Array(Int32)"])
+    first_widget.class_vars["@@count"].should eq(["Int32", "String"])
+    first_widget.delegates.should eq({"size" => "@items", "push" => "@items"})
+    first_widget.forward_missing_to.should eq("@items")
+
+    second_widget = second.types["Widget"]
+    second_widget.superclass.should eq("BaseWidget")
+    second_widget.parent_types.should eq(["BetaMixin", "BaseMixin"])
+    second_widget.methods.map(&.name).should eq(["beta_only", "own_method", "new"])
+    second_widget.subtypes.should eq(["Widget::BaseNested", "Widget::BetaNested"])
+    second_widget.ivars["@items"].should eq(["Array(String)", "Array(Bool)"])
+    second_widget.class_vars["@@count"].should eq(["Int32", "Float64"])
+    second_widget.delegates.should eq({"size" => "@items", "pop" => "@items"})
+    second_widget.forward_missing_to.should eq("@other")
+
+    first.types["AlphaExtra"].ivars["@tag"] << "String"
+    overlay_a.types["AlphaExtra"].ivars["@tag"].should eq(["Int32"])
+  end
 end

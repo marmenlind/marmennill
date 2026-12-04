@@ -926,4 +926,77 @@ describe Crystalline::Workspace do
       workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.should contain("String#upcase")
     end
   end
+
+  it "drops stale overlay declarations when editing a reopened sibling across cached source_index merges" do
+    root = File.join(Dir.tempdir, "crystalline-reopen-edit-#{Random::Secure.hex(8)}")
+    src_dir = File.join(root, "src")
+    Dir.mkdir_p(src_dir)
+    File.write(File.join(root, "shard.yml"), <<-YAML)
+      name: reopen_edit
+      targets:
+        reopen_edit:
+          main: src/main.cr
+    YAML
+    base_path = File.join(src_dir, "base.cr")
+    reopen_path = File.join(src_dir, "reopen.cr")
+    main_path = File.join(src_dir, "main.cr")
+
+    File.write(base_path, <<-CRYSTAL)
+      class Widget
+        def base_only : Int32
+          1
+        end
+      end
+    CRYSTAL
+    File.write(reopen_path, "class Widget\nend\n")
+    main_source = <<-CRYSTAL
+      require "./reopen"
+
+      def demo
+        widget = Widget.new
+        widget.
+      end
+    CRYSTAL
+    File.write(main_path, main_source)
+
+    begin
+      Crystalline::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Crystalline::Workspace.new(server, "file://#{root}")
+      main_uri = URI.parse("file://#{main_path}")
+      reopen_uri = URI.parse("file://#{reopen_path}")
+      project = workspace.projects.first
+
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: reopen_uri.to_s, language_id: "crystal", version: 1, text: "class Widget\nend\n"),
+      ))
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: main_uri.to_s, language_id: "crystal", version: 1, text: main_source),
+      ))
+
+      project.source_index.should_not be_nil
+
+      workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+        text_document: LSP::VersionedTextDocumentIdentifier.new(uri: reopen_uri.to_s, version: 2),
+        content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: "class Widget\n  def alpha_only : String\n    \"a\"\n  end\nend\n")],
+      ))
+      dot_pos = LSP::Position.new(line: 4, character: main_source.lines[4].size)
+      first_items = workspace.completion(server, main_uri, dot_pos, nil).as(LSP::CompletionList)
+      first_names = first_items.items.map(&.filter_text)
+      first_names.should contain("base_only")
+      first_names.should contain("alpha_only")
+
+      workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+        text_document: LSP::VersionedTextDocumentIdentifier.new(uri: reopen_uri.to_s, version: 3),
+        content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: "class Widget\n  def beta_only : Bool\n    true\n  end\nend\n")],
+      ))
+      second_items = workspace.completion(server, main_uri, dot_pos, nil).as(LSP::CompletionList)
+      second_names = second_items.items.map(&.filter_text)
+      second_names.should contain("base_only")
+      second_names.should contain("beta_only")
+      second_names.should_not contain("alpha_only")
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
 end
