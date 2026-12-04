@@ -43,6 +43,49 @@ private def prelude_index : Crystalline::Lightweight::Index
 end
 
 describe Crystalline::Lightweight::Hover do
+  it "keeps both falsey Bool values in conditional branches" do
+    source = <<-CRYSTAL
+      def unless_bool(flag : Bool?, runtime : Bool)
+        flag = runtime ? flag : nil
+        unless flag
+          typeof(flag)
+        end
+      end
+
+      def if_bool(flag : Bool?)
+        if flag
+          nil
+        else
+          typeof(flag)
+        end
+      end
+
+      def unless_string(value : String?, runtime : Bool)
+        value = runtime ? value : nil
+        unless value
+          typeof(value)
+        end
+      end
+    CRYSTAL
+
+    query = build_lightweight_hover_query(source)
+    lines = source.lines(chomp: false)
+    bool_line = lines.index! { |line| line.strip == "typeof(flag)" }
+    bool_hover = Crystalline::Lightweight::Hover.hover(source, bool_line, lines[bool_line].index("flag").not_nil! + 2, query)
+    bool_hover.should_not be_nil
+    hover_value(bool_hover.not_nil!).should contain("flag : Bool | Nil")
+
+    if_line = (bool_line + 1...lines.size).find { |index| lines[index].strip == "typeof(flag)" }.not_nil!
+    if_hover = Crystalline::Lightweight::Hover.hover(source, if_line, lines[if_line].index("flag").not_nil! + 2, query)
+    if_hover.should_not be_nil
+    hover_value(if_hover.not_nil!).should contain("flag : Bool | Nil")
+
+    string_line = lines.index! { |line| line.strip == "typeof(value)" }
+    string_hover = Crystalline::Lightweight::Hover.hover(source, string_line, lines[string_line].index("value").not_nil! + 2, query)
+    string_hover.should_not be_nil
+    hover_value(string_hover.not_nil!).should contain("value : Nil")
+  end
+
   it "hovers inferred local variable types" do
     source = <<-CRYSTAL
       class Greeter

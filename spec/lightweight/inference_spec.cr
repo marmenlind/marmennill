@@ -239,6 +239,28 @@ describe Crystalline::Lightweight::Inference do
     truthy_inference.types_for("truthy_candidate").should eq(["Greeter"])
   end
 
+  it "merges conditional state from reassigned locals" do
+    source = <<-CRYSTAL
+      def demo(flag : Bool?, runtime : Bool)
+        flag = "updated"
+        if runtime
+          flag = "changed"
+        end
+        flag
+      end
+    CRYSTAL
+
+    inference = Crystalline::Lightweight::Inference.for(
+      source,
+      6,
+      10,
+      Crystalline::Lightweight::Query.new(build_lightweight_index(""), secondary: prelude_index),
+    )
+
+    inference.should_not be_nil
+    inference.not_nil!.types_for("flag").should eq(["String"])
+  end
+
   it "narrows case subjects in when branches" do
     index = build_lightweight_index <<-CRYSTAL
       class Greeter

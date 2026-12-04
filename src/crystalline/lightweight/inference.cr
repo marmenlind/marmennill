@@ -289,11 +289,11 @@ module Crystalline::Lightweight
       when Crystal::If
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
-        process_if(node, apply_cursor_bounds: apply_cursor_bounds)
+        process_conditional(node.cond, node.then, node.else, then_truthy: true, apply_cursor_bounds: apply_cursor_bounds)
       when Crystal::Unless
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
-        process_unless(node, apply_cursor_bounds: apply_cursor_bounds)
+        process_conditional(node.cond, node.then, node.else, then_truthy: false, apply_cursor_bounds: apply_cursor_bounds)
       when Crystal::Case
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
@@ -1494,63 +1494,6 @@ module Crystalline::Lightweight
       @local_types[name] = type_names unless type_names.empty?
     end
 
-    private def process_if(node : Crystal::If, *, apply_cursor_bounds : Bool)
-      if apply_cursor_bounds
-        if contains_cursor?(node.then)
-          process_node(node.cond, apply_cursor_bounds: false)
-          apply_condition_refinement(node.cond, truthy: true)
-          process_node(node.then, apply_cursor_bounds: true)
-          return
-        elsif contains_cursor?(node.else)
-          process_node(node.cond, apply_cursor_bounds: false)
-          apply_condition_refinement(node.cond, truthy: false)
-          process_node(node.else, apply_cursor_bounds: true)
-          return
-        end
-      end
-
-      process_conditional(node.cond, node.then, node.else, then_truthy: true, else_truthy: false, apply_cursor_bounds: apply_cursor_bounds)
-    end
-
-    private def process_unless(node : Crystal::Unless, *, apply_cursor_bounds : Bool)
-      if apply_cursor_bounds
-        if contains_cursor?(node.then)
-          process_node(node.cond, apply_cursor_bounds: false)
-          apply_condition_refinement(node.cond, truthy: false)
-          process_node(node.then, apply_cursor_bounds: true)
-          return
-        elsif contains_cursor?(node.else)
-          process_node(node.cond, apply_cursor_bounds: false)
-          apply_condition_refinement(node.cond, truthy: true)
-          process_node(node.else, apply_cursor_bounds: true)
-          return
-        end
-      end
-
-      process_conditional(node.cond, node.then, node.else, then_truthy: false, else_truthy: true, apply_cursor_bounds: apply_cursor_bounds)
-    end
-
-    private def process_conditional(cond : Crystal::ASTNode, then_branch : Crystal::ASTNode, else_branch : Crystal::ASTNode, *, then_truthy : Bool, else_truthy : Bool, apply_cursor_bounds : Bool)
-      base_state = current_state
-
-      restore_state(base_state)
-      process_node(cond, apply_cursor_bounds: false)
-      apply_condition_refinement(cond, truthy: then_truthy)
-      process_node(then_branch, apply_cursor_bounds: apply_cursor_bounds)
-      then_state = current_state
-
-      restore_state(base_state)
-      process_node(cond, apply_cursor_bounds: false)
-      apply_condition_refinement(cond, truthy: else_truthy)
-      process_node(else_branch, apply_cursor_bounds: apply_cursor_bounds)
-      else_state = current_state
-
-      restore_state(base_state)
-      @local_types = merge_branch_types(base_state[0], then_state[0], else_state[0])
-      @instance_var_types = merge_branch_types(base_state[1], then_state[1], else_state[1])
-      @class_var_types = merge_branch_types(base_state[2], then_state[2], else_state[2])
-    end
-
     # A subject-based `case expr when TypeA, TypeB` narrows the subject
     # to the when-types inside each branch (`case node when Crystal::Def`
     # types `node` as `Crystal::Def` in the branch body), mirroring the
@@ -1667,98 +1610,6 @@ module Crystalline::Lightweight
       @local_types = state[0].dup
       @instance_var_types = state[1].dup
       @class_var_types = state[2].dup
-    end
-
-    private def apply_condition_refinement(node : Crystal::ASTNode, *, truthy : Bool)
-      case node
-      when Crystal::Expressions
-        if expression = node.expressions.first?
-          apply_condition_refinement(expression, truthy: truthy)
-        end
-      when Crystal::Not
-        apply_condition_refinement(node.exp, truthy: !truthy)
-      when Crystal::And
-        if truthy
-          apply_condition_refinement(node.left, truthy: true)
-          apply_condition_refinement(node.right, truthy: true)
-        end
-      when Crystal::Or
-        if truthy
-          # `x.is_a?(A) || x.is_a?(B)` narrows x to A | B.
-          if (left_is_a = node.left.as?(Crystal::IsA)) && (right_is_a = node.right.as?(Crystal::IsA))
-            if left_is_a.obj.to_s == right_is_a.obj.to_s && left_is_a.obj.class == right_is_a.obj.class
-              target_types = [left_is_a, right_is_a].compact_map do |is_a_node|
-                TypeUtils.expand_type_names(is_a_node.const.to_s).map { |name|
-                  @query.resolve_type_name(name, namespace: @current_type_name) || name
-                }
-              end.flatten.uniq
-              set_reference_types(left_is_a.obj, target_types) unless target_types.empty?
-            end
-          end
-        else
-          apply_condition_refinement(node.left, truthy: false)
-          apply_condition_refinement(node.right, truthy: false)
-        end
-      when Crystal::IsA
-        refine_is_a(node, truthy: truthy)
-      when Crystal::Call
-        if node.name == "nil?" && node.args.empty?
-          refine_nil_check(node.obj, truthy: truthy)
-        end
-      when Crystal::Assign
-        refine_condition_assignment(node, truthy: truthy)
-      when Crystal::Var, Crystal::InstanceVar, Crystal::ClassVar
-        refine_truthiness(node, truthy: truthy)
-      end
-    end
-
-    private def refine_condition_assignment(node : Crystal::Assign, *, truthy : Bool)
-      type_names = infer_types(node.value)
-      return if type_names.empty?
-
-      refined_types = if truthy
-                        type_names.reject(&.==("Nil"))
-                      elsif type_names.includes?("Nil")
-                        ["Nil"]
-                      else
-                        type_names
-                      end
-      return if refined_types.empty?
-
-      set_reference_types(node.target, refined_types.map { |type_name|
-        @query.resolve_type_name(type_name, namespace: @current_type_name) || type_name
-      }.uniq)
-    end
-
-    private def refine_is_a(node : Crystal::IsA, *, truthy : Bool)
-      target_type_names = TypeUtils.expand_type_names(node.const.to_s).map { |name|
-        @query.resolve_type_name(name, namespace: @current_type_name) || name
-      }.uniq
-      return if target_type_names.empty?
-
-      if truthy
-        set_reference_types(node.obj, target_type_names)
-      else
-        remove_reference_types(node.obj, target_type_names)
-      end
-    end
-
-    private def refine_nil_check(node : Crystal::ASTNode?, *, truthy : Bool)
-      return unless node
-
-      if truthy
-        set_reference_types(node, ["Nil"])
-      else
-        remove_reference_types(node, ["Nil"])
-      end
-    end
-
-    private def refine_truthiness(node : Crystal::ASTNode, *, truthy : Bool)
-      if truthy
-        remove_reference_types(node, ["Nil"])
-      else
-        set_reference_types(node, ["Nil"])
-      end
     end
 
     private def reference_types(node : Crystal::ASTNode) : Array(String)?
@@ -2189,3 +2040,5 @@ module Crystalline::Lightweight
     end
   end
 end
+
+require "./conditional_flow"

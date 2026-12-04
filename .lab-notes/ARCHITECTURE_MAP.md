@@ -17,7 +17,8 @@ Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with 
 - GC initialization and collection policy come from Crystal’s standard `gc/boehm.cr`. The unused local GC wrapper and tuning declarations have been removed.
 
 ### Lightweight Query Engine (`src/crystalline/lightweight/`)
-- `inference.cr` (2223): Per-def AST type inference walker, local/ivar seeding, call/block return inference, same-file fallback.
+- `inference.cr` (2044): Per-def AST type inference walker, local/ivar seeding, call/block return inference, same-file fallback.
+- `conditional_flow.cr` (135): Chooses and narrows `if` and `unless` branches, then merges their local types.
 - `index.cr` (1328): Extracts `TypeInfo` and `MethodInfo` from both `Crystal::Program` and source ASTs.
 - `query.cr` (987): Merges project index, per-file dirty overlay, secondary prelude index, and memoized method lookups.
 - `resolver.cr` (895): Maps cursor tokens, binary operators, and receiver expressions to resolved receiver types.
