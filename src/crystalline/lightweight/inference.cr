@@ -1782,7 +1782,7 @@ module Crystalline::Lightweight
       # this buffer is seeded for every later request (hover after hover,
       # completion after completion) — reuse the cached result instead of
       # re-walking every caller.
-      if cache_key = definition.location.try(&.to_s)
+      if cache_key = definition.location.try { |loc| {@source, loc.line_number, loc.column_number} }
         if cached = @query.cached_untyped_arg_types(cache_key)
           cached.each { |name, types| @local_types[name] = types }
           return

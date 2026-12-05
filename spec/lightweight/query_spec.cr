@@ -1,6 +1,7 @@
 require "spec"
 require "../../src/crystalline/requires"
 require "../../src/crystalline/main"
+require "../../src/crystalline/lightweight/inference"
 require "../../src/crystalline/lightweight/query"
 
 private def index_from_source(source : String) : Crystalline::Lightweight::Index
@@ -95,7 +96,7 @@ describe Crystalline::Lightweight::Query do
     shared.not_nil!.return_type.should eq("String")
   end
 
-  it "keeps the base method when the overlay redefinition shares its location" do
+  it "uses an edited return restriction when the overlay method shares its location" do
     source = <<-CRYSTAL
       class Greeter
         def hello : Int32
@@ -109,7 +110,7 @@ describe Crystalline::Lightweight::Query do
 
     query = Crystalline::Lightweight::Query.new(base, overlay: overlay)
     hello = query.methods_for("Greeter").find(&.name.==("hello")).should_not be_nil
-    hello.not_nil!.return_type.should eq("Int32")
+    hello.not_nil!.return_type.should eq("String")
   end
 
   it "resolves types and methods from the secondary index" do
@@ -174,6 +175,15 @@ describe "splat arguments through specialization" do
 end
 
 describe "query lookup caching and delegation" do
+  it "keeps caller-derived argument types separate across sources in a shared query" do
+    source = "def unwrap(value)\n  value\nend\nunwrap(1)\n"
+    second_source = source.sub("unwrap(1)", %(unwrap("hello")))
+    query = Crystalline::Lightweight::Query.new(index_from_source(source))
+
+    Crystalline::Lightweight::Inference.for(source, 2, 3, query).not_nil!.types_for("value").should eq(["Int32"])
+    Crystalline::Lightweight::Inference.for(second_source, 2, 3, query).not_nil!.types_for("value").should eq(["String"])
+  end
+
   it "reuses parsed yield_body defs per query and ignores invalid yield_body syntax" do
     index = Crystalline::Lightweight::Index.from_source("class Box\nend\n").not_nil!
     query = Crystalline::Lightweight::Query.new(index)

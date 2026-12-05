@@ -59,7 +59,9 @@ class Crystalline::Workspace
       @opened_documents[raw_uri] = document
       old
     end
-    invalidate_document_caches(raw_uri, uri, document) if previous || document.unsaved?
+    unchanged_dependency = project.try(&.lightweight_index) && project.try(&.dependencies.includes?(uri.decoded_path)) &&
+                           !changed_dependency?(document)
+    invalidate_document_caches(raw_uri, uri, document) if previous || !unchanged_dependency
     publish_document_diagnostics(server, raw_uri, document) if server
   end
 
@@ -417,14 +419,12 @@ class Crystalline::Workspace
       if cached = @clean_project_queries[key]?
         return cached[2] if cached[0] == prelude_generation && cached[1] == project_generation
       end
-    end
-    query = Crystalline::Lightweight::Query.new(project_index, project.semantic_summary, secondary: prelude)
-    @query_cache_lock.synchronize do
+      query = Crystalline::Lightweight::Query.new(project_index, project.semantic_summary, secondary: prelude)
       if @project_generation == project_generation
         @clean_project_queries[key] = {prelude_generation, project_generation, query}
       end
+      query
     end
-    query
   end
 
   # Rebuild the cached lightweight query of every opened document in the
@@ -475,12 +475,16 @@ class Crystalline::Workspace
   private def changed_dependencies(project : Project)
     @documents_mutex.synchronize do
       @opened_documents.values.select do |opened|
-        file = opened.uri.decoded_path
-        next false unless project.dependencies.includes?(file)
-        compiled_mtime = @compiled_source_mtimes[file]?
-        opened.unsaved? || (compiled_mtime && opened.saved_mtime && opened.saved_mtime != compiled_mtime)
+        project.dependencies.includes?(opened.uri.decoded_path) && changed_dependency?(opened)
       end
     end
+  end
+
+  private def changed_dependency?(document : TextDocument) : Bool
+    return true if document.unsaved?
+    compiled_mtime = @compiled_source_mtimes[document.uri.decoded_path]?
+    saved_mtime = document.saved_mtime
+    !!(compiled_mtime && saved_mtime && saved_mtime != compiled_mtime)
   end
 
   private def project_overlay(document : TextDocument, completion_source : String?, project : Project) : Lightweight::Index?

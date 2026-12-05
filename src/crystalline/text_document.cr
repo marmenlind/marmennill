@@ -28,8 +28,11 @@ class Crystalline::TextDocument
   end
 
   private def read_saved_contents(contents : String) : String?
-    return unless @uri.scheme == "file" && File.file?(@uri.decoded_path)
-    saved = File.read(@uri.decoded_path)
+    return unless @uri.scheme == "file"
+    path = @uri.decoded_path
+    return unless (info = File.info?(path)) && info.file?
+    saved = File.read(path)
+    @saved_mtime = info.modification_time
     contents == saved ? contents : saved
   rescue File::Error
     nil

@@ -36,10 +36,8 @@ module Crystalline::Lightweight
     @subtype_methods_cache : Hash(String, Array(MethodInfo))? = nil
     @subtypes_index : Hash(String, Array(String))? = nil
     @parsed_yield_defs : Hash(String, Crystal::Def?)? = nil
-    # The inference walker's untyped-arg seeding result per def (keyed by
-    # the def's source location): cursor-independent, so repeated
-    # requests on the same buffer skip the whole call-site scan.
-    @untyped_arg_types : Hash(String, Hash(String, Array(String)))? = nil
+    alias UntypedArgKey = {String, Int32, Int32}
+    @untyped_arg_types : Hash(UntypedArgKey, Hash(String, Array(String)))? = nil
 
     def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil)
     end
@@ -55,12 +53,12 @@ module Crystalline::Lightweight
       end
     end
 
-    def cached_untyped_arg_types(key : String) : Hash(String, Array(String))?
+    def cached_untyped_arg_types(key : UntypedArgKey) : Hash(String, Array(String))?
       @untyped_arg_types.try(&.[key]?)
     end
 
-    def cache_untyped_arg_types(key : String, types : Hash(String, Array(String)))
-      (@untyped_arg_types ||= {} of String => Hash(String, Array(String)))[key] = types
+    def cache_untyped_arg_types(key : UntypedArgKey, types : Hash(String, Array(String)))
+      (@untyped_arg_types ||= {} of UntypedArgKey => Hash(String, Array(String)))[key] = types
     end
 
     def find_type(name : String) : TypeInfo?
@@ -131,13 +129,11 @@ module Crystalline::Lightweight
       normalized = name.strip
       global = normalized.starts_with?("::")
       normalized = normalized.lchop("::")
-      return nil if normalized.empty? || normalized == "self" || normalized.includes?(" -> ")
-
-      if (open = normalized.index('(')) && simple_generic_suffix?(normalized, open)
-        base_raw = normalized[0, open]
+      if (open = normalized.byte_index('(')) && TypeUtils.simple_generic_suffix?(normalized, open)
+        base_raw = normalized.byte_slice(0, open)
         if resolved_base_raw = resolve_type_name(global ? "::#{base_raw}" : base_raw, namespace: namespace)
           resolved_base = resolved_base_raw.partition('(').first
-          args_raw = TypeUtils.split_top_level(normalized[open + 1...-1], ',')
+          args_raw = TypeUtils.split_top_level(normalized.byte_slice(open + 1, normalized.bytesize - open - 2), ',')
           resolved_args = args_raw.map { |arg| resolve_generic_arg(arg, namespace) }
           candidate = "#{resolved_base}(#{resolved_args.join(", ")})"
           return candidate if find_type(candidate)
@@ -250,8 +246,9 @@ module Crystalline::Lightweight
     end
 
     private def enclosing_generic_params(namespace : String) : Array(String)
-      return [] of String unless (open = namespace.index('(')) && simple_generic_suffix?(namespace, open)
-      TypeUtils.split_top_level(namespace[open + 1...-1], ',').map(&.lchop('*'))
+      return [] of String unless (open = namespace.byte_index('(')) && TypeUtils.simple_generic_suffix?(namespace, open)
+      args = namespace.byte_slice(open + 1, namespace.bytesize - open - 2)
+      TypeUtils.split_top_level(args, ',').map(&.lchop('*'))
     end
 
     private def top_level_single_colon(value : String) : Int32?
@@ -304,10 +301,6 @@ module Crystalline::Lightweight
         end
       end
       cache[base_name] = best
-    end
-
-    private def simple_generic_suffix?(name : String, open : Int32) : Bool
-      TypeUtils.simple_generic_suffix?(name, open)
     end
 
     def resolve_alias_target(type_name : String, namespace : String? = nil) : {String, String?}?
