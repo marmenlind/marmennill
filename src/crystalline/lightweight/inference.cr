@@ -821,16 +821,18 @@ module Crystalline::Lightweight
 
     private def infer_call_types(node : Crystal::Call) : Array(String)
       if node.name == "new"
-        if object = node.obj
-          if type_name = type_expression_name(object)
-            return [type_name] if @query.find_type(type_name)
+        target_type = if object = node.obj
+                        type_expression_name(object)
+                      elsif class_method_context?
+                        @current_type_name
+                      end
+        if target_type && @query.find_type(target_type)
+          found = @query.methods_named(target_type, "new", class_method: true)
+          unless found.empty?
+            types = applicable_methods(found, target_type, node).flat_map { |method| method_return_types(method, node, target_type) }.uniq
+            return types unless types.empty?
           end
-        elsif class_method_context?
-          # A bare `new` in a class method (`def self.from_program`):
-          # instantiates the enclosing type.
-          if (type_name = @current_type_name) && @query.find_type(type_name)
-            return [type_name]
-          end
+          return [target_type]
         end
       end
 

@@ -21,7 +21,7 @@ module Crystalline::Lightweight
 
       def visit_any(node)
         !@call && !((start = node.location) && start.line_number > @line) &&
-          !((finish = node.end_location) && finish.line_number < @line)
+          (node.is_a?(Crystal::When) || !((finish = node.end_location) && finish.line_number < @line))
       end
 
       def visit(node : Crystal::Call)
@@ -73,7 +73,7 @@ module Crystalline::Lightweight
         tail = receiver[start..]
         segments << tail unless tail.empty?
       else
-        segments = receiver.split('.').reject(&.empty?)
+        segments = TypeUtils.split_top_level(receiver, '.')
       end
       return {[] of String, false} if segments.empty?
 
@@ -149,10 +149,7 @@ module Crystalline::Lightweight
       # receiver (or one that drags the whitespace along).
       normalized_prefix = normalize_receiver_prefix(prefix).rstrip('.').rstrip
 
-      start = normalized_prefix.size
-      while start > 0 && receiver_expression_char?(normalized_prefix[start - 1])
-        start -= 1
-      end
+      start = scan_receiver_start(normalized_prefix, normalized_prefix.size)
 
       # A quoted-string receiver (`"✅ #{project_name}".colorize`): the
       # closing quote stops the expression-char scan, so extend back to
@@ -213,31 +210,7 @@ module Crystalline::Lightweight
         if do_index >= 0
           suffix = normalized_prefix[start + 3..]? || ""
           normalized_prefix = normalized_prefix[0, do_index].rstrip + suffix
-          start = normalized_prefix.size
-          while start > 0 && receiver_expression_char?(normalized_prefix[start - 1])
-            start -= 1
-          end
-        end
-      end
-
-      # A cast segment (`.__lightweight_cast__(T)`) ends with a balanced
-      # group. Walk back through it so the receiver keeps the cast target
-      # instead of stopping at the closing paren. Only cast segments leave
-      # a `)` in the normalized prefix — other groups are dropped — so the
-      # segment marker must be present, otherwise the paren is an orphan
-      # (e.g. a `try(&...)` call nested in a dropped group) and the
-      # receiver stays empty.
-      if start > 0 && normalized_prefix[start - 1] == ')' && normalized_prefix[0, start]?.try(&.includes?(CAST_SEGMENT))
-        depth = 0
-        while start > 0
-          char = normalized_prefix[start - 1]
-          start -= 1
-          depth += 1 if char == ')'
-          depth -= 1 if char == '('
-          break if depth == 0
-        end
-        while start > 0 && receiver_expression_char?(normalized_prefix[start - 1])
-          start -= 1
+          start = scan_receiver_start(normalized_prefix, normalized_prefix.size)
         end
       end
 
@@ -274,6 +247,45 @@ module Crystalline::Lightweight
 
     def receiver_expression_char?(char : Char)
       token_char?(char) || char == '.'
+    end
+
+    private def scan_receiver_start(text : String, from : Int32) : Int32
+      start = from
+      while start > 0
+        char = text[start - 1]
+        if receiver_expression_char?(char)
+          start -= 1
+        elsif char == ')'
+          open = matching_open_paren(text, start - 1)
+          break unless open && (generic_type_before?(text, open) || text[0, open].ends_with?(".#{CAST_SEGMENT}"))
+          start = open
+        else
+          break
+        end
+      end
+      start
+    end
+
+    private def matching_open_paren(text : String, close_index : Int32) : Int32?
+      depth = 0
+      index = close_index
+      while index >= 0
+        char = text[index]
+        depth += 1 if char == ')'
+        depth -= 1 if char == '('
+        return index if depth == 0
+        index -= 1
+      end
+      nil
+    end
+
+    private def generic_type_before?(text : String, open_index : Int32) : Bool
+      name_start = open_index
+      while name_start > 0 && token_char?(text[name_start - 1])
+        name_start -= 1
+      end
+      return false if name_start == open_index
+      type_name?(text[name_start...open_index])
     end
 
     private def normalize_receiver_prefix(prefix : String) : String
@@ -443,6 +455,8 @@ module Crystalline::Lightweight
                   (group_start + 1...index - 1).each { |i| io << chars[i] }
                 end
                 str << ".#{CAST_SEGMENT}(#{target})"
+              elsif type_name?(method_name)
+                (group_start...index).each { |i| str << chars[i] }
               elsif method_name.empty? || method_name.in?("if", "unless", "while", "until", "return", "case", "?") || method_name.ends_with?(':')
                 # A parenthesized expression as receiver — `(expr).m`, or
                 # `(expr).try(&.m)` where the parens group the try receiver
@@ -609,7 +623,20 @@ module Crystalline::Lightweight
     end
 
     def type_name?(name : String)
-      !!(name =~ /\A[A-Z][a-zA-Z0-9_]*(?:::[A-Z][a-zA-Z0-9_]*)*\z/)
+      !!(name =~ /\A(?:::)?[A-Z][a-zA-Z0-9_]*(?:::[A-Z][a-zA-Z0-9_]*)*\z/)
+    end
+
+    def generic_type_name?(name : String) : Bool
+      return false unless (open = name.index('(')) && name.ends_with?(')')
+      return false unless type_name?(name[0, open])
+      depth = 0
+      name[open...].each_char_with_index do |char, offset|
+        depth += 1 if char == '('
+        depth -= 1 if char == ')'
+        return false if depth < 0
+        return false if depth == 0 && open + offset < name.size - 1
+      end
+      depth == 0
     end
 
     private def root_receiver_types(source : String, line_number : Int32, analysis_column : Int32, receiver : String, query : Query, inference : Inference? = nil) : {Array(String), Bool}
@@ -653,7 +680,7 @@ module Crystalline::Lightweight
         query,
       )
 
-      if type_name?(receiver)
+      if type_name?(receiver) || generic_type_name?(receiver)
         resolved_name = query.resolve_type_name(receiver, namespace: inference.try(&.current_type_name))
         if resolved_name
           # A compiled constant (`LSP::Log = ::Log.for(self)`) is recorded

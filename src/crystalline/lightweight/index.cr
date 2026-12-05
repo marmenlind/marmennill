@@ -110,7 +110,8 @@ module Crystalline::Lightweight
     double_splat : ArgInfo? = nil,
     block_arg : ArgInfo? = nil,
     yields : Bool = false,
-    returns_block : Bool = false do
+    returns_block : Bool = false,
+    generated_new : Bool = false do
     alias Signature = Tuple(String, Bool, Bool, Array(ArgInfo), ArgInfo?)
 
     def signature_key : Signature
@@ -797,17 +798,43 @@ module Crystalline::Lightweight
     # method so `Class.` completion and hovers offer it. Args come from
     # the class's own `initialize` when present, otherwise `new` is bare.
     private def index_new_method(type_info : TypeInfo, type_name : String)
-      return if type_info.methods.any? { |m| m.class_method && m.name == "new" }
-      initialize_method = type_info.methods.find { |m| !m.class_method && m.name == "initialize" }
-      type_info.methods << MethodInfo.new(
-        name: "new",
-        owner: type_name,
-        args: initialize_method.try(&.args) || [] of ArgInfo,
-        return_type: type_name,
-        class_method: true,
-        doc: nil,
-        location: initialize_method.try(&.location),
-      )
+      initializers = type_info.methods.select { |m| !m.class_method && !m.macro && m.name == "initialize" }
+      if initializers.empty?
+        return if type_info.methods.any? { |m| m.class_method && m.name == "new" }
+        type_info.methods << MethodInfo.new(
+          name: "new",
+          owner: type_name,
+          args: [] of ArgInfo,
+          return_type: type_name,
+          class_method: true,
+          doc: nil,
+          location: nil,
+          generated_new: true,
+        )
+        return
+      end
+
+      initializers.each do |init|
+        method = MethodInfo.new(
+          name: "new",
+          owner: type_name,
+          args: init.args,
+          return_type: type_name,
+          class_method: true,
+          doc: init.doc,
+          location: init.location,
+          name_location: init.name_location,
+          name_size: init.name_size,
+          free_vars: init.free_vars,
+          block_restriction: init.block_restriction,
+          double_splat: init.double_splat,
+          block_arg: init.block_arg,
+          yields: init.yields,
+          generated_new: true,
+        )
+        next if type_info.methods.any? { |existing| Index.same_method?(existing, method) }
+        type_info.methods << method
+      end
     end
 
     # A `delegate` macro-expanded def is a passthrough
@@ -856,7 +883,7 @@ module Crystalline::Lightweight
       record_name = qualify_type_name(first.to_s, type_name)
       record_info = (@types[record_name] ||= TypeInfo.new(record_name, TypeKind::Struct, call.doc, call.location, first.name_location))
 
-      fields = [] of {String, String?}
+      fields = [] of ArgInfo
       call.args[1..].each do |arg|
         field_name = case arg
                      when Crystal::Arg
@@ -867,7 +894,8 @@ module Crystalline::Lightweight
                      end
         next unless field_name
         restriction = arg.is_a?(Crystal::TypeDeclaration) ? arg.declared_type.to_s : arg.as(Crystal::Arg).restriction.try(&.to_s)
-        fields << {field_name, restriction}
+        optional = arg.is_a?(Crystal::TypeDeclaration) ? !arg.value.nil? : !arg.as(Crystal::Arg).default_value.nil?
+        fields << ArgInfo.new(field_name, restriction, optional: optional)
         next if record_info.methods.any? { |m| m.name == field_name }
         record_info.methods << MethodInfo.new(
           name: field_name,
@@ -880,17 +908,28 @@ module Crystalline::Lightweight
         )
       end
 
-      # The record macro also generates `new(field, ...)`: index it so
-      # `MethodInfo.new(...)` hovers and resolves its return type.
+      unless record_info.methods.any? { |m| !m.class_method && m.name == "initialize" }
+        record_info.methods << MethodInfo.new(
+          name: "initialize",
+          owner: record_name,
+          args: fields,
+          return_type: nil,
+          class_method: false,
+          doc: nil,
+          location: call.location,
+        )
+      end
+
       return if record_info.methods.any? { |m| m.name == "new" && m.class_method }
       record_info.methods << MethodInfo.new(
         name: "new",
         owner: record_name,
-        args: fields.map { |name, restriction| ArgInfo.new(name, restriction) },
+        args: fields,
         return_type: record_name,
         class_method: true,
         doc: nil,
         location: call.location,
+        generated_new: true,
       )
     end
 
@@ -1191,13 +1230,12 @@ module Crystalline::Lightweight
       double_splat = definition.responds_to?(:double_splat) ? definition.double_splat.try { |arg| arg_info_for(arg) } : nil
       block_arg = definition.responds_to?(:block_arg) ? definition.block_arg.try { |arg| arg_info_for(arg) } : nil
 
+      generated_new = class_method && definition.is_a?(Crystal::Def) && definition.new?
       return_type = definition.responds_to?(:return_type) ? definition.return_type.try(&.to_s) : nil
-      if return_type.nil? && definition.is_a?(Crystal::Def)
-        # An untyped def: best-effort infer the return type from the body's
-        # last expression (`@cache[entry]?.try &.[0]` → the hash value type)
-        # so callers resolve before any compile. Bare names are resolved
-        # against the merged index by the query afterwards.
-        return_type = syntax_return_type_name(definition.body, ivars_for(owner), owner)
+      if generated_new
+        return_type ||= owner
+      elsif return_type.nil? && definition.is_a?(Crystal::Def)
+        return_type = syntax_return_type_name(definition.body, ivars_for(owner), owner, class_method)
       end
 
       free_vars = definition.responds_to?(:free_vars) ? (definition.free_vars || [] of String).map(&.to_s) : [] of String
@@ -1229,6 +1267,7 @@ module Crystalline::Lightweight
         block_arg: block_arg,
         yields: yields,
         returns_block: yields && return_type.nil? && returns_block?(definition.body),
+        generated_new: generated_new,
       )
     end
 
@@ -1263,17 +1302,17 @@ module Crystalline::Lightweight
     # Best-effort return type of an untyped def, from the body's last
     # expression. Conservative by design: anything it cannot type returns
     # nil, and the caller keeps no return type at all.
-    private def syntax_return_type_name(node : Crystal::ASTNode, ivars : Hash(String, Array(String)), owner : String? = nil) : String?
+    private def syntax_return_type_name(node : Crystal::ASTNode, ivars : Hash(String, Array(String)), owner : String? = nil, class_method : Bool = false) : String?
       case node
       when Crystal::Expressions
-        node.expressions.last?.try { |last| syntax_return_type_name(last, ivars, owner) }
+        node.expressions.last?.try { |last| syntax_return_type_name(last, ivars, owner, class_method) }
       when Crystal::Return
-        node.exp ? syntax_return_type_name(node.exp.not_nil!, ivars, owner) : "Nil"
+        node.exp ? syntax_return_type_name(node.exp.not_nil!, ivars, owner, class_method) : "Nil"
       when Crystal::Assign
-        syntax_return_type_name(node.value, ivars, owner)
+        syntax_return_type_name(node.value, ivars, owner, class_method)
       when Crystal::If
-        then_type = node.then ? syntax_return_type_name(node.then.not_nil!, ivars, owner) : nil
-        else_type = node.else ? syntax_return_type_name(node.else.not_nil!, ivars, owner) : nil
+        then_type = node.then ? syntax_return_type_name(node.then.not_nil!, ivars, owner, class_method) : nil
+        else_type = node.else ? syntax_return_type_name(node.else.not_nil!, ivars, owner, class_method) : nil
         if then_type && else_type && then_type != else_type
           "#{then_type} | #{else_type}"
         else
@@ -1321,16 +1360,18 @@ module Crystalline::Lightweight
       when Crystal::InstanceVar
         ivars[node.name]?.try(&.first?)
       when Crystal::Call
-        syntax_call_return_type_name(node, ivars, owner)
+        syntax_call_return_type_name(node, ivars, owner, class_method)
       else
         nil
       end
     end
 
-    private def syntax_call_return_type_name(node : Crystal::Call, ivars : Hash(String, Array(String)), owner : String? = nil) : String?
-      if (path = node.obj).is_a?(Crystal::Path)
-        # `Foo.new` / `Foo(...)` constructors.
-        return path.to_s if node.name == "new" || node.name == path.to_s
+    private def syntax_call_return_type_name(node : Crystal::Call, ivars : Hash(String, Array(String)), owner : String? = nil, class_method : Bool = false) : String?
+      if class_method && node.obj.nil? && node.name == "new"
+        return "self"
+      end
+      if (obj = node.obj) && (obj.is_a?(Crystal::Path) || obj.is_a?(Crystal::Generic))
+        return obj.to_s if node.name == "new" || (obj.is_a?(Crystal::Path) && node.name == obj.to_s)
         return nil
       end
 

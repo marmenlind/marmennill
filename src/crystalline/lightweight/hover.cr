@@ -598,10 +598,12 @@ module Crystalline::Lightweight
 
     private def format_method(method : MethodInfo, *, include_owner = false, receiver_type : String? = nil) : String
       args = method.args.map do |arg|
+        prefix = arg.splat ? "*" : ""
+        label = arg.external_name ? "#{arg.external_name} #{arg.name}" : arg.name
         if restriction = arg.restriction
-          "#{arg.name} : #{restriction}"
+          "#{prefix}#{label} : #{restriction}"
         else
-          arg.name
+          "#{prefix}#{label}"
         end
       end.join(", ")
 

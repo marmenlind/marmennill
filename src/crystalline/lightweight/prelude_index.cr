@@ -18,9 +18,9 @@ module Crystalline::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 16_u8
+    FORMAT_VERSION = 17_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr bool.cr channel.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr int32.cr io.cr io/error.cr json.cr kernel.cr log.cr object.cr primitives.cr raise.cr reference.cr string.cr uri.cr value.cr)
+    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr int32.cr io.cr io/error.cr io/memory.cr json.cr kernel.cr log.cr object.cr primitives.cr raise.cr reference.cr slice.cr socket/address.cr string.cr uri.cr value.cr)
 
     def self.get : Index?
       snapshot[0]
@@ -213,6 +213,7 @@ module Crystalline::Lightweight
         block_arg: read_optional_arg(io),
         yields: io.read_bytes(UInt8) == 1,
         returns_block: io.read_bytes(UInt8) == 1,
+        generated_new: io.read_bytes(UInt8) == 1,
       )
     end
 
@@ -236,6 +237,7 @@ module Crystalline::Lightweight
       write_optional_arg(io, method.block_arg)
       io.write_bytes(method.yields ? 1_u8 : 0_u8)
       io.write_bytes(method.returns_block ? 1_u8 : 0_u8)
+      io.write_bytes(method.generated_new ? 1_u8 : 0_u8)
     end
 
     private def self.read_string(io : IO::Memory) : String

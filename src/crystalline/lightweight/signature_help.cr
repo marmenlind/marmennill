@@ -246,6 +246,9 @@ module Crystalline::Lightweight
 
     private def parameter_information(str : String::Builder, arg : ArgInfo) : LSP::ParameterInformation
       start = str.bytesize
+      if external = arg.external_name
+        str << external << ' '
+      end
       str << arg.name
       str << " : " << arg.restriction if arg.restriction
       LSP::ParameterInformation.new(label: {start, str.bytesize}, documentation: nil)

@@ -109,10 +109,17 @@ module Crystalline::Lightweight
       global = normalized.starts_with?("::")
       normalized = normalized.lchop("::")
 
-      # Lexical resolution: a name defined in the enclosing namespace
-      # shadows the top-level one (`Priority::Value` beats the stdlib's
-      # root `struct Value`), so try the qualified candidates before the
-      # bare-known fast path.
+      if (open = normalized.index('(')) && simple_generic_suffix?(normalized, open)
+        base_raw = normalized[0, open]
+        if resolved_base_raw = resolve_type_name(global ? "::#{base_raw}" : base_raw, namespace: namespace)
+          resolved_base = resolved_base_raw.partition('(').first
+          args_raw = TypeUtils.split_top_level(normalized[open + 1...-1], ',')
+          resolved_args = args_raw.map { |arg| resolve_generic_arg(arg, namespace) }
+          candidate = "#{resolved_base}(#{resolved_args.join(", ")})"
+          return candidate if find_type(candidate)
+        end
+      end
+
       if namespace && !global
         namespace_candidates(namespace).each do |prefix|
           if found = declared_type_name("#{prefix}::#{normalized}")
@@ -161,6 +168,78 @@ module Crystalline::Lightweight
       elsif suffix_matches.empty? && !normalized.includes?('(')
         generic_template_name(normalized)
       end
+    end
+
+    private def resolve_generic_arg(arg : String, namespace : String?, free_vars : Array(String)? = nil) : String
+      trimmed = arg.strip
+      return trimmed if trimmed.empty?
+      return trimmed if free_vars && free_vars.includes?(trimmed)
+      return trimmed if namespace && enclosing_generic_params(namespace).includes?(trimmed)
+
+      union_parts = TypeUtils.split_top_level(trimmed, '|')
+      if union_parts.size > 1
+        return union_parts.map { |part| resolve_generic_arg(part, namespace, free_vars) }.join(" | ")
+      end
+
+      if trimmed.ends_with?('?') && trimmed.size > 1 && !trimmed.ends_with?("??")
+        inner = trimmed[0...-1].rstrip
+        return "#{resolve_generic_arg(inner, namespace, free_vars)} | ::Nil"
+      end
+
+      if trimmed.starts_with?('{') && trimmed.ends_with?('}')
+        elements = TypeUtils.split_top_level(trimmed[1...-1], ',')
+        return "{#{elements.map { |el| resolve_generic_arg(el, namespace, free_vars) }.join(", ")}}"
+      end
+
+      if colon = top_level_single_colon(trimmed)
+        key = trimmed[0, colon].strip
+        val = trimmed[colon + 1..].strip
+        return "#{key}: #{resolve_generic_arg(val, namespace, free_vars)}"
+      end
+
+      return trimmed if trimmed.size == 1 && trimmed[0].ascii_uppercase? && declared_type_name(trimmed).nil?
+
+      if resolved = resolve_type_name(trimmed, namespace: namespace)
+        return resolved if find_type_info(resolved).try(&.kind) != TypeKind::Constant
+      end
+      if namespace && !trimmed.starts_with?("::")
+        if root = resolve_type_name("::#{trimmed}")
+          return root if find_type_info(root).try(&.kind) != TypeKind::Constant
+        end
+      end
+      trimmed.lchop("::")
+    end
+
+    private def enclosing_generic_params(namespace : String) : Array(String)
+      return [] of String unless (open = namespace.index('(')) && simple_generic_suffix?(namespace, open)
+      TypeUtils.split_top_level(namespace[open + 1...-1], ',').map(&.lchop('*'))
+    end
+
+    private def top_level_single_colon(value : String) : Int32?
+      paren = 0
+      brace = 0
+      bracket = 0
+      index = 0
+      while index < value.size
+        case value[index]
+        when '(' then paren += 1
+        when ')' then paren -= 1 if paren > 0
+        when '{' then brace += 1
+        when '}' then brace -= 1 if brace > 0
+        when '[' then bracket += 1
+        when ']' then bracket -= 1 if bracket > 0
+        when ':'
+          if paren == 0 && brace == 0 && bracket == 0
+            if value[index + 1]? == ':'
+              index += 2
+              next
+            end
+            return index
+          end
+        end
+        index += 1
+      end
+      nil
     end
 
     private def declared_type_name(candidate : String) : String?
@@ -248,14 +327,224 @@ module Crystalline::Lightweight
       end
 
       methods = methods_for(type_name, class_method: class_method, include_macros: include_macros, visited: Set(String).new)
-      # The compiled index records macro-generated defs (delegate
-      # passthroughs like `def shift(*args, **kwargs)`) with no declared
-      # return type; the semantic summary captured the compiler-inferred
-      # returns per instantiation. Fill the nil returns so chains through
-      # delegated methods keep resolving post-compile.
+      if class_method
+        if constructors = effective_constructors(type_name)
+          methods = methods.reject { |method| method.name == "new" && !method.macro } + constructors
+        end
+      end
       methods = fill_summary_returns(methods, type_name)
       @methods_cache.not_nil![cache_key] = methods
       methods
+    end
+
+    NO_DEFAULT_NEW_TYPES = Set{"Object", "Value", "Number", "Int", "Float", "Struct", "Enum", "Tuple", "Proc"}
+
+    private def effective_constructors(type_name : String, visited = Set(String).new) : Array(MethodInfo)?
+      return nil unless visited.add?(type_name)
+
+      entry = resolve_type_entry(type_name)
+      return nil unless entry
+      target_type, target_owner, target_mapping = entry
+
+      if target_type.kind == TypeKind::Alias
+        parents = specialize_parents(parent_types_for(target_owner), target_mapping)
+        return nil if parents.empty?
+        aliased = resolve_parent_name(parents.first, type_name)
+        return nil if aliased.includes?(" | ")
+        return effective_constructors(aliased, visited)
+      end
+
+      return nil unless target_type.kind.class? || target_type.kind.struct?
+
+      receiver_type = !type_name.includes?('(') && target_owner.includes?('(') ? target_owner : type_name
+      constructors = [] of MethodInfo
+      found_init = false
+      unresolved_parent = false
+      mro_visited = Set(String).new
+
+      walk = uninitialized Proc(String, String, Hash(String, String)?, Bool)
+      walk = ->(current_name : String, owner_name : String, mapping : Hash(String, String)?) : Bool do
+        return false unless mro_visited.add?(current_name)
+
+        direct = direct_type_methods(owner_name)
+        direct.each do |method|
+          next unless method.class_method && !method.macro && method.name == "new" && !method.generated_new
+          adapted = adapt_explicit_constructor(method, owner_name, receiver_type, mapping)
+          if (loc = adapted.location) && (existing_index = constructors.index { |c| c.location == loc && !c.generated_new })
+            constructors[existing_index] = adapted
+          elsif constructors.none? { |existing| Index.same_method?(existing, adapted) }
+            constructors << adapted
+          end
+        end
+
+        initializers = direct.select { |method| !method.class_method && !method.macro && method.name == "initialize" }
+        if !initializers.empty?
+          found_init = true
+          initializers.each do |init|
+            synthesized = synthesize_constructor(init, owner_name, receiver_type, mapping)
+            next if constructors.any? { |existing| Index.same_method?(existing, synthesized) }
+            constructors << synthesized
+          end
+          return true
+        end
+
+        all_parents, explicit_count = parent_types_with_explicit_count(owner_name)
+        specialize_parents(all_parents, mapping).each_with_index do |parent_raw, idx|
+          is_explicit = idx < explicit_count
+          resolved_parent = resolve_parent_name(parent_raw, current_name)
+          if parent_entry = resolve_type_entry(resolved_parent)
+            parent_type, parent_owner, parent_mapping = parent_entry
+            if parent_type.kind == TypeKind::Alias
+              alias_parents = specialize_parents(parent_types_for(parent_owner), parent_mapping)
+              if (alias_target = alias_parents.first?) && !alias_target.includes?(" | ")
+                resolved_alias = resolve_parent_name(alias_target, resolved_parent)
+                if alias_entry = resolve_type_entry(resolved_alias)
+                  parent_type, parent_owner, parent_mapping = alias_entry
+                  resolved_parent = resolved_alias
+                end
+              end
+            end
+            return true if walk.call(resolved_parent, parent_owner, parent_mapping)
+          elsif is_explicit
+            unresolved_parent = true
+          end
+        end
+
+        false
+      end
+
+      walk.call(receiver_type, target_owner, target_mapping)
+
+      if !found_init && constructors.empty? && !unresolved_parent && !NO_DEFAULT_NEW_TYPES.includes?(target_owner)
+        constructors << MethodInfo.new(
+          name: "new",
+          owner: receiver_type,
+          args: [] of ArgInfo,
+          return_type: receiver_type,
+          class_method: true,
+          generated_new: true,
+        )
+      end
+
+      constructors
+    end
+
+    private def resolve_type_entry(type_name : String) : {TypeInfo, String, Hash(String, String)?}?
+      if type = @overlay.try(&.types[type_name]?) || preferred_type(type_name)
+        return {type, type.name, nil}
+      end
+      if specialization = generic_specialization_for(type_name)
+        generic_type, mapping = specialization
+        return {generic_type, generic_type.name, mapping}
+      end
+      if type = find_type_info(type_name)
+        return {type, type.name, nil}
+      end
+      nil
+    end
+
+    private def direct_type_methods(owner_name : String) : Array(MethodInfo)
+      methods = [] of MethodInfo
+      if type = @index.types[owner_name]?
+        methods.concat(type.methods)
+      end
+      if secondary = @secondary.try(&.types[owner_name]?)
+        methods = merge_methods(methods, secondary.methods)
+      end
+      if overlay = @overlay.try(&.types[owner_name]?)
+        overlay.methods.each do |method|
+          if existing_index = methods.index { |existing| Index.same_method?(existing, method) }
+            existing = methods[existing_index]
+            methods[existing_index] = method if existing.location != method.location
+          else
+            methods << method
+          end
+        end
+      end
+      methods
+    end
+
+    private def parent_types_with_explicit_count(name : String) : {Array(String), Int32}
+      layers = [@overlay.try(&.types[name]?), @index.types[name]?, @secondary.try(&.types[name]?)].compact
+      parents = layers.reverse_each.reduce([] of String) { |acc, layer| (layer.parent_types - acc) + acc }
+      if explicit_super = layers.compact_map(&.superclass).first?
+        parents << explicit_super
+        {parents, parents.size}
+      elsif default_super = layers.first?.try(&.default_superclass)
+        explicit_count = parents.size
+        parents << default_super
+        {parents, explicit_count}
+      else
+        {parents, parents.size}
+      end
+    end
+
+    private def adapt_constructor_arg(arg : ArgInfo, owner_name : String, receiver_type : String, mapping : Hash(String, String)?, free_vars : Array(String)) : ArgInfo
+      restriction = arg.restriction
+      return arg unless restriction
+      restriction = substitute_type_vars(restriction, mapping) if mapping
+      return arg unless restriction
+      if restriction == "self"
+        restriction = receiver_type
+      elsif owner_name != receiver_type
+        restriction = resolve_generic_arg(restriction, owner_name, free_vars)
+      end
+      arg.copy_with(restriction: restriction)
+    end
+
+    private def synthesize_constructor(init : MethodInfo, owner_name : String, receiver_type : String, mapping : Hash(String, String)?) : MethodInfo
+      args = init.args.map { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, init.free_vars) }
+      double_splat = init.double_splat.try { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, init.free_vars) }
+      block_arg = init.block_arg.try { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, init.free_vars) }
+      block_restriction = mapping ? substitute_type_vars(init.block_restriction, mapping) : init.block_restriction
+
+      MethodInfo.new(
+        name: "new",
+        owner: receiver_type,
+        args: args,
+        return_type: receiver_type,
+        class_method: true,
+        doc: init.doc,
+        location: init.location,
+        name_location: init.name_location,
+        name_size: init.name_size,
+        free_vars: init.free_vars,
+        block_restriction: block_restriction,
+        double_splat: double_splat,
+        block_arg: block_arg,
+        yields: init.yields,
+        generated_new: true,
+      )
+    end
+
+    private def adapt_explicit_constructor(method : MethodInfo, owner_name : String, receiver_type : String, mapping : Hash(String, String)?) : MethodInfo
+      args = method.args.map { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, method.free_vars) }
+      double_splat = method.double_splat.try { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, method.free_vars) }
+      block_arg = method.block_arg.try { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, method.free_vars) }
+      block_restriction = mapping ? substitute_type_vars(method.block_restriction, mapping) : method.block_restriction
+
+      return_type = method.return_type
+      if return_type
+        return_type = substitute_type_vars(return_type, mapping) if mapping
+        if return_type == "self"
+          return_type = receiver_type
+        elsif return_type && return_type.includes?("self")
+          parts = TypeUtils.expand_type_names(return_type)
+          return_type = parts.map { |part| part == "self" ? receiver_type : part }.join(" | ") if parts.includes?("self")
+        elsif return_type && owner_name != receiver_type
+          return_type = resolve_generic_arg(return_type, owner_name, method.free_vars)
+        end
+      end
+
+      method.copy_with(
+        owner: receiver_type,
+        args: args,
+        return_type: return_type,
+        block_restriction: block_restriction,
+        double_splat: double_splat,
+        block_arg: block_arg,
+        generated_new: false,
+      )
     end
 
     private def fill_summary_returns(methods : Array(MethodInfo), type_name : String) : Array(MethodInfo)
