@@ -43,6 +43,49 @@ private def prelude_index : Crystalline::Lightweight::Index
 end
 
 describe Crystalline::Lightweight::Hover do
+  it "renders nilable method returns in compiler type notation" do
+    source = <<-CRYSTAL
+      module Example
+        class Nil
+        end
+
+        class Contact
+          def lookup_label : String | ::Nil
+            nil
+          end
+
+          def identity : Example::Nil
+            Example::Nil.new
+          end
+        end
+      end
+
+      def selected_label(contact : Example::Contact)
+        selected = contact.lookup_label || "fallback"
+        selected
+      end
+    CRYSTAL
+    query = build_lightweight_hover_query(source)
+    lines = source.lines(chomp: false)
+    method_line = lines.index! { |line| line.includes?("selected = contact.lookup_label") }
+    method_column = lines[method_line].index("lookup_label").not_nil! + 2
+    method_hover = Crystalline::Lightweight::Hover.hover(source, method_line, method_column, query)
+    method_hover.should_not be_nil
+    hover_value(method_hover.not_nil!).lines[1].should eq("Example::Contact#lookup_label() : String | Nil")
+
+    identity_line = lines.index! { |line| line.includes?("def identity") }
+    identity_column = lines[identity_line].index("identity").not_nil! + 2
+    identity_hover = Crystalline::Lightweight::Hover.hover(source, identity_line, identity_column, query)
+    identity_hover.should_not be_nil
+    hover_value(identity_hover.not_nil!).lines[1].should eq("Example::Contact#identity() : Example::Nil")
+
+    selected_line = lines.index! { |line| line.strip == "selected" }
+    selected_column = lines[selected_line].index("selected").not_nil! + 2
+    selected_hover = Crystalline::Lightweight::Hover.hover(source, selected_line, selected_column, query)
+    selected_hover.should_not be_nil
+    hover_value(selected_hover.not_nil!).lines[1].should eq("selected : String")
+  end
+
   it "keeps both falsey Bool values in conditional branches" do
     source = <<-CRYSTAL
       def unless_bool(flag : Bool?, runtime : Bool)

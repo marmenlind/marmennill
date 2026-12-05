@@ -622,9 +622,15 @@ module Crystalline::Lightweight
                             else
                               return_type
                             end
-          str << " : #{rendered_return}"
+          str << " : #{format_return_type(rendered_return)}"
         end
       end
+    end
+
+    private def format_return_type(return_type : String) : String
+      parts = TypeUtils.split_top_level(return_type, '|')
+      return return_type unless parts.includes?("::Nil")
+      parts.map { |part| part == "::Nil" ? "Nil" : part }.join(" | ")
     end
   end
 end
