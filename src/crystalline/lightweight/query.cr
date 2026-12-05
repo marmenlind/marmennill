@@ -170,6 +170,12 @@ module Crystalline::Lightweight
       end
     end
 
+    def resolve_type_name_deep(type_name : String, namespace : String? = nil, free_vars : Array(String)? = nil, preserve_root : Bool = false) : String
+      normalized = type_name.strip
+      return normalized if preserve_root && normalized.starts_with?("::")
+      resolve_generic_arg(normalized, namespace, free_vars)
+    end
+
     private def resolve_generic_arg(arg : String, namespace : String?, free_vars : Array(String)? = nil) : String
       trimmed = arg.strip
       return trimmed if trimmed.empty?
@@ -1021,9 +1027,6 @@ module Crystalline::Lightweight
           target_types = instance_vars_for(type.name)[target]? || type.class_vars[target]? || [] of String
         end
       end
-      # The target's element type is usually a bare name (`Item(V)` inside
-      # `Array(Item(V))`): resolve it against the receiver's namespace so
-      # the delegated methods carry fully-qualified types.
       namespace = type.name.rpartition("::").first?
       target_types.flat_map do |target_type|
         # A generic receiver (`Priority::Queue(Change)`) specializes the
@@ -1039,26 +1042,6 @@ module Crystalline::Lightweight
         # own key, which the copy carries over).
         methods_for(substituted, class_method: false, include_macros: include_macros, visited: visited.dup)
       end
-    end
-
-    # Resolves a type name against *namespace*, descending into generic
-    # arguments: `Array(Item(V))` with bare nested names becomes
-    # `Array(Priority::Item(V))` so the target lookups hit the
-    # fully-qualified index entries.
-    private def resolve_type_name_deep(type_name : String, namespace : String?) : String
-      if (parts = TypeUtils.generic_type_arguments(type_name, "Array", 1)) && (element = parts[0]?)
-        resolved_element = resolve_type_name_deep(element, namespace)
-        return "Array(#{resolved_element})" if resolved_element != element
-      end
-      if (parts = TypeUtils.generic_type_arguments(type_name, "Hash", 2)) && parts.size == 2
-        resolved_key = resolve_type_name_deep(parts[0], namespace)
-        resolved_value = resolve_type_name_deep(parts[1], namespace)
-        if resolved_key != parts[0] || resolved_value != parts[1]
-          return "Hash(#{resolved_key}, #{resolved_value})"
-        end
-      end
-
-      resolve_type_name(type_name, namespace: namespace) || type_name
     end
 
     # A base type's own methods may lack accessors that only exist on

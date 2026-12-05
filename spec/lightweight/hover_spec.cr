@@ -86,6 +86,42 @@ describe Crystalline::Lightweight::Hover do
     hover_value(selected_hover.not_nil!).lines[1].should eq("selected : String")
   end
 
+  it "qualifies ordinary return names in the declaring type scope" do
+    source = <<-CRYSTAL
+      module Factory
+        class Packet
+        end
+
+        class Parent
+          def fetch : Packet?
+            nil
+          end
+        end
+      end
+
+      class Caller < Factory::Parent
+        class Packet
+        end
+
+        def use
+          selected = fetch
+          selected
+        end
+      end
+    CRYSTAL
+    query = build_lightweight_hover_query(source)
+    lines = source.lines(chomp: false)
+    call_line = lines.index! { |line| line.includes?("selected = fetch") }
+    call_hover = Crystalline::Lightweight::Hover.hover(source, call_line, lines[call_line].index("fetch").not_nil! + 2, query)
+    call_hover.should_not be_nil
+    hover_value(call_hover.not_nil!).lines[1].should eq("Factory::Parent#fetch() : Factory::Packet | Nil")
+
+    value_line = lines.index! { |line| line.strip == "selected" }
+    value_hover = Crystalline::Lightweight::Hover.hover(source, value_line, lines[value_line].index("selected").not_nil! + 2, query)
+    value_hover.should_not be_nil
+    hover_value(value_hover.not_nil!).lines[1].should eq("selected : Factory::Packet | Nil")
+  end
+
   it "keeps both falsey Bool values in conditional branches" do
     source = <<-CRYSTAL
       def unless_bool(flag : Bool?, runtime : Bool)

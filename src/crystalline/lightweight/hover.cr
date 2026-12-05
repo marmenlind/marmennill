@@ -628,7 +628,11 @@ module Crystalline::Lightweight
                             else
                               return_type
                             end
-          str << " : #{format_return_type(rendered_return)}"
+          namespace = method.original_owner || method.owner
+          qualified_return = TypeUtils.expand_type_names(rendered_return).map do |part|
+            @query.resolve_type_name_deep(part, namespace, method.free_vars, preserve_root: true)
+          end.join(" | ")
+          str << " : #{format_return_type(qualified_return)}"
         end
       end
     end

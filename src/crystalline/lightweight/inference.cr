@@ -1028,28 +1028,8 @@ module Crystalline::Lightweight
 
     private def resolve_type_names(type_names : Array(String), namespace : String? = @current_type_name) : Array(String)
       type_names.map do |type_name|
-        resolve_type_name_deep(type_name, namespace)
+        @query.resolve_type_name_deep(type_name, namespace)
       end
-    end
-
-    # Resolves a type name against the enclosing type, descending into
-    # generic arguments: `Array(MethodInfo)` with bare nested names
-    # becomes `Array(Crystalline::Lightweight::MethodInfo)` so receiver
-    # lookups hit the fully-qualified index entry.
-    private def resolve_type_name_deep(type_name : String, namespace : String? = @current_type_name) : String
-      if (parts = TypeUtils.generic_type_arguments(type_name, "Array", 1)) && (element = parts[0]?)
-        resolved_element = resolve_type_name_deep(element, namespace)
-        return "Array(#{resolved_element})" if resolved_element != element
-      end
-      if (parts = TypeUtils.generic_type_arguments(type_name, "Hash", 2)) && parts.size == 2
-        resolved_key = resolve_type_name_deep(parts[0], namespace)
-        resolved_value = resolve_type_name_deep(parts[1], namespace)
-        if resolved_key != parts[0] || resolved_value != parts[1]
-          return "Hash(#{resolved_key}, #{resolved_value})"
-        end
-      end
-
-      @query.resolve_type_name(type_name, namespace: namespace) || type_name
     end
 
     private def type_expression_name(node : Crystal::ASTNode) : String?
@@ -1940,7 +1920,7 @@ module Crystalline::Lightweight
 
     private def resolve_type_names(type_name : String, namespace : String? = @current_type_name) : Array(String)
       TypeUtils.expand_type_names(type_name).map { |name|
-        resolve_type_name_deep(name, namespace)
+        @query.resolve_type_name_deep(name, namespace)
       }.uniq
     end
 

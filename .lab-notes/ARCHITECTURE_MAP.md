@@ -55,6 +55,8 @@ Before a project snapshot publishes, `Workspace#lightweight_query_for` combines 
 
 Each `Query` instance is immutable after construction and owns its per-query lookup caches (`@methods_cache`, `@contracts_cache`, `@all_type_names_cache`, `@generic_candidates_cache`, `@generic_candidates_by_size_cache`, `@subtype_methods_cache`, `@subtypes_index`, and `@untyped_arg_types`). `generic_candidate_names` scans `@index`, `@overlay`, `@secondary`, and `@summary` once per base name and preserves insertion order for `generic_specialization`. Shortest-name selection uses `min_by?(&.size)` in `preferred_type` and `resolve_type_name` without sorting, while `find_type_info` and `methods_for` reuse `generic_candidates_by_size`, which returns the cached array directly for zero or one candidate and caches `sort_by(&.size)` only when multiple candidates exist.
 
+`Query#resolve_type_name_deep` owns relative type-name resolution for nested return and container types. Inference and hover share this API. Hover resolves declared return names against the method's original declaring type and keeps root-qualified names and unbound method type variables intact, so a same-named type in a caller cannot change the signature shown for the selected method.
+
 Lightweight indexes and summaries store source locations without compiler macro objects. A compiler `Location` can reference a `VirtualFile`, whose macro owner leads back to the compiler program. `Lightweight.source_location` replaces that link with the original filename while preserving line and column values, matching the existing disk cache format. Compiler AST locations remain intact for semantic fallback.
 
 ## Binary Operator Dispatch and Indexing Flow
