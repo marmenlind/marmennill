@@ -1,6 +1,7 @@
 require "lsp/server"
 require "compiler/crystal/syntax"
 require "../source_mask"
+require "../utils"
 require "./query"
 require "./resolver"
 
@@ -27,7 +28,8 @@ module Crystalline::Lightweight
     end
 
     def definitions_or_reason : {Array(LSP::Location)?, String}
-      line = @source.lines(chomp: false)[@line_number]?
+      lines = @source.lines(chomp: false)
+      line = lines[@line_number]?
       return {nil, "no line at cursor"} unless line
 
       # `require "uri"` — jump to the required file.
@@ -85,16 +87,12 @@ module Crystalline::Lightweight
       end
 
       if Resolver.local_name?(token)
-        # A local jumps to its declaration (the enclosing def's argument
-        # or the assignment that defines it), which is what hover types
-        # for the same token.
-        if location = visit_local_declarations(parsed_ast, token, @line_number)
-          end_location = Crystal::Location.new(
-            location.filename,
-            location.line_number,
-            location.column_number + token.size - 1,
-          )
-          return {[lsp_location(location, end_location)], "resolved local"}
+        cursor = Crystal::Location.new(@file_uri.decoded_path, @line_number + 1, start_index + 1)
+        finder = LocalDeclaration.new(token, cursor, lines)
+        parsed_ast.accept(finder)
+        if location = finder.location
+          range = Utils.lsp_range(lines, location, token.size)
+          return {[LSP::Location.new(uri: @file_uri.to_s, range: range)], "resolved local"}
         end
 
         # A bare method name may be a self-call: resolve it against the
@@ -336,141 +334,120 @@ module Crystalline::Lightweight
       nil
     end
 
-    # The declaration of a local: the enclosing def's argument, or a
-    # block parameter whose block contains the cursor, else the first
-    # assignment to it in the def's body. Top-level code has no enclosing
-    # def — assignments anywhere qualify.
-    private def visit_local_declarations(node : Crystal::ASTNode, name : String, line : Int32) : Crystal::Location?
-      if definition = enclosing_def(node, line)
-        # Body first: a block parameter shadows the def's argument when
-        # the cursor sits inside the block.
-        if location = visit_local_assignments(definition.body, name, line)
-          return location
-        end
-        return definition.args.find(&.name.==(name)).try(&.location)
+    private class LocalDeclaration < Crystal::Visitor
+      getter location : Crystal::Location?
+      @declaration : Crystal::Location?
+
+      @in_method = false
+
+      def initialize(@name : String, @cursor : Crystal::Location, @lines : Array(String))
       end
-      visit_local_assignments(node, name, line)
-    end
 
-    private def enclosing_def(node : Crystal::ASTNode, line : Int32) : Crystal::Def?
-      case node
-      when Crystal::Expressions
-        node.expressions.each do |expression|
-          if found = enclosing_def(expression, line)
-            return found
-          end
-        end
-      when Crystal::ClassDef, Crystal::ModuleDef
-        return enclosing_def(node.body, line)
-      when Crystal::Def
-        return node if span_contains_line?(node, line)
+      def visit_any(node)
+        !@location && !((start = node.location) && start > @cursor)
       end
-      nil
-    end
 
-    private def span_contains_line?(node : Crystal::ASTNode, line : Int32) : Bool
-      start_line = node.location.try(&.line_number)
-      return false unless start_line && start_line <= line
-      end_line = node.end_location.try(&.line_number)
-      end_line.nil? || line <= end_line
-    end
-
-    private def visit_local_assignments(node : Crystal::ASTNode?, name : String, line : Int32) : Crystal::Location?
-      node || return
-      case node
-      when Crystal::Expressions
-        node.expressions.each do |expression|
-          if location = visit_local_assignments(expression, name, line)
-            return location
-          end
-        end
-      when Crystal::If
-        if location = visit_local_assignments(node.then, name, line)
-          return location
-        end
-        visit_local_assignments(node.else, name, line)
-      when Crystal::Unless
-        if location = visit_local_assignments(node.then, name, line)
-          return location
-        end
-        visit_local_assignments(node.else, name, line)
-      when Crystal::While, Crystal::Until
-        visit_local_assignments(node.body, name, line)
-      when Crystal::Case
-        node.whens.each do |when_node|
-          if location = visit_local_assignments(when_node.body, name, line)
-            return location
-          end
-        end
-        visit_local_assignments(node.else, name, line)
-      when Crystal::ExceptionHandler
-        if location = visit_local_assignments(node.body, name, line)
-          return location
-        end
-        if node.rescues
-          node.rescues.not_nil!.each do |rescue_node|
-            if location = visit_local_assignments(rescue_node.body, name, line)
-              return location
-            end
-          end
-        end
-        visit_local_assignments(node.else, name, line)
-      when Crystal::Block
-        # A block parameter is a declaration only when the block contains
-        # the cursor — otherwise the name refers to an outer local.
-        if span_contains_line?(node, line)
-          if arg = node.args.find(&.name.==(name))
-            return arg.location
-          end
-        end
-        visit_local_assignments(node.body, name, line)
-      when Crystal::Call
-        if block = node.block
-          if location = visit_local_assignments(block, name, line)
-            return location
-          end
-        end
-        node.args.each do |arg|
-          if location = visit_local_assignments(arg, name, line)
-            return location
-          end
-        end
-        nil
-      when Crystal::Assign
-        if target_location = assignment_target_location(node.target, name)
-          return target_location
-        end
-        visit_local_assignments(node.value, name, line)
-      when Crystal::OpAssign
-        assignment_target_location(node.target, name)
-      when Crystal::MultiAssign
-        node.targets.each do |target|
-          if target_location = assignment_target_location(target, name)
-            return target_location
-          end
-        end
-        nil
-      when Crystal::TypeDeclaration
-        assignment_target_location(node.var, name)
-      else
-        nil
+      def visit(node : Crystal::ASTNode)
+        true
       end
-    end
 
-    private def assignment_target_location(target : Crystal::ASTNode, name : String) : Crystal::Location?
-      case target
-      when Crystal::Var
-        target.location if target.name == name
-      when Crystal::TupleLiteral
-        # `(a, b) = tuple` destructures into a tuple of Vars.
-        target.elements.each do |element|
-          if location = assignment_target_location(element, name)
-            return location
+      def visit(node : Crystal::Def | Crystal::ClassDef | Crystal::ModuleDef | Crystal::EnumDef | Crystal::LibDef | Crystal::FunDef)
+        return false unless @cursor.between?(node.location, node.end_location)
+        @declaration = nil
+        @in_method = node.is_a?(Crystal::Def | Crystal::FunDef)
+        true
+      end
+
+      def visit(node : Crystal::Macro | Crystal::MacroExpression | Crystal::MacroIf | Crystal::MacroFor)
+        false
+      end
+
+      def visit(node : Crystal::TypeOf)
+        @cursor.between?(node.location, node.end_location)
+      end
+
+      def visit(node : Crystal::ProcLiteral)
+        if @cursor.between?(node.location, node.end_location)
+          node.def.accept_children(self)
+        end
+        false
+      end
+
+      def visit(node : Crystal::Block)
+        return false unless @cursor.between?(node.location, node.end_location || node.body.end_location)
+        node.args.each { |arg| bind_target(arg, parameter: true) }
+        node.unpacks.try &.each_value { |unpack| bind_target(unpack, parameter: true) }
+        true
+      end
+
+      def visit(node : Crystal::Arg)
+        if node.name == @name && (start = node.location)
+          @declaration = argument_name_location(node, start)
+        end
+        true
+      end
+
+      private def argument_name_location(arg, start)
+        if arg.external_name != arg.name
+          row = start.line_number - 1
+          parser = Crystal::Parser.new(@lines[row..].join)
+          parser.current_pos = @lines[row][0, start.column_number - 1].bytesize
+          parser.set_location(start.filename, start.line_number, start.column_number)
+          parser.next_token
+          if parser.string_literal_start?
+            parser.parse_string_without_interpolation("external name")
+          else
+            parser.next_token_skip_space
+          end
+          start = parser.token.location
+        end
+        line = @lines[start.line_number - 1]
+        column = start.column_number
+        while line[column - 1]? == '@'
+          column += 1
+        end
+        column == start.column_number ? start : Crystal::Location.new(start.filename, start.line_number, column)
+      end
+
+      def visit(node : Crystal::Assign | Crystal::OpAssign)
+        target = node.target
+        if node.is_a?(Crystal::Assign) && (target.is_a?(Crystal::Path) || (!@in_method && target.is_a?(Crystal::InstanceVar | Crystal::ClassVar)))
+          return false unless @cursor.between?(node.location, node.end_location)
+          @declaration = nil
+        else
+          bind_target(target)
+        end
+        true
+      end
+
+      def visit(node : Crystal::MultiAssign)
+        node.targets.each { |target| bind_target(target) }
+        true
+      end
+
+      def visit(node : Crystal::TypeDeclaration | Crystal::UninitializedVar)
+        bind_target(node.var)
+        true
+      end
+
+      private def bind_target(target, *, parameter = false)
+        case target
+        when Crystal::TupleLiteral
+          target.elements.each { |element| bind_target(element, parameter: parameter) }
+        when Crystal::Expressions
+          target.expressions.each { |exp| bind_target(exp, parameter: parameter) }
+        when Crystal::Splat
+          bind_target(target.exp, parameter: parameter)
+        when Crystal::Var
+          if target.name == @name && (start = target.location) && start <= @cursor
+            @declaration = start if parameter || !@declaration
           end
         end
-        nil
-      else
-        nil
+      end
+
+      def visit(node : Crystal::Var)
+        @location = @declaration if node.name == @name && node.location == @cursor
+        false
       end
     end
 

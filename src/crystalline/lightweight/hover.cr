@@ -105,8 +105,9 @@ module Crystalline::Lightweight
       "as?"          => "as?(type : T.class) : T | Nil",
     }
 
-    private def build_method_hover(matches : Array({String, Array(MethodInfo)})) : LSP::Hover?
+    private def build_method_hover(matches : Array({String, Array(MethodInfo)}), call_result : String? = nil) : LSP::Hover?
       signatures = [] of String
+      signatures << call_result if call_result
       doc : String? = nil
       matches.each do |receiver_type, methods|
         methods.each do |method|
@@ -124,19 +125,27 @@ module Crystalline::Lightweight
 
     private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, @query)
+      arm_results = [] of Array(String)
       matches = type_names.map do |type_name|
         methods = @query.methods_named(type_name, method_name, class_method: class_method) +
                   @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
         if call && inference && call.name == method_name
-          methods = inference.applicable_methods(methods, type_name, call).map do |method|
-            next method unless method.returns_block
+          methods = inference.applicable_methods(methods, type_name, call)
+          single_target = type_names.size > 1 && methods.size == 1 && methods.first.name == method_name
+          methods = methods.map do |method|
+            next method unless method.returns_block || single_target
             types = inference.method_return_types(method, call, type_name)
-            types.empty? ? method : method.copy_with(return_type: types.join(" | "))
+            arm_results << types if single_target
+            method.returns_block && !types.empty? ? method.copy_with(return_type: types.join(" | ")) : method
           end
         end
         {type_name, methods}
       end
-      build_method_hover(matches) || SPECIAL_METHOD_HOVERS[method_name]?.try { |signature| build_hover([signature], nil) }
+      if arm_results.size > 1 && arm_results.size == type_names.size && arm_results.none?(&.empty?)
+        types = arm_results.flatten.uniq
+        call_result = "#{method_name} : #{types.join(" | ")}" if types.size > 1
+      end
+      build_method_hover(matches, call_result) || SPECIAL_METHOD_HOVERS[method_name]?.try { |signature| build_hover([signature], nil) }
     end
 
     private class PathContext < Crystal::Visitor

@@ -74,13 +74,13 @@ module Crystalline::Lightweight
               else
                 @local_types[name]? || [] of String
               end
-      types.flat_map { |type_name| TypeUtils.expand_type_names(type_name) }.map { |type_name| type_name.lchop("::") }.uniq
+      normalized_types(types)
     end
 
     def types_for_instance_var(name : String) : Array(String)
       # Recorded types may carry unions (`URI?`, `URI | ::Nil`): expand
       # them so receiver lookups see plain, known type names.
-      (@instance_var_types[name]? || [] of String).flat_map { |type_name| TypeUtils.expand_type_names(type_name) }.map { |type_name| type_name.lchop("::") }.uniq
+      normalized_types(@instance_var_types[name]? || [] of String)
     end
 
     # Ivar reads without a recorded assignment still resolve when the
@@ -118,7 +118,7 @@ module Crystalline::Lightweight
     end
 
     def types_for_class_var(name : String) : Array(String)
-      (@class_var_types[name]? || [] of String).flat_map { |type_name| TypeUtils.expand_type_names(type_name) }.map { |type_name| type_name.lchop("::") }.uniq
+      normalized_types(@class_var_types[name]? || [] of String)
     end
 
     def self_types : {Array(String), Bool}
@@ -127,6 +127,14 @@ module Crystalline::Lightweight
       else
         {[] of String, false}
       end
+    end
+
+    def receiver_types(node : Crystal::ASTNode) : Array(String)
+      normalized_types(infer_types(node))
+    end
+
+    private def normalized_types(types : Array(String)) : Array(String)
+      types.flat_map { |type| TypeUtils.expand_type_names(type) }.map(&.lchop("::")).uniq
     end
 
     def class_receiver?(node : Crystal::ASTNode?) : Bool
@@ -625,7 +633,7 @@ module Crystalline::Lightweight
       object_types = object_types || (node.obj.try { |object| infer_types(object) } || self_types[0])
       # The receiver type may be a union string (`Array(T) | ::Nil`):
       # split it so each branch is matched structurally below.
-      object_types = object_types.flat_map { |t| TypeUtils.expand_type_names(t) }.uniq
+      object_types = normalized_types(object_types)
 
       # The accumulator/object types depend on the call arguments, not
       # just the receiver: these two stay name-keyed (the declaration
@@ -641,9 +649,7 @@ module Crystalline::Lightweight
         return [element_types, memo_types]
       end
 
-      # `try`/`tap` yield the receiver itself (non-nil): only the call
-      # site knows the receiver's type.
-      if node.name == "try" || node.name == "tap"
+      if node.name == "tap"
         return [] of Array(String) if object_types.empty?
         non_nil_types = object_types.reject(&.==("Nil")).uniq
         return non_nil_types.empty? ? [] of Array(String) : [non_nil_types]
@@ -796,8 +802,17 @@ module Crystalline::Lightweight
     end
 
     def method_return_types(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
-      if method.returns_block && (block = call.block)
-        return infer_block_result_types(call, block, [receiver])
+      if method.returns_block
+        if block = call.block
+          return infer_block_result_types(call, block, [receiver])
+        elsif block_arg = call.block_arg
+          return proc_literal_output_types(block_arg) if block_arg.is_a?(Crystal::ProcLiteral)
+          return infer_types(block_arg) if block_arg.is_a?(Crystal::ProcPointer)
+          return infer_types(block_arg).flat_map do |type|
+            output = TypeUtils.generic_type_arguments(type, "Proc", nil).try(&.last?)
+            output ? TypeUtils.expand_type_names(output) : [] of String
+          end.uniq
+        end
       end
       return_type = method.return_type
       return [] of String unless return_type
@@ -946,34 +961,7 @@ module Crystalline::Lightweight
       # (`a.map {...}.reject {...}.select {...}`) re-type the whole
       # sub-chain at every level — quadratic-to-exponential per request.
       receiver_node = Lightweight.call_receiver(node)
-      object_types = receiver_node.try { |object| infer_types(object) } || [] of String
-
-      # `x.try { ... }` / `x.try &->URI.parse(String)`: the receiver is
-      # yielded to the block (or proc) and the call evaluates to the
-      # block's value or nil. The index records no return for Object#try,
-      # and Nil#try returns `self` (nil) — neither carries the block's
-      # value, so the call site derives it: non-nil receiver branches
-      # yield the block/proc result, the nil branch stays nil.
-      if node.name == "try" && !object_types.empty?
-        non_nil_types = object_types.reject(&.==("Nil")).uniq
-        # `nil.try { ... }` never runs the block: the value is always nil.
-        return ["Nil"] if non_nil_types.empty?
-        block_types = if (block = node.block)
-                        infer_block_result_types(node, block, object_types)
-                      elsif (block_arg = node.block_arg)
-                        case block_arg
-                        when Crystal::ProcLiteral
-                          proc_literal_output_types(block_arg)
-                        else
-                          infer_types(block_arg)
-                        end
-                      else
-                        [] of String
-                      end
-        # `try` is declared `: U?` — the block's value or nil even when
-        # the receiver itself is non-nil.
-        return (block_types + ["Nil"]).uniq unless block_types.empty?
-      end
+      object_types = receiver_node.try { |object| receiver_types(object) } || [] of String
 
       # A class-method call on a type path (`Inference.for(...)`,
       # `Project.best_fit_for_file`): resolve the type against the
@@ -1129,14 +1117,13 @@ module Crystalline::Lightweight
       block = node.block
       return [] of String unless block
 
+      contracts = object_types.flat_map { |type_name| @query.method_contracts_for(type_name, node.name) }.uniq
+      return [] of String unless contracts.any?(&.result_shape)
+
       block_result_types = infer_block_result_types(node, block, object_types)
       return [] of String if block_result_types.empty?
 
-      contracts = object_types.flat_map { |type_name| @query.method_contracts_for(type_name, node.name) }.uniq
-      contract_result_types = apply_block_result_contracts(contracts, block_result_types, object_types)
-      return contract_result_types unless contract_result_types.empty?
-
-      [] of String
+      apply_block_result_contracts(contracts, block_result_types, object_types)
     end
 
     private def apply_block_result_contracts(contracts : Array(MethodContract), block_result_types : Array(String), object_types : Array(String)) : Array(String)

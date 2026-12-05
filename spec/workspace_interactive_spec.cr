@@ -383,6 +383,30 @@ describe Crystalline::Workspace do
     end
   end
 
+  it "moves a local definition into the enclosing block after didChange" do
+    source = <<-CRYSTAL
+      def read
+        value = 1
+        1.times do
+          puts 2
+          puts value
+        end
+      end
+    CRYSTAL
+    edited = source.sub("value = 1", "1.times { value = 1 }").sub("puts 2", "value = 2")
+    with_workspace_document(source) do |server, workspace, uri|
+      position = LSP::Position.new(line: 4, character: source.lines[4].index!("value"))
+      check = ->(line : Int32, column : Int32) do
+        locations = workspace.definitions(server, uri, position).as(Array(LSP::Location))
+        locations.map { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} }
+          .should eq([{uri.to_s, line, column, line, column + "value".size}])
+      end
+      check.call(1, source.lines[1].index!("value"))
+      change_diagnostics_document(server, workspace, uri.to_s, edited, 2)
+      check.call(3, edited.lines[3].index!("value"))
+    end
+  end
+
   it "uses lightweight definitions without a semantic cache" do
     source = <<-CRYSTAL
       class Greeter

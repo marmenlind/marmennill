@@ -20,7 +20,7 @@ module Crystalline::Lightweight
     MAGIC          = "CPLI"
     FORMAT_VERSION = 19_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr int32.cr io.cr io/error.cr io/memory.cr json.cr kernel.cr log.cr object.cr primitives.cr raise.cr reference.cr slice.cr socket/address.cr string.cr string/builder.cr uri.cr value.cr)
+    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr int32.cr io.cr io/error.cr io/memory.cr json.cr kernel.cr log.cr nil.cr object.cr primitives.cr raise.cr reference.cr slice.cr socket/address.cr string.cr string/builder.cr uri.cr value.cr)
 
     def self.get : Index?
       snapshot[0]

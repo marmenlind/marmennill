@@ -104,16 +104,8 @@ module Crystalline::Lightweight
         contracts << MethodContract.new(kind: MethodContractKind::ReturnValueOrNil, result_shape: MethodContractResultShape::BlockResultOrNil, class_method: method.class_method)
       end
 
-      # Language intrinsics with no block restriction in the declaration:
-      # `tap(&)` yields the receiver and returns `self`; `try(&)` yields
-      # the non-nil receiver and returns the block result or nil. The
-      # block-arg seeding for both happens at the call site (receiver
-      # types), only the return contracts live here.
       if method.name == "tap" && normalized_return_types == [owner_name]
         contracts << MethodContract.new(kind: MethodContractKind::YieldSelf, types: [owner_name], class_method: method.class_method)
-      end
-      if method.name == "try" && !method.class_method
-        contracts << MethodContract.new(kind: MethodContractKind::ReturnValueOrNil, result_shape: MethodContractResultShape::BlockResultOrNil, class_method: method.class_method)
       end
 
       # Element-return contracts: the declared return matches the owner's

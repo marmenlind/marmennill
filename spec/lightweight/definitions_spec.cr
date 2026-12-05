@@ -31,6 +31,91 @@ private def build_program_definition_query(source : String)
 end
 
 describe Crystalline::Lightweight::Definitions do
+  it "resolves reads and writes to the declaration visible at the cursor" do
+    source = <<-CRYSTAL
+      class Example
+        private def first(arg)
+          puts arg
+          arg = 2
+          outer = 3
+          run { |item| local = item; puts local }; run { |item| local = item; puts local, outer }
+          puts local
+          puts later; later = 1
+        end
+
+        protected def second("external arg" arg)
+          puts arg
+        end
+      end
+    CRYSTAL
+    uri = URI.parse("file:///tmp/locals.cr")
+    lines = source.lines
+    query = build_definition_query(source)
+    {
+      {2, lines[2].index!("arg"), 1, lines[1].index!("arg"), "arg"},
+      {3, lines[3].index!("arg"), 1, lines[1].index!("arg"), "arg"},
+      {5, lines[5].rindex!("local"), 5, lines[5].rindex!("local ="), "local"},
+      {5, lines[5].rindex!("= item") + 2, 5, lines[5].rindex!("|item") + 1, "item"},
+      {5, lines[5].rindex!("outer"), 4, lines[4].index!("outer"), "outer"},
+      {11, lines[11].index!("arg"), 10, lines[10].rindex!("arg"), "arg"},
+    }.each do |row, col, target, start, name|
+      locations = Crystalline::Lightweight::Definitions.definitions(source, uri, row, col, query)
+      locations.try(&.map { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} })
+        .should eq([{uri.to_s, target, start, target, start + name.size}]), lines[row]
+    end
+    { {6, "local"}, {7, "later"} }.each do |row, name|
+      Crystalline::Lightweight::Definitions.definitions(source, uri, row, lines[row].index!(name), query).should be_nil
+    end
+  end
+
+  it "dispatches try on the receiver arms and yields only the non-nil receiver" do
+    source = <<-CRYSTAL
+      class Customer
+        def describe : String
+          "customer"
+        end
+      end
+
+      def show(maybe_c : Customer?)
+        tried = maybe_c.try(&.describe) || "missing"
+        maybe_c.try { |customer| customer.describe }
+        if maybe_c
+          present = maybe_c.try(&.describe)
+          present
+        end
+        tried
+      end
+
+      class Subscriber < Customer
+        def try(&)
+          yield 1
+        end
+      end
+
+      Customer.new.try(&.describe)
+      nil.try { "unreachable" }
+      Subscriber.new.try { |ticket| ticket }
+    CRYSTAL
+    uri = URI.parse("file:///tmp/customer.cr")
+    index = Crystalline::Lightweight::Index.from_source(source, uri.path).not_nil!
+    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    [Crystalline::Lightweight::Query.new(index, secondary: early), build_program_definition_query(source)].each do |query|
+      nil_target = {"nil.cr", 100}
+      object_target = {"object.cr", 391}
+      {7 => [nil_target, object_target], 10 => [object_target], 22 => [object_target], 23 => [nil_target]}.each do |row, targets|
+        column = source.lines[row].index!("try")
+        locations = Crystalline::Lightweight::Definitions.definitions(source, uri, row, column, query)
+        locations.try(&.map { |loc| {File.basename(loc.uri), loc.range.start.line + 1} }.sort).should eq(targets)
+      end
+
+      { {7, "try", "String | Nil"}, {8, "customer", "Customer"}, {10, "try", "String"},
+        {11, "present", "String"}, {13, "tried", "String"}, {23, "try", "Nil"}, {24, "ticket", "Int32"} }.each do |row, name, type|
+        hover = Crystalline::Lightweight::Hover.hover(source, row, source.lines[row].rindex!(name), query)
+        hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should match(/ : #{Regex.escape(type)}$/), source.lines[row]
+      end
+    end
+  end
+
   it "resolves shadowed constants at declarations and references in source and compiled indexes" do
     source = <<-CRYSTAL
       Log = 1

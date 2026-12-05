@@ -51,8 +51,8 @@ module Crystalline::Lightweight
     def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query)
       inference = Inference.for(source, line + 1, column + 2, query)
       call = call_at(inference, line + 1, column + 2)
-      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || obj.is_a?(Crystal::Call) || obj.is_a?(Crystal::Expressions))
-        types = inference.infer_types(obj).reject(&.==("Nil"))
+      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast))
+        types = inference.receiver_types(obj)
         return {types, inference.class_receiver?(obj.single_expression), call, inference} unless types.empty?
       end
       types, class_method = receiver_types(source, line, column, receiver, query, inference)
@@ -699,7 +699,7 @@ module Crystalline::Lightweight
         # (`CAST_SEGMENT = "__lightweight_cast__"`): when it is not a
         # type, fall back to the recorded constant type.
         if inference
-          constant_types = inference.types_for(receiver).reject(&.==("Nil")).select { |type_name| receiver_type_known?(type_name, query) }
+          constant_types = inference.types_for(receiver).select { |type_name| receiver_type_known?(type_name, query) }
           return {constant_types, false} unless constant_types.empty?
         end
         return {[] of String, true}
@@ -711,7 +711,7 @@ module Crystalline::Lightweight
 
       if instance_var_name?(receiver)
         return {
-          (inference ? inference.instance_var_types_for(receiver) : [] of String).reject(&.==("Nil")).select { |type_name| receiver_type_known?(type_name, query) },
+          (inference ? inference.instance_var_types_for(receiver) : [] of String).select { |type_name| receiver_type_known?(type_name, query) },
           false,
         }
       end
@@ -721,7 +721,7 @@ module Crystalline::Lightweight
         # Mutex.new`), so its methods are instance methods — unlike a
         # type-path receiver.
         return {
-          (inference ? inference.types_for_class_var(receiver) : [] of String).reject(&.==("Nil")).select { |type_name| receiver_type_known?(type_name, query) },
+          (inference ? inference.types_for_class_var(receiver) : [] of String).select { |type_name| receiver_type_known?(type_name, query) },
           false,
         }
       end
@@ -730,7 +730,7 @@ module Crystalline::Lightweight
 
       if inference
         namespace = inference.current_type_name
-        local_types = inference.types_for(receiver).reject(&.==("Nil")).flat_map { |type_name|
+        local_types = inference.types_for(receiver).flat_map { |type_name|
           if receiver_type_known?(type_name, query)
             [type_name]
           elsif resolved = query.resolve_type_name(type_name, namespace: namespace)
@@ -753,7 +753,7 @@ module Crystalline::Lightweight
             query.methods_for(type_name, class_method: inference.class_method_context?).select(&.name.==(receiver)).flat_map { |method|
               return_type_names(method.return_type, query, namespace: type_name)
             }
-          end.reject(&.==("Nil")).uniq
+          end.uniq
           return {return_types, false} unless return_types.empty?
         end
       end
@@ -761,7 +761,7 @@ module Crystalline::Lightweight
       {
         query.top_level_methods.select { |method| method.name == receiver }.flat_map { |method|
           return_type_names(method.return_type, query)
-        }.reject(&.==("Nil")).uniq,
+        }.uniq,
         false,
       }
     end
