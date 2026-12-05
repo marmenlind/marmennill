@@ -1358,4 +1358,319 @@ describe Crystalline::Lightweight::Completion do
     rescue_names.should contain("fault_code")
     rescue_names.should_not contain("decoy_signal")
   end
+
+  it "completes through generic constructor inference and typed map blocks" do
+    ["", "fo"].each do |prefix|
+      source = <<-CRYSTAL
+        struct Money
+          def formatted : String
+            "100 USD"
+          end
+        end
+
+        class Customer
+          getter balance : Money
+          def initialize(@balance : Money)
+          end
+        end
+
+        class ItemBox(T)
+          property item : T
+          def initialize(@item : T)
+          end
+
+          def map(& : T -> U) : ItemBox(U) forall U
+            ItemBox(U).new(yield @item)
+          end
+        end
+
+        c = Customer.new(Money.new)
+        box = ItemBox.new(c)
+        mapped = box.map { |cust| cust.balance.#{prefix}
+        puts mapped
+      CRYSTAL
+
+      line_number = source.lines.index!(&.includes?("cust.balance."))
+      line = source.lines[line_number]
+      fixed = Crystalline::BrokenSourceFixer.fix(source, cursor_line: line_number)
+      query = build_syntax_query(fixed)
+      context = Crystalline::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "o").not_nil!
+      items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
+      items.map(&.insert_text).compact.should contain("formatted")
+    end
+  end
+
+  it "completes block parameters typed through Proc aliases" do
+    ["", "qu"].each do |prefix|
+      source = <<-CRYSTAL
+        module Web
+          class Request
+            def query_params : String
+              ""
+            end
+          end
+
+          class Context
+            getter request : Request
+            def initialize(@request : Request)
+            end
+          end
+
+          module Router
+            alias Params = Hash(String, String)
+            alias Action = Proc(Context, Params, Context)
+
+            def get(path : String, &block : Action)
+            end
+          end
+
+          class Endpoint
+            include Router
+
+            def register
+              get "/metrics" do |context, _|
+                context.request.#{prefix}
+              end
+            end
+          end
+        end
+      CRYSTAL
+
+      line_number = source.lines.index!(&.includes?("context.request."))
+      line = source.lines[line_number]
+      fixed = Crystalline::BrokenSourceFixer.fix(source, cursor_line: line_number)
+      query = build_syntax_query(fixed)
+      context = Crystalline::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "u").not_nil!
+      items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
+      items.map(&.insert_text).compact.should contain("query_params")
+    end
+  end
+
+  it "completes short blocks yielded from guarded conditional helpers" do
+    ["", "ba"].each do |prefix|
+      source = <<-CRYSTAL
+        class Frame
+          getter channel : UInt16
+          def initialize(@channel : UInt16)
+          end
+        end
+
+        class Chan
+          def running? : Bool
+            true
+          end
+
+          def basic_recover(frame : Frame) : Nil
+          end
+        end
+
+        class Client
+          @channels = Hash(UInt16, Chan).new
+
+          private def with_channel(frame, &)
+            if ch = @channels[frame.channel]?
+              if ch.running?
+                yield ch
+              end
+            end
+          end
+
+          def handle(frame : Frame)
+            with_channel frame, &.#{prefix}
+          end
+        end
+      CRYSTAL
+
+      line_number = source.lines.index!(&.includes?("with_channel frame, &."))
+      line = source.lines[line_number]
+      fixed = Crystalline::BrokenSourceFixer.fix(source, cursor_line: line_number)
+      query = build_syntax_query(fixed)
+      context = Crystalline::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "a").not_nil!
+      items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
+      items.map(&.insert_text).compact.should contain("basic_recover")
+    end
+  end
+
+  it "resolves sound backing-ivar getters without misinferring custom constructors or reassigned parameters" do
+    ["", "fl"].each do |prefix|
+      source = <<-CRYSTAL
+        class VHost
+          def flow? : Bool
+            true
+          end
+
+          def event_tick : Nil
+          end
+        end
+
+        class Broker
+          getter vhost
+
+          def initialize(@vhost : VHost)
+          end
+        end
+
+        class MqttClient
+          @closed = false
+
+          def initialize(@broker : Broker)
+          end
+
+          def vhost
+            @broker.vhost
+          end
+
+          def state
+            @closed ? "closed" : (@broker.vhost.#{prefix}
+          end
+
+          def tick
+            vhost.#{prefix}
+          end
+        end
+      CRYSTAL
+
+      state_line = source.lines.index!(&.includes?("@broker.vhost."))
+      fixed_state = Crystalline::BrokenSourceFixer.fix(source, cursor_line: state_line)
+      query = build_syntax_query(fixed_state)
+      line = source.lines[state_line]
+      ctx = Crystalline::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "l").not_nil!
+      items = Crystalline::Lightweight::Completion.complete(fixed_state, state_line, ctx, query).not_nil!
+      items.map(&.insert_text).compact.should contain("flow?")
+
+      tick_line = source.lines.rindex!(&.includes?("vhost.#{prefix}"))
+      tick_text = source.lines[tick_line]
+      tick_ctx = Crystalline::CompletionContext.detect(tick_text, tick_text.size, prefix.empty? ? "." : "l").not_nil!
+      tick_items = Crystalline::Lightweight::Completion.complete(fixed_state, tick_line, tick_ctx, query).not_nil!
+      tick_items.map(&.insert_text).compact.should contain("event_tick")
+    end
+
+    decoy_source = <<-CRYSTAL
+      class Envelope
+        def stamp : Symbol
+          :envelope
+        end
+      end
+
+      class Decoy
+        def self.new
+          Envelope.new
+        end
+
+        def decoy_only : Symbol
+          :decoy
+        end
+      end
+
+      class Shelf
+        getter parcel
+
+        def initialize
+          @parcel = Decoy.new
+        end
+      end
+
+      Shelf.new.parcel.
+    CRYSTAL
+
+    fixed_decoy = Crystalline::BrokenSourceFixer.fix(decoy_source)
+    decoy_query = build_syntax_query(fixed_decoy)
+    decoy_line = decoy_source.lines.size - 1
+    decoy_ctx = Crystalline::CompletionContext.detect(decoy_source.lines[decoy_line], decoy_source.lines[decoy_line].size, ".").not_nil!
+    decoy_items = Crystalline::Lightweight::Completion.complete(fixed_decoy, decoy_line, decoy_ctx, decoy_query)
+    decoy_items.should be_nil
+
+    reassigned_source = <<-CRYSTAL
+      class Incoming
+        def incoming_only : String
+          "in"
+        end
+      end
+
+      class Replacement
+        def replacement_only : Int32
+          1
+        end
+      end
+
+      class Holder
+        getter item
+
+        def initialize(incoming : Incoming)
+          @item = Replacement.new
+          incoming = Replacement.new
+          @item = incoming
+        end
+      end
+
+      Holder.new(Incoming.new).item.
+    CRYSTAL
+
+    fixed_reassigned = Crystalline::BrokenSourceFixer.fix(reassigned_source)
+    reassigned_query = build_syntax_query(fixed_reassigned)
+    reassigned_line = reassigned_source.lines.size - 1
+    reassigned_ctx = Crystalline::CompletionContext.detect(reassigned_source.lines[reassigned_line], reassigned_source.lines[reassigned_line].size, ".").not_nil!
+    reassigned_items = Crystalline::Lightweight::Completion.complete(fixed_reassigned, reassigned_line, reassigned_ctx, reassigned_query)
+    reassigned_items.should be_nil
+  end
+
+  it "resolves abstract class receivers only when a unique concrete subclass exists" do
+    unique_source = <<-CRYSTAL
+      abstract class BaseChannel
+        def running? : Bool
+          true
+        end
+      end
+
+      class AmqpChannel < BaseChannel
+        def basic_recover : Nil
+        end
+      end
+
+      def run(ch : BaseChannel)
+        ch.
+      end
+    CRYSTAL
+
+    fixed = Crystalline::BrokenSourceFixer.fix(unique_source)
+    query = build_syntax_query(fixed)
+    line_num = unique_source.lines.index!(&.includes?("ch."))
+    ctx = Crystalline::CompletionContext.detect(unique_source.lines[line_num], unique_source.lines[line_num].size, ".").not_nil!
+    items = Crystalline::Lightweight::Completion.complete(fixed, line_num, ctx, query).not_nil!
+    names = items.map(&.insert_text).compact
+    names.should contain("basic_recover")
+    names.should contain("running?")
+
+    multi_source = <<-CRYSTAL
+      abstract class BaseChannel
+        def running? : Bool
+          true
+        end
+      end
+
+      class AmqpChannel < BaseChannel
+        def basic_recover : Nil
+        end
+      end
+
+      class OtherChannel < BaseChannel
+        def other_only : Nil
+        end
+      end
+
+      def run(ch : BaseChannel)
+        ch.
+      end
+    CRYSTAL
+
+    fixed_multi = Crystalline::BrokenSourceFixer.fix(multi_source)
+    multi_query = build_syntax_query(fixed_multi)
+    multi_line = multi_source.lines.index!(&.includes?("ch."))
+    multi_ctx = Crystalline::CompletionContext.detect(multi_source.lines[multi_line], multi_source.lines[multi_line].size, ".").not_nil!
+    multi_items = Crystalline::Lightweight::Completion.complete(fixed_multi, multi_line, multi_ctx, multi_query).not_nil!
+    multi_names = multi_items.map(&.insert_text).compact
+    multi_names.should contain("running?")
+    multi_names.should_not contain("basic_recover")
+    multi_names.should_not contain("other_only")
+  end
 end

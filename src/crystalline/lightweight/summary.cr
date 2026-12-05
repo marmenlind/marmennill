@@ -61,7 +61,9 @@ module Crystalline::Lightweight
       begin
         if type.allows_instance_vars?
           type.all_instance_vars.each do |name, ivar|
-            summary_type.instance_vars[name] = TypeUtils.expand_type_names(ivar.type.to_s)
+            if ivar_type = ivar.type?
+              summary_type.instance_vars[name] = TypeUtils.expand_type_names(ivar_type.to_s)
+            end
           end
         end
       rescue
@@ -71,7 +73,9 @@ module Crystalline::Lightweight
       if metaclass.is_a?(Crystal::MetaclassType)
         begin
           metaclass.all_class_vars.each do |name, cvar|
-            summary_type.class_vars[name] = TypeUtils.expand_type_names(cvar.type.to_s)
+            if cvar_type = cvar.type?
+              summary_type.class_vars[name] = TypeUtils.expand_type_names(cvar_type.to_s)
+            end
           end
         rescue
         end

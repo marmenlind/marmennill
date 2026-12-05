@@ -152,15 +152,21 @@ module Crystalline::Lightweight
       contracts
     end
 
-    # `(T -> U)` / `(T, Int32 ->)` / `(T -> U | ::Nil)` → {inputs, output}.
-    private def split_proc_restriction(restriction : String) : {Array(String), String}
+    private def split_proc_restriction(restriction : String) : {Array(String), String}?
       normalized = restriction.strip
       if normalized.starts_with?('(') && normalized.ends_with?(')')
-        normalized = normalized[1...-1]
+        normalized = normalized[1...-1].strip
       end
 
-      # The last ` ->` separates the inputs from the output (a nested
-      # Proc type could contain an earlier arrow).
+      if proc_args = TypeUtils.generic_type_arguments(normalized, "Proc", nil)
+        return nil if proc_args.empty?
+        return {proc_args[0...-1], proc_args.last}
+      end
+
+      if normalized.starts_with?("->")
+        return {[] of String, normalized[2..].strip}
+      end
+
       arrow = normalized.rindex(" ->")
       if arrow
         inputs = TypeUtils.split_top_level(normalized[0...arrow], ',').map(&.strip)
@@ -229,6 +235,8 @@ module Crystalline::Lightweight
           end
         end
       end
+
+      return nil if proc_inputs.empty?
 
       unless proc_inputs.any? { |input| method.free_vars.includes?(input) }
         return MethodContract.new(kind: MethodContractKind::YieldSelf, types: proc_inputs, class_method: method.class_method)

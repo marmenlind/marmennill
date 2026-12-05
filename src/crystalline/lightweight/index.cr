@@ -116,7 +116,9 @@ module Crystalline::Lightweight
     yield_body : String? = nil,
     original_owner : String? = nil,
     returned_arg : String? = nil,
-    abstract_def : Bool = false do
+    abstract_def : Bool = false,
+    backing_ivar : String? = nil,
+    backing_non_nil : Bool = false do
     alias Signature = Tuple(String, Bool, Bool, Array(ArgInfo), ArgInfo?)
 
     def signature_key : Signature
@@ -141,9 +143,10 @@ module Crystalline::Lightweight
     getter declaration_locations = [] of TypeLocation
     getter ivars = {} of String => Array(String)
     getter class_vars = {} of String => Array(String)
-    # `delegate foo, bar, to: @array` — macro-generated passthrough
-    # methods: method name -> delegate target expression (`@array`). The
-    # query resolves them against the target's indexed type.
+    getter declared_ivars : Hash(String, Array(String))? = nil
+    getter shorthand_ivars : Hash(String, Array(String))? = nil
+    getter unverified_ivars : Set(String)? = nil
+    property abstract_type : Bool = false
     getter delegates = {} of String => String
     # `forward_missing_to @array` — every unknown method delegates.
     property forward_missing_to : String?
@@ -168,7 +171,27 @@ module Crystalline::Lightweight
       @declaration_locations = @declaration_locations.dup
       @ivars = @ivars.transform_values(&.dup)
       @class_vars = @class_vars.transform_values(&.dup)
+      @declared_ivars = @declared_ivars.try(&.transform_values(&.dup))
+      @shorthand_ivars = @shorthand_ivars.try(&.transform_values(&.dup))
+      @unverified_ivars = @unverified_ivars.try(&.dup)
       @delegates = @delegates.dup
+    end
+
+    def add_declared_ivar(name : String, type_name : String) : Nil
+      append_unique_var(@declared_ivars ||= {} of String => Array(String), name, type_name)
+    end
+
+    def add_shorthand_ivar(name : String, type_name : String) : Nil
+      append_unique_var(@shorthand_ivars ||= {} of String => Array(String), name, type_name)
+    end
+
+    private def append_unique_var(map : Hash(String, Array(String)), name : String, type_name : String) : Nil
+      list = (map[name] ||= [] of String)
+      list << type_name unless list.includes?(type_name)
+    end
+
+    def mark_unverified_ivar(name : String) : Nil
+      (@unverified_ivars ||= Set(String).new) << name
     end
 
     def add_declaration(location : Crystal::Location?, name_location : Crystal::Location?)
@@ -202,6 +225,7 @@ module Crystalline::Lightweight
     # loops iterate: filled while walking this index's own source.
     @constant_word_lists = {} of String => Array(String)
     @declaration_source_lines = {} of String => Array(String)?
+    @shorthand_assigns : Set(UInt64)? = nil
 
     # Merges several indexes into one (e.g. the project's source files).
     # A type defined in several indexes (e.g. `Crystal::ASTNode` split
@@ -230,12 +254,15 @@ module Crystalline::Lightweight
                 # `Hash(U, Array(T))`): the source declaration wins.
                 if existing.methods[existing_index].return_type.nil? && method.return_type
                   existing.methods[existing_index] = method
+                elsif existing.methods[existing_index].backing_ivar && method.backing_ivar.nil?
+                  existing.methods[existing_index] = method
                 end
               else
                 existing.methods.unshift(method)
               end
             end
             existing.superclass ||= type.superclass
+            existing.abstract_type ||= type.abstract_type
             type.declaration_locations.each { |entry| existing.add_declaration(entry.location, entry.name_location) }
             unless type.parent_types.empty?
               existing.parent_types.replace((type.parent_types - existing.parent_types) + existing.parent_types)
@@ -246,6 +273,9 @@ module Crystalline::Lightweight
             type.subtypes.each { |s| existing.subtypes << s unless existing.subtypes.includes?(s) }
             type.ivars.each { |k, v| (existing.ivars[k] ||= [] of String).concat(v).uniq! }
             type.class_vars.each { |k, v| (existing.class_vars[k] ||= [] of String).concat(v).uniq! }
+            type.declared_ivars.try(&.each { |k, v| v.each { |t| existing.add_declared_ivar(k, t) } })
+            type.shorthand_ivars.try(&.each { |k, v| v.each { |t| existing.add_shorthand_ivar(k, t) } })
+            type.unverified_ivars.try(&.each { |k| existing.mark_unverified_ivar(k) })
             type.delegates.each { |k, v| existing.delegates[k] = v unless existing.delegates.has_key?(k) }
             existing.forward_missing_to ||= type.forward_missing_to
           else
@@ -375,6 +405,7 @@ module Crystalline::Lightweight
         type_info = (@types[type_name] ||= TypeInfo.new(type_name, node.struct? ? TypeKind::Struct : TypeKind::Class, node.doc, node.location, node.name_location))
         type_info.add_declaration(node.location, node.name_location)
         type_info.superclass ||= node.superclass.try(&.to_s)
+        type_info.abstract_type = true if node.abstract?
         index_syntax_type_body(type_info, node.body, type_name)
         # `new` is compiler-synthesized from `initialize`: synthesize a
         # class method so `Class.` completion and hovers offer it.
@@ -644,9 +675,15 @@ module Crystalline::Lightweight
       when Crystal::Expressions
         node.expressions.each { |expression| index_syntax_type_body(type_info, expression, type_name) }
       when Crystal::Def
-        type_info.methods << method_info_for(node, owner: type_name, class_method: !node.receiver.nil?)
+        method = method_info_for(node, owner: type_name, class_method: !node.receiver.nil?)
+        if existing_index = type_info.methods.index { |m| Index.same_method?(m, method) && m.backing_ivar }
+          type_info.methods[existing_index] = method
+        else
+          type_info.methods << method
+        end
+        @shorthand_assigns = index_shorthand_ivar_args(node, type_info)
         index_ivar_assignments(node.body, type_info)
-        index_shorthand_ivar_args(node, type_info)
+        @shorthand_assigns = nil
       when Crystal::VisibilityModifier
         if assign = node.exp.as?(Crystal::Assign)
           index_constant_word_list(assign)
@@ -713,8 +750,10 @@ module Crystalline::Lightweight
       case var = node.var
       when Crystal::InstanceVar
         (type_info.ivars[var.name] ||= [] of String) << declared_type.to_s
+        type_info.add_declared_ivar(var.name, declared_type.to_s)
       when Crystal::ClassVar
         (type_info.class_vars[var.name] ||= [] of String) << declared_type.to_s
+        type_info.add_declared_ivar(var.name, declared_type.to_s)
       end
     end
 
@@ -722,8 +761,13 @@ module Crystalline::Lightweight
     # declaration form for ivars without a type restriction. `||=` counts too
     # (`@cache ||= {} of ...`).
     private def index_ivar_assignment(node : Crystal::Assign | Crystal::OpAssign, type_info : TypeInfo)
+      return if (skip = @shorthand_assigns) && skip.includes?(node.object_id)
+      target = node.target
+      if target.is_a?(Crystal::InstanceVar) || target.is_a?(Crystal::ClassVar)
+        type_info.mark_unverified_ivar(target.name)
+      end
       return unless (value_type = syntax_value_type_name(node.value))
-      case target = node.target
+      case target
       when Crystal::InstanceVar
         (type_info.ivars[target.name] ||= [] of String) << value_type
       when Crystal::ClassVar
@@ -965,7 +1009,10 @@ module Crystalline::Lightweight
 
         if kind == "getter" || kind == "property"
           method_name = predicate ? "#{name}?" : name
-          type_info.methods << MethodInfo.new(
+          field_name = class_method ? "@@#{name}" : "@#{name}"
+          backing_ivar = restriction.nil? && call.block.nil? && !arg.is_a?(Crystal::Assign) ? field_name : nil
+          backing_non_nil = !backing_ivar.nil? && base_name.ends_with?('!')
+          method = MethodInfo.new(
             name: method_name,
             owner: type_name,
             args: [] of ArgInfo,
@@ -975,18 +1022,25 @@ module Crystalline::Lightweight
             location: call.location,
             name_location: call.location,
             name_size: method_name.size,
+            backing_ivar: backing_ivar,
+            backing_non_nil: backing_non_nil,
           )
-
-          # A getter is backed by `@name`: record the ivar so `@name.`
-          # receivers resolve before any assignment is seen (the getter
-          # macro declares it, e.g. `getter root_uri : URI?`).
-          if !class_method && restriction
-            (type_info.ivars["@#{name}"] ||= [] of String) << restriction
+          unless type_info.methods.any? { |m| Index.same_method?(m, method) }
+            type_info.methods << method
           end
-          # A class getter is backed by `@@name`: record the cvar too
-          # (`class_getter compilation_lock = Mutex.new`).
-          if class_method && restriction
-            (type_info.class_vars["@@#{name}"] ||= [] of String) << restriction
+
+          if restriction
+            if !class_method
+              (type_info.ivars[field_name] ||= [] of String) << restriction
+            else
+              (type_info.class_vars[field_name] ||= [] of String) << restriction
+            end
+            if arg.is_a?(Crystal::TypeDeclaration)
+              declared_type = base_name.ends_with?('!') || call.block ? "#{restriction} | ::Nil" : restriction
+              type_info.add_declared_ivar(field_name, declared_type)
+            end
+          elsif arg.is_a?(Crystal::Assign)
+            type_info.mark_unverified_ivar(field_name)
           end
         end
 
@@ -1035,29 +1089,32 @@ module Crystalline::Lightweight
       end
     end
 
-    # `def initialize(@priority : Value, @value : V)` parses the shorthand
-    # args without the sigil and pushes `@priority = priority` as the body's
-    # first statement: record the ivar with the arg's restriction, so
-    # `property :priority`-style accessors (whose symbols carry no
-    # restriction) still get a return type.
-    private def index_shorthand_ivar_args(definition : Crystal::Def, type_info : TypeInfo)
-      body = definition.body
-      return unless body.is_a?(Crystal::Expressions)
-      definition.args.each do |arg|
-        next if arg.name.empty?
-        next unless restriction = arg.restriction
-        paired = body.expressions.any? do |expression|
-          expression.is_a?(Crystal::Assign) &&
-            expression.target.is_a?(Crystal::InstanceVar) &&
-            expression.value.is_a?(Crystal::Var) &&
-            expression.value.as(Crystal::Var).name == arg.name
+    private def index_shorthand_ivar_args(definition : Crystal::Def, type_info : TypeInfo) : Set(UInt64)
+      shorthand_assigns = Set(UInt64).new
+      expressions = (b = definition.body).is_a?(Crystal::Expressions) ? b.expressions : [b]
+      arg_map = definition.args.reject(&.name.empty?).to_h { |arg| {arg.name, arg} }
+      expressions.each do |expression|
+        assign = expression.as?(Crystal::Assign) || break
+        target_name, is_cvar = case t = assign.target
+                               when Crystal::InstanceVar then {t.name, false}
+                               when Crystal::ClassVar    then {t.name, true}
+                               else                           break
+                               end
+        value = assign.value.as?(Crystal::Var) || break
+        arg = arg_map[value.name]?
+        expected_var = is_cvar ? "@@#{arg.try(&.name)}" : "@#{arg.try(&.name)}"
+        break unless arg && assign.target.location == arg.location && target_name == expected_var
+        shorthand_assigns << assign.object_id
+        if restriction = arg.restriction
+          name = restriction.to_s
+          vars = is_cvar ? (type_info.class_vars[target_name] ||= [] of String) : (type_info.ivars[target_name] ||= [] of String)
+          vars << name unless vars.includes?(name)
+          type_info.add_shorthand_ivar(target_name, name)
+        else
+          type_info.mark_unverified_ivar(target_name)
         end
-        next unless paired
-        ivar_name = "@#{arg.name}"
-        restriction_name = restriction.to_s
-        ivars = (type_info.ivars[ivar_name] ||= [] of String)
-        ivars << restriction_name unless ivars.includes?(restriction_name)
       end
+      shorthand_assigns
     end
 
     private def accessor_arg_info(arg : Crystal::ASTNode, type_info : TypeInfo) : {String?, String?}
@@ -1176,6 +1233,7 @@ module Crystalline::Lightweight
       end
 
       type_info.superclass = type.superclass.try(&.to_s)
+      type_info.abstract_type = true if type.is_a?(Crystal::ClassType) && type.abstract?
       type.parents.try &.each do |parent_type|
         parent_name = parent_type.to_s
         next if parent_name == type_info.superclass
@@ -1274,6 +1332,11 @@ module Crystalline::Lightweight
       end
 
       yields = definition.is_a?(Crystal::Def) && !!definition.block_arity
+      backing_ivar = nil.as(String?)
+      backing_non_nil = false
+      if return_type.nil? && definition.is_a?(Crystal::Def) && args.empty? && !yields && !definition.abstract?
+        backing_ivar, backing_non_nil = simple_backing_ivar_body(definition.body)
+      end
       MethodInfo.new(
         name: definition.name.to_s,
         owner: owner,
@@ -1295,7 +1358,34 @@ module Crystalline::Lightweight
         generated_new: generated_new,
         returned_arg: returned_arg,
         abstract_def: definition.is_a?(Crystal::Def) && definition.abstract?,
+        backing_ivar: backing_ivar,
+        backing_non_nil: backing_non_nil,
       )
+    end
+
+    private def simple_backing_ivar_body(body : Crystal::ASTNode) : {String?, Bool}
+      node = body
+      while node.is_a?(Crystal::Expressions) && node.expressions.size == 1
+        node = node.expressions.first
+      end
+      case node
+      when Crystal::InstanceVar, Crystal::ClassVar
+        {node.name, false}
+      when Crystal::If
+        cond = node.cond
+        if cond.is_a?(Crystal::Call) && cond.name == "nil?" && cond.args.empty?
+          inner = (obj = cond.obj).is_a?(Crystal::Expressions) && obj.expressions.size == 1 ? obj.expressions.first : obj
+          if inner.is_a?(Crystal::Assign) && (val = inner.value) && (val.is_a?(Crystal::InstanceVar) || val.is_a?(Crystal::ClassVar)) &&
+             node.else.is_a?(Crystal::Var) && inner.target.is_a?(Crystal::Var) &&
+             node.else.as(Crystal::Var).name == inner.target.as(Crystal::Var).name &&
+             node.then.as?(Crystal::Call).try(&.name) == "raise"
+            return {val.name, true}
+          end
+        end
+        {nil, false}
+      else
+        {nil, false}
+      end
     end
 
     private def returned_local_value(body : Crystal::ASTNode) : Crystal::ASTNode?

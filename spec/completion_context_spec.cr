@@ -198,4 +198,27 @@ describe Crystalline::CompletionContext do
     trailing_prose = %(    @label = "😀 \#{receiver.ok} prose.pro")
     Crystalline::CompletionContext.detect(trailing_prose, Crystalline::PositionUtils.char_to_utf16_index(trailing_prose, trailing_prose.size - 1), "o").should be_nil
   end
+
+  it "detects dot and prefix completions after a closed string interpolation" do
+    after_dot = %(        Log.info { "Uploaded all \#{requested_files.size} files" } unless requested_files.)
+    dot_ctx = Crystalline::CompletionContext.detect(after_dot, after_dot.size, ".").not_nil!
+    dot_ctx.trigger_character.should eq(".")
+    dot_ctx.analysis_column.should eq(after_dot.size - 1)
+    dot_ctx.replace_start.should eq(after_dot.size)
+
+    after_prefix = %(        Log.info { "Uploaded all \#{requested_files.size} files" } unless requested_files.em)
+    prefix_ctx = Crystalline::CompletionContext.detect(after_prefix, after_prefix.size, "m").not_nil!
+    prefix_ctx.trigger_character.should eq(".")
+    prefix_ctx.analysis_column.should eq(after_prefix.size - 3)
+    prefix_ctx.replace_start.should eq(after_prefix.size - 2)
+    prefix_ctx.replace_end.should eq(after_prefix.size)
+
+    after_hash_string = %(puts "a \# b" unless items.)
+    hash_ctx = Crystalline::CompletionContext.detect(after_hash_string, after_hash_string.size, ".").not_nil!
+    hash_ctx.trigger_character.should eq(".")
+
+    after_division = %(x = (a + b)/c; items.)
+    div_ctx = Crystalline::CompletionContext.detect(after_division, after_division.size, ".").not_nil!
+    div_ctx.trigger_character.should eq(".")
+  end
 end

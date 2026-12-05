@@ -57,9 +57,10 @@ module Crystalline::Lightweight
       seen = Set({String, MethodInfo::Signature}).new
       # One BFS per receiver type, then per-method hash lookups: ranking
       # per method with its own BFS made completion O(methods × scan).
-      ranks = method_ranks(type_names)
+      effective_types = class_method ? type_names : type_names.map { |t| @query.unique_concrete_subclass(t) || t }.uniq
+      ranks = method_ranks(effective_types)
 
-      type_names.each do |type_name|
+      effective_types.each do |type_name|
         methods = @query.methods_for(type_name, class_method: class_method)
         if Crystalline::Lightweight::Query.subtype_fallback_type?(type_name)
           # Hierarchy roots list the full surface of their subtypes so

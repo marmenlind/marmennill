@@ -6,9 +6,7 @@ class Crystalline::CompletionContext
   record TokenSpan,
     type : Crystal::Token::Kind,
     start_char : Int32,
-    end_char : Int32,
-    delimiter_kind : Crystal::Token::DelimiterKind? = nil,
-    delimiter_end : String? = nil
+    end_char : Int32
 
   getter trigger_character : String?
   getter analysis_column : Int32
@@ -34,17 +32,10 @@ class Crystalline::CompletionContext
     @replace_start = fragment_start
     @replace_end = fragment_end
 
-    tokens = begin
-      tokens_for_line
-    rescue Crystal::SyntaxException
-      # Mid-edit lines can contain lexer garbage (a lone `@`, an unterminated
-      # string...): fall back to an empty token list so completion detection
-      # can still run on the fragment.
-      [] of TokenSpan
-    end
+    tokens, in_delimited_literal = lex_line
     mask = SourceMask.new(@line)
     return if mask.comment_or_string?(0, @cursor)
-    return if !mask.inside_interpolation?(0, @cursor) && (inside_comment?(tokens) || inside_delimited_literal?(tokens))
+    return if !mask.inside_interpolation?(0, @cursor) && (inside_comment?(tokens) || in_delimited_literal)
 
     trigger = @trigger_character
     if trigger.nil? || trigger.matches?(/\A[A-Za-z]\z/) || trigger == "_"
@@ -135,34 +126,92 @@ class Crystalline::CompletionContext
     {start_char, end_char}
   end
 
-  private def tokens_for_line
+  private def lex_line : {Array(TokenSpan), Bool}
     lexer = Crystal::Lexer.new(@line)
     lexer.comments_enabled = true
 
     spans = [] of TokenSpan
+    interp_stack = [] of {Crystal::Token::DelimiterState, Int32}
+    in_literal = false
+    prev_type : Crystal::Token::Kind? = nil
 
-    loop do
-      token = lexer.next_token
-      break if token.type.eof? || token.type.newline?
-      length = token_length(token)
-      spans << TokenSpan.new(
-        type: token.type,
-        start_char: token.column_number - 1,
-        end_char: token.column_number - 1 + length,
-        delimiter_kind: token.type.delimiter_start? ? token.delimiter_state.kind : nil,
-        delimiter_end: token.type.delimiter_start? ? token.delimiter_state.end.to_s : nil,
-      ) if length > 0
+    begin
+      loop do
+        token = lexer.next_token
+        break if token.type.eof? || token.type.newline?
+
+        if token.type.delimiter_start? || token.type.string_array_start? || token.type.symbol_array_start?
+          delimiter_state = token.delimiter_state
+          is_division = delimiter_state.kind.regex? &&
+                        prev_type.try { |kind| kind.op_rparen? || kind.op_rsquare? || kind.op_rcurly? }
+          unless delimiter_state.kind.heredoc? || is_division
+            in_literal = true if consume_delimited_literal(lexer, delimiter_state, token.column_number - 1, interp_stack)
+            prev_type = Crystal::Token::Kind::DELIMITER_END
+            next
+          end
+        end
+
+        if !interp_stack.empty?
+          if token.type.op_lcurly?
+            state, depth = interp_stack.pop
+            interp_stack << {state, depth + 1}
+          elsif token.type.op_rcurly?
+            state, depth = interp_stack.pop
+            if depth > 0
+              interp_stack << {state, depth - 1}
+            else
+              in_literal = true if consume_delimited_literal(lexer, state, token.column_number - 1, interp_stack)
+              prev_type = Crystal::Token::Kind::DELIMITER_END
+              next
+            end
+          end
+        end
+
+        length = token_length(token)
+        if length > 0
+          spans << TokenSpan.new(
+            type: token.type,
+            start_char: token.column_number - 1,
+            end_char: token.column_number - 1 + length,
+          )
+        end
+        prev_type = token.type unless token.type.space?
+      end
+    rescue Crystal::SyntaxException
     end
 
-    spans
+    {spans, in_literal}
+  end
+
+  private def consume_delimited_literal(
+    lexer : Crystal::Lexer,
+    delimiter_state : Crystal::Token::DelimiterState,
+    literal_start : Int32,
+    interp_stack : Array({Crystal::Token::DelimiterState, Int32}),
+  ) : Bool
+    loop do
+      token = lexer.next_string_token(delimiter_state)
+      delimiter_state = token.delimiter_state
+      case token.type
+      when .interpolation_start?
+        interp_code_start = token.column_number + 1
+        interp_stack << {delimiter_state, 0}
+        return @cursor > literal_start && @cursor < interp_code_start
+      when .delimiter_end?, .string_array_end?
+        end_col = token.column_number - 1
+        return @cursor > literal_start && @cursor <= end_col
+      when .eof?
+        return @cursor > literal_start
+      end
+    end
+  rescue Crystal::SyntaxException
+    @cursor > literal_start
   end
 
   private def token_length(token)
     case token.type
     when .ident?, .const?, .instance_var?, .class_var?, .comment?, .global?, .symbol?, .number?
       token.value.to_s.size
-    when .delimiter_start?
-      token.delimiter_state.kind.in?(Crystal::Token::DelimiterKind::STRING, Crystal::Token::DelimiterKind::REGEX) ? 1 : 2
     when .op_colon_colon?
       2
     when .op_period?
@@ -174,36 +223,6 @@ class Crystalline::CompletionContext
 
   private def inside_comment?(tokens : Array(TokenSpan))
     tokens.any? { |token| token.type.comment? && @cursor >= token.start_char }
-  end
-
-  private def inside_delimited_literal?(tokens : Array(TokenSpan))
-    open_delimiter = nil.as(TokenSpan?)
-
-    tokens.each do |token|
-      if current = open_delimiter
-        if delimiter_end?(token, current)
-          return true if @cursor > current.start_char && @cursor <= token.start_char
-          open_delimiter = nil
-        else
-          return true if @cursor >= token.start_char && @cursor < token.end_char
-        end
-      elsif token.type.delimiter_start?
-        open_delimiter = token
-      end
-    end
-
-    open_delimiter ? @cursor > open_delimiter.not_nil!.start_char : false
-  end
-
-  private def delimiter_end?(token : TokenSpan, current : TokenSpan)
-    delimiter_end = current.delimiter_end
-    return false unless delimiter_end
-
-    if token.type.delimiter_start?
-      token.delimiter_end == delimiter_end
-    else
-      token_text(token) == delimiter_end
-    end
   end
 
   private def inferred_trigger(tokens : Array(TokenSpan), fragment_start : Int32)
@@ -242,17 +261,6 @@ class Crystalline::CompletionContext
   private def preceding_colon_colon(tokens : Array(TokenSpan), fragment_start : Int32)
     tokens.reverse_each.find do |token|
       token.type.op_colon_colon? && token.end_char == fragment_start
-    end
-  end
-
-  private def token_text(token : TokenSpan)
-    case token.type
-    when .op_colon_colon?
-      "::"
-    when .op_period?
-      "."
-    else
-      @line[token.start_char, token.end_char - token.start_char]? || ""
     end
   end
 

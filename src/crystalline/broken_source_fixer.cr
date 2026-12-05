@@ -8,7 +8,7 @@ class Crystalline::BrokenSourceFixer
 
   # Try to fix a broken source code by adding missing "end" and "}"
   # according to indentation.
-  def self.fix(source : String) : String
+  def self.fix(source : String, cursor_line : Int32? = nil) : String
     # A trailing dot (mid-typing `foo.`) is a syntax error the parser cannot
     # recover from: append a placeholder identifier so the rest of the source
     # still parses (and completion on the receiver keeps working).
@@ -50,7 +50,8 @@ class Crystalline::BrokenSourceFixer
     end
 
     fixed = lines.join("\n")
-    return fixed if parses?(fixed)
+    error_line = parse_error_line(fixed)
+    return fixed unless error_line
 
     if interpolation_fixed = fix_unclosed_interpolations!(lines)
       return interpolation_fixed
@@ -76,6 +77,10 @@ class Crystalline::BrokenSourceFixer
     if fix_block_tails!(lines)
       fixed = lines.join("\n")
       return fixed if parses?(fixed)
+    end
+
+    if truncated_fixed = fix_truncated_lines!(lines, cursor_line, error_line)
+      return truncated_fixed
     end
 
     # The indentation-balancing pass is a last resort: it can make a broken
@@ -229,11 +234,73 @@ class Crystalline::BrokenSourceFixer
     end
   end
 
-  private def self.parses?(source : String) : Bool
+  private def self.parse_error_line(source : String) : Int32?
     Crystal::Parser.parse(source)
-    true
+    nil
+  rescue ex : Crystal::SyntaxException
+    ex.line_number - 1
   rescue
-    false
+    0
+  end
+
+  private def self.parses?(source : String) : Bool
+    parse_error_line(source).nil?
+  end
+
+  private def self.try_line_replacement(lines : Array(String), index : Int32, replacement : String) : String?
+    candidate = lines.dup
+    candidate[index] = replacement
+    joined = candidate.join("\n")
+    parses?(joined) ? joined : nil
+  end
+
+  private def self.fix_truncated_lines!(lines : Array(String), cursor_line : Int32?, error_line : Int32) : String?
+    candidates = if cursor_line && cursor_line >= 0 && cursor_line < lines.size
+                   [cursor_line]
+                 elsif error_line >= 0 && error_line < lines.size
+                   prev = error_line - 1
+                   while prev >= 0 && (lines[prev].blank? || lines[prev].lstrip.starts_with?('#'))
+                     prev -= 1
+                   end
+                   prev >= 0 ? [error_line, prev] : [error_line]
+                 else
+                   [] of Int32
+                 end
+
+    candidates.each do |index|
+      line = lines[index]
+      next if line.blank? || line.lstrip.starts_with?('#') || line_keyword(line) == "{" || line.includes?(".placeholder")
+
+      stack = [] of Char
+      in_comment = scan_line_delimiters!(stack, line)
+      has_enclosing : Bool? = nil
+      check_enclosing = -> { (has_enclosing.nil? ? (has_enclosing = !openers_before(lines, index).empty?) : has_enclosing.not_nil!) }
+
+      unless in_comment || stack.last?.in?('"', '\'')
+        closers = closers_for_delimiters(stack)
+        ternary = ternary_else_suffix(line)
+        if !closers.empty? || !ternary.empty?
+          repaired = "#{line}#{closers}#{ternary}"
+          try_line_replacement(lines, index, repaired).try { |fixed| return fixed }
+          if !closers.empty? && !ternary.empty?
+            try_line_replacement(lines, index, "#{line}#{ternary}#{closers}").try { |fixed| return fixed }
+          end
+          if !repaired.rstrip.ends_with?(',') && check_enclosing.call
+            try_line_replacement(lines, index, "#{repaired},").try { |fixed| return fixed }
+          end
+        end
+      end
+
+      if !line.rstrip.ends_with?(',') && check_enclosing.call
+        try_line_replacement(lines, index, "#{line},").try { |fixed| return fixed }
+      end
+
+      if (base_indent = line_indent(line)) && (next_line = lines[(index + 1)..]?.try(&.find { |l| !l.blank? && !l.lstrip.starts_with?('#') })) &&
+         (next_indent = line_indent(next_line)) && next_indent > base_indent
+        try_line_replacement(lines, index, "#{line} do").try { |fixed| return fixed }
+      end
+    end
+    nil
   end
 
   private def self.balance!(lines : Array(String))

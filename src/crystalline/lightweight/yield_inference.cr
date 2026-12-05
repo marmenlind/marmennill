@@ -35,20 +35,65 @@ module Crystalline::Lightweight
                                     end
       end
 
-      site = definition.body
-      if site.is_a?(Crystal::Expressions)
-        site.expressions[0...-1].each do |statement|
+      collected = [] of Array(String)
+      collect_yield_inputs(definition.body, collected)
+      collected
+    end
+
+    private def collect_yield_inputs(node : Crystal::ASTNode, collected : Array(Array(String))) : Nil
+      case node
+      when Crystal::Expressions
+        node.expressions.each do |statement|
           if statement.is_a?(Crystal::Assign) && (var = statement.target.as?(Crystal::Var))
             @local_types[var.name] = yield_value_types(statement.value)
+          else
+            collect_yield_inputs(statement, collected)
           end
         end
-        site = site.expressions.last
+      when Crystal::If, Crystal::Unless
+        then_truthy = node.is_a?(Crystal::If)
+        base_state = current_state
+        unless node.then.is_a?(Crystal::Nop)
+          apply_yield_condition(node.cond, truthy: then_truthy)
+          collect_yield_inputs(node.then, collected)
+          restore_state(base_state)
+        end
+        unless node.else.is_a?(Crystal::Nop)
+          apply_yield_condition(node.cond, truthy: !then_truthy)
+          collect_yield_inputs(node.else, collected)
+          restore_state(base_state)
+        end
+      when Crystal::Call
+        if block = node.block
+          saved_locals = @local_types.dup
+          seed_block_arg_types(node, block)
+          collect_yield_inputs(block.body, collected)
+          @local_types = saved_locals
+        end
+      when Crystal::Yield
+        node.exps.each_with_index do |exp, index|
+          types = yield_value_types(exp)
+          if existing = collected[index]?
+            collected[index] = existing | types
+          else
+            while collected.size < index
+              collected << [] of String
+            end
+            collected << types
+          end
+        end
       end
-      if site.is_a?(Crystal::Call) && (block = site.block)
-        seed_block_arg_types(site, block)
-        site = block.body
+    end
+
+    private def apply_yield_condition(cond : Crystal::ASTNode, *, truthy : Bool) : Nil
+      if cond.is_a?(Crystal::Assign) && (var = cond.target.as?(Crystal::Var))
+        @local_types[var.name] = yield_value_types(cond.value)
+      elsif cond.is_a?(Crystal::And) && truthy
+        apply_yield_condition(cond.left, truthy: true)
+        apply_yield_condition(cond.right, truthy: true)
+        return
       end
-      site.as(Crystal::Yield).exps.map { |exp| yield_value_types(exp) }
+      apply_condition_refinement(cond, truthy: truthy)
     end
 
     private def yield_value_types(value : Crystal::ASTNode) : Array(String)

@@ -294,6 +294,58 @@ module Crystalline::Lightweight
       depth == 0
     end
 
+    def resolve_alias_target(type_name : String, namespace : String? = nil) : {String, String?}?
+      current = type_name.strip
+      current_ns = namespace
+      visited = Set(String).new
+      resolved_any = false
+
+      loop do
+        resolved = resolve_type_name(current, namespace: current_ns)
+        break unless resolved
+        entry = resolve_type_entry(resolved)
+        break unless entry
+        info, owner, mapping = entry
+        break unless info.kind == TypeKind::Alias
+        break unless visited.add?(resolved)
+
+        parents = specialize_parents(parent_types_for(owner), mapping)
+        target = parents.first?
+        break unless target && !target.includes?(" | ")
+
+        owner_ns = owner.partition('(').first.rpartition("::").first
+        current = target
+        current_ns = owner_ns.empty? ? nil : owner_ns
+        resolved_any = true
+      end
+
+      resolved_any ? {current, current_ns} : nil
+    end
+
+    def unique_concrete_subclass(type_name : String) : String?
+      type = find_type_info(type_name)
+      return nil unless type && type.kind.class? && type.abstract_type
+      concrete = nil.as(String?)
+      visited = Set{type.name}
+      queue = [type.name]
+      while current = queue.shift?
+        [current, current.split("::").last?].compact.uniq.each do |key|
+          subtypes_index[key]?.try &.each do |sub_name|
+            next unless visited.add?(sub_name)
+            next unless (sub = find_type_info(sub_name)) && sub.kind.class?
+            next unless parent_types_for(sub.name).any? { |p| resolve_parent_name(p, sub.name) == current }
+            if sub.abstract_type
+              queue << sub.name
+            else
+              return nil if concrete && concrete != sub.name
+              concrete = sub.name
+            end
+          end
+        end
+      end
+      concrete
+    end
+
     def parent_types_for(name : String) : Array(String)
       parent_types_with_explicit_count(name)[0]
     end
@@ -334,6 +386,7 @@ module Crystalline::Lightweight
         end
       end
       methods = fill_summary_returns(methods, type_name)
+      methods = fill_backing_ivar_returns(methods, type_name)
       @methods_cache.not_nil![cache_key] = methods
       methods
     end
@@ -578,6 +631,66 @@ module Crystalline::Lightweight
           method
         end
       end
+    end
+
+    private def fill_backing_ivar_returns(methods : Array(MethodInfo), type_name : String) : Array(MethodInfo)
+      return methods unless methods.any? { |m| m.return_type.nil? && m.backing_ivar }
+
+      methods.map do |method|
+        next method unless method.return_type.nil? && (var_name = method.backing_ivar)
+        types = sound_backing_ivar_types(method.owner, var_name)
+        types = types.reject { |t| t == "Nil" || t == "::Nil" } if method.backing_non_nil
+        next method if types.empty?
+        method.copy_with(return_type: types.uniq.join(" | "))
+      end
+    end
+
+    private def sound_backing_ivar_types(owner : String, var_name : String) : Array(String)
+      class_var = var_name.starts_with?("@@")
+      overlaid = type_overlaid?(owner)
+      unless overlaid
+        summary_types_for(owner).each do |summary_type|
+          vars = class_var ? summary_type.class_vars : summary_type.instance_vars
+          if raw = vars[var_name]? || vars[var_name.lchop('@').lchop('@')]?
+            return raw unless raw.empty?
+          end
+        end
+      end
+
+      entry = resolve_type_entry(owner)
+      return [] of String unless entry
+      _, template_owner, mapping = entry
+      layers = if overlaid
+                 [@overlay.try(&.types[template_owner]?)].compact
+               else
+                 [@overlay.try(&.types[template_owner]?), @index.types[template_owner]?, @secondary.try(&.types[template_owner]?)].compact
+               end
+      return [] of String if layers.empty?
+
+      declared = layers.flat_map { |layer| layer.declared_ivars.try(&.[var_name]?) || [] of String }
+      raw_types = if !declared.empty?
+                    declared
+                  elsif layers.any? { |layer| layer.unverified_ivars.try(&.includes?(var_name)) }
+                    [] of String
+                  else
+                    layers.flat_map { |layer| layer.shorthand_ivars.try(&.[var_name]?) || [] of String }
+                  end
+      return [] of String if raw_types.empty?
+
+      raw_types.uniq.flat_map do |raw|
+        substituted = mapping ? (substitute_type_vars(raw, mapping) || raw) : raw
+        TypeUtils.expand_type_names(substituted).map { |part| resolve_type_name_deep(part, template_owner) }
+      end.uniq
+    end
+
+    private def type_overlaid?(type_name : String) : Bool
+      return false unless overlay = @overlay
+      base = type_name.partition('(').first
+      return true if overlay.types.has_key?(type_name) || overlay.types.has_key?(base)
+      if type = @index.types[type_name]? || @index.types[base]?
+        return true if type.declaration_locations.any? { |loc| overlay.source_files.includes?(loc.location.original_filename) }
+      end
+      false
     end
 
     def subtypes_for(type_name : String) : Array(String)
@@ -936,7 +1049,9 @@ module Crystalline::Lightweight
         overlay_methods.each do |method|
           if existing_index = methods.index { |existing| Index.same_method?(existing, method) }
             existing = methods[existing_index]
-            if existing.location != method.location || existing.block_restriction != method.block_restriction || existing.yield_body != method.yield_body
+            if existing.location != method.location || existing.block_restriction != method.block_restriction ||
+               existing.yield_body != method.yield_body || existing.return_type != method.return_type ||
+               existing.backing_ivar != method.backing_ivar
               methods[existing_index] = method
             end
           else

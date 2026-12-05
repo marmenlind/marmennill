@@ -609,11 +609,11 @@ class Crystalline::Workspace
       lines[position.line] = line[0...completion_context.replace_start]
       source = lines.join("\n")
     end
-    source = fix_source(source)
+    source = fix_source(source, cursor_line: position.line)
 
     trigger_character = completion_context.trigger_character
 
-    if query = lightweight_query_for(text_document, incomplete_method ? source : nil)
+    if query = lightweight_query_for(text_document, source != text_document.contents ? source : nil)
       completion_items, reason = Crystalline::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query)
       if completion_items
         # A resolved completion may legitimately be empty (e.g. no ivars
@@ -853,14 +853,10 @@ class Crystalline::Workspace
     }.uniq
   end
 
-  private def fix_source(source : String) : String
-    # LSP::Log.info { "Fixing source: #{source}" }
+  private def fix_source(source : String, cursor_line : Int32? = nil) : String
     Crystal::Parser.parse(source)
-    # LSP::Log.info { "No need to fix source!" }
     source
   rescue
-    fixed_source = BrokenSourceFixer.fix(source)
-    # LSP::Log.info { "Fixed source: #{fixed_source}" }
-    fixed_source
+    BrokenSourceFixer.fix(source, cursor_line: cursor_line)
   end
 end

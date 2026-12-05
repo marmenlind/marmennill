@@ -17,7 +17,7 @@ SITES = [
   {"src/crystalline/lightweight/completion.cr", "LSP::CompletionItem.new(", 2, "scoped type item cut"},
   {"src/crystalline/lightweight/completion.cr", "text_edit: LSP::TextEdit.new(", 2, "nested TextEdit cut 2"},
   {"src/crystalline/completion_context.cr", "spans << TokenSpan.new(", 1, "TokenSpan cut"},
-  {"src/crystalline/completion_context.cr", "tokens.each do |token|", 1, "do-block header cut"},
+  {"src/crystalline/completion_context.cr", "tokens.find do |token|", 1, "do-block header cut"},
   {"src/crystalline/workspace.cr", "start: LSP::Position.new(line: start_loc.line_number - 1, character: start_loc.column_number - 1),", 1, "three-level call cut"},
   {"src/crystalline/controller.cr", "range: message.params.range,", 1, "array-in-blocks cut"},
   {"src/crystalline/lightweight/index.cr", "record_info.methods << MethodInfo.new(", 1, "MethodInfo cut"},
@@ -761,6 +761,44 @@ describe Crystalline::BrokenSourceFixer do
       Crystal::Parser.parse(fixed)
       fixed.should contain("name.upcase\n")
       fixed.should_not contain("upcaseplaceholder")
+    end
+
+    it "repairs prefix truncations in parenthesized, ternary, brace-block, and multiline tuple contexts" do
+      [
+        <<-CRYSTAL,
+          def details
+            @vhost.details_tuple.merge(@vhost.me
+          end
+        CRYSTAL
+        <<-CRYSTAL,
+          def demo(maybe_c)
+            tried = maybe_c.try(&.de
+            puts tried
+          end
+        CRYSTAL
+        <<-CRYSTAL,
+          def state
+            @closed ? "closed" : (@broker.vhost.fl
+          end
+        CRYSTAL
+        <<-CRYSTAL,
+          def demo(box)
+            mapped = box.map { |cust| cust.balance.fo
+            puts mapped
+          end
+        CRYSTAL
+        <<-CRYSTAL,
+          def snapshot
+            {a.reverse,
+             b.re
+             @c += 1}
+          end
+        CRYSTAL
+      ].each do |source|
+        fixed = Crystalline::BrokenSourceFixer.fix(source)
+        Crystal::Parser.parse(fixed)
+        fixed.lines.size.should eq(source.lines.size)
+      end
     end
   end
 end
