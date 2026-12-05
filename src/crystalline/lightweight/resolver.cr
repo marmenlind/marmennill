@@ -48,7 +48,7 @@ module Crystalline::Lightweight
       call = call_at(inference, line + 1, column + 2)
       if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || obj.is_a?(Crystal::Call) || obj.is_a?(Crystal::Expressions))
         types = inference.infer_types(obj).reject(&.==("Nil"))
-        return {types, binary_receiver_class_method?(obj.single_expression, inference, query), call, inference} unless types.empty?
+        return {types, inference.class_receiver?(obj.single_expression), call, inference} unless types.empty?
       end
       types, class_method = receiver_types(source, line, column, receiver, query, inference)
       {types, class_method, call, inference}
@@ -552,7 +552,7 @@ module Crystalline::Lightweight
       receiver_types = inference.infer_types(op_call.receiver)
       matches = [] of {String, Array(MethodInfo)}
       unless receiver_types.empty?
-        class_method = binary_receiver_class_method?(op_call.receiver, inference, query)
+        class_method = inference.class_receiver?(op_call.receiver)
         arg_types = inference.infer_types(op_call.argument)
         receiver_types.each do |type_name|
           methods = if call = op_call.index_call
@@ -566,12 +566,6 @@ module Crystalline::Lightweight
       end
 
       {op_call, matches}
-    end
-
-    private def binary_receiver_class_method?(node : Crystal::ASTNode, inference : Inference, query : Query) : Bool
-      return false unless node.is_a?(Crystal::Path) || node.is_a?(Crystal::Generic)
-      return false unless resolved = query.resolve_type_name(node.to_s, namespace: inference.current_type_name)
-      query.find_type_info(resolved).try(&.kind) != TypeKind::Constant
     end
 
     # The token span around the cursor column (character-based), or nil

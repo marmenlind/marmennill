@@ -338,7 +338,7 @@ module Crystalline::Lightweight
 
       signature = String.build do |str|
         if include_owner
-          str << method.owner
+          str << (method.original_owner || method.owner)
           str << (method.class_method ? "." : "#")
         end
 

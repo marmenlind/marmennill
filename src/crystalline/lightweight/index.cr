@@ -1,5 +1,6 @@
 require "compiler/crystal/syntax"
 require "./type_utils"
+require "./yield_body"
 
 module Crystalline::Lightweight
   def self.source_location(location : Crystal::Location?) : Crystal::Location?
@@ -111,7 +112,9 @@ module Crystalline::Lightweight
     block_arg : ArgInfo? = nil,
     yields : Bool = false,
     returns_block : Bool = false,
-    generated_new : Bool = false do
+    generated_new : Bool = false,
+    yield_body : String? = nil,
+    original_owner : String? = nil do
     alias Signature = Tuple(String, Bool, Bool, Array(ArgInfo), ArgInfo?)
 
     def signature_key : Signature
@@ -188,6 +191,7 @@ module Crystalline::Lightweight
   end
 
   class Index
+    getter source_files = Set(String).new
     getter types = {} of String => TypeInfo
     getter top_level_methods = [] of MethodInfo
     # Word-list constants (`COLORS = %w(...)`) that `{% for name in COLORS %}`
@@ -202,6 +206,7 @@ module Crystalline::Lightweight
     def self.merge(indexes : Array(Index)) : Index
       merged = Index.new
       indexes.each do |index|
+        merged.source_files.concat(index.source_files)
         index.types.each do |name, type|
           if existing = merged.types[name]?
             type.methods.reverse_each do |method|
@@ -278,6 +283,7 @@ module Crystalline::Lightweight
       ast = parser.parse
 
       new.tap do |index|
+        index.source_files << filename if filename
         index.index_syntax_node(ast, relative_requires: relative_requires)
         index.index_stdlib_raise(ast) if Lightweight.stdlib_raise_source?(filename)
         index.index_stdlib_primitives(ast) if Lightweight.stdlib_source?(filename, "primitives.cr")
@@ -1266,6 +1272,7 @@ module Crystalline::Lightweight
         double_splat: double_splat,
         block_arg: block_arg,
         yields: yields,
+        yield_body: definition.is_a?(Crystal::Def) && yields && !block_restriction ? YieldBody.capture(definition) : nil,
         returns_block: yields && return_type.nil? && returns_block?(definition.body),
         generated_new: generated_new,
       )

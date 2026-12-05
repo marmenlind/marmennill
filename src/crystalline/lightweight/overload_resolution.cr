@@ -39,9 +39,9 @@ module Crystalline::Lightweight
   end
 
   class Query
-    def applicable_methods(methods : Array(MethodInfo), receiver : String, call : Crystal::Call, &infer : Crystal::ASTNode -> Array(String)) : Array(MethodInfo)
+    def applicable_methods(methods : Array(MethodInfo), receiver : String, call : Crystal::Call, *, require_signature = false, &infer : Crystal::ASTNode -> Array(String)) : Array(MethodInfo)
       matches = methods.select(&.accepts?(call))
-      return methods if matches.empty?
+      return require_signature ? matches : methods if matches.empty?
       return matches if matches.size == 1
       arguments = call.args.map_with_index { |arg, i| {i, nil.as(String?), infer.call(arg)} }
       call.named_args.try &.each { |arg| arguments << {0, arg.name, infer.call(arg.value)} }

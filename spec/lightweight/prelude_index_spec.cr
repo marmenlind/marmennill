@@ -110,6 +110,8 @@ describe "Crystalline::Lightweight::PreludeIndex cache" do
       owner: "::",
       args: [] of Crystalline::Lightweight::ArgInfo,
       return_type: nil,
+      yields: true,
+      yield_body: "def top_level_probe\n  yield \"café\"\nend",
       double_splat: Crystalline::Lightweight::ArgInfo.new(name: "kwargs", restriction: nil),
       block_arg: Crystalline::Lightweight::ArgInfo.new(name: "block", restriction: nil),
     )
@@ -130,6 +132,7 @@ describe "Crystalline::Lightweight::PreludeIndex cache" do
       method.block_arg.not_nil!.name.should eq("block")
 
       top_level = loaded.top_level_methods.first
+      top_level.yield_body.should eq(index.top_level_methods.first.yield_body)
       top_level.double_splat.not_nil!.name.should eq("kwargs")
       top_level.double_splat.not_nil!.restriction.should be_nil
       top_level.block_arg.not_nil!.name.should eq("block")

@@ -176,8 +176,6 @@ module Crystalline::Lightweight
     # on `Hash(K, V)` yields key and value. The semantic form of a
     # multi-arg block is a single tuple input (`::Tuple(K, V) ->`).
     private def yield_contract_for(proc_inputs : Array(String), owner_name : String, element_types : Array(String), method : MethodInfo) : MethodContract?
-      return nil if proc_inputs == ["self"]
-
       inputs = if proc_inputs.size == 1
                  if tuple_parts = TypeUtils.tuple_element_types(proc_inputs.first)
                    # The block destructures a single tuple element into multiple
@@ -232,13 +230,8 @@ module Crystalline::Lightweight
         end
       end
 
-      # A helper with a typed block restriction on a non-enumerable owner
-      # (`each_direct_def(node, & : Crystal::Def ->)`): the restriction's
-      # input types ARE the block-arg types. Only concrete names qualify
-      # — a bare single-letter var (`T`) means a generic element handled
-      # by the caller's substitution.
-      if inputs.all? { |input| input.size > 1 || input != input.upcase }
-        return MethodContract.new(kind: MethodContractKind::YieldSelf, types: inputs, class_method: method.class_method)
+      unless proc_inputs.any? { |input| method.free_vars.includes?(input) }
+        return MethodContract.new(kind: MethodContractKind::YieldSelf, types: proc_inputs, class_method: method.class_method)
       end
 
       nil

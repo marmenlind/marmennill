@@ -87,6 +87,7 @@ module Crystalline::Lightweight
       method = MethodInfo.new(
         name: typed_def.name.to_s,
         owner: owner_name,
+        original_owner: typed_def.original_owner?.try { |original| owner_info(original)[0] },
         args: typed_def.args.map { |arg|
           restriction = arg.type?.try(&.to_s) || arg.restriction.try(&.to_s)
           ArgInfo.new(name: arg.name.to_s, restriction: restriction)

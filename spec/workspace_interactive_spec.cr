@@ -1051,4 +1051,38 @@ describe Crystalline::Workspace do
       FileUtils.rm_rf(root)
     end
   end
+
+  it "refreshes declared and forwarded block inputs from an edited dependency after publication" do
+    fixture = File.read(File.join(__DIR__, "fixtures/yielded_receivers.cr"))
+    declarations, caller = fixture.split("class Press < Printer")
+    source = "require \"./printer\"\nclass Press < Printer" + caller
+    with_workspace_document(source) do |server, workspace, uri|
+      path = File.join(File.dirname(uri.decoded_path), "printer.cr")
+      File.write(path, declarations)
+      provider = URI.parse("file://#{path}")
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: provider.to_s, language_id: "crystal", version: 1, text: declarations),
+      ))
+      project = workspace.projects.first
+      workspace.recalculate_dependencies(server, project)
+      project.lightweight_index.should_not be_nil
+      sites = ["      puts tip.mark", "Press.write { |nib| puts nib.mark"].map do |text|
+        row = source.lines.index!(&.includes?(text))
+        LSP::Position.new(line: row, character: source.lines[row].index!("mark"))
+      end
+      edited = declarations.sub("Nib, Broad ->", "Broad, Nib ->")
+        .sub("yield Nib.new, Broad.new", "yield Broad.new, Nib.new")
+        .sub("nib = Nib.new", "nib = Broad.new")
+      [{declarations, 5}, {edited, 11}, {declarations, 5}].each_with_index do |(buffer, target), i|
+        workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+          text_document: LSP::VersionedTextDocumentIdentifier.new(uri: provider.to_s, version: i + 2),
+          content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: buffer)],
+        ))
+        sites.each do |position|
+          locations = workspace.definitions(server, uri, position).as(Array(LSP::Location))
+          locations.map { |loc| {loc.uri, loc.range.start.line + 1} }.should eq([{provider.to_s, target}])
+        end
+      end
+    end
+  end
 end

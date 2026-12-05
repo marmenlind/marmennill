@@ -116,11 +116,17 @@ module Crystalline::Lightweight
     end
 
     def self_types : {Array(String), Bool}
-      if type_name = @current_type_name
+      if type_name = @yield_receiver || @current_type_name
         {[type_name], class_method_context?}
       else
         {[] of String, false}
       end
+    end
+
+    def class_receiver?(node : Crystal::ASTNode?) : Bool
+      return class_method_context? if !node || (node.is_a?(Crystal::Var) && node.name == "self")
+      return false unless name = type_expression_name(node)
+      @query.find_type_info(name).try(&.kind) != TypeKind::Constant
     end
 
     private def record_assignment_types(target : Crystal::ASTNode, types : Array(String))
@@ -572,20 +578,11 @@ module Crystalline::Lightweight
       return unless block_contains_cursor?(block) || before_cursor?(node)
 
       saved_local_types = @local_types.dup
-      begin
-        seeded_arg_names = seed_block_arg_types(node, block)
-        process_node(block.body, apply_cursor_bounds: apply_cursor_bounds)
-      ensure
-        # Block args are block-local: when the cursor is not inside this
-        # block, keep them out of the outer scope (only the body's effects
-        # on ivars and pre-existing locals survive).
-        merged = @local_types
-        unless block_contains_cursor?(block)
-          # The assignment sits in the begin block: if it raised before
-          # assigning, the variable is nil — guard with try.
-          merged = merged.reject { |name, _| seeded_arg_names.try(&.includes?(name)) == true }
-        end
-        @local_types = saved_local_types.merge(merged) { |_, old_value, new_value| (old_value + new_value).uniq }
+      seeded_arg_names = seed_block_arg_types(node, block)
+      process_node(block.body, apply_cursor_bounds: apply_cursor_bounds)
+      unless block_contains_cursor?(block)
+        seeded_arg_names.each { |name| @local_types.delete(name) }
+        @local_types = saved_local_types.merge(@local_types) { |_, old_value, new_value| old_value | new_value }
       end
     end
 
@@ -593,7 +590,6 @@ module Crystalline::Lightweight
       return [] of String if block.args.empty?
 
       arg_types = block_argument_types(node, object_types)
-      return [] of String if arg_types.empty?
 
       # A single tuple element destructured into multiple block params
       # (`map { |k, v| ... }` on `Array(Tuple(K, V))`): split the tuple's
@@ -604,10 +600,6 @@ module Crystalline::Lightweight
             if tuple_parts = TypeUtils.tuple_element_types(first.first)
               arg_types = tuple_parts
             end
-          elsif first.size == block.args.size
-            # A destructured element delivered as one entry holding the
-            # per-arg types: split it across the params.
-            arg_types = first.map { |type_name| [type_name] }
           end
         end
       end
@@ -622,17 +614,13 @@ module Crystalline::Lightweight
           if unpacked = block.unpacks.try(&.[index]?)
             sub_names = unpacked.expressions.compact_map { |exp| exp.as?(Crystal::Var).try(&.name) }
             element_types = types.flat_map { |type_name| TypeUtils.tuple_element_types(type_name) || [] of Array(String) }
-            if !sub_names.empty? && sub_names.size == element_types.size
-              sub_names.each_with_index do |sub_name, sub_index|
-                @local_types[sub_name] = element_types[sub_index]
-                names << sub_name
-              end
+            sub_names.each_with_index do |sub_name, sub_index|
+              @local_types[sub_name] = element_types[sub_index]? || [] of String
+              names << sub_name
             end
           end
-        elsif !types.empty?
-          @local_types[arg.name] = types.map { |type_name|
-            @query.resolve_type_name(type_name, namespace: @current_type_name) || type_name
-          }.uniq
+        else
+          @local_types[arg.name] = types
           names << arg.name
         end
       end
@@ -696,55 +684,47 @@ module Crystalline::Lightweight
       # element). Covers each/map/select/reject/find/compact_map/flat_map/
       # index_by/group_by/map_with_index/each_key/each_value and any
       # other stdlib method whose declaration carries the shape.
-      object_types.flat_map { |type_name| summary_block_argument_types(type_name, node.name) }
-    end
-
-    private def summary_block_argument_types(type_name : String, method_name : String) : Array(Array(String))
-      # A class-method call (`OptionParser.parse do |parser|`) records its
-      # contracts under class_method=true: query both views.
-      contracts = (@query.method_contracts_for(type_name, method_name, class_method: false) +
-                   @query.method_contracts_for(type_name, method_name, class_method: true)).uniq
-      return [] of Array(String) if contracts.empty?
-
-      block_types = [] of Array(String)
-      contracts.each do |contract|
-        if contract.block_args.any?
-          block_types.concat(contract.block_args.map(&.dup))
-          next
-        end
-
-        # The receiver's own types substitute the declaration's vars
-        # (`Array(T)#map` yields the receiver's element, whatever T is).
-        case contract.kind
-        when .yield_self?
-          block_types << contract.types unless contract.types.empty?
-        when .yield_element?
-          if element_types = TypeUtils.enumerable_element_types(type_name)
-            block_types << element_types
-          end
-        when .yield_element_with_index?
-          if element_types = TypeUtils.enumerable_element_types(type_name)
-            block_types << element_types
-            block_types << ["Int32"]
-          end
-        when .yield_key?
-          if key_types = TypeUtils.hash_key_types(type_name)
-            block_types << key_types
-          end
-        when .yield_value?
-          if value_types = TypeUtils.hash_value_types(type_name)
-            block_types << value_types
-          end
-        when .yield_key_value?
-          if key_types = TypeUtils.hash_key_types(type_name)
-            if value_types = TypeUtils.hash_value_types(type_name)
-              block_types << key_types
-              block_types << value_types
+      class_method = class_receiver?(node.obj)
+      inputs = [] of Array(String)
+      object_types = ["::"] if !node.obj && object_types.empty?
+      object_types.each do |receiver|
+        selected = @query.applicable_block_methods(receiver, node, class_method: class_method) { |arg| infer_types(arg) }
+        selected.each do |method|
+          types_by_position = if body = method.yield_body
+                                inferred_yield_inputs(body, receiver, method, node, class_method)
+                              else
+                                contract_block_inputs(receiver, method)
+                              end
+          types_by_position.each_with_index do |types, i|
+            if previous = inputs[i]?
+              inputs[i] = previous | types
+            else
+              inputs << types
             end
           end
         end
       end
-      block_types
+      inputs
+    end
+
+    private def contract_block_inputs(receiver : String, method : MethodInfo) : Array(Array(String))
+      Contracts.derive(receiver, method).each do |contract|
+        case contract.kind
+        when .yield_self?
+          return contract.types.map { |input| expanded_return_types(input, receiver, method.owner) }
+        when .yield_element?, .yield_element_with_index?
+          if elements = TypeUtils.enumerable_element_types(receiver)
+            return contract.kind.yield_element? ? [elements] : [elements, ["Int32"]]
+          end
+        when .yield_key?, .yield_value?, .yield_key_value?
+          keys = TypeUtils.hash_key_types(receiver)
+          values = TypeUtils.hash_value_types(receiver)
+          return [keys] if keys && contract.kind.yield_key?
+          return [values] if values && contract.kind.yield_value?
+          return [keys, values] if keys && values
+        end
+      end
+      [] of Array(String)
     end
 
     private def array_block_argument_types(object_types : Array(String)) : Array(Array(String))
@@ -824,7 +804,7 @@ module Crystalline::Lightweight
         target_type = if object = node.obj
                         type_expression_name(object)
                       elsif class_method_context?
-                        @current_type_name
+                        @yield_receiver || @current_type_name
                       end
         if target_type && @query.find_type(target_type)
           found = @query.methods_named(target_type, "new", class_method: true)
@@ -916,7 +896,7 @@ module Crystalline::Lightweight
               end
             end
           end
-        elsif type_name = @current_type_name
+        elsif type_name = @yield_receiver || @current_type_name
           found = @query.methods_named(type_name, node.name, class_method: class_method_context?)
           applicable_methods(found, type_name, node).each do |method|
             return_types.concat(method_return_types(method, node, type_name))
@@ -2044,3 +2024,4 @@ module Crystalline::Lightweight
 end
 
 require "./conditional_flow"
+require "./yield_inference"

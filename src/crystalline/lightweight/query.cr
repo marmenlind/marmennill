@@ -722,10 +722,11 @@ module Crystalline::Lightweight
     end
 
     def top_level_methods : Array(MethodInfo)
-      methods = @index.top_level_methods.dup
+      methods = @index.top_level_methods.reject { |method| overlaid_block_method?(method) }
       [@secondary, @overlay].each do |layer|
         next unless layer
         layer.top_level_methods.each do |method|
+          next if layer != @overlay && overlaid_block_method?(method)
           methods << method unless methods.any? { |existing| Index.same_method?(existing, method) }
         end
       end
@@ -908,15 +909,15 @@ module Crystalline::Lightweight
         methods = merge_methods(methods, specialize_methods(select_methods(secondary_type.methods, secondary_type, class_method, include_macros), type_name, mapping))
       end
 
-      # A dirty-buffer overlay redefines methods of a type: a same-signature
-      # method wins when its location differs from the indexed one (the
-      # user edited the definition), otherwise the indexed method is kept.
+      methods.reject! { |method| overlaid_block_method?(method) } if @overlay
       if overlay_type = @overlay.try(&.types[owner_name || type_name]?)
         overlay_methods = specialize_methods(select_methods(overlay_type.methods, overlay_type, class_method, include_macros), type_name, mapping)
         overlay_methods.each do |method|
           if existing_index = methods.index { |existing| Index.same_method?(existing, method) }
             existing = methods[existing_index]
-            methods[existing_index] = method if existing.location != method.location
+            if existing.location != method.location || existing.block_restriction != method.block_restriction || existing.yield_body != method.yield_body
+              methods[existing_index] = method
+            end
           else
             methods << method
           end
@@ -941,7 +942,7 @@ module Crystalline::Lightweight
       end
 
       summary_types_for(type_name).each do |summary_type|
-        methods = merge_methods(methods, summary_type.methods.select(&.class_method.==(class_method)))
+        methods = merge_methods(methods, summary_type.methods.select { |method| method.class_method == class_method && !overlaid_block_method?(method) })
       end
       if methods.empty?
         if !type_name.includes?('(')
@@ -1051,6 +1052,23 @@ module Crystalline::Lightweight
       return found unless Query.subtype_fallback_type?(type_name)
 
       subtype_methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
+    end
+
+    private def overlaid_block_method?(method : MethodInfo)
+      method.yields && (overlay = @overlay) && overlay.source_files.includes?(method.location.try(&.original_filename))
+    end
+
+    def applicable_block_methods(receiver : String, call : Crystal::Call, *, class_method : Bool, &infer : Crystal::ASTNode -> Array(String))
+      methods = if receiver == "::"
+                  top_level_methods.select { |method| method.name == call.name }
+                else
+                  methods_named(receiver, call.name, class_method: class_method)
+                end
+      if class_method && methods.any?(&.class_method)
+        class_matches = applicable_methods(methods.select(&.class_method), receiver, call, require_signature: true, &infer)
+        return class_matches unless class_matches.empty?
+      end
+      applicable_methods(methods, receiver, call, require_signature: true, &infer)
     end
 
     # A reverse-parent map built once: parent name (as recorded, plus its
@@ -1293,6 +1311,7 @@ module Crystalline::Lightweight
             double_splat: existing.double_splat || summary_method.double_splat,
             block_arg: existing.block_arg || summary_method.block_arg,
             returns_block: existing.returns_block || summary_method.returns_block,
+            yield_body: existing.yield_body || summary_method.yield_body,
           )
         else
           existing_index[key] = merged.size

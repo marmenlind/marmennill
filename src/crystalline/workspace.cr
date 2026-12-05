@@ -18,9 +18,6 @@ class Crystalline::Workspace
   @semantic_cache : Hash(String, Crystal::Compiler::Result) = {} of String => Crystal::Compiler::Result
   # On-disk modification time of every source file at the last successful compile.
   @compiled_source_mtimes : Hash(String, Time) = {} of String => Time
-  # Lightweight queries per open document, keyed by (uri, version). Each one
-  # shares the project index and overlays only the document's own source, so
-  # rebuilding one is cheap and must not happen per request.
   @query_cache = {} of String => {Int32, UInt64, UInt64, Crystalline::Lightweight::Query}
   @project_generation = 0_u64
   @query_cache_lock = Mutex.new
@@ -273,9 +270,7 @@ class Crystalline::Workspace
 
     project = document.project? || project_for_file(document.uri, require_dependency: false)
     query = if project_index = project.try(&.lightweight_index)
-              overlay = if document.dirty? || !project.not_nil!.dependencies.includes?(document.uri.decoded_path)
-                          Crystalline::Lightweight::Index.from_source(completion_source || fix_source(document.contents), document.uri.decoded_path)
-                        end
+              overlay = project_overlay(document, completion_source, project.not_nil!)
               Crystalline::Lightweight::Query.new(project_index, project.not_nil!.semantic_summary, overlay: overlay, secondary: prelude)
             else
               base, overlay = relative_require_indexes(document, completion_source, project.try(&.source_snapshot))
@@ -345,6 +340,29 @@ class Crystalline::Workspace
     end
   end
 
+  private def changed_dependencies(project : Project)
+    @documents_mutex.synchronize do
+      @opened_documents.values.select do |opened|
+        file = opened.uri.decoded_path
+        next false unless project.dependencies.includes?(file)
+        compiled_mtime = @compiled_source_mtimes[file]?
+        opened.unsaved? || (compiled_mtime && opened.saved_mtime && opened.saved_mtime != compiled_mtime)
+      end
+    end
+  end
+
+  private def project_overlay(document : TextDocument, completion_source : String?, project : Project) : Lightweight::Index?
+    path = document.uri.decoded_path
+    sources = changed_dependencies(project).to_h { |opened| {opened.uri.decoded_path, opened.contents} }
+    if document.dirty? || completion_source || !project.dependencies.includes?(path)
+      sources[path] = completion_source || document.contents
+    end
+    indexes = sources.map do |file, contents|
+      Lightweight::Index.from_source(fix_source(contents), file) || Lightweight::Index.new.tap(&.source_files.add(file))
+    end
+    indexes.size <= 1 ? indexes.first? : Lightweight::Index.merge(indexes)
+  end
+
   private def relative_require_indexes(document : TextDocument, completion_source : String?, snapshot : Project::SourceIndex?)
     root = File.expand_path(document.uri.decoded_path)
     opened_sources = @documents_mutex.synchronize do
@@ -373,6 +391,9 @@ class Crystalline::Workspace
   private def semantic_cache_allowed?(file_uri : URI) : Bool
     document = @opened_documents[file_uri.to_s]?
     return false if document.try(&.dirty?)
+    if project = project_for_file(file_uri)
+      return false unless changed_dependencies(project).empty?
+    end
 
     # The semantic cache holds the last successful compile. Only serve it
     # for files whose on-disk content is the one that was compiled, so a

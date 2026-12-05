@@ -18,10 +18,25 @@ class Crystalline::TextDocument
   @pending_changes = [] of {Int32, String, LSP::Range}
   getter? project : Project?
   getter? dirty = false
+  getter saved_mtime : Time?
+  @saved_contents : String?
 
   def initialize(@uri, @project, contents : String)
     self.contents = contents
     @dirty = false
+    @saved_contents = read_saved_contents(contents)
+  end
+
+  private def read_saved_contents(contents : String) : String?
+    return unless @uri.scheme == "file" && File.file?(@uri.decoded_path)
+    saved = File.read(@uri.decoded_path)
+    contents == saved ? contents : saved
+  rescue File::Error
+    nil
+  end
+
+  def unsaved? : Bool
+    contents != @saved_contents
   end
 
   def contents=(contents : String)
@@ -69,6 +84,8 @@ class Crystalline::TextDocument
 
   def mark_saved
     @dirty = false
+    @saved_contents = contents
+    @saved_mtime = File.info?(@uri.decoded_path).try(&.modification_time)
   end
 
   private def update_contents(contents : String, range : LSP::Range? = nil, version : Int32? = nil)
