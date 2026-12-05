@@ -4,6 +4,7 @@ class Crystalline::Diagnostics
   alias DiagnosticsHash = Hash(String, Array(LSP::Diagnostic))
 
   @diagnostics : DiagnosticsHash = {} of String => Array(LSP::Diagnostic)
+  @syntax_diagnostics = Set(LSP::Diagnostic).new
   forward_missing_to(@diagnostics)
 
   def append(diagnostic : LSP::Diagnostic)
@@ -44,14 +45,16 @@ class Crystalline::Diagnostics
       end
 
       if bottom_error
-        self.append(LSP::Diagnostic.new(
+        diagnostic = LSP::Diagnostic.new(
           line: line,
           column: column,
           size: err.size || 0,
           message: err.message || "Unknown error.",
           source: err.true_filename,
           related_information: related_information.reverse
-        ))
+        )
+        self.append(diagnostic)
+        @syntax_diagnostics.add(diagnostic) if err.is_a?(Crystal::SyntaxException)
       else
         related_information << LSP::DiagnosticRelatedInformation.new(
           line: line,
@@ -64,11 +67,17 @@ class Crystalline::Diagnostics
     }
   end
 
+  def semantic_diagnostics(uri : String) : Array(LSP::Diagnostic)
+    @diagnostics[uri].reject { |diagnostic| @syntax_diagnostics.includes?(diagnostic) }
+  end
+
   def publish(server : LSP::Server)
-    @diagnostics.each { |key, value|
-      server.try &.send(LSP::PublishDiagnosticsNotification.new(
-        params: LSP::PublishDiagnosticsParams.new(uri: key, diagnostics: value),
-      ))
-    }
+    @diagnostics.each { |uri, diagnostics| self.class.publish(server, uri, diagnostics) }
+  end
+
+  def self.publish(server : LSP::Server, uri : String, diagnostics : Array(LSP::Diagnostic))
+    server.send(LSP::PublishDiagnosticsNotification.new(
+      params: LSP::PublishDiagnosticsParams.new(uri: uri, diagnostics: diagnostics),
+    ))
   end
 end

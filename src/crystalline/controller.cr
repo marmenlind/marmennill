@@ -144,7 +144,7 @@ class Crystalline::Controller
     case message
     when LSP::DidOpenNotification
       @documents_lock.synchronize {
-        workspace.open_document(message.params)
+        workspace.open_document(message.params, server: @server)
       }
     when LSP::DidChangeNotification
       @documents_lock.synchronize {

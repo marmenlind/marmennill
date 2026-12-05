@@ -18,11 +18,12 @@ private def with_workspace_document(source : String, &)
 
   begin
     Crystalline::EnvironmentConfig.run
-    server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+    output = IO::Memory.new
+    server = LSP::Server.new(IO::Memory.new, output)
     workspace = Crystalline::Workspace.new(server, "file://#{root}")
     uri = URI.parse("file://#{path}")
     workspace.opened_documents[uri.to_s] = Crystalline::TextDocument.new(uri, workspace.projects.first?, source)
-    yield server, workspace, uri
+    yield server, workspace, uri, output
   ensure
     FileUtils.rm_rf(root)
   end
@@ -64,7 +65,121 @@ private def mark_workspace_document_dirty(document : Crystalline::TextDocument, 
   document.update_contents([{contents, nil}], version: version)
 end
 
+private def open_diagnostics_document(server, workspace, uri : String, text : String)
+  workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+    text_document: LSP::TextDocumentItem.new(uri: uri, language_id: "crystal", version: 1, text: text),
+  ), server: server)
+end
+
+private def change_diagnostics_document(server, workspace, uri : String, text : String, version : Int32)
+  workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+    text_document: LSP::VersionedTextDocumentIdentifier.new(uri: uri, version: version),
+    content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: text)],
+  ))
+end
+
+private def diagnostic_reports(output : IO::Memory, uri : String)
+  input = IO::Memory.new(output.to_s)
+  reports = [] of Array(LSP::Diagnostic)
+  while header = input.gets
+    length = header.split(":").last.to_i
+    input.gets
+    message = input.read_string(length)
+    next unless JSON.parse(message)["method"]? == "textDocument/publishDiagnostics"
+
+    params = LSP::PublishDiagnosticsNotification.from_json(message).params
+    reports << params.diagnostics if params.uri == uri
+  end
+  reports
+end
+
+private def wait_for_workspace_notification(& : -> Bool)
+  deadline = Time.instant + 10.seconds
+  until yield
+    raise "Timed out waiting for workspace notification" if Time.instant >= deadline
+    sleep 10.milliseconds
+  end
+end
+
 describe Crystalline::Workspace do
+  it "publishes syntax errors on open and change and clears them when fixed" do
+    with_workspace_document("puts 1\n") do |server, workspace, uri, output|
+      file_uri = uri.to_s
+      broken = "puts 1\nif true\n"
+      open_diagnostics_document(server, workspace, file_uri, broken)
+      reports = diagnostic_reports(output, file_uri)
+      reports.size.should eq(1)
+      reports[0].first.range.start.line.should eq(2)
+      reports[0].first.source.should eq(uri.decoded_path)
+
+      change_diagnostics_document(server, workspace, file_uri, "puts 2\n", 2)
+      diagnostic_reports(output, file_uri).last.should be_empty
+      change_diagnostics_document(server, workspace, file_uri, broken, 3)
+      diagnostic_reports(output, file_uri).last.first.range.start.line.should eq(2)
+      change_diagnostics_document(server, workspace, file_uri, "puts 3\n", 4)
+      diagnostic_reports(output, file_uri).map(&.size).should eq([1, 0, 1, 0])
+    end
+  end
+
+  it "type-checks standalone buffers on open and change and uses their exact URI" do
+    with_workspace_document("puts 1\n") do |server, workspace, entry, output|
+      uri = "file://#{File.dirname(File.dirname(entry.decoded_path))}/standalone%20buffer.cr"
+      broken = "value = 1\nvalue.nonexistent_standalone_method\n"
+      open_diagnostics_document(server, workspace, uri, broken)
+      wait_for_workspace_notification { diagnostic_reports(output, uri).size == 1 }
+      report = diagnostic_reports(output, uri).last.first
+      report.message.should contain("nonexistent_standalone_method")
+      report.range.start.line.should eq(1)
+
+      change_diagnostics_document(server, workspace, uri, "puts 1\n", 2)
+      wait_for_workspace_notification { diagnostic_reports(output, uri).size == 2 }
+      diagnostic_reports(output, uri).last.should be_empty
+
+      change_diagnostics_document(server, workspace, uri, "\n#{broken}", 3)
+      wait_for_workspace_notification { diagnostic_reports(output, uri).size == 3 }
+      diagnostic_reports(output, uri).last.first.range.start.line.should eq(2)
+
+      change_diagnostics_document(server, workspace, uri, broken, 4)
+      workspace.close_document(server, LSP::DidCloseTextDocumentParams.new(text_document: LSP::TextDocumentIdentifier.new(uri: uri)))
+      open_diagnostics_document(server, workspace, uri, "puts 2\n")
+      wait_for_workspace_notification { diagnostic_reports(output, uri).size >= 5 }
+      diagnostic_reports(output, uri).map(&.size).should eq([1, 0, 1, 0, 0])
+    end
+  end
+
+  it "preserves and restores a startup semantic diagnostic on a project buffer" do
+    source = "x = 42\nx.nonexistent_type_method\n"
+    with_workspace_document(source) do |server, workspace, uri, output|
+      file_uri = uri.to_s
+      workspace.recalculate_dependencies(server, workspace.projects.first)
+      compiled = Channel(Nil).new
+      spawn do
+        workspace.compile(server, uri, ignore_diagnostics: false)
+      ensure
+        compiled.send(nil)
+      end
+      wait_for_workspace_notification { !server.requests_sent.empty? }
+      server.requests_sent.values.first.as(LSP::WorkDoneProgressCreateRequest).on_response(nil, nil)
+      compiled.receive
+      startup_reports = diagnostic_reports(output, file_uri)
+      startup_reports.size.should eq(1)
+      semantic = startup_reports.first.first
+      semantic.message.should contain("nonexistent_type_method")
+
+      open_diagnostics_document(server, workspace, file_uri, source)
+      change_diagnostics_document(server, workspace, file_uri, source + "# Still broken\n", 2)
+      diagnostic_reports(output, file_uri).size.should eq(1)
+
+      change_diagnostics_document(server, workspace, file_uri, source + "if true\n", 3)
+      diagnostic_reports(output, file_uri).last.first.range.start.line.should eq(3)
+
+      change_diagnostics_document(server, workspace, file_uri, source, 4)
+      reports = diagnostic_reports(output, file_uri)
+      reports.size.should eq(3)
+      reports.last.map(&.to_json).should eq([semantic.to_json])
+    end
+  end
+
   {
     {"../../shared", "../shared.cr", "SharedWidget"},
     {"./widgets/**", "custom/widgets/deep/leaf.cr", "LeafWidget"},

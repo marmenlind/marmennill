@@ -24,6 +24,9 @@ class Crystalline::Workspace
   # Guards @opened_documents against the background query warm-up, which runs
   # on the compile execution context while the main context mutates the map.
   @documents_mutex = Mutex.new
+  @interactive_syntax_diagnostics = Set(String).new
+  @project_semantic_diagnostics = {} of String => Array(LSP::Diagnostic)
+  @standalone_diagnostics_lock = Mutex.new
   # The workspace filesystem uri.
   getter root_uri : URI?
   # A list of documents that are openened in the text editor.
@@ -45,36 +48,43 @@ class Crystalline::Workspace
     end
   end
 
-  def open_document(params : LSP::DidOpenTextDocumentParams)
+  def open_document(params : LSP::DidOpenTextDocumentParams, *, server : LSP::Server? = nil)
     raw_uri = params.text_document.uri
     uri = URI.parse(raw_uri)
     project = project_for_file(uri)
     document = TextDocument.new(uri, project, params.text_document.text)
     @documents_mutex.synchronize { @opened_documents[raw_uri] = document }
     invalidate_document_caches(raw_uri, uri, document)
+    publish_document_diagnostics(server, raw_uri, document) if server
   end
 
   def update_document(server : LSP::Server, params : LSP::DidChangeTextDocumentParams)
     file_uri = params.text_document.uri
     parsed_uri = URI.parse(file_uri)
-    document = @opened_documents[file_uri]?
-
-    document.try { |opened_document|
-      content_changes = params.content_changes.map { |change|
-        {change.text, change.range}
-      }
-      opened_document.update_contents(content_changes, version: params.text_document.version)
-    }
+    document = @documents_mutex.synchronize do
+      @opened_documents[file_uri]?.try do |opened_document|
+        content_changes = params.content_changes.map { |change| {change.text, change.range} }
+        opened_document.update_contents(content_changes, version: params.text_document.version)
+        opened_document
+      end
+    end
 
     invalidate_document_caches(file_uri, parsed_uri, document)
+    publish_document_diagnostics(server, file_uri, document) if document
   end
 
   def close_document(server : LSP::Server, params : LSP::DidCloseTextDocumentParams)
     file_uri = params.text_document.uri
     parsed_uri = URI.parse(file_uri)
-    document = @documents_mutex.synchronize { @opened_documents.delete(params.text_document.uri) }
+    document = @documents_mutex.synchronize do
+      closed_document = @opened_documents.delete(file_uri)
+      cleared_syntax = clear_interactive_syntax_diagnostic(server, file_uri, parsed_uri)
+      if !cleared_syntax && !project_file_for_diagnostics?(parsed_uri, project_for_file(parsed_uri, require_dependency: false))
+        Diagnostics.publish(server, file_uri, [] of LSP::Diagnostic)
+      end
+      closed_document
+    end
     invalidate_document_caches(file_uri, parsed_uri, document, clear_source_index: true)
-    Diagnostics.new.init_value(file_uri).publish(server) unless document.try(&.project?)
   end
 
   def save_document(server : LSP::Server, params : LSP::DidSaveTextDocumentParams)
@@ -186,7 +196,9 @@ class Crystalline::Workspace
 
         lib_path = project.try(&.default_lib_path)
         LSP::Log.info { "[compile] analysis start: #{target.decoded_path}" }
-        result = Analysis.compile(server, target, lib_path: lib_path, ignore_diagnostics: ignore_diagnostics, wants_doc: wants_doc, top_level: top_level, compiler_flags: project.try(&.flags) || [] of String)
+        diagnostics = Diagnostics.new
+        result = Analysis.compile(server, target, lib_path: lib_path, ignore_diagnostics: ignore_diagnostics, wants_doc: wants_doc, top_level: top_level, compiler_flags: project.try(&.flags) || [] of String, diagnostics: diagnostics)
+        publish_compiler_diagnostics(server, diagnostics, project_compile: !entry_point.nil?)
         # Store the result in the cache, unless a client event invalided the previous cache.
         # For instance if a compilation is running, but the user saved the document in the meantime (before completion)
         # then we discard the result because it is already outdated.
@@ -232,6 +244,93 @@ class Crystalline::Workspace
 
   private def project_for_file(file_uri : URI, *, require_dependency = true) : Project?
     Project.best_fit_for_file(@projects, file_uri, require_dependency: require_dependency)
+  end
+
+  private def publish_compiler_diagnostics(server : LSP::Server, diagnostics : Diagnostics, *, project_compile : Bool)
+    diagnostics.each do |compiler_uri, reports|
+      @documents_mutex.synchronize do
+        if project_compile
+          semantic = reports.empty? ? reports : diagnostics.semantic_diagnostics(compiler_uri)
+          if semantic.empty?
+            @project_semantic_diagnostics.delete(compiler_uri)
+          else
+            @project_semantic_diagnostics[compiler_uri] = semantic
+          end
+        end
+        unless @interactive_syntax_diagnostics.includes?(compiler_uri)
+          uri = "file://#{URI.encode_path(compiler_uri.lchop("file://"))}"
+          Diagnostics.publish(server, uri, reports)
+        end
+      end
+    end
+  end
+
+  private def publish_document_diagnostics(server : LSP::Server, file_uri : String, document : TextDocument)
+    return if server.client_capabilities?.try(&.ignore_diagnostics?)
+
+    uri = document.uri
+    contents = document.contents
+    parser = Crystal::Parser.new(contents)
+    parser.filename = uri.decoded_path
+    begin
+      parser.parse
+    rescue error : Crystal::SyntaxException
+      diagnostics = Diagnostics.new
+      diagnostics.append_from_exception(error)
+      @documents_mutex.synchronize do
+        @interactive_syntax_diagnostics.add(diagnostic_key(file_uri, uri))
+        Diagnostics.publish(server, file_uri, diagnostics["file://#{error.true_filename}"])
+      end
+      return
+    end
+
+    @documents_mutex.synchronize { clear_interactive_syntax_diagnostic(server, file_uri, uri) }
+    return unless uri.scheme == "file"
+
+    project = project_for_file(uri, require_dependency: false)
+    return if project_file_for_diagnostics?(uri, project)
+
+    version = document.version_number
+    source = Crystal::Compiler::Source.new(uri.decoded_path, contents)
+    spawn do
+      @standalone_diagnostics_lock.synchronize do
+        current = -> do
+          @opened_documents[file_uri]?.same?(document) && document.version_number == version &&
+            document.contents == contents && !project_file_for_diagnostics?(uri, project)
+        end
+        if @documents_mutex.synchronize { current.call }
+          key = diagnostic_key(file_uri, uri)
+          diagnostics = Diagnostics.new.init_value(key)
+          Analysis.compile(server, [source], lib_path: project.try(&.default_lib_path),
+            compiler_flags: project.try(&.flags) || [] of String, fail_fast: true, diagnostics: diagnostics)
+          @documents_mutex.synchronize do
+            Diagnostics.publish(server, file_uri, diagnostics[key]) if current.call
+          end
+        end
+      end
+    end
+  end
+
+  private def clear_interactive_syntax_diagnostic(server : LSP::Server, file_uri : String, uri : URI) : Bool
+    key = diagnostic_key(file_uri, uri)
+    return false unless @interactive_syntax_diagnostics.delete(key)
+
+    Diagnostics.publish(server, file_uri, @project_semantic_diagnostics[key]? || [] of LSP::Diagnostic)
+    true
+  end
+
+  private def diagnostic_key(file_uri : String, uri : URI) : String
+    uri.scheme == "file" ? "file://#{uri.decoded_path}" : file_uri
+  end
+
+  private def project_file_for_diagnostics?(uri : URI, project : Project?) : Bool
+    return false unless uri.scheme == "file"
+    path = uri.decoded_path
+    return true if @projects.any? { |candidate| candidate.entry_point? && candidate.dependencies.includes?(path) }
+    return false unless project && project.entry_point? && project.dependencies.size <= 1
+
+    first_part = Path[path].relative_to?(project.root_uri.decoded_path).try(&.parts.first?)
+    first_part == "src" || first_part == "lib"
   end
 
   private def build_lightweight_snapshot(result : Crystal::Compiler::Result)
