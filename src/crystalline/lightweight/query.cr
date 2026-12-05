@@ -52,6 +52,28 @@ module Crystalline::Lightweight
       overlay_type(name) || preferred_type(name) || generic_specialization_for(name).try(&.[0])
     end
 
+    def type_declarations(name : String) : Array(TypeLocation)?
+      indexed = @index.types[name]?
+      overlay = @overlay.try(&.types[name]?)
+      base = indexed || overlay || @secondary.try(&.types[name]?)
+      return unless base
+      declarations = [] of TypeLocation
+      if indexed
+        if overlay
+          replaced_files = overlay.declaration_locations.map { |entry| entry.location.filename }.to_set
+          declarations.concat(overlay.declaration_locations)
+          declarations.concat(indexed.declaration_locations.reject { |entry| replaced_files.includes?(entry.location.filename) })
+        else
+          declarations.concat(indexed.declaration_locations)
+        end
+      elsif overlay
+        declarations.concat(overlay.declaration_locations)
+      else
+        declarations.concat(base.declaration_locations)
+      end
+      declarations.empty? ? nil : declarations
+    end
+
     # The compiled-program index keys generic classes twice: the bare name
     # carries only a few synthesized methods (`==`, `new`, `to_json`, ...)
     # while the template (`Hash(K, V)`) carries the real defs. When both

@@ -58,6 +58,7 @@ describe Crystalline::Lightweight::PreludeIndex do
 
       loaded.types.size.should eq(original.types.size)
       loaded.top_level_methods.size.should eq(original.top_level_methods.size)
+      loaded.types["String"].declaration_locations.should eq(original.types["String"].declaration_locations)
 
       string_type = loaded.types["String"].should_not be_nil
       string_type.methods.map(&.name).should contain("upcase")

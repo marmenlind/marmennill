@@ -84,6 +84,32 @@ describe Crystalline::Lightweight::Definitions do
     locations.not_nil!.first.range.start.line.should eq(0)
   end
 
+  it "returns all reopened declarations for a nilable type in source and compiled indexes" do
+    source = <<-CRYSTAL
+      class Widget
+      end
+
+      class Widget
+      end
+
+      def accept(value : Widget?)
+      end
+    CRYSTAL
+    file_uri = URI.parse("file:///tmp/reopened-widget.cr")
+    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    compiled_index = build_program_definition_query(source)
+    {Crystalline::Lightweight::Query.new(source_index), compiled_index}.each do |query|
+      lines = source.lines(chomp: false)
+      line_number = lines.index! { |line| line.includes?("Widget?") }
+      column = lines[line_number].index("Widget").not_nil! + 2
+      locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_number, column, query)
+      locations.should_not be_nil
+      actual = locations.not_nil!
+      actual.map(&.range.start.line).should eq([0, 3])
+      actual.map(&.range.start.character).should eq([8, 8])
+    end
+  end
+
   it "finds method definitions for resolved receivers" do
     source = <<-CRYSTAL
       class Clazz

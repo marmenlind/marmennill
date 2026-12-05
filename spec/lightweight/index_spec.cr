@@ -25,6 +25,38 @@ private def build_lightweight_index(source : String)
 end
 
 describe Crystalline::Lightweight::Index do
+  it "indexes lib declarations and C binding members from source" do
+    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
+      lib NativeSample
+        struct Entry
+          value : Int32
+        end
+        type Handle = Void*
+        fun open(path : UInt8*) : Int32
+      end
+    CRYSTAL
+
+    index.types["NativeSample"].kind.should eq(Crystalline::Lightweight::TypeKind::Lib)
+    index.types["NativeSample"].subtypes.should contain("NativeSample::Entry")
+    index.types["NativeSample"].subtypes.should contain("NativeSample::Handle")
+    index.types["NativeSample"].methods.map(&.name).should contain("open")
+    index.types["NativeSample::Entry"].kind.should eq(Crystalline::Lightweight::TypeKind::Struct)
+    index.types["NativeSample::Handle"].kind.should eq(Crystalline::Lightweight::TypeKind::Alias)
+  end
+
+  it "replaces stale same-file type declarations with the dirty overlay" do
+    open_path = "/tmp/crystalline-open-type.cr"
+    other_path = "/tmp/crystalline-other-type.cr"
+    opened = Crystalline::Lightweight::Index.from_source("class Edited\nend\nclass Edited\nend\n", open_path).not_nil!
+    other = Crystalline::Lightweight::Index.from_source("class Edited\nend\n", other_path).not_nil!
+    overlay = Crystalline::Lightweight::Index.from_source("class Edited\nend\n", open_path).not_nil!
+    query = Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.merge([opened, other]), overlay: overlay)
+
+    declarations = query.type_declarations("Edited").not_nil!
+    declarations.size.should eq(2)
+    declarations.select { |entry| entry.location.filename == open_path }.map(&.location.line_number).should eq([1])
+  end
+
   it "provides query helpers over the lightweight index" do
     index = build_lightweight_index <<-CRYSTAL
       module Foo

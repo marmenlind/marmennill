@@ -18,7 +18,7 @@ module Crystalline::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 15_u8
+    FORMAT_VERSION = 16_u8
 
     EARLY_SOURCE_FILES = %w(array.cr bool.cr channel.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr int32.cr io.cr io/error.cr json.cr kernel.cr log.cr object.cr primitives.cr raise.cr reference.cr string.cr uri.cr value.cr)
 
@@ -118,6 +118,10 @@ module Crystalline::Lightweight
         name_location = read_optional_location(io)
         type = TypeInfo.new(name, kind, nil, location, name_location)
         io.read_bytes(UInt32).times do
+          declaration = TypeLocation.new(read_optional_location(io).not_nil!, read_optional_location(io).not_nil!)
+          type.add_declaration(declaration.location, declaration.name_location)
+        end
+        io.read_bytes(UInt32).times do
           type.methods << read_method(io, name, has_macro: true)
         end
         type.superclass = read_optional_string(io)
@@ -153,6 +157,11 @@ module Crystalline::Lightweight
         io.write_bytes(type.kind.value.to_u8)
         write_optional_location(io, type.location)
         write_optional_location(io, type.name_location)
+        io.write_bytes(type.declaration_locations.size.to_u32)
+        type.declaration_locations.each do |declaration|
+          write_optional_location(io, declaration.location)
+          write_optional_location(io, declaration.name_location)
+        end
         io.write_bytes(type.methods.size.to_u32)
         type.methods.each { |method| write_method(io, method, include_macro: true) }
         write_optional_string(io, type.superclass)

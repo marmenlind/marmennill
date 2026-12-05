@@ -67,8 +67,9 @@ module Crystalline::Lightweight
         return {definitions, definitions ? "resolved" : "no lightweight method definitions for receiver '#{receiver}' and method '#{token}'"}
       end
 
-      if Resolver.type_name?(token.lchop("::"))
-        definitions = locations_for_type(token)
+      type_token = token.rchop('?')
+      if Resolver.type_name?(type_token.lchop("::"))
+        definitions = locations_for_type(type_token)
         return {definitions, definitions ? "resolved" : "no lightweight type definition for '#{token}'"}
       end
 
@@ -156,16 +157,16 @@ module Crystalline::Lightweight
         if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query)
           if resolved = query.resolve_type_name(type_name, namespace: inference.current_type_name)
             if type_info = query.find_type(resolved)
-              if start_location = type_info.location
-                infos = [
-                  TypeDefInfo.new(
-                    resolved,
-                    start_location,
-                    type_info.name_location || start_location,
-                    resolved.split("::").last.size,
-                  ),
-                ]
+              if declarations = query.type_declarations(resolved)
+                name_size = resolved.partition('(').first.rpartition("::").last.size
+                infos = declarations.map do |entry|
+                  TypeDefInfo.new(resolved, entry.location, entry.name_location, name_size)
+                end
                 return build_type_locations(infos)
+              elsif start_location = type_info.location
+                return build_type_locations([
+                  TypeDefInfo.new(resolved, start_location, type_info.name_location || start_location, resolved.split("::").last.size),
+                ])
               end
             end
           end
@@ -572,6 +573,17 @@ module Crystalline::Lightweight
       when Crystal::AnnotationDef
         type_name = qualify_type_name(node.name.to_s, namespace)
         infos << TypeDefInfo.new(type_name, node.location, node.name_location, node.name.to_s.size)
+      when Crystal::Alias
+        type_name = qualify_type_name(node.name.to_s, namespace)
+        infos << TypeDefInfo.new(type_name, node.location, node.name_location, node.name.to_s.size)
+      when Crystal::LibDef
+        type_name = qualify_type_name(node.name.to_s, namespace)
+        infos << TypeDefInfo.new(type_name, node.location, node.name_location, node.name.to_s.size)
+        visit_type_defs(node.body, infos, type_name)
+      when Crystal::CStructOrUnionDef
+        infos << TypeDefInfo.new(qualify_type_name(node.name, namespace), node.location, node.location, node.name.size)
+      when Crystal::TypeDef
+        infos << TypeDefInfo.new(qualify_type_name(node.name, namespace), node.location, node.location, node.name.size)
       end
     end
 
