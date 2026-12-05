@@ -12,6 +12,7 @@ module Crystalline::Lightweight
     getter? class_method_context = false
     @current_type_body : Crystal::ASTNode? = nil
     getter ast : Crystal::ASTNode? = nil
+    @assignment_at_cursor : {String, Array(String)}? = nil
     # Call sites whose untyped-arg values need the caller's locals: one
     # bounded walk of each caller infers them all (see
     # collect_pending_call_site_types).
@@ -65,10 +66,15 @@ module Crystalline::Lightweight
       nil
     end
 
-    def types_for(name : String) : Array(String)
+    def types_for(name : String, *, at_cursor = false) : Array(String)
       # Recorded types may carry unions (`TokenSpan?`, `X | ::Nil`): expand
       # them so receiver lookups see plain, known type names.
-      (@local_types[name]? || [] of String).flat_map { |type_name| TypeUtils.expand_type_names(type_name) }.map { |type_name| type_name.lchop("::") }.uniq
+      types = if at_cursor && (assignment = @assignment_at_cursor) && assignment[0] == name
+                assignment[1]
+              else
+                @local_types[name]? || [] of String
+              end
+      types.flat_map { |type_name| TypeUtils.expand_type_names(type_name) }.map { |type_name| type_name.lchop("::") }.uniq
     end
 
     def types_for_instance_var(name : String) : Array(String)
@@ -130,6 +136,8 @@ module Crystalline::Lightweight
     end
 
     private def record_assignment_types(target : Crystal::ASTNode, types : Array(String))
+      return if types.empty?
+
       case target
       when Crystal::Var
         @local_types[target.name] = types
@@ -153,24 +161,25 @@ module Crystalline::Lightweight
           break if apply_cursor_bounds && !starts_before_or_at_cursor?(expression)
           process_node(expression, apply_cursor_bounds: apply_cursor_bounds)
         end
-      when Crystal::Assign
-        if contains_cursor?(node.value)
-          # The cursor sits inside the value (e.g. a proc literal whose
-          # body is being edited): record the assignment like the plain
-          # path would, then descend so the inner blocks seed.
-          types = infer_types(node.value)
-          record_assignment_types(node.target, types) unless types.empty?
-          process_node(node.value, apply_cursor_bounds: apply_cursor_bounds)
-          return
+      when Crystal::Assign, Crystal::OpAssign
+        target, value = node.target, node.value
+        if apply_cursor_bounds
+          if node.is_a?(Crystal::Assign) && target.is_a?(Crystal::Var) && (location = target.location) &&
+             location.line_number == @line && location.column_number == @column
+            state = current_state
+            @assignment_at_cursor = {target.name, infer_types(value)}
+            restore_state(state)
+            return
+          end
+          if contains_cursor?(value)
+            process_node(value, apply_cursor_bounds: true)
+            return
+          end
+          return unless before_cursor?(node)
         end
 
-        return unless !apply_cursor_bounds || before_cursor?(node)
-
-        process_node(node.value, apply_cursor_bounds: apply_cursor_bounds) if node.value.is_a?(Crystal::Assign)
-        types = infer_types(node.value)
-        return if types.empty?
-
-        record_assignment_types(node.target, types)
+        process_node(value, apply_cursor_bounds: apply_cursor_bounds) if node.is_a?(Crystal::OpAssign) || value.is_a?(Crystal::Assign)
+        record_assignment_types(target, infer_types(value))
       when Crystal::And, Crystal::Or
         # `cond && (x = expr)` assigns inside the condition: process both
         # operands so the assignment is recorded like any other statement.
@@ -179,29 +188,6 @@ module Crystalline::Lightweight
 
         process_node(node.left, apply_cursor_bounds: apply_cursor_bounds)
         process_node(node.right, apply_cursor_bounds: apply_cursor_bounds)
-      when Crystal::OpAssign
-        # `x ||= expr` (often a `||= begin ... end` block): record the
-        # assignment like a plain one, and walk the value so locals
-        # assigned inside the begin-block are typed.
-        if contains_cursor?(node.value)
-          process_node(node.value, apply_cursor_bounds: apply_cursor_bounds)
-          return
-        end
-
-        return unless !apply_cursor_bounds || before_cursor?(node)
-
-        process_node(node.value, apply_cursor_bounds: apply_cursor_bounds)
-        types = infer_types(node.value)
-        return if types.empty?
-
-        case target = node.target
-        when Crystal::Var
-          @local_types[target.name] = types
-        when Crystal::InstanceVar
-          @instance_var_types[target.name] = types
-        when Crystal::ClassVar
-          @class_var_types[target.name] = types
-        end
       when Crystal::TypeDeclaration
         # `@pending : Array({String, Int32}) = ...` — an ivar/cvar declared
         # with a restriction (and often an initializer). Type it from the
@@ -444,10 +430,14 @@ module Crystalline::Lightweight
         ["Regex"]
       when Crystal::NumberLiteral
         [Lightweight.number_kind_name(node.kind)]
-      when Crystal::ArrayLiteral
-        infer_array_literal_types(node)
-      when Crystal::HashLiteral
-        infer_hash_literal_types(node)
+      when Crystal::ArrayLiteral, Crystal::HashLiteral
+        if name = node.name
+          infer_named_collection_types(name)
+        elsif node.is_a?(Crystal::ArrayLiteral)
+          infer_array_literal_types(node)
+        else
+          infer_hash_literal_types(node)
+        end
       when Crystal::NamedTupleLiteral
         infer_named_tuple_literal_types(node)
       when Crystal::Call
@@ -1094,9 +1084,6 @@ module Crystalline::Lightweight
 
     private def infer_expression_result_types(node : Crystal::ASTNode) : Array(String)
       case node
-      when Crystal::Assign
-        # `x = expr` / `x ||= expr` evaluate to the assigned value.
-        infer_types(node.value)
       when Crystal::OpAssign
         # `x ||= expr` parses as an OpAssign: same value semantics.
         infer_types(node.value)
@@ -1152,6 +1139,13 @@ module Crystalline::Lightweight
         return_types.concat(container_call_types(type_name, node.name))
       end
       return_types.uniq
+    end
+
+    private def infer_named_collection_types(name : Crystal::ASTNode) : Array(String)
+      return [] of String unless type_name = type_expression_name(name)
+      return [] of String if name.is_a?(Crystal::Path) && type_name.includes?('(')
+
+      infer_call_types(Crystal::Call.new(name, "new"))
     end
 
     private def infer_array_literal_types(node : Crystal::ArrayLiteral) : Array(String)
@@ -1384,10 +1378,17 @@ module Crystalline::Lightweight
     # loop the types are the union of the pre-loop state and the assignments
     # made inside the body (mirroring branch merging).
     private def process_loop(cond : Crystal::ASTNode, body : Crystal::ASTNode, *, apply_cursor_bounds : Bool)
+      if apply_cursor_bounds && contains_cursor?(cond)
+        process_node(cond)
+        return
+      end
+
       base_state = current_state
 
       process_node(cond, apply_cursor_bounds: false)
       process_node(body, apply_cursor_bounds: apply_cursor_bounds)
+      return if apply_cursor_bounds && contains_cursor?(body)
+
       body_state = current_state
 
       restore_state(base_state)
@@ -1482,6 +1483,11 @@ module Crystalline::Lightweight
     # if/unless branch merge for the remaining locals.
     private def process_case(node : Crystal::Case, *, apply_cursor_bounds : Bool)
       subject = node.cond
+      if apply_cursor_bounds && subject && contains_cursor?(subject)
+        process_node(subject)
+        return
+      end
+
       # `case target = node.target` executes the subject assignment once
       # before any branch: record it so the when-branch narrowing has
       # base types to intersect (and the merged state keeps the local).

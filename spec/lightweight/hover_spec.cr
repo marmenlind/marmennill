@@ -91,20 +91,95 @@ describe Crystalline::Lightweight::Hover do
       class Greeter
       end
 
+      class Headers
+        def []=(key : String, value : String)
+        end
+      end
+
       def demo
         greeter = Greeter.new
         greeter
+        headers = Headers{"Name" => "Value"}
+        headers
       end
     CRYSTAL
 
     query = build_lightweight_hover_query(source)
     lines = source.lines(chomp: false)
-    line_number = lines.index! { |item| item.strip == "greeter" }
-    column_number = lines[line_number].index("greeter").not_nil! + 2
+    {
+      "greeter = Greeter.new"                 => "greeter : Greeter",
+      "greeter"                               => "greeter : Greeter",
+      %(headers = Headers{"Name" => "Value"}) => "headers : Headers",
+      "headers"                               => "headers : Headers",
+    }.each do |expression, signature|
+      line_number = lines.index! { |item| item.strip == expression }
+      column_number = lines[line_number].size - lines[line_number].lstrip.size + 2
 
-    hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
-    hover.should_not be_nil
-    hover_value(hover.not_nil!).should contain("greeter : Greeter")
+      hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
+      actual = hover.try { |result| hover_value(result).lines[1] }
+      actual.should eq(signature), "Expected #{signature} at #{expression}, got #{actual.inspect}"
+    end
+  end
+
+  it "hovers each occurrence of a reassigned local with its own type" do
+    source = <<-CRYSTAL
+      def demo
+        x = 1
+        x
+        x = x.to_s
+        x
+        x = false
+      end
+    CRYSTAL
+    query = build_lightweight_hover_query(source)
+
+    lines = source.lines
+    [{1, 0, "Int32"}, {2, 0, "Int32"}, {3, 0, "String"}, {3, 1, "String"}, {3, 4, "Int32"}, {4, 0, "String"}].each do |line, offset, type|
+      column = lines[line].size - lines[line].lstrip.size + offset
+      hover = Crystalline::Lightweight::Hover.hover(source, line, column, query)
+      actual = hover.try { |result| hover_value(result).lines[1] }
+      actual.should eq("x : #{type}"), "Expected x : #{type} at #{line + 1}:#{column + 1}, got #{actual.inspect}"
+    end
+  end
+
+  it "keeps assignment types and reads distinct in blocks and conditions" do
+    source = <<-CRYSTAL
+      def from_block
+        x = 1
+        x = [x].map do |element|
+          element = element.to_s
+          x
+          element
+        end
+        x
+      end
+
+      def from_condition
+        x = 1
+        if x = x.to_s
+          x
+        end
+      end
+    CRYSTAL
+    query = build_lightweight_hover_query(source)
+
+    lines = source.lines
+    {
+      {2, 0}  => "x : Array(String)",
+      {3, 0}  => "element : String",
+      {3, 10} => "element : Int32",
+      {4, 0}  => "x : Int32",
+      {5, 0}  => "element : String",
+      {7, 0}  => "x : Array(String)",
+      {12, 3} => "x : String",
+      {12, 7} => "x : Int32",
+      {13, 0} => "x : String",
+    }.each do |(line, offset), signature|
+      column = lines[line].size - lines[line].lstrip.size + offset
+      hover = Crystalline::Lightweight::Hover.hover(source, line, column, query)
+      actual = hover.try { |result| hover_value(result).lines[1] }
+      actual.should eq(signature), "Expected #{signature} at #{line + 1}:#{column + 1}, got #{actual.inspect}"
+    end
   end
 
   it "hovers instance methods from inferred local receivers" do

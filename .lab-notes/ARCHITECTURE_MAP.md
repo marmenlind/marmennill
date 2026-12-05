@@ -17,17 +17,25 @@ Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with 
 - GC initialization and collection policy come from Crystal’s standard `gc/boehm.cr`. The unused local GC wrapper and tuning declarations have been removed.
 
 ### Lightweight Query Engine (`src/crystalline/lightweight/`)
-- `inference.cr` (2044): Per-def AST type inference walker, local/ivar seeding, call/block return inference, same-file fallback.
-- `conditional_flow.cr` (135): Chooses and narrows `if` and `unless` branches, then merges their local types.
+- `inference.cr` (2033): Walks the syntax tree to infer variable types and the results of calls and blocks.
+- `conditional_flow.cr` (138): Narrows types in `if` and `unless` branches and merges their local types after the conditional.
 - `index.cr` (1328): Extracts `TypeInfo` and `MethodInfo` from both `Crystal::Program` and source ASTs.
 - `query.cr` (987): Merges project index, per-file dirty overlay, secondary prelude index, and memoized method lookups.
 - `resolver.cr` (895): Maps cursor tokens, binary operators, and receiver expressions to resolved receiver types.
-- `definitions.cr` (591), `completion.cr` (375), `hover.cr` (254): Interactive LSP feature handlers built on `Query` + `Resolver` + `Inference`.
+- `definitions.cr` (591), `completion.cr` (375), `hover.cr` (630): Interactive LSP feature handlers built on `Query` + `Resolver` + `Inference`.
 - `prelude_index.cr` (374), `contracts.cr` (302), `type_utils.cr` (292), `summary.cr` (132): Disk-cached stdlib index, enumerable/block contracts, type parsing, restriction summaries.
 - Additional lightweight features: `semantic_tokens.cr` (399), `signature_help.cr` (393), `occurrences.cr` (284), `selection_range.cr` (192), `workspace_symbol.cr` (143), `folding_range.cr` (123), `document_highlight.cr` (24).
 
 ## Crystal 1.22.3 Reference Source
 When fixing Crystal type lookup, method dispatch, generic instantiation, or macro rules, consult the authoritative Crystal compiler and stdlib source inside this container at `/usr/share/crystal/src/compiler/crystal/` (`semantic/`, `syntax/`, `macros/`, `tools/`).
+
+## Local Assignment Flow
+
+Crystal's `type_assign` visits the right-hand expression before binding its type to the local target. The lightweight walker shares type recording for plain and compound assignments. While the cursor is inside the right-hand expression, the walker visits it with the incoming local types. At the start of a plain local target, it infers the assigned type for hover and restores the incoming types. Hover uses the start of the selected token for this lookup. After the statement, reads use the recorded type when inference found one.
+
+The walker visits conditions and case subjects with cursor bounds when the cursor is inside them. Branches continue to narrow the types they receive from a completed condition. A loop merges its body types with the incoming types after the cursor has left the body.
+
+Named array and hash literals use the named type's constructor. The lightweight walker uses the existing constructor lookup when the type is known and skips inference for named literals whose type arguments must be derived from the elements.
 
 ## Compiler State Ownership
 

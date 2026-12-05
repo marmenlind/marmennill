@@ -2,7 +2,10 @@ module Crystalline::Lightweight
   class Inference
     private def process_conditional(cond : Crystal::ASTNode, then_branch : Crystal::ASTNode, else_branch : Crystal::ASTNode, *, then_truthy : Bool, apply_cursor_bounds : Bool)
       if apply_cursor_bounds
-        if contains_cursor?(then_branch)
+        if contains_cursor?(cond)
+          process_node(cond)
+          return
+        elsif contains_cursor?(then_branch)
           process_node(cond, apply_cursor_bounds: false)
           apply_condition_refinement(cond, truthy: then_truthy)
           process_node(then_branch, apply_cursor_bounds: true)

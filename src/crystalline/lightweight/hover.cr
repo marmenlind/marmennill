@@ -80,7 +80,7 @@ module Crystalline::Lightweight
       if Resolver.local_name?(token)
         # A bare name may be a self-call (e.g. a `getter!` used without an
         # explicit receiver): resolve it as a method on the enclosing type.
-        hover = hover_for_local(token) || hover_for_method("self", token, start_index - 1) || hover_for_top_level_method(token)
+        hover = hover_for_local(token, start_index) || hover_for_method("self", token, start_index - 1) || hover_for_top_level_method(token)
         return {hover, hover ? "resolved" : "could not infer local or top-level method '#{token}'"}
       end
 
@@ -528,11 +528,11 @@ module Crystalline::Lightweight
       build_hover([label], doc)
     end
 
-    private def hover_for_local(name : String) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query)
+    private def hover_for_local(name : String, start_index : Int32) : LSP::Hover?
+      inference = Inference.for(@source, @line_number + 1, start_index + 1, @query)
       return unless inference
 
-      type_names = inference.types_for(name)
+      type_names = inference.types_for(name, at_cursor: true)
       return if type_names.empty?
 
       doc = type_names.size == 1 ? @query.find_type(type_names.first).try(&.doc) : nil
