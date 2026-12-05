@@ -3,6 +3,14 @@ require "./index"
 require "./type_utils"
 
 module Crystalline::Lightweight
+  record MethodSite, filename : String, line : Int32, column : Int32, name : String do
+    def self.for(method : Crystal::Def | MethodInfo, filename : String? = nil) : self?
+      if (loc = method.name_location) && (file = filename || loc.filename.as?(String))
+        new(file, loc.line_number, loc.column_number, method.name)
+      end
+    end
+  end
+
   class SummaryType
     include NamedMethods
 
@@ -17,7 +25,9 @@ module Crystalline::Lightweight
 
   class Summary
     include TypeLookup
+    alias FieldTypes = Hash(String, Array(String))
     getter types = {} of String => SummaryType
+    @generic_method_fields = {} of MethodSite => Array(FieldTypes)
     @visited_types = Set(String).new
 
     def self.from_result(result : Crystal::Compiler::Result) : self
@@ -52,10 +62,45 @@ module Crystalline::Lightweight
       process_type(type.metaclass) if type.metaclass != type
 
       if type.is_a?(Crystal::DefInstanceContainer)
+        fields = nil.as(FieldTypes?)
         type.def_instances.each_value do |typed_def|
           summarize_typed_def(type, typed_def)
+          owner = typed_def.original_owner?
+          next unless owner.is_a?(Crystal::GenericType) || owner.is_a?(Crystal::GenericInstanceType)
+          next unless site = MethodSite.for(typed_def)
+          fields ||= concrete_fields(type)
+          next if fields.empty?
+          contexts = @generic_method_fields[site] ||= [] of FieldTypes
+          contexts << fields unless contexts.last?.same?(fields)
         end
       end
+    end
+
+    def instantiated_instance_vars(site : MethodSite) : FieldTypes?
+      @generic_method_fields[site]?.try &.reduce do |left, right|
+        left.merge(right) { |_, previous, added| previous | added }
+      end
+    end
+
+    private def concrete_fields(type : Crystal::Type) : FieldTypes
+      if type.is_a?(Crystal::GenericClassInstanceType) && !type.unbound?
+        FieldTypes.new.tap { |fields| read_instance_vars(type, fields) }
+      elsif type.is_a?(Crystal::NonGenericClassType) && (summary = @types[type.to_s]?)
+        summary.instance_vars
+      else
+        FieldTypes.new
+      end
+    end
+
+    private def read_instance_vars(type : Crystal::Type, fields : FieldTypes)
+      return unless type.allows_instance_vars?
+      type.all_instance_vars.each do |name, ivar|
+        if ivar_type = ivar.type?
+          key = name.starts_with?('@') ? name : "@#{name}"
+          fields[key] = TypeUtils.expand_type_names(ivar_type.to_s)
+        end
+      end
+    rescue
     end
 
     private def summarize_type(type : Crystal::Type)
@@ -63,16 +108,7 @@ module Crystalline::Lightweight
 
       summary_type = ensure_type(type.to_s)
 
-      begin
-        if type.allows_instance_vars?
-          type.all_instance_vars.each do |name, ivar|
-            if ivar_type = ivar.type?
-              summary_type.instance_vars[name] = TypeUtils.expand_type_names(ivar_type.to_s)
-            end
-          end
-        end
-      rescue
-      end
+      read_instance_vars(type, summary_type.instance_vars)
 
       metaclass = type.metaclass
       if metaclass.is_a?(Crystal::MetaclassType)

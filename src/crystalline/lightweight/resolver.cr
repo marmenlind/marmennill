@@ -43,15 +43,15 @@ module Crystalline::Lightweight
       finder.call
     end
 
-    def super_at(source : String, line : Int32, column : Int32, query : Query) : MethodInfo?
-      return unless inference = Inference.for(source, line + 1, column + 1, query)
+    def super_at(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil) : MethodInfo?
+      return unless inference = Inference.for(source, line + 1, column + 1, query, filename: filename)
       call_at(inference, line + 1, column + 1).try { |call| inference.super_method(call) }
     end
 
-    def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query)
-      inference = Inference.for(source, line + 1, column + 2, query)
+    def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query, *, filename : String? = nil)
+      inference = Inference.for(source, line + 1, column + 2, query, filename: filename)
       call = call_at(inference, line + 1, column + 2)
-      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral))
+      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral))
         types = inference.receiver_types(obj)
         return {types, inference.class_receiver?(obj.single_expression), call, inference} unless types.empty?
       end
@@ -569,7 +569,7 @@ module Crystalline::Lightweight
       end
     end
 
-    def binary_operator_at_cursor(source : String, line : String, line_number : Int32, column_number : Int32, query : Query, mask : SourceMask, *, allow_preceding : Bool = false) : {OperatorCall, Array({String, Array(MethodInfo)})}?
+    def binary_operator_at_cursor(source : String, line : String, line_number : Int32, column_number : Int32, query : Query, mask : SourceMask, *, allow_preceding : Bool = false, filename : String? = nil) : {OperatorCall, Array({String, Array(MethodInfo)})}?
       return if line.empty?
       index = PositionUtils.utf16_to_char_index(line, column_number)
       op_index = if line[index]? == '[' || line[index]?.try(&.in?(OPERATOR_CHARS))
@@ -579,7 +579,7 @@ module Crystalline::Lightweight
                  end
       return unless op_index && !mask.comment_or_string?(line_number, op_index)
 
-      inference = Inference.for(source, line_number + 1, op_index + 1, query)
+      inference = Inference.for(source, line_number + 1, op_index + 1, query, filename: filename)
       return unless inference && (ast = inference.ast)
 
       finder = OperatorCallFinder.new(line_number + 1, op_index + 1)

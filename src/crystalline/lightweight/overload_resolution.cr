@@ -114,14 +114,43 @@ module Crystalline::Lightweight
       return matches if strict && call.args.any? { |arg| arg.is_a?(Crystal::Splat) || arg.is_a?(Crystal::DoubleSplat) }
       arguments = call.args.map_with_index { |arg, i| {i, nil.as(String?), infer.call(arg)} }
       call.named_args.try &.each { |arg| arguments << {0, arg.name, infer.call(arg.value)} }
-      return matches unless arguments.all? { |_, _, types| types.size == 1 }
+      domains = arguments.map(&.[2])
+      return matches if domains.any?(&.empty?)
+      if domains.all? { |types| types.size == 1 }
+        return rank_overloads(matches, receiver, arguments, domains.map(&.first), strict, fallback: !strict)
+      end
+      return matches if strict
 
-      depths = arguments.map { |_, _, types| type_hierarchy_depths(types.first) }
+      depths = domains.flatten.uniq.to_h { |type| {type, type_hierarchy_depths(type)} }
+      viable = matches.select do |method|
+        arguments.all? do |i, name, types|
+          restriction = method.argument_for(i, name).try(&.restriction)
+          types.any? { |type| arg_specificity(type, depths[type], method, receiver, restriction) }
+        end
+      end
+      return matches if viable.empty?
+      return viable if viable.size == 1
+
+      combinations = 1
+      domains.each do |types|
+        return viable if types.size > 64 // combinations
+        combinations *= types.size
+      end
+      selected = [] of MethodInfo
+      Indexable.each_cartesian(domains, reuse: true) do |members|
+        selected |= rank_overloads(viable, receiver, arguments, members, false, fallback: false, cached_depths: depths)
+        break if selected.size == viable.size
+      end
+      selected.empty? ? viable : selected
+    end
+
+    private def rank_overloads(matches, receiver, arguments, members, strict, *, fallback, cached_depths : Hash(String, Hash(String, Int32))? = nil)
+      depths = members.map { |member| cached_depths ? cached_depths[member] : type_hierarchy_depths(member) }
       scores = matches.map do |method|
         score = 0
-        arguments.each_with_index do |(i, name, types), position|
+        arguments.each_with_index do |(i, name, _), position|
           restriction = method.argument_for(i, name).try(&.restriction)
-          type = types.first
+          type = members[position]
           rank = arg_specificity(type, depths[position], method, strict ? method.owner : receiver, restriction, strict: strict)
           break score = -1 unless rank
           score += rank
@@ -129,7 +158,7 @@ module Crystalline::Lightweight
         score
       end
       first = scores.index { |score| score >= 0 }
-      return strict ? [] of MethodInfo : matches unless first
+      return fallback ? matches : [] of MethodInfo unless first
       owner = matches[first].owner
       candidates = matches.zip(scores).select { |method, score| method.owner == owner && score >= 0 }
       if strict && candidates.size > 1

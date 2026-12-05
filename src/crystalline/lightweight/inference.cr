@@ -25,11 +25,11 @@ module Crystalline::Lightweight
     @pending_virtual_types : Hash(String, Set(String))? = nil
     @visiting_same_file_defs = Set(UInt64).new
 
-    def self.for(source : String, line : Int32, column : Int32, query : Query) : self?
-      new(source, line, column, query).run
+    def self.for(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil) : self?
+      new(source, line, column, query, filename).run
     end
 
-    def initialize(@source : String, @line : Int32, @column : Int32, @query : Query)
+    def initialize(@source : String, @line : Int32, @column : Int32, @query : Query, @filename : String? = nil)
     end
 
     def run : self?
@@ -49,6 +49,9 @@ module Crystalline::Lightweight
         # visible state: walk the type body without entering other defs.
         if type_body = @current_type_body
           process_node(type_body, apply_cursor_bounds: true)
+        end
+        if fields = @query.instantiated_instance_vars(current_def, @filename)
+          @instance_var_types.merge!(fields)
         end
         process_node(current_def.body)
       elsif @current_type_name
@@ -400,7 +403,7 @@ module Crystalline::Lightweight
           self_types[0]
         else
           local_types = types_for(node.name)
-          if local_types.empty? && (type_name = @current_type_name)
+          if local_types.empty? && !@local_types.has_key?(node.name) && (type_name = @current_type_name)
             # A bare name may be a getter/method on the enclosing type
             # (`handlers.each` where `handlers` is a `getter`).
             @query.methods_for(type_name, class_method: class_method_context?).each do |method|
@@ -430,7 +433,7 @@ module Crystalline::Lightweight
         else
           [] of String
         end
-      when Crystal::NilLiteral
+      when Crystal::NilLiteral, Crystal::Nop
         ["Nil"]
       when Crystal::BoolLiteral
         ["Bool"]
@@ -605,10 +608,10 @@ module Crystalline::Lightweight
       end
     end
 
-    private def seed_block_arg_types(node : Crystal::Call, block : Crystal::Block, object_types : Array(String)? = nil) : Array(String)
+    private def seed_block_arg_types(node : Crystal::Call, block : Crystal::Block, object_types : Array(String)? = nil, method : MethodInfo? = nil) : Array(String)
       return [] of String if block.args.empty?
 
-      arg_types = block_argument_types(node, object_types)
+      arg_types = block_argument_types(node, object_types, method)
       self_exact = if (node.name == "tap" || node.name == "try") && (obj = node.obj)
                      exact_types(obj).reject(&.==("Nil")).to_set
                    else
@@ -645,19 +648,15 @@ module Crystalline::Lightweight
       names
     end
 
-    private def block_argument_types(node : Crystal::Call, object_types : Array(String)? = nil) : Array(Array(String))
-      # A bare call (`each_direct_def(...) do |definition|`) resolves on
-      # the enclosing type: fall back to the self types as the receiver.
-      # The caller usually already typed the receiver (chains re-enter the
-      # sub-chain here otherwise): reuse it when passed.
+    private def block_argument_types(node : Crystal::Call, object_types : Array(String)? = nil, selected_method : MethodInfo? = nil) : Array(Array(String))
       object_types = object_types || (node.obj.try { |object| infer_types(object) } || self_types[0])
-      # The receiver type may be a union string (`Array(T) | ::Nil`):
-      # split it so each branch is matched structurally below.
       object_types = normalized_types(object_types)
 
-      # The accumulator/object types depend on the call arguments, not
-      # just the receiver: these two stay name-keyed (the declaration
-      # `& : (U, T) -> U` cannot express the memo's type).
+      inputs = selected_block_inputs(node, object_types, selected_method)
+      inputs.empty? ? fallback_block_inputs(node, object_types) : inputs
+    end
+
+    private def fallback_block_inputs(node : Crystal::Call, object_types : Array(String)) : Array(Array(String))
       if node.name == "reduce"
         return reduce_block_argument_types(node, object_types)
       end
@@ -675,9 +674,6 @@ module Crystalline::Lightweight
         return non_nil_types.empty? ? [] of Array(String) : [non_nil_types]
       end
 
-      # `each_with_index(offset = 0, &)` / `each_char_with_index(offset = 0, &)`
-      # are declared without a block restriction: their shape cannot be
-      # derived, so they stay name-keyed.
       if node.name == "each_with_index" || node.name == "each_char_with_index"
         element_types = if node.name == "each_char_with_index"
                           char_types_for(object_types)
@@ -688,28 +684,30 @@ module Crystalline::Lightweight
         return [element_types, ["Int32"]]
       end
 
-      # `each_char(&)` on String yields Char.
       if node.name == "each_char"
         char_types = char_types_for(object_types)
         return [] of Array(String) unless char_types
         return [char_types]
       end
 
-      # Structural: yield contracts derived from the method's own block
-      # restriction (`map(& : T -> U)` on an element receiver yields the
-      # element). Covers each/map/select/reject/find/compact_map/flat_map/
-      # index_by/group_by/map_with_index/each_key/each_value and any
-      # other stdlib method whose declaration carries the shape.
+      [] of Array(String)
+    end
+
+    private def selected_block_inputs(node : Crystal::Call, object_types : Array(String), selected_method : MethodInfo?) : Array(Array(String))
       class_method = class_receiver?(node.obj)
       inputs = [] of Array(String)
       object_types = ["::"] if !node.obj && object_types.empty?
       object_types.each do |receiver|
-        selected = @query.applicable_block_methods(receiver, node, class_method: class_method) { |arg| infer_types(arg) }
+        selected = if selected_method
+                     [selected_method]
+                   else
+                     @query.applicable_block_methods(receiver, node, class_method: class_method) { |arg| infer_types(arg) }
+                   end
         selected.each do |method|
           types_by_position = if body = method.yield_body
                                 inferred_yield_inputs(body, receiver, method, node, class_method)
                               else
-                                contract_block_inputs(receiver, method)
+                                contract_block_inputs(receiver, method, node)
                               end
           types_by_position.each_with_index do |types, i|
             if previous = inputs[i]?
@@ -723,7 +721,7 @@ module Crystalline::Lightweight
       inputs
     end
 
-    private def contract_block_inputs(receiver : String, method : MethodInfo) : Array(Array(String))
+    private def contract_block_inputs(receiver : String, method : MethodInfo, call : Crystal::Call) : Array(Array(String))
       effective_method = method
       input_namespace = method.owner
       if (restriction = method.block_restriction) && !restriction.includes?("->") &&
@@ -735,6 +733,10 @@ module Crystalline::Lightweight
         end
       end
 
+      if (restriction = effective_method.block_restriction) && !method.free_vars.empty? && (signature = Contracts.split_proc_restriction(restriction))
+        bindings = infer_free_var_bindings(method, call, method.free_vars)
+        return signature[0].map { |input| instantiate_type(input, receiver, input_namespace, method.free_vars, bindings) }
+      end
       Contracts.derive(receiver, effective_method).each do |contract|
         case contract.kind
         when .yield_self?
@@ -821,28 +823,40 @@ module Crystalline::Lightweight
       @query.applicable_methods(methods, receiver, call) { |arg| infer_types(arg) }
     end
 
+    def specialize_call_return?(method : MethodInfo, call : Crystal::Call, receiver : String) : Bool
+      has_block = !!(call.block || call.block_arg)
+      return true if has_block && (method.returns_block || enumerable_block_method?(method))
+      !unbound_call_type_vars(method, call, receiver).empty?
+    end
+
     def method_return_types(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
-      if method.returns_block
-        if block = call.block
-          return infer_block_result_types(call, block, [receiver])
-        elsif block_arg = call.block_arg
-          return proc_literal_output_types(block_arg) if block_arg.is_a?(Crystal::ProcLiteral)
-          return infer_types(block_arg) if block_arg.is_a?(Crystal::ProcPointer)
-          return infer_types(block_arg).flat_map do |type|
-            output = TypeUtils.generic_type_arguments(type, "Proc", nil).try(&.last?)
-            output ? TypeUtils.expand_type_names(output) : [] of String
-          end.uniq
+      if call.block || call.block_arg
+        if method.returns_block
+          return block_output_types(call, receiver, method)
+        end
+        if types = enumerable_block_result(method, call, receiver)
+          return types
         end
       end
       return_type = method.return_type
       return [] of String unless return_type
+      namespace = method.original_owner || method.owner
       type_vars = unbound_call_type_vars(method, call, receiver)
       unless type_vars.empty?
-        bindings = infer_free_var_bindings(method, call, type_vars)
-        return_type = TypeUtils.substitute_generic_params(return_type, bindings) unless bindings.empty?
+        bindings = infer_free_var_bindings(method, call, type_vars, receiver)
+        if call.block || call.block_arg || !bindings.empty?
+          return instantiate_type(return_type, receiver, namespace, type_vars, bindings)
+        end
+        return_type = TypeUtils.substitute_free_vars(return_type, method.free_vars, receiver).not_nil!
       end
-      return [] of String unless return_type = TypeUtils.substitute_free_vars(return_type, method.free_vars, receiver)
-      expanded_return_types(return_type, receiver, method.owner)
+      expanded_return_types(return_type, receiver, namespace)
+    end
+
+    private def instantiate_type(template, receiver, namespace, type_vars, bindings) : Array(String)
+      TypeUtils.expand_type_names(template).flat_map do |part|
+        type = part == "self" ? receiver : @query.resolve_type_name_deep(part, namespace, type_vars, bindings: bindings)
+        TypeUtils.expand_type_names(type)
+      end.uniq
     end
 
     private def unbound_call_type_vars(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
@@ -859,7 +873,7 @@ module Crystalline::Lightweight
       vars
     end
 
-    private def infer_free_var_bindings(method : MethodInfo, call : Crystal::Call, type_vars : Array(String)) : Hash(String, String)
+    private def infer_free_var_bindings(method : MethodInfo, call : Crystal::Call, type_vars : Array(String), receiver : String? = nil) : Hash(String, String)
       bindings = {} of String => Array(String)
       call.args.each_with_index do |actual, i|
         break if actual.is_a?(Crystal::Splat) || actual.is_a?(Crystal::DoubleSplat)
@@ -868,7 +882,43 @@ module Crystalline::Lightweight
       call.named_args.try &.each do |named|
         bind_arg_type_vars(method.argument_for(0, named.name), named.value, type_vars, bindings)
       end
-      bindings.transform_values { |types| types.uniq.join(" | ") }
+      if receiver && (call.block || call.block_arg) && (restriction = method.block_restriction)
+        unbound = type_vars.reject { |name| bindings.has_key?(name) }
+        if !unbound.empty?
+          if !restriction.includes?("->") && TypeUtils.generic_type_arguments(restriction, "Proc", nil).nil?
+            restriction = @query.resolve_alias_target(restriction, namespace: method.owner).try(&.[0]) || restriction
+          end
+          if signature = Contracts.split_proc_restriction(restriction)
+            output = signature[1]
+            unless output.empty? || output == "_"
+              results = block_output_types(call, receiver, method)
+              unless results.empty?
+                match_type_vars(output, results, unbound, bindings, method.original_owner || method.owner)
+              end
+            end
+          end
+        end
+      end
+      bindings.transform_values { |types| join_union_types(types) }
+    end
+
+    private def block_output_types(call : Crystal::Call, receiver : String, method : MethodInfo) : Array(String)
+      if block = call.block
+        return infer_block_result_types(call, block, [receiver], method)
+      end
+      case arg = call.block_arg
+      when Crystal::ProcLiteral
+        proc_literal_output_types(arg)
+      when Crystal::ProcPointer
+        infer_types(arg)
+      when Crystal::ASTNode
+        infer_types(arg).flat_map do |type|
+          output = TypeUtils.generic_type_arguments(type, "Proc", nil).try(&.last?)
+          output ? TypeUtils.expand_type_names(output) : [] of String
+        end.uniq
+      else
+        [] of String
+      end
     end
 
     private def bind_arg_type_vars(formal : ArgInfo?, actual : Crystal::ASTNode, type_vars : Array(String), bindings : Hash(String, Array(String))) : Nil
@@ -877,15 +927,18 @@ module Crystalline::Lightweight
       match_type_vars(restriction, actual_types, type_vars, bindings) unless actual_types.empty?
     end
 
-    private def match_type_vars(pattern : String, actual_types : Array(String), type_vars : Array(String), bindings : Hash(String, Array(String))) : Nil
+    private def match_type_vars(pattern : String, actual_types : Array(String), type_vars : Array(String), bindings : Hash(String, Array(String)), namespace : String? = nil) : Nil
       normalized = pattern.strip.lchop("::")
-      return ((bindings[normalized] ||= [] of String).concat(actual_types); nil) if type_vars.includes?(normalized)
+      if !pattern.starts_with?("::") && type_vars.includes?(normalized)
+        (bindings[normalized] ||= [] of String).concat(actual_types)
+        return
+      end
 
       parts = TypeUtils.expand_type_names(normalized).map(&.lchop("::"))
       if parts.size > 1
         if parts.includes?("Nil")
           non_nil_p, non_nil_a = parts.reject(&.==("Nil")), actual_types.reject(&.==("Nil"))
-          match_type_vars(non_nil_p.first, non_nil_a, type_vars, bindings) if non_nil_p.size == 1 && !non_nil_a.empty?
+          match_type_vars(non_nil_p.first, non_nil_a, type_vars, bindings, namespace) if non_nil_p.size == 1 && !non_nil_a.empty?
         end
         return
       end
@@ -894,16 +947,19 @@ module Crystalline::Lightweight
         p_args = TypeUtils.split_top_level(normalized[1...-1], ',')
         actual_types.each do |actual|
           if t_parts = TypeUtils.tuple_element_types(actual)
-            p_args.zip(t_parts) { |p, a| match_type_vars(p, a, type_vars, bindings) } if t_parts.size == p_args.size
+            p_args.zip(t_parts) { |p, a| match_type_vars(p, a, type_vars, bindings, namespace) } if t_parts.size == p_args.size
           end
         end
       elsif (open = normalized.index('(')) && normalized.ends_with?(')')
         p_base, p_args = normalized[0, open], TypeUtils.split_top_level(normalized[open + 1...-1], ',')
+        if namespace && (base = @query.resolve_type_name(p_base, namespace: namespace))
+          p_base = base.partition('(').first
+        end
         actual_types.each do |actual|
           a = actual.strip.lchop("::")
           next unless (a_open = a.index('(')) && a.ends_with?(')') && a[0, a_open] == p_base
           a_args = TypeUtils.split_top_level(a[a_open + 1...-1], ',')
-          p_args.zip(a_args) { |p, arg| match_type_vars(p, TypeUtils.expand_type_names(arg), type_vars, bindings) } if a_args.size == p_args.size
+          p_args.zip(a_args) { |p, arg| match_type_vars(p, TypeUtils.expand_type_names(arg), type_vars, bindings, namespace) } if a_args.size == p_args.size
         end
       end
     end
@@ -983,9 +1039,17 @@ module Crystalline::Lightweight
       receiver_node = Lightweight.call_receiver(node)
       object_types = receiver_node.try { |object| receiver_types(object) } || [] of String
 
-      # A class-method call on a type path (`Inference.for(...)`,
-      # `Project.best_fit_for_file`): resolve the type against the
-      # enclosing namespace and look up the class method's return type.
+      if node.block || node.block_arg
+        receivers = receiver_node ? object_types : self_types[0]
+        receivers = ["::"] if !receiver_node && receivers.empty?
+        class_method = class_receiver?(receiver_node)
+        block_types = receivers.flat_map do |receiver|
+          methods = @query.applicable_block_methods(receiver, node, class_method: class_method) { |arg| infer_types(arg) }
+          methods.flat_map { |method| method_return_types(method, node, receiver) }
+        end
+        return block_types.uniq unless block_types.empty?
+      end
+
       if node.name != "new" && (object = node.obj) && (resolved = type_expression_name(object))
         found = @query.methods_named(resolved, node.name, class_method: true)
         types = applicable_methods(found, resolved, node).flat_map { |method| method_return_types(method, node, resolved) }
@@ -993,9 +1057,6 @@ module Crystalline::Lightweight
       end
 
       if object = node.obj
-        block_types = infer_block_call_types(node, object_types)
-        return block_types unless block_types.empty?
-
         special_types = infer_special_call_types(node, object_types)
         return special_types unless special_types.empty?
       end
@@ -1155,61 +1216,35 @@ module Crystalline::Lightweight
       end
     end
 
-    private def infer_block_call_types(node : Crystal::Call, object_types : Array(String)) : Array(String)
-      block = node.block
-      return [] of String unless block
-
-      contracts = object_types.flat_map { |type_name| @query.method_contracts_for(type_name, node.name) }.uniq
-      return [] of String unless contracts.any?(&.result_shape)
-
-      block_result_types = infer_block_result_types(node, block, object_types)
-      return [] of String if block_result_types.empty?
-
-      apply_block_result_contracts(contracts, block_result_types, object_types)
+    private def enumerable_block_method?(method : MethodInfo) : Bool
+      method.name.in?("compact_map", "flat_map", "group_by", "find_value") &&
+        Lightweight.stdlib_source?(method.location.try(&.original_filename), "enumerable.cr")
     end
 
-    private def apply_block_result_contracts(contracts : Array(MethodContract), block_result_types : Array(String), object_types : Array(String)) : Array(String)
-      receiver_element_types = enumerable_element_types_for(object_types)
-      result_types = [] of String
-
-      contracts.each do |contract|
-        next unless result_shape = contract.result_shape
-
-        case result_shape
-        when .array_of_block_result?
-          result_types << "Array(#{join_union_types(block_result_types)})"
-        when .array_of_compact_block_result?
-          compact_types = block_result_types.reject(&.==("Nil")).uniq
-          result_types << "Array(#{join_union_types(compact_types)})" unless compact_types.empty?
-        when .array_of_flattened_block_result?
-          flattened_types = block_result_types.flat_map do |type_name|
-            TypeUtils.array_element_types(type_name) || [type_name]
-          end.uniq
-          result_types << "Array(#{join_union_types(flattened_types)})" unless flattened_types.empty?
-        when .hash_of_block_result_to_receiver_element?
-          next if receiver_element_types.empty?
-          result_types << "Hash(#{join_union_types(block_result_types)}, #{join_union_types(receiver_element_types)})"
-        when .hash_of_block_result_to_receiver_element_array?
-          next if receiver_element_types.empty?
-          result_types << "Hash(#{join_union_types(block_result_types)}, Array(#{join_union_types(receiver_element_types)}))"
-        when .block_result_or_nil?
-          result_types.concat((block_result_types + ["Nil"]).uniq)
+    private def enumerable_block_result(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)?
+      return unless enumerable_block_method?(method)
+      types = block_output_types(call, receiver, method)
+      return if types.empty?
+      case method.name
+      when "compact_map"
+        compact = types.reject(&.==("Nil"))
+        ["Array(#{join_union_types(compact)})"] unless compact.empty?
+      when "flat_map"
+        flattened = types.flat_map { |type| TypeUtils.array_element_types(type) || [type] }
+        ["Array(#{join_union_types(flattened)})"]
+      when "group_by"
+        if elements = TypeUtils.enumerable_element_types(receiver)
+          ["Hash(#{join_union_types(types)}, Array(#{join_union_types(elements)}))"]
         end
+      when "find_value"
+        types | ["Nil"]
       end
-
-      result_types.uniq
     end
 
-    private def enumerable_element_types_for(object_types : Array(String)) : Array(String)
-      object_types.flat_map do |type_name|
-        TypeUtils.enumerable_element_types(type_name) || [] of String
-      end.uniq
-    end
-
-    private def infer_block_result_types(node : Crystal::Call, block : Crystal::Block, object_types : Array(String)? = nil) : Array(String)
+    private def infer_block_result_types(node : Crystal::Call, block : Crystal::Block, object_types : Array(String)? = nil, method : MethodInfo? = nil) : Array(String)
       saved_state = current_state
       begin
-        seed_block_arg_types(node, block, object_types)
+        seed_block_arg_types(node, block, object_types, method)
         infer_expression_result_types(block.body)
       ensure
         restore_state(saved_state)
@@ -1392,7 +1427,7 @@ module Crystalline::Lightweight
     end
 
     private def join_union_types(type_names : Array(String)) : String
-      type_names.uniq.join(" | ")
+      normalized_types(type_names).join(" | ")
     end
 
     private def locate_context(node : Crystal::ASTNode) : Bool

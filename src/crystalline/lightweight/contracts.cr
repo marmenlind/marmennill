@@ -17,31 +17,15 @@ module Crystalline::Lightweight
     ReturnValueOrNil
   end
 
-  enum MethodContractResultShape
-    ArrayOfBlockResult
-    ArrayOfCompactBlockResult
-    ArrayOfFlattenedBlockResult
-    HashOfBlockResultToReceiverElement
-    HashOfBlockResultToReceiverElementArray
-    BlockResultOrNil
-  end
-
   record MethodContract,
     kind : MethodContractKind,
     types : Array(String) = [] of String,
     block_args : Array(Array(String)) = [] of Array(String),
-    result_shape : MethodContractResultShape? = nil,
     class_method : Bool = false
 
   module Contracts
     extend self
 
-    # Derives a method's contracts from its own declaration — the block
-    # restriction and the return type — instead of a per-method-name
-    # table. `map(& : T -> U) : Array(U)` yields the element and returns
-    # an array of the block result; `index_by(& : T -> U) : Hash(U, T)`
-    # yields the element and returns a hash of block result to element.
-    # The declaration is the spec, so stdlib changes cannot drift.
     def derive(owner_name : String, method : MethodInfo) : Array(MethodContract)
       contracts = [] of MethodContract
       # `T?` to_s-es as `T | ::Nil`: strip the absolute-path marker so
@@ -62,16 +46,11 @@ module Crystalline::Lightweight
 
       if block_restriction = method.block_restriction
         if split = split_proc_restriction(block_restriction)
-          proc_inputs, proc_output = split
+          proc_inputs, _ = split
           element_types = TypeUtils.enumerable_element_types(owner_name) || [] of String
-          element_var = element_types.first? || generic_element_var(owner_name)
 
           if yield_contract = yield_contract_for(proc_inputs, owner_name, element_types, method)
             contracts << yield_contract
-          end
-
-          if shape = block_result_shape_for(proc_output, method.return_type, element_types, owner_name)
-            contracts << MethodContract.new(kind: MethodContractKind::ReturnValue, result_shape: shape, class_method: method.class_method)
           end
         end
       end
@@ -86,22 +65,6 @@ module Crystalline::Lightweight
         when "OptionParser.parse", "File.open", "IO.open"
           contracts << MethodContract.new(kind: MethodContractKind::YieldSelf, types: [owner_name], class_method: method.class_method)
         end
-      end
-
-      # Residual computed shapes: the stdlib declares these with an
-      # untyped block and no return type — `flat_map(& : T -> _)`,
-      # `compact_map(& : T -> _)`, `group_by(& : T -> U)` — the result
-      # only exists in the method body, which the structural derivation
-      # deliberately does not evaluate.
-      case method.name
-      when "flat_map"
-        contracts << MethodContract.new(kind: MethodContractKind::ReturnValue, result_shape: MethodContractResultShape::ArrayOfFlattenedBlockResult, class_method: method.class_method)
-      when "compact_map"
-        contracts << MethodContract.new(kind: MethodContractKind::ReturnValue, result_shape: MethodContractResultShape::ArrayOfCompactBlockResult, class_method: method.class_method)
-      when "group_by"
-        contracts << MethodContract.new(kind: MethodContractKind::ReturnValue, result_shape: MethodContractResultShape::HashOfBlockResultToReceiverElementArray, class_method: method.class_method)
-      when "find_value"
-        contracts << MethodContract.new(kind: MethodContractKind::ReturnValueOrNil, result_shape: MethodContractResultShape::BlockResultOrNil, class_method: method.class_method)
       end
 
       if method.name == "tap" && normalized_return_types == [owner_name]
@@ -144,7 +107,7 @@ module Crystalline::Lightweight
       contracts
     end
 
-    private def split_proc_restriction(restriction : String) : {Array(String), String}?
+    def split_proc_restriction(restriction : String) : {Array(String), String}?
       normalized = restriction.strip
       if normalized.starts_with?('(') && normalized.ends_with?(')')
         normalized = normalized[1...-1].strip
@@ -232,48 +195,6 @@ module Crystalline::Lightweight
 
       unless proc_inputs.any? { |input| method.free_vars.includes?(input) }
         return MethodContract.new(kind: MethodContractKind::YieldSelf, types: proc_inputs, class_method: method.class_method)
-      end
-
-      nil
-    end
-
-    # Matches the block's output var against the return type's pattern:
-    # `Array(U)` → array of block result, `U | ::Nil` → block result or
-    # nil, `Hash(U, T)` → hash of block result to element, ...
-    private def block_result_shape_for(proc_output : String, return_type : String?, element_types : Array(String), owner_name : String) : MethodContractResultShape?
-      return nil unless return_type
-      output = proc_output.strip
-      return nil if output.empty?
-
-      # `U?` parses (and to_s-es) as `U | ::Nil`.
-      if output.ends_with?("| ::Nil") || output.ends_with?("| Nil")
-        base = output.rchop("| ::Nil").rchop("| Nil").rstrip
-        return MethodContractResultShape::BlockResultOrNil if return_type == output
-        return MethodContractResultShape::ArrayOfCompactBlockResult if return_type == "Array(#{base})"
-        return nil
-      end
-
-      if output.starts_with?("Array(") && output.ends_with?(')')
-        # `flat_map(& : T -> Array(U)) : Array(U)` splices the block's
-        # array; a map with an array block yields Array(Array(U)).
-        return MethodContractResultShape::ArrayOfFlattenedBlockResult if return_type == output
-        return MethodContractResultShape::ArrayOfBlockResult if return_type == "Array(#{output})"
-        return nil
-      end
-
-      if return_type == "Array(#{output})"
-        return MethodContractResultShape::ArrayOfBlockResult
-      end
-      if return_type == "#{output} | Nil" || return_type == "#{output} | ::Nil"
-        return MethodContractResultShape::BlockResultOrNil
-      end
-      if element_var = element_types.first? || generic_element_var(owner_name)
-        if return_type == "Hash(#{output}, #{element_var})"
-          return MethodContractResultShape::HashOfBlockResultToReceiverElement
-        end
-        if return_type == "Hash(#{output}, Array(#{element_var}))"
-          return MethodContractResultShape::HashOfBlockResultToReceiverElementArray
-        end
       end
 
       nil

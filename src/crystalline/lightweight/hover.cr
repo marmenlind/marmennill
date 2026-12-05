@@ -5,21 +5,19 @@ require "./resolver"
 
 module Crystalline::Lightweight
   class Hover
-    def self.hover(source : String, line_number : Int32, column_number : Int32, query : Query) : LSP::Hover?
-      hover_and_reason(source, line_number, column_number, query)[0]
+    def self.hover(source : String, line_number : Int32, column_number : Int32, query : Query, *, filename : String? = nil) : LSP::Hover?
+      hover_and_reason(source, line_number, column_number, query, filename: filename)[0]
     end
 
-    def self.diagnose(source : String, line_number : Int32, column_number : Int32, query : Query) : String
-      hover_and_reason(source, line_number, column_number, query)[1]
+    def self.diagnose(source : String, line_number : Int32, column_number : Int32, query : Query, *, filename : String? = nil) : String
+      hover_and_reason(source, line_number, column_number, query, filename: filename)[1]
     end
 
-    # Computes the hover and its miss reason in a single pass, so that
-    # workspace logging does not double the cost of a miss.
-    def self.hover_and_reason(source : String, line_number : Int32, column_number : Int32, query : Query) : {LSP::Hover?, String}
-      new(source, line_number, column_number, query).hover_or_reason
+    def self.hover_and_reason(source : String, line_number : Int32, column_number : Int32, query : Query, *, filename : String? = nil) : {LSP::Hover?, String}
+      new(source, line_number, column_number, query, filename).hover_or_reason
     end
 
-    def initialize(@source : String, @line_number : Int32, @column_number : Int32, @query : Query)
+    def initialize(@source : String, @line_number : Int32, @column_number : Int32, @query : Query, @filename : String? = nil)
     end
 
     def hover_or_reason : {LSP::Hover?, String}
@@ -28,7 +26,7 @@ module Crystalline::Lightweight
 
       span = Resolver.token_span(line, @column_number)
       mask = SourceMask.new(@source)
-      if op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, @query, mask, allow_preceding: span.nil?)
+      if op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, @query, mask, allow_preceding: span.nil?, filename: @filename)
         return binary_operator_hover(op_result[0], op_result[1])
       end
 
@@ -62,7 +60,7 @@ module Crystalline::Lightweight
       end
 
       if token == "super"
-        method = Resolver.super_at(@source, @line_number, start_index, @query)
+        method = Resolver.super_at(@source, @line_number, start_index, @query, filename: @filename)
         hover = method.try { |target| build_hover([format_method(target, include_owner: true)], target.doc) }
         return {hover, hover ? "resolved super" : "no matching ancestor method"}
       end
@@ -105,13 +103,13 @@ module Crystalline::Lightweight
       "as?"          => "as?(type : T.class) : T | Nil",
     }
 
-    private def build_method_hover(matches : Array({String, Array(MethodInfo)}), call_result : String? = nil) : LSP::Hover?
+    private def build_method_hover(matches : Array({String, Array({MethodInfo, String?})}), call_result : String? = nil) : LSP::Hover?
       signatures = [] of String
       signatures << call_result if call_result
       doc : String? = nil
       matches.each do |receiver_type, methods|
-        methods.each do |method|
-          signatures << format_method(method, include_owner: true, receiver_type: receiver_type)
+        methods.each do |method, inferred_return|
+          signatures << format_method(method, include_owner: true, receiver_type: receiver_type, inferred_return: inferred_return)
           doc ||= method.doc
         end
       end
@@ -119,27 +117,41 @@ module Crystalline::Lightweight
     end
 
     private def binary_operator_hover(op_call : Resolver::OperatorCall, matches : Array({String, Array(MethodInfo)})) : {LSP::Hover?, String}
-      hover = build_method_hover(matches)
+      hover = build_method_hover(matches.map { |receiver_type, methods| {receiver_type, methods.map { |method| {method, nil.as(String?)} }} })
       {hover, hover ? "resolved" : "no lightweight binary operator hover for '#{op_call.name}'"}
     end
 
     private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
-      type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, @query)
+      type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, @query, filename: @filename)
+      block_call = call && call.name == method_name && (call.block || call.block_arg)
+      type_names = ["::"] if block_call && !call.try(&.obj) && type_names.empty?
       arm_results = [] of Array(String)
       matches = type_names.map do |type_name|
-        methods = @query.methods_named(type_name, method_name, class_method: class_method) +
-                  @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
-        if call && inference && call.name == method_name
-          methods = inference.applicable_methods(methods, type_name, call)
-          single_target = type_names.size > 1 && methods.size == 1 && methods.first.name == method_name
-          methods = methods.map do |method|
-            next method unless method.returns_block || single_target
-            types = inference.method_return_types(method, call, type_name)
-            arm_results << types if single_target
-            method.returns_block && !types.empty? ? method.copy_with(return_type: types.join(" | ")) : method
+        methods = if block_call && call && inference
+                    @query.applicable_block_methods(type_name, call, class_method: class_method) { |arg| inference.infer_types(arg) }
+                  else
+                    found = @query.methods_named(type_name, method_name, class_method: class_method) +
+                            @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
+                    if call && inference && call.name == method_name
+                      inference.applicable_methods(found, type_name, call)
+                    else
+                      found
+                    end
+                  end
+        single_target = !!(call && inference && call.name == method_name && type_names.size > 1 && methods.size == 1 && methods.first.name == method_name)
+        entries = methods.map do |method|
+          inferred_return = nil.as(String?)
+          if call && inference && call.name == method_name
+            specialize = inference.specialize_call_return?(method, call, type_name)
+            if specialize || single_target
+              types = inference.method_return_types(method, call, type_name)
+              arm_results << types if single_target
+              inferred_return = types.join(" | ") if specialize && !types.empty?
+            end
           end
+          {method, inferred_return}
         end
-        {type_name, methods}
+        {type_name, entries}
       end
       if arm_results.size > 1 && arm_results.size == type_names.size && arm_results.none?(&.empty?)
         types = arm_results.flatten.uniq
@@ -532,7 +544,7 @@ module Crystalline::Lightweight
     end
 
     private def hover_for_self : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query)
+      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
       return unless inference
 
       type_names, class_method = inference.self_types
@@ -544,7 +556,7 @@ module Crystalline::Lightweight
     end
 
     private def hover_for_local(name : String, start_index : Int32) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, start_index + 1, @query)
+      inference = Inference.for(@source, @line_number + 1, start_index + 1, @query, filename: @filename)
       return unless inference
 
       type_names = inference.types_for(name, at_cursor: true)
@@ -555,7 +567,7 @@ module Crystalline::Lightweight
     end
 
     private def hover_for_instance_var(name : String) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query)
+      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
       return unless inference
 
       type_names = inference.types_for_instance_var(name)
@@ -566,7 +578,7 @@ module Crystalline::Lightweight
     end
 
     private def hover_for_class_var(name : String) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query)
+      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
       return unless inference
 
       type_names = inference.types_for_class_var(name)
@@ -611,7 +623,7 @@ module Crystalline::Lightweight
       MARKDOWN
     end
 
-    private def format_method(method : MethodInfo, *, include_owner = false, receiver_type : String? = nil) : String
+    private def format_method(method : MethodInfo, *, include_owner = false, receiver_type : String? = nil, inferred_return : String? = nil) : String
       args = method.args.map do |arg|
         prefix = arg.splat ? "*" : ""
         label = arg.external_name ? "#{arg.external_name} #{arg.name}" : arg.name
@@ -630,7 +642,9 @@ module Crystalline::Lightweight
 
         str << method.name
         str << "(#{args})"
-        if return_type = method.return_type
+        if inferred_return
+          str << " : #{format_return_type(inferred_return)}"
+        elsif return_type = method.return_type
           rendered_return = if receiver_type && return_type.includes?("self")
                               parts = TypeUtils.expand_type_names(return_type)
                               parts.includes?("self") ? parts.map { |t| t == "self" ? receiver_type : t }.join(" | ") : return_type

@@ -45,6 +45,10 @@ module Crystalline::Lightweight
     def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil)
     end
 
+    def overlay? : Bool
+      !@overlay.nil?
+    end
+
     def parsed_yield_def(body : String) : Crystal::Def?
       cache = (@parsed_yield_defs ||= {} of String => Crystal::Def?)
       return cache[body] if cache.has_key?(body)
@@ -131,15 +135,19 @@ module Crystalline::Lightweight
       nil
     end
 
-    def resolve_type_name(name : String, namespace : String? = nil) : String?
-      cache = (@resolve_type_cache ||= {} of {String, String?} => String?)
-      key = {name, namespace}
-      return cache[key] if cache.has_key?(key)
+    def resolve_type_name(name : String, namespace : String? = nil, *, free_vars : Array(String)? = nil, bindings : Hash(String, String)? = nil) : String?
+      if free_vars.nil? && bindings.nil?
+        cache = (@resolve_type_cache ||= {} of {String, String?} => String?)
+        key = {name, namespace}
+        return cache[key] if cache.has_key?(key)
 
-      cache[key] = resolve_type_name_uncached(name, namespace)
+        return cache[key] = resolve_type_name_uncached(name, namespace)
+      end
+
+      resolve_type_name_uncached(name, namespace, free_vars, bindings)
     end
 
-    private def resolve_type_name_uncached(name : String, namespace : String?) : String?
+    private def resolve_type_name_uncached(name : String, namespace : String?, free_vars : Array(String)? = nil, bindings : Hash(String, String)? = nil) : String?
       normalized = name.strip
       global = normalized.starts_with?("::")
       normalized = normalized.lchop("::")
@@ -148,7 +156,7 @@ module Crystalline::Lightweight
         if resolved_base_raw = resolve_type_name(global ? "::#{base_raw}" : base_raw, namespace: namespace)
           resolved_base = resolved_base_raw.partition('(').first
           args_raw = TypeUtils.split_top_level(normalized.byte_slice(open + 1, normalized.bytesize - open - 2), ',')
-          resolved_args = args_raw.map { |arg| resolve_generic_arg(arg, namespace) }
+          resolved_args = args_raw.map { |arg| resolve_generic_arg(arg, namespace, free_vars, bindings) }
           candidate = "#{resolved_base}(#{resolved_args.join(", ")})"
           return candidate if find_type(candidate)
         end
@@ -213,42 +221,45 @@ module Crystalline::Lightweight
       end
     end
 
-    def resolve_type_name_deep(type_name : String, namespace : String? = nil, free_vars : Array(String)? = nil, preserve_root : Bool = false) : String
+    def resolve_type_name_deep(type_name : String, namespace : String? = nil, free_vars : Array(String)? = nil, preserve_root : Bool = false, *, bindings : Hash(String, String)? = nil) : String
       normalized = type_name.strip
       return normalized if preserve_root && normalized.starts_with?("::")
-      resolve_generic_arg(normalized, namespace, free_vars)
+      resolve_generic_arg(normalized, namespace, free_vars, bindings)
     end
 
-    private def resolve_generic_arg(arg : String, namespace : String?, free_vars : Array(String)? = nil) : String
+    private def resolve_generic_arg(arg : String, namespace : String?, free_vars : Array(String)? = nil, bindings : Hash(String, String)? = nil) : String
       trimmed = arg.strip
       return trimmed if trimmed.empty?
+      if bindings && (bound = bindings[trimmed]?)
+        return bound
+      end
       return trimmed if free_vars && free_vars.includes?(trimmed)
       return trimmed if namespace && enclosing_generic_params(namespace).includes?(trimmed)
 
       union_parts = TypeUtils.split_top_level(trimmed, '|')
       if union_parts.size > 1
-        return union_parts.map { |part| resolve_generic_arg(part, namespace, free_vars) }.join(" | ")
+        return union_parts.map { |part| resolve_generic_arg(part, namespace, free_vars, bindings) }.uniq.join(" | ")
       end
 
       if trimmed.ends_with?('?') && trimmed.size > 1 && !trimmed.ends_with?("??")
         inner = trimmed[0...-1].rstrip
-        return "#{resolve_generic_arg(inner, namespace, free_vars)} | ::Nil"
+        return "#{resolve_generic_arg(inner, namespace, free_vars, bindings)} | ::Nil"
       end
 
       if trimmed.starts_with?('{') && trimmed.ends_with?('}')
         elements = TypeUtils.split_top_level(trimmed[1...-1], ',')
-        return "{#{elements.map { |el| resolve_generic_arg(el, namespace, free_vars) }.join(", ")}}"
+        return "{#{elements.map { |el| resolve_generic_arg(el, namespace, free_vars, bindings) }.join(", ")}}"
       end
 
       if colon = top_level_single_colon(trimmed)
         key = trimmed[0, colon].strip
         val = trimmed[colon + 1..].strip
-        return "#{key}: #{resolve_generic_arg(val, namespace, free_vars)}"
+        return "#{key}: #{resolve_generic_arg(val, namespace, free_vars, bindings)}"
       end
 
       return trimmed if trimmed.size == 1 && trimmed[0].ascii_uppercase? && declared_type_name(trimmed).nil?
 
-      if resolved = resolve_type_name(trimmed, namespace: namespace)
+      if resolved = resolve_type_name(trimmed, namespace: namespace, free_vars: free_vars, bindings: bindings)
         return resolved if find_type_info(resolved).try(&.kind) != TypeKind::Constant
       end
       if namespace && !trimmed.starts_with?("::")
@@ -256,7 +267,7 @@ module Crystalline::Lightweight
           return root if find_type_info(root).try(&.kind) != TypeKind::Constant
         end
       end
-      trimmed.lchop("::")
+      (bindings ? TypeUtils.substitute_generic_params(trimmed, bindings) : trimmed).lchop("::")
     end
 
     private def enclosing_generic_params(namespace : String) : Array(String)
@@ -997,6 +1008,13 @@ module Crystalline::Lightweight
       [] of String
     end
 
+    def instantiated_instance_vars(definition : Crystal::Def, filename : String? = nil) : Summary::FieldTypes?
+      return if @overlay || definition.receiver
+      if (summary = @summary) && filename && (site = MethodSite.for(definition, filename))
+        summary.instantiated_instance_vars(site)
+      end
+    end
+
     def instance_vars_for(type_name : String) : Hash(String, Array(String))
       vars_for(type_name, class_var: false)
     end
@@ -1156,9 +1174,18 @@ module Crystalline::Lightweight
 
       summary_types_for(type_name).each do |summary_type|
         candidates = method_name ? summary_type.methods_named(method_name) : summary_type.methods
-        methods = merge_methods(methods, candidates.select do |method|
+        instances = candidates.select do |method|
           method.class_method == class_method && !(method_name && method.abstract_def) && !overlaid_block_method?(method)
-        end)
+        end
+        unless instances.empty?
+          generic_sites = methods.compact_map do |method|
+            MethodSite.for(method) if !method.free_vars.empty? && (method.yields || method.return_type)
+          end.to_set
+          unless generic_sites.empty?
+            instances.reject! { |method| generic_sites.includes?(MethodSite.for(method)) }
+          end
+        end
+        methods = merge_methods(methods, instances)
       end
 
       if methods.empty?
@@ -1566,7 +1593,12 @@ module Crystalline::Lightweight
         class_matches = applicable_methods(methods.select(&.class_method), receiver, call, require_signature: true, &infer)
         return class_matches unless class_matches.empty?
       end
-      applicable_methods(methods, receiver, call, require_signature: true, &infer)
+      matches = applicable_methods(methods, receiver, call, require_signature: true, &infer)
+      if matches.empty? && !call.obj && receiver != "::"
+        methods = top_level_methods.select { |method| method.name == call.name }
+        return applicable_methods(methods, "::", call, require_signature: true, &infer)
+      end
+      matches
     end
 
     # A reverse-parent map built once: parent name (as recorded, plus its
@@ -1763,11 +1795,23 @@ module Crystalline::Lightweight
     end
 
     private def specialize_method(method : MethodInfo, owner_name : String, mapping : Hash(String, String)) : MethodInfo
+      scoped = method.free_vars.empty? ? mapping : mapping.reject { |name, _| method.free_vars.includes?(name) }
+      restriction = substitute_type_vars(method.block_restriction, scoped)
+      if scoped.size < mapping.size && (raw = method.block_restriction) && (signature = Contracts.split_proc_restriction(raw))
+        inputs, output = signature
+        unless inputs.empty?
+          input_mapping = mapping.reject do |name, _|
+            method.free_vars.includes?(name) && method.args.any? { |arg| arg.restriction.try(&.matches?(/\b#{Regex.escape(name)}\b/)) }
+          end
+          inputs = inputs.map { |input| TypeUtils.substitute_generic_params(input, input_mapping) }
+          restriction = "(#{inputs.join(", ")} -> #{TypeUtils.substitute_generic_params(output, scoped)})"
+        end
+      end
       method.copy_with(
         owner: owner_name,
-        args: method.args.map { |arg| arg.copy_with(restriction: substitute_type_vars(arg.restriction, mapping)) },
-        return_type: substitute_type_vars(method.return_type, mapping),
-        block_restriction: substitute_type_vars(method.block_restriction, mapping),
+        args: method.args.map { |arg| arg.copy_with(restriction: substitute_type_vars(arg.restriction, scoped)) },
+        return_type: substitute_type_vars(method.return_type, scoped),
+        block_restriction: restriction,
       )
     end
 

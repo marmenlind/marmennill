@@ -17,7 +17,8 @@ module Crystalline::Lightweight::TypeUtils
         elsif token_start_char?(char)
           token_end = token_end_index(value, index)
           token = value[index..token_end]
-          result << (mapping[token]? || token)
+          qualified = index >= 2 && value[index - 1] == ':' && value[index - 2] == ':'
+          result << (qualified ? token : mapping[token]? || token)
           index = token_end + 1
         else
           result << char

@@ -590,7 +590,8 @@ class Crystalline::Workspace
     if text_document = @opened_documents[file_uri.to_s]?
       source = fix_source(text_document.contents)
       if query = lightweight_query_for(text_document)
-        hover, reason = Crystalline::Lightweight::Hover.hover_and_reason(source, position.line, position.character, query)
+        filename = file_uri.decoded_path if !query.overlay? && semantic_cache_allowed?(file_uri)
+        hover, reason = Crystalline::Lightweight::Hover.hover_and_reason(source, position.line, position.character, query, filename: filename)
         if hover
           LSP::Log.info { "[hover] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
           return hover
