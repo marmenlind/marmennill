@@ -15,6 +15,7 @@ module Crystalline::Lightweight
     getter current_def : Crystal::Def?
     getter current_type_name : String?
     getter? class_method_context = false
+    @method_body : Summary::MethodBody?
     @current_type_body : Crystal::ASTNode? = nil
     getter ast : Crystal::ASTNode? = nil
     @assignment_at_cursor : {String, Array(String)}? = nil
@@ -35,7 +36,9 @@ module Crystalline::Lightweight
 
       locate_context(ast)
       if current_def = @current_def
-        seed_arg_types(current_def, ast)
+        @method_body = body = @query.method_body(current_def, @filename)
+        seed_arg_types(current_def, ast, body)
+        @method_body = nil
         seed_type_vars_from_summary
         seed_indexed_ivar_types
         process_initialize_defs(ast) unless class_method_context? || current_def.name == "initialize"
@@ -45,7 +48,8 @@ module Crystalline::Lightweight
         if type_body = @current_type_body
           process_node(type_body, apply_cursor_bounds: true)
         end
-        if fields = @query.instantiated_instance_vars(current_def, @filename)
+        @method_body = body
+        if fields = body.try(&.instance_vars)
           @instance_var_types.merge!(fields)
         end
         process_node(current_def.body)
@@ -231,7 +235,7 @@ module Crystalline::Lightweight
         types = node.value.try { |value| assigned_types(value) } || [] of String
         exact = node.var.is_a?(Crystal::Var) ? (node.value.try { |value| exact_types(value) } || Set(String).new) : Set(String).new
         if node.declared_type
-          restriction_types = resolve_type_names(node.declared_type.to_s)
+          restriction_types = body_type_names(node.declared_type.to_s)
           if types.empty? || (types.all?(&.==("Nil")) && restriction_types.any?)
             types = restriction_types
             exact = Set(String).new
@@ -312,7 +316,7 @@ module Crystalline::Lightweight
         return unless !apply_cursor_bounds || before_cursor?(node)
 
         if var = node.var.as?(Crystal::Var)
-          set_local_types(var.name, [node.declared_type.to_s])
+          set_local_types(var.name, body_type_names(node.declared_type.to_s))
         end
       when Crystal::While, Crystal::Until
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
@@ -355,7 +359,7 @@ module Crystalline::Lightweight
         # `x = uninitialized Proc(A, B, R)` declares the variable's
         # type: use the declared type name so proc-typed locals
         # (`walker.call`) resolve.
-        [node.declared_type.to_s]
+        body_type_names(node.declared_type.to_s)
       when Crystal::ProcLiteral
         # `x = ->(a : T, b : U) do ... end` — the literal's signature
         # names the proc type, so proc-typed locals resolve. The params
@@ -407,6 +411,9 @@ module Crystalline::Lightweight
       when Crystal::Assign
         infer_types(node.value)
       when Crystal::Path, Crystal::Generic
+        if specialized = specialized_body_types(node.to_s)
+          return specialized
+        end
         if type_name = @query.resolve_type_name(node.to_s, namespace: @current_type_name)
           if (type = @query.find_type_info(type_name)) && type.kind == TypeKind::Constant
             resolve_type_names(@query.constant_types(type_name) || [] of String, type_name.rpartition("::").first?)
@@ -446,6 +453,9 @@ module Crystalline::Lightweight
         # `x.as(T)` / `x.as?(T)` are compiler specials that parse as
         # dedicated nodes: the target type names the result.
         target_name = node.to.to_s
+        if specialized = specialized_body_types(target_name)
+          return node.is_a?(Crystal::NilableCast) ? specialized | ["Nil"] : specialized
+        end
         base = TypeUtils.split_top_level(target_name, '|').reject(&.==("Nil")).reject(&.==("::Nil")).first?
         if base
           resolved = @query.resolve_type_name(base, namespace: @current_type_name) || @query.find_type(base).try(&.name)
@@ -997,18 +1007,14 @@ module Crystalline::Lightweight
         return type ? TypeUtils.expand_type_names(type) : [] of String
       end
       if node.name == "new"
-        target_type = if object = node.obj
-                        type_expression_name(object)
-                      elsif class_method_context?
-                        @yield_receiver || @current_type_name
-                      end
-        if target_type && @query.find_type(target_type)
-          found = @query.methods_named(target_type, "new", class_method: true)
-          unless found.empty?
-            types = applicable_methods(found, target_type, node).flat_map { |method| method_return_types(method, node, target_type) }.uniq
-            return types unless types.empty?
-          end
-          return [target_type]
+        targets = if (object = node.obj).is_a?(Crystal::Path | Crystal::Generic)
+                    specialized_body_types(object.to_s) || [type_expression_name(object)].compact
+                  elsif !object && class_method_context?
+                    [@yield_receiver || @current_type_name].compact
+                  end
+        if targets
+          constructors = targets.flat_map { |target| constructor_types(target, node) }.uniq
+          return constructors unless constructors.empty?
         end
       end
 
@@ -1125,6 +1131,13 @@ module Crystalline::Lightweight
       return_types.uniq
     end
 
+    private def constructor_types(target : String, call : Crystal::Call) : Array(String)
+      return [] of String unless @query.find_type(target)
+      found = @query.methods_named(target, "new", class_method: true)
+      types = applicable_methods(found, target, call).flat_map { |method| method_return_types(method, call, target) }
+      types.empty? ? [target] : types
+    end
+
     # The def body's last expression's types, after processing the preceding
     # statements so locals (a `spans` accumulator) are typed. The callee's
     # locals must not leak into the caller's scope: the whole walk runs on a
@@ -1139,6 +1152,8 @@ module Crystalline::Lightweight
       # `begin ... rescue ... ensure` bodies (compile's channel dance):
       # the value is the body's last expression.
       body = body.body if body.is_a?(Crystal::ExceptionHandler)
+      saved_body = @method_body
+      @method_body = @query.method_body(def_node, @filename)
       saved_state = current_state
       begin
         without_pending_calls do
@@ -1152,6 +1167,7 @@ module Crystalline::Lightweight
           end
         end
       ensure
+        @method_body = saved_body
         restore_state(saved_state)
         @visiting_same_file_defs.delete(def_node.object_id)
       end
@@ -1311,6 +1327,9 @@ module Crystalline::Lightweight
     private def infer_array_literal_types(node : Crystal::ArrayLiteral) : Array(String)
       if node.elements.empty?
         if of_type = node.of
+          if specialized = specialized_body_types("Array(#{of_type})")
+            return specialized
+          end
           resolved_types = resolve_type_names(of_type.to_s)
           return ["Array(#{join_union_types(resolved_types)})"] unless resolved_types.empty?
         end
@@ -1330,7 +1349,8 @@ module Crystalline::Lightweight
         # `{} of String => Array(String)` declares the shape on an empty
         # literal: use it so indexed lookups keep the element types.
         if of = node.of
-          return ["Hash(#{of.key}, #{of.value})"]
+          name = "Hash(#{of.key}, #{of.value})"
+          return specialized_body_types(name) || [name]
         end
         return ["Hash"]
       end
@@ -1609,53 +1629,45 @@ module Crystalline::Lightweight
       end
       base_state = current_state
 
-      # When the cursor sits inside one branch, keep that branch's
-      # narrowed state (like process_if does for the taken branch):
-      # the merge below is only for statements after the case.
-      if apply_cursor_bounds
-        node.whens.each do |when_node|
-          if contains_cursor?(when_node.body)
-            restore_state(base_state)
-            if subject
-              if narrowed = narrow_case_subject(subject, when_node)
-                apply_case_subject_narrowing(subject, narrowed)
-              end
-            end
-            process_node(when_node.body, apply_cursor_bounds: true)
-            return
-          end
-        end
-        if else_branch = node.else
-          if contains_cursor?(else_branch)
-            restore_state(base_state)
-            process_node(else_branch, apply_cursor_bounds: true)
-            return
-          end
-        end
-      end
-
+      var = (subject.is_a?(Crystal::Assign) ? subject.target : subject).as?(Crystal::Var)
+      incoming = types_for(var.name) if var
+      remaining = incoming unless incoming.try(&.empty?)
+      selected = node.whens.find { |arm| contains_cursor?(arm.body) } if apply_cursor_bounds
+      in_else = apply_cursor_bounds && node.else.try { |branch| contains_cursor?(branch) }
       branch_states = [] of typeof(current_state)
-      node.whens.each do |when_node|
+      node.whens.each do |arm|
+        previous = remaining
+        active = !in_else && (!selected || selected.same?(arm))
+        if var && (previous || active)
+          patterns = arm.conds.map { |cond| case_pattern(cond) }
+          remaining = previous.try &.reject { |type| patterns.any? { |pattern| pattern && matches_case_type?(type, pattern) } }
+          next unless active
+          narrowed = case_arm_types(previous, patterns, base_state[3][var.name]?)
+          if narrowed && narrowed.empty?
+            return if selected
+            next
+          end
+        end
+        next unless active
         restore_state(base_state)
         if @call_replay
-          when_node.conds.each { |cond| process_node(cond, apply_cursor_bounds: false) }
+          arm.conds.each { |cond| process_node(cond, apply_cursor_bounds: false) }
           return if pending_calls_resolved?
         end
-        if subject
-          if narrowed = narrow_case_subject(subject, when_node)
-            apply_case_subject_narrowing(subject, narrowed)
-          end
-        end
-        process_node(when_node.body, apply_cursor_bounds: apply_cursor_bounds)
-        return if pending_calls_resolved?
+        set_reference_types(var, narrowed) if var && narrowed
+        process_node(arm.body, apply_cursor_bounds: apply_cursor_bounds)
+        return if selected || pending_calls_resolved?
         branch_states << current_state
       end
 
-      if else_branch = node.else
+      if (else_branch = node.else) && !remaining.try(&.empty?)
         restore_state(base_state)
+        set_reference_types(var, remaining) if var && remaining
         process_node(else_branch, apply_cursor_bounds: apply_cursor_bounds)
-        return if pending_calls_resolved?
+        return if in_else || pending_calls_resolved?
         branch_states << current_state
+      elsif in_else
+        return
       end
 
       restore_state(base_state)
@@ -1669,45 +1681,67 @@ module Crystalline::Lightweight
         merged_ivar = merge_branch_types(base_state[1], merged_ivar, branch_state[1])
         merged_cvar = merge_branch_types(base_state[2], merged_cvar, branch_state[2])
       end
+      if var && incoming.try(&.empty?)
+        merged_local.delete(var.name)
+        merged_exact.delete(var.name)
+      end
       @local_types = merged_local
       @instance_var_types = merged_ivar
       @class_var_types = merged_cvar
       @exact_locals = merged_exact
     end
 
-    private def narrow_case_subject(subject : Crystal::ASTNode, when_node : Crystal::When) : Array(String)?
-      # `case target = node.target` assigns inside the subject: narrow the
-      # assigned local the same way a plain `case node` subject narrows.
-      subject = subject.target if subject.is_a?(Crystal::Assign)
-      return nil unless subject.is_a?(Crystal::Var)
+    private def case_arm_types(current, patterns, exact)
+      return current if patterns.any?(&.nil?)
+      types = patterns.compact
+      return types.map(&.[0]).uniq unless current
 
-      current_types = @local_types[subject.name]?
-      return nil if current_types.nil? || current_types.empty?
-
-      when_types = [] of String
-      when_node.conds.each do |cond|
-        case cond
-        when Crystal::Path, Crystal::Generic
-          if resolved = @query.resolve_type_name(cond.to_s, namespace: @current_type_name)
-            when_types << resolved
+      types.flat_map do |pattern|
+        current.compact_map do |type|
+          next type if matches_case_type?(type, pattern)
+          next if exact.try(&.includes?(type))
+          pattern_name = pattern[0]
+          next pattern_name if matches_case_type?(pattern_name, {type, false})
+          subject_kind = @query.find_type_info(type).try(&.kind)
+          if !subject_kind || subject_kind.module? || subject_kind.alias? || @query.find_type_info(pattern_name).try(&.kind.module?)
+            pattern_name
           end
         end
-      end
-      return nil if when_types.empty?
-
-      # The subject's own types intersect first (`A | B` matched by
-      # `when A` narrows to `A`); when the when-type is a subtype of the
-      # subject (`ASTNode` matched by `when Def`), the branch simply
-      # adopts the when-type.
-      intersection = current_types & when_types
-      intersection.empty? ? when_types : intersection
+      end.uniq
     end
 
-    private def apply_case_subject_narrowing(subject : Crystal::ASTNode, narrowed : Array(String))
-      var = subject.is_a?(Crystal::Assign) ? subject.target : subject
-      return unless var.is_a?(Crystal::Var)
-      preserved = @exact_locals[var.name]?.try { |set| set & narrowed.to_set }
-      set_local_types(var.name, narrowed, preserved)
+    private def case_pattern(cond) : {String, Bool}?
+      return {"Nil", false} if cond.is_a?(Crystal::NilLiteral)
+      return unless cond.is_a?(Crystal::Path | Crystal::Generic)
+      return unless name = @query.resolve_type_name(cond.to_s, namespace: @current_type_name)
+      return unless (info = @query.find_type_info(name)) && !info.kind.constant?
+      if info.kind.alias?
+        return unless target = @query.resolve_alias_target(name)
+        return unless resolved = @query.resolve_type_name(target[0], namespace: target[1])
+        return {resolved, false}
+      end
+      {name, cond.is_a?(Crystal::Path)}
+    end
+
+    private def matches_case_type?(type, pattern)
+      name, bare = pattern
+      return true if type == name || name == "Object"
+      ancestors = @query.type_hierarchy_depths(type)
+      return true if ancestors.has_key?(name)
+      bare && name.includes?('(') && ancestors.any? { |ancestor, _| ancestor.partition('(').first == name.partition('(').first }
+    end
+
+    private def body_type_names(name : String) : Array(String)
+      specialized_body_types(name) || resolve_type_names(name)
+    end
+
+    private def specialized_body_types(name : String) : Array(String)?
+      return unless body = @method_body
+      return if body.bindings.empty? || body.bindings.all?(&.empty?)
+      return unless body.bindings.any? { |map| TypeUtils.substitute_generic_params(name, map) != name }
+      body.bindings.flat_map do |mapping|
+        TypeUtils.expand_type_names(@query.resolve_type_name_deep(name, @current_type_name, bindings: mapping))
+      end.uniq
     end
 
     private def current_state

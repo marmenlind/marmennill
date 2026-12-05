@@ -38,7 +38,7 @@ module Crystalline::Lightweight
     @direct_subtypes_cache : Hash(String, Array(String))? = nil
     @known_type_bases_cache : Set(String)? = nil
     @parsed_yield_defs : Hash(String, Crystal::Def?)? = nil
-    alias UntypedArgKey = {String, Int32, Int32}
+    alias UntypedArgKey = {String, String?, Int32, Int32}
     alias UntypedArgEntry = {Hash(String, Array(String)), Hash(String, Set(String))}
     @untyped_arg_types : Hash(UntypedArgKey, UntypedArgEntry)? = nil
 
@@ -47,6 +47,10 @@ module Crystalline::Lightweight
 
     def overlay? : Bool
       !@overlay.nil?
+    end
+
+    def summary? : Bool
+      !@summary.nil?
     end
 
     def parsed_yield_def(body : String) : Crystal::Def?
@@ -1008,10 +1012,10 @@ module Crystalline::Lightweight
       [] of String
     end
 
-    def instantiated_instance_vars(definition : Crystal::Def, filename : String? = nil) : Summary::FieldTypes?
-      return if @overlay || definition.receiver
+    def method_body(definition : Crystal::Def, filename : String?) : Summary::MethodBody?
+      return if @overlay
       if (summary = @summary) && filename && (site = MethodSite.for(definition, filename))
-        summary.instantiated_instance_vars(site)
+        summary.method_bodies[site]?
       end
     end
 

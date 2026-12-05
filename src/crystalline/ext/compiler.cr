@@ -13,6 +13,47 @@ module Crystal
   class Program < NonGenericModuleType
     # Make it possible to compile in-memory.
     property file_overrides : Hash(String, String)? = nil
+    getter(method_body_instances) { Hash(Def, MethodBodyInstances).new.compare_by_identity }
+  end
+
+  class MethodBodyInstances
+    getter arguments = {} of String => Set(Type?)
+    getter receivers = Set(Type).new
+    getter bindings = Set({GenericInstanceType?, Hash(String, TypeVar)?}).new
+
+    def add(match : Match, instance : Def, receiver : Type)
+      match.def.args.each_with_index do |formal, i|
+        next if formal.name.empty? || i == match.def.splat_index
+        actual = instance.args[i]?
+        actual = instance.args.find(&.name.==(formal.name)) unless actual.try(&.name) == formal.name
+        (arguments[formal.name] ||= Set(Type?).new) << actual.try(&.type?)
+      end
+      context = match.context
+      owner = context.defining_type.instance_type.as?(GenericInstanceType)
+      if owner || match.def.free_vars
+        receivers << receiver if owner && !receiver.metaclass? && !receiver.unbound?
+        free_vars = context.bound_free_vars
+        free_vars = nil if free_vars.try(&.empty?)
+        unless bindings.includes?({owner, free_vars})
+          bindings << {owner, free_vars.try(&.dup)}
+        end
+      end
+    end
+  end
+
+  class Call
+    def instantiate(signature, matches, owner, self_type, with_autocast)
+      previous_def.tap do |instances|
+        matches.each_with_index do |match, index|
+          source = match.def
+          next if source.new?
+          next if source.args.empty? && !source.free_vars && !match.context.defining_type.instance_type.is_a?(GenericInstanceType)
+          next unless source.location.try(&.filename).is_a?(String)
+          body = program.method_body_instances[source] ||= MethodBodyInstances.new
+          body.add(match, instances[index], self_type || match.context.instantiated_type)
+        end
+      end
+    end
   end
 
   class SemanticVisitor < Visitor

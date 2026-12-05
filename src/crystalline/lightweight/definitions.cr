@@ -20,11 +20,11 @@ module Crystalline::Lightweight
 
     # Computes the definitions and their miss reason in a single pass, so
     # that workspace logging does not double the cost of a miss.
-    def self.definitions_and_reason(source : String, file_uri : URI, line_number : Int32, column_number : Int32, query : Query?, scope : Proc(Set(String))? = nil) : {Array(LSP::Location)?, String}
-      new(source, file_uri, line_number, column_number, query, scope).definitions_or_reason
+    def self.definitions_and_reason(source : String, file_uri : URI, line_number : Int32, column_number : Int32, query : Query?, scope : Proc(Set(String))? = nil, *, filename : String? = nil) : {Array(LSP::Location)?, String}
+      new(source, file_uri, line_number, column_number, query, scope, filename).definitions_or_reason
     end
 
-    def initialize(@source : String, @file_uri : URI, @line_number : Int32, @column_number : Int32, @query : Query?, @scope : Proc(Set(String))? = nil)
+    def initialize(@source : String, @file_uri : URI, @line_number : Int32, @column_number : Int32, @query : Query?, @scope : Proc(Set(String))? = nil, @filename : String? = nil)
     end
 
     def definitions_or_reason : {Array(LSP::Location)?, String}
@@ -47,7 +47,7 @@ module Crystalline::Lightweight
       span = Resolver.token_span(line, @column_number)
       mask = SourceMask.new(@source)
       if query = @query
-        if op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, query, mask, allow_preceding: span.nil?)
+        if op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, query, mask, allow_preceding: span.nil?, filename: @filename)
           return binary_operator_definitions(op_result[0], op_result[1])
         end
       end
@@ -84,7 +84,7 @@ module Crystalline::Lightweight
       end
 
       if token == "super"
-        method = @query.try { |query| Resolver.super_at(@source, @line_number, start_index, query) }
+        method = @query.try { |query| Resolver.super_at(@source, @line_number, start_index, query, filename: @filename) }
         locations = method.try { |target| build_method_locations([target]) }
         return {locations, locations ? "resolved super" : "no matching ancestor method"}
       end
@@ -112,7 +112,7 @@ module Crystalline::Lightweight
         # A bare method name may be a self-call: resolve it against the
         # enclosing type before falling back to top-level methods.
         if query = @query
-          if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query)
+          if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query, filename: @filename)
             if type_names = inference.self_types[0]?
               unless type_names.empty?
                 call = Resolver.call_at(inference, @line_number + 1, start_index + 1)
@@ -149,7 +149,7 @@ module Crystalline::Lightweight
     end
 
     private def locations_for_method(receiver : String, method_name : String, analysis_column : Int32, query : Query) : Array(LSP::Location)?
-      type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query)
+      type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query, filename: @filename)
       return if type_names.empty?
 
       exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, method_name, call, inference, query)
@@ -190,7 +190,7 @@ module Crystalline::Lightweight
       # `Workspace` inside `Crystalline::Controller` jumps to the type's
       # indexed definition in another file.
       if query = @query
-        if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query)
+        if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query, filename: @filename)
           if resolved = query.resolve_type_name(type_name, namespace: inference.current_type_name)
             if type_info = query.find_type(resolved)
               if declarations = query.type_declarations(resolved, @scope)
@@ -231,7 +231,7 @@ module Crystalline::Lightweight
       end
 
       if query = @query
-        if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query)
+        if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query, filename: @filename)
           type_names = if Resolver.class_var_name?(var_name)
                          inference.types_for_class_var(var_name)
                        else

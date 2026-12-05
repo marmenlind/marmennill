@@ -27,12 +27,43 @@ module Crystalline::Lightweight
     include TypeLookup
     alias FieldTypes = Hash(String, Array(String))
     getter types = {} of String => SummaryType
-    @generic_method_fields = {} of MethodSite => Array(FieldTypes)
+    class MethodBody
+      getter arguments = FieldTypes.new
+      getter virtual_arguments = {} of String => Set(String)
+      getter fields = [] of FieldTypes
+      getter bindings = [] of Hash(String, String)
+
+      def add_argument(name : String, type : Crystal::Type)
+        types = arguments[name] ||= [] of String
+        TypeUtils.expand_type_names(type.to_s).each do |raw|
+          value = raw.lchop("::")
+          types << value unless types.includes?(value)
+        end
+        if type.is_a?(Crystal::UnionType)
+          type.union_types.each { |member| record_virtual_argument(name, member) }
+        else
+          record_virtual_argument(name, type)
+        end
+      end
+
+      private def record_virtual_argument(name, type)
+        if type.virtual? || type.virtual_metaclass? || type.module?
+          (virtual_arguments[name] ||= Set(String).new) << type.devirtualize.to_s.lchop("::")
+        end
+      end
+
+      def instance_vars
+        fields.reduce? { |left, right| left.merge(right) { |_, previous, added| previous | added } }
+      end
+    end
+
+    getter method_bodies = {} of MethodSite => MethodBody
     @visited_types = Set(String).new
 
     def self.from_result(result : Crystal::Compiler::Result) : self
       new.tap do |summary|
         summary.process_type(result.program)
+        summary.read_method_bodies(result.program)
         summary.prepare_lookup_tables
         summary.types.each_value(&.prepare_method_lookup)
       end
@@ -62,23 +93,36 @@ module Crystalline::Lightweight
       process_type(type.metaclass) if type.metaclass != type
 
       if type.is_a?(Crystal::DefInstanceContainer)
-        fields = nil.as(FieldTypes?)
-        type.def_instances.each_value do |typed_def|
-          summarize_typed_def(type, typed_def)
-          owner = typed_def.original_owner?
-          next unless owner.is_a?(Crystal::GenericType) || owner.is_a?(Crystal::GenericInstanceType)
-          next unless site = MethodSite.for(typed_def)
-          fields ||= concrete_fields(type)
-          next if fields.empty?
-          contexts = @generic_method_fields[site] ||= [] of FieldTypes
-          contexts << fields unless contexts.last?.same?(fields)
-        end
+        type.def_instances.each_value { |typed_def| summarize_typed_def(type, typed_def) }
       end
     end
 
-    def instantiated_instance_vars(site : MethodSite) : FieldTypes?
-      @generic_method_fields[site]?.try &.reduce do |left, right|
-        left.merge(right) { |_, previous, added| previous | added }
+    protected def read_method_bodies(program : Crystal::Program)
+      fields_by_type = {} of Crystal::Type => FieldTypes
+      program.method_body_instances.each do |definition, instances|
+        next unless site = MethodSite.for(definition)
+        body = @method_bodies[site] ||= MethodBody.new
+        instances.arguments.each do |name, types|
+          next if types.includes?(nil)
+          types.each { |type| body.add_argument(name, type.not_nil!) }
+        end
+        instances.receivers.each do |receiver|
+          fields = fields_by_type[receiver] ||= concrete_fields(receiver)
+          body.fields << fields unless fields.empty? || body.fields.any?(&.same?(fields))
+        end
+        instances.bindings.each do |scope, free_vars|
+          mapping = {} of String => String
+          if scope && !scope.unbound?
+            scope.type_vars.each do |name, value|
+              mapping[name] = value.type.to_s if value.is_a?(Crystal::Var) && value.type?
+            end
+          end
+          definition.free_vars.try &.each { |name| mapping.delete(name) }
+          free_vars.try &.each do |name, value|
+            mapping[name] = value.to_s if value.is_a?(Crystal::Type) && !value.unbound?
+          end
+          body.bindings << mapping unless body.bindings.includes?(mapping)
+        end
       end
     end
 

@@ -7,9 +7,20 @@ module Crystalline::Lightweight
       getter exact_map = {} of String => Set(String)
       getter virtual_map = {} of String => Set(String)
       getter owner : String?
+      getter method : MethodInfo
       property? matched = false
 
-      def initialize(@definition : Crystal::Def, @untyped : Array(Crystal::Arg), @owner : String?)
+      def initialize(@definition : Crystal::Def, @untyped : Array(Crystal::Arg), @owner : String?, @method : MethodInfo)
+      end
+
+      def merge(other : CallSiteSeed)
+        @matched ||= other.matched?
+        other.types.each do |name, added|
+          list = @types[name] ||= [] of String
+          added.each { |type_name| list << type_name unless list.includes?(type_name) }
+        end
+        other.exact_map.each { |name, set| (@exact_map[name] ||= Set(String).new).concat(set) }
+        other.virtual_map.each { |name, set| (@virtual_map[name] ||= Set(String).new).concat(set) }
       end
     end
 
@@ -25,7 +36,7 @@ module Crystalline::Lightweight
       end
 
       def visit(node : Crystal::Call)
-        return true unless node.name == @seed.definition.name && node.has_any_args?
+        return true unless node.name == @seed.definition.name && node.has_any_args? && @seed.method.accepts?(node)
         @saw_call = true
         return true if @seed.owner ? node.global? : node.obj
         scope = @scopes[@scope.object_id] ||= CallScope.new(@scope, @namespace)
@@ -75,9 +86,12 @@ module Crystalline::Lightweight
 
     @call_replay : CallReplay?
     @pending_child_visitor : ChildVisitor? = nil
+    @seeding_path : Set(UInt64)?
+    @unseeded_caller_args : Set(String)?
+    @needs_caller_args = false
 
     private def pending_calls_resolved? : Bool
-      !!@call_replay.try(&.calls.empty?)
+      @needs_caller_args || !!@call_replay.try(&.calls.empty?)
     end
 
     private def without_pending_calls(&)
@@ -109,26 +123,42 @@ module Crystalline::Lightweight
       process_call(call, apply_cursor_bounds: false) unless pending_calls_resolved?
     end
 
-    private def seed_arg_types(definition : Crystal::Def, ast : Crystal::ASTNode)
-      seed_declared_arg_types(definition)
+    private def seed_arg_types(definition : Crystal::Def, ast : Crystal::ASTNode, body : Summary::MethodBody? = nil)
+      seed_declared_arg_types(definition, body)
 
-      untyped = definition.args.select { |arg| arg.restriction.nil? && !arg.name.empty? }
+      untyped = definition.args.select { |arg| arg.restriction.nil? && !arg.name.empty? && !body.try(&.arguments.has_key?(arg.name)) }
       return if untyped.empty?
 
-      if cache_key = definition.location.try { |loc| {@source, loc.line_number, loc.column_number} }
+      if cache_key = definition.location.try { |loc| {@source, @filename, loc.line_number, loc.column_number} }
         if cached = @query.cached_untyped_arg_types(cache_key)
           cached[0].each { |name, types| set_local_types(name, types, cached[1][name]?) }
           return
         end
       end
 
-      owner = definition_owner(definition, @current_type_name)
-      seed = CallSiteSeed.new(definition, untyped, owner.try(&.partition('(').first))
+      owner = definition_owner(definition, @current_type_name).try(&.partition('(').first)
+      method = MethodInfo.new(
+        definition.name,
+        owner || "::",
+        Index.arguments_for(definition),
+        nil,
+        class_method: !!definition.receiver,
+        yields: !!definition.block_arity,
+        double_splat: definition.double_splat.try { |arg| ArgInfo.new(arg.name, arg.restriction.try(&.to_s)) },
+      )
+      seed = CallSiteSeed.new(definition, untyped, owner, method)
       collector = CallSiteCollector.new(seed, ast)
       ast.accept(collector)
-      collector.scopes.each_value do |scope|
-        caller = Inference.new(@source, @line, @column, @query, @filename)
-        caller.replay_calls(ast, scope, seed)
+      top_level = @seeding_path.nil?
+      path = @seeding_path || Set(UInt64).new
+      added = path.add?(definition.object_id)
+      begin
+        collector.scopes.each_value do |scope|
+          caller = Inference.new(@source, @line, @column, @query, @filename)
+          caller.replay_calls(ast, scope, seed, path)
+        end
+      ensure
+        path.delete(definition.object_id) if added
       end
       if seed.types.empty? && (!collector.saw_call? || seed.matched?)
         collect_same_name_arg_types(ast, untyped, seed.types)
@@ -138,20 +168,30 @@ module Crystalline::Lightweight
         seed.virtual_map[name]?.try { |virtual| exact.subtract(virtual) }
         remove_exact_ancestors!(normalized_types(seed.types[name]), exact)
       end
-      @query.cache_untyped_arg_types(cache_key, {seed.types, seed.exact_map}) if cache_key
+      @query.cache_untyped_arg_types(cache_key, {seed.types, seed.exact_map}) if cache_key && top_level
       seed.types.each { |name, types| set_local_types(name, types, seed.exact_map[name]?) }
     end
 
-    private def seed_declared_arg_types(definition : Crystal::Def)
+    private def seed_declared_arg_types(definition : Crystal::Def, body : Summary::MethodBody? = nil)
       definition.args.each do |arg|
-        if arg.restriction
-          seed_arg_restriction(arg)
-        elsif default = arg.default_value
-          default_types = infer_types(default)
-          set_local_types(arg.name, default_types, exact_types(default)) unless default_types.empty?
-        end
+        seed_arg_restriction(arg)
       end
       definition.block_arg.try { |arg| seed_arg_restriction(arg) }
+      definition.args.each do |arg|
+        next if arg.restriction
+        next unless default = arg.default_value
+        default_types = infer_types(default)
+        set_local_types(arg.name, default_types, exact_types(default)) unless default_types.empty?
+      end
+      if body
+        definition.args.each do |arg|
+          next unless types = body.arguments[arg.name]?
+          exact = types.to_set
+          body.virtual_arguments[arg.name]?.try { |virtual| exact.subtract(virtual) }
+          remove_exact_ancestors!(types, exact)
+          set_local_types(arg.name, types, exact)
+        end
+      end
     end
 
     private def seed_arg_restriction(arg : Crystal::Arg)
@@ -161,7 +201,11 @@ module Crystalline::Lightweight
         parts = (restriction.inputs || [] of Crystal::ASTNode).map(&.to_s) + [restriction.output.try(&.to_s) || "Nil"]
         restriction_text = "Proc(#{parts.join(", ")})"
       end
-      set_local_types(arg.name, resolve_type_names(restriction_text))
+      resolved = body_type_names(restriction_text)
+      if resolved.empty? && restriction.is_a?(Crystal::ProcNotation)
+        resolved = resolve_type_names("Proc")
+      end
+      set_local_types(arg.name, resolved)
     end
 
     private def append_arg_types(types : Hash(String, Array(String)), name : String, added : Array(String))
@@ -205,12 +249,21 @@ module Crystalline::Lightweight
     end
 
     private def record_call_site_arguments(call : Crystal::Call, seed : CallSiteSeed)
+      if (unseeded = @unseeded_caller_args) && (obj = call.obj) && uses_unseeded_var?(obj, unseeded)
+        @needs_caller_args = true
+        return
+      end
       return unless calls_definition?(call, seed)
       seed.matched = true
       seed.untyped.each do |arg|
         next unless value = call_arg_value(call, seed.definition, arg)
         inferred = infer_types(value)
-        next if inferred.empty?
+        if inferred.empty?
+          if (unseeded = @unseeded_caller_args) && uses_unseeded_var?(value, unseeded)
+            @needs_caller_args = true
+          end
+          next
+        end
         append_arg_types(seed.types, arg.name, inferred)
         exact = exact_types(value)
         normalized_types(inferred).each do |type_name|
@@ -220,18 +273,68 @@ module Crystalline::Lightweight
       end
     end
 
-    protected def replay_calls(@ast : Crystal::ASTNode, scope : CallScope, seed : CallSiteSeed)
+    private def uses_unseeded_var?(node : Crystal::ASTNode, names : Set(String)) : Bool
+      case node
+      when Crystal::Var
+        names.includes?(node.name) && types_for(node.name).empty?
+      when Crystal::Call
+        (obj = node.obj) ? uses_unseeded_var?(obj, names) : false
+      else
+        false
+      end
+    end
+
+    protected def replay_calls(@ast : Crystal::ASTNode, scope : CallScope, seed : CallSiteSeed, path : Set(UInt64))
       node, namespace = scope.node, scope.namespace
       @current_type_name = namespace
+      @seeding_path = path
+      body = nil.as(Summary::MethodBody?)
+      unseeded_args = nil.as(Set(String)?)
+      initial = nil
       if definition = node.as?(Crystal::Def)
         @current_def = definition
         @current_type_name = definition_owner(definition, namespace)
         @class_method_context = !!definition.receiver
-        seed_declared_arg_types(definition)
+        seed_indexed_ivar_types
+        @method_body = body = @query.method_body(definition, @filename)
+        seed_declared_arg_types(definition, body)
+        if fields = body.try(&.instance_vars)
+          @instance_var_types.merge!(fields)
+        end
+        unless path.includes?(definition.object_id)
+          names = definition.args.compact_map do |arg|
+            arg.name if !arg.restriction && !arg.name.empty? && !@local_types.has_key?(arg.name)
+          end
+          unless names.empty?
+            unseeded_args = names.to_set
+            initial = current_state
+          end
+        end
       else
         @class_method_context = !!namespace
+        seed_indexed_ivar_types
       end
-      @call_replay = CallReplay.new(scope.calls, seed)
+
+      scope_seed = CallSiteSeed.new(seed.definition, seed.untyped, seed.owner, seed.method)
+      @unseeded_caller_args = unseeded_args
+      @needs_caller_args = false
+      @call_replay = CallReplay.new(scope.calls.dup, scope_seed)
+      replay_scope_body(node)
+
+      if @needs_caller_args && initial && (definition = node.as?(Crystal::Def))
+        restore_state(initial)
+        @unseeded_caller_args = nil
+        @needs_caller_args = false
+        without_pending_calls { seed_arg_types(definition, @ast.not_nil!, body) }
+        scope_seed = CallSiteSeed.new(seed.definition, seed.untyped, seed.owner, seed.method)
+        @call_replay = CallReplay.new(scope.calls.dup, scope_seed)
+        replay_scope_body(node)
+      end
+
+      seed.merge(scope_seed)
+    end
+
+    private def replay_scope_body(node : Crystal::ASTNode)
       case node
       when Crystal::Def, Crystal::ClassDef, Crystal::ModuleDef
         process_node(node.body, apply_cursor_bounds: false)
@@ -246,6 +349,7 @@ module Crystalline::Lightweight
       if named = call.named_args.try(&.find { |named_arg| named_arg.name == arg.external_name })
         named.value
       elsif (arg_index = definition.args.index(&.same?(arg))) && ((splat = definition.splat_index).nil? || arg_index < splat)
+        return nil if call.args[0..arg_index]?.try(&.any? { |value| value.is_a?(Crystal::Splat | Crystal::DoubleSplat) })
         call.args[arg_index]?
       end
     end

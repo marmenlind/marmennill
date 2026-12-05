@@ -590,7 +590,7 @@ class Crystalline::Workspace
     if text_document = @opened_documents[file_uri.to_s]?
       source = fix_source(text_document.contents)
       if query = lightweight_query_for(text_document)
-        filename = file_uri.decoded_path if !query.overlay? && semantic_cache_allowed?(file_uri)
+        filename = file_uri.decoded_path if query.summary? && !query.overlay? && semantic_cache_allowed?(file_uri)
         hover, reason = Crystalline::Lightweight::Hover.hover_and_reason(source, position.line, position.character, query, filename: filename)
         if hover
           LSP::Log.info { "[hover] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
@@ -686,7 +686,8 @@ class Crystalline::Workspace
           project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports))
         }
       end
-      locations, reason = Crystalline::Lightweight::Definitions.definitions_and_reason(source, file_uri, position.line, position.character, query, scope)
+      filename = file_uri.decoded_path if query && query.summary? && !query.overlay? && semantic_cache_allowed?(file_uri)
+      locations, reason = Crystalline::Lightweight::Definitions.definitions_and_reason(source, file_uri, position.line, position.character, query, scope, filename: filename)
       if locations
         LSP::Log.info { "[definitions] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
         return locations

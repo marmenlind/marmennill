@@ -1331,9 +1331,9 @@ module Crystalline::Lightweight
       nil
     end
 
-    protected def method_info_for(definition : Crystal::Def | Crystal::Macro, *, owner : String, class_method = false, is_macro = false)
+    def self.arguments_for(definition : Crystal::Def | Crystal::Macro)
       splat_index = definition.responds_to?(:splat_index) ? definition.splat_index : nil
-      args = definition.args.map_with_index do |arg, index|
+      definition.args.map_with_index do |arg, index|
         ArgInfo.new(
           name: arg.name.to_s,
           restriction: arg.restriction.try(&.to_s),
@@ -1342,6 +1342,10 @@ module Crystalline::Lightweight
           external_name: arg.external_name == arg.name ? nil : arg.external_name,
         )
       end
+    end
+
+    protected def method_info_for(definition : Crystal::Def | Crystal::Macro, *, owner : String, class_method = false, is_macro = false)
+      args = Index.arguments_for(definition)
 
       double_splat = definition.responds_to?(:double_splat) ? definition.double_splat.try { |arg| arg_info_for(arg) } : nil
       block_arg = definition.responds_to?(:block_arg) ? definition.block_arg.try { |arg| arg_info_for(arg) } : nil
