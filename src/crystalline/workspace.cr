@@ -473,9 +473,14 @@ class Crystalline::Workspace
   end
 
   private def changed_dependencies(project : Project)
+    root = project.root_uri.decoded_path
+    dependencies_incomplete = project.dependencies.size <= 1
     @documents_mutex.synchronize do
       @opened_documents.values.select do |opened|
-        project.dependencies.includes?(opened.uri.decoded_path) && changed_dependency?(opened)
+        path = opened.uri.decoded_path
+        dependency = project.dependencies.includes?(path) ||
+                     dependencies_incomplete && path.starts_with?(root + "/")
+        dependency && changed_dependency?(opened)
       end
     end
   end

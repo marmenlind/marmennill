@@ -595,6 +595,138 @@ describe Crystalline::Workspace do
     end
   end
 
+  it "refreshes edited method hovers and definitions and restores them after revert and close" do
+    source = <<-CRYSTAL
+      class __LabEiBox
+        def val
+          1_i32
+        end
+      end
+
+      __lab_ei_b = __LabEiBox.new.val
+      __lab_ei_b
+    CRYSTAL
+    edited = <<-CRYSTAL
+      class __LabEiBox
+        def label
+          "box"
+        end
+
+        def val
+          true
+        end
+      end
+
+      __lab_ei_b = __LabEiBox.new.val
+      __lab_ei_b
+    CRYSTAL
+
+    with_workspace_document(source) do |server, workspace, uri|
+      project = workspace.projects.first
+      fixed_source = Crystalline::BrokenSourceFixer.fix(source)
+      base = Crystalline::Lightweight::Index.from_source(fixed_source, uri.decoded_path).not_nil!
+      original_method = base.types["L_LabEiBox"].methods.find! { |method| method.name == "val" }
+      summary = Crystalline::Lightweight::Summary.new
+      summary_type = Crystalline::Lightweight::SummaryType.new("L_LabEiBox")
+      summary_type.methods << original_method.copy_with(return_type: "Int32")
+      summary.types["L_LabEiBox"] = summary_type
+      project.lightweight_index = base
+      project.semantic_summary = summary
+      project.dependencies << uri.decoded_path
+
+      change = ->(contents : String, version : Int32) {
+        workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+          text_document: LSP::VersionedTextDocumentIdentifier.new(uri: uri.to_s, version: version),
+          content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: contents)],
+        ))
+      }
+      hover_for = ->(contents : String) {
+        line = contents.lines(chomp: false).index! { |entry| entry.includes?("__lab_ei_b") && !entry.includes?("=") }
+        workspace.hover(server, uri, LSP::Position.new(line: line, character: 2)).not_nil!.contents.as(LSP::MarkupContent).value
+      }
+      definition_line = ->(contents : String) {
+        lines = contents.lines(chomp: false)
+        line = lines.index! { |entry| entry.includes?("__LabEiBox.new.val") }
+        locations = workspace.definitions(server, uri, LSP::Position.new(line: line, character: lines[line].rindex("val").not_nil! + 1)).as(Array(LSP::Location))
+        locations.map(&.range.start.line).should eq([lines.index! { |entry| entry.includes?("def val") }])
+      }
+
+      change.call(edited, 2)
+      hover_for.call(edited).should contain("Bool")
+      definition_line.call(edited)
+
+      change.call(source, 3)
+      hover_for.call(source).should contain("Int32")
+      definition_line.call(source)
+
+      change.call(edited, 4)
+      hover_for.call(edited).should contain("Bool")
+      workspace.close_document(server, LSP::DidCloseTextDocumentParams.new(text_document: LSP::TextDocumentIdentifier.new(uri: uri.to_s)))
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 5, text: source),
+      ))
+      hover_for.call(source).should contain("Int32")
+      definition_line.call(source)
+    end
+  end
+
+  it "applies an unsaved dependency edit to hover and definitions in an open sibling" do
+    main_source = <<-CRYSTAL
+      require "./box"
+
+      box = CrossBox.new
+      box.val
+    CRYSTAL
+    box_source = <<-CRYSTAL
+      class CrossBox
+        def val
+          1_i32
+        end
+      end
+    CRYSTAL
+    edited_box = <<-CRYSTAL
+      class CrossBox
+        def label
+          "box"
+        end
+
+        def val
+          true
+        end
+      end
+    CRYSTAL
+
+    with_workspace_document(main_source) do |server, workspace, main_uri|
+      box_path = File.join(File.dirname(main_uri.decoded_path), "box.cr")
+      File.write(box_path, box_source)
+      box_uri = URI.parse("file://#{box_path}")
+      project = workspace.projects.first
+      project.dependencies << main_uri.decoded_path
+      box_index = Crystalline::Lightweight::Index.from_source(box_source, box_path).not_nil!
+      main_index = Crystalline::Lightweight::Index.from_source(main_source, main_uri.decoded_path).not_nil!
+      project.lightweight_index = Crystalline::Lightweight::Index.merge([box_index, main_index])
+      original_method = box_index.types["CrossBox"].methods.find! { |method| method.name == "val" }
+      summary = Crystalline::Lightweight::Summary.new
+      summary_type = Crystalline::Lightweight::SummaryType.new("CrossBox")
+      summary_type.methods << original_method.copy_with(return_type: "Int32")
+      summary.types["CrossBox"] = summary_type
+      project.semantic_summary = summary
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: box_uri.to_s, language_id: "crystal", version: 1, text: box_source),
+      ))
+
+      workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+        text_document: LSP::VersionedTextDocumentIdentifier.new(uri: box_uri.to_s, version: 2),
+        content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: edited_box)],
+      ))
+
+      hover = workspace.hover(server, main_uri, LSP::Position.new(line: 3, character: 6)).not_nil!
+      hover.contents.as(LSP::MarkupContent).value.should contain("Bool")
+      locations = workspace.definitions(server, main_uri, LSP::Position.new(line: 3, character: 6)).as(Array(LSP::Location))
+      locations.map(&.range.start.line).should eq([edited_box.lines(chomp: false).index! { |line| line.includes?("def val") }])
+    end
+  end
+
   it "uses dirty-buffer hover for relative namespace tuple and try chains" do
     source = <<-CRYSTAL
       module Outer

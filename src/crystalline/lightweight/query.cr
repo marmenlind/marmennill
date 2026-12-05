@@ -638,6 +638,7 @@ module Crystalline::Lightweight
       end
       methods.map do |method|
         next method unless method.return_type.nil?
+        next method if method.location && @overlay.try(&.source_files.includes?(method.location.not_nil!.original_filename))
         key = {method.name, method.class_method, method.yields, method.location, method.location ? 0 : method.args.size}
         if return_type = summary_returns[key]?
           method.copy_with(return_type: return_type)
