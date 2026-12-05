@@ -690,4 +690,77 @@ describe Crystalline::BrokenSourceFixer do
       expect_raises(Crystal::SyntaxException) { Crystal::Parser.parse(fixed) }
     end
   end
+
+  describe "unfinished string interpolations" do
+    it "repairs dot and prefix cuts inside interpolations and enclosing brace blocks" do
+      [
+        <<-CRYSTAL,
+          class Holder
+            def initialize(@client : Client)
+              @name = "\#{@client.
+              @after = 1
+            end
+          end
+        CRYSTAL
+        <<-CRYSTAL,
+          class Holder
+            def initialize(@client : Client)
+              @name = "\#{@client.ch
+              @after = 1
+            end
+          end
+        CRYSTAL
+        <<-CRYSTAL,
+          def send_frame
+            work
+          rescue ex : IO::TimeoutError
+            @log.info { "Timeout while sending (\#{ex.
+            close_socket
+          rescue ex
+            @log.error { "Other: \#{ex.inspect}" }
+          end
+        CRYSTAL
+        <<-CRYSTAL,
+          def send_frame
+            work
+          rescue ex : IO::TimeoutError
+            @log.info { "Timeout while sending (\#{ex.in
+            close_socket
+          rescue ex
+            @log.error { "Other: \#{ex.inspect}" }
+          end
+        CRYSTAL
+        <<-CRYSTAL,
+          class Holder
+            def initialize(receiver : Receiver)
+              @label = "😀 \#{receiver.}"
+            end
+          end
+        CRYSTAL
+        <<-CRYSTAL,
+          class Holder
+            def initialize(receiver : Receiver)
+              @label = "😀 \#{receiver.pro
+        CRYSTAL
+      ].each do |source|
+        fixed = Crystalline::BrokenSourceFixer.fix(source)
+        Crystal::Parser.parse(fixed)
+      end
+    end
+
+    it "keeps valid multiline interpolations and trailing member names intact" do
+      source = <<-CRYSTAL
+        def demo(name : String)
+          s = "\#{
+            name.upcase
+          }"
+          name.upcase
+      CRYSTAL
+
+      fixed = Crystalline::BrokenSourceFixer.fix(source)
+      Crystal::Parser.parse(fixed)
+      fixed.should contain("name.upcase\n")
+      fixed.should_not contain("upcaseplaceholder")
+    end
+  end
 end

@@ -1,5 +1,6 @@
 require "compiler/crystal/syntax"
 require "./position_utils"
+require "./source_mask"
 
 class Crystalline::CompletionContext
   record TokenSpan,
@@ -41,12 +42,9 @@ class Crystalline::CompletionContext
       # can still run on the fragment.
       [] of TokenSpan
     end
-    # The lexer lexes a `#{` inside a string as the start of a comment, and
-    # the cursor is "inside a string" per the delimiter scan — but an
-    # interpolation is code: completion should still work there
-    # (`"#{position.`).
-    in_interpolation = (interp = @line.rindex("\#{", @cursor)) && !@line[interp + 2, @cursor - interp - 2].includes?('}')
-    return if !in_interpolation && (inside_comment?(tokens) || inside_delimited_literal?(tokens))
+    mask = SourceMask.new(@line)
+    return if mask.comment_or_string?(0, @cursor)
+    return if !mask.inside_interpolation?(0, @cursor) && (inside_comment?(tokens) || inside_delimited_literal?(tokens))
 
     trigger = @trigger_character
     if trigger.nil? || trigger.matches?(/\A[A-Za-z]\z/) || trigger == "_"
@@ -80,6 +78,9 @@ class Crystalline::CompletionContext
       if operator = preceding_colon_colon(tokens, fragment_start)
         @analysis_column = operator.start_char
         @replace_start = operator.end_char
+      elsif fragment_start >= 2 && @line[fragment_start - 2, 2] == "::"
+        @analysis_column = fragment_start - 2
+        @replace_start = fragment_start
       end
     when "@"
       # The replace range covers the sigil (`@documents_`), so the edit

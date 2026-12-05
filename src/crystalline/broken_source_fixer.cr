@@ -13,26 +13,37 @@ class Crystalline::BrokenSourceFixer
     # recover from: append a placeholder identifier so the rest of the source
     # still parses (and completion on the receiver keeps working).
     lines = source.lines.map do |line|
-      # A trailing dot inside a comment is sentence punctuation, not a
-      # method-call receiver: never append the placeholder there.
       if !line.lstrip.starts_with?("#") && (dot_index = trailing_dot_index(line))
-        # The truncation deleted the line's tail, which may have held the
-        # closing delimiters of calls opened before the dot: re-close them
-        # right after the placeholder so the rest of the file still parses.
-        closers = missing_closers(line[0...dot_index])
-        # A cut inside the true-branch of a ternary (`cond ? foo.`) deleted
-        # the else branch: supply `: nil` or the parser stops at the next
-        # `end` expecting the ternary's `:`.
-        ternary = ternary_else_suffix(line[0...dot_index])
-        "#{line[0...dot_index + 1]}placeholder#{closers}#{ternary}#{line[dot_index + 1..]}#{line.ends_with?('\n') ? '\n' : ""}"
+        prefix_stack = [] of Char
+        in_comment = scan_line_delimiters!(prefix_stack, line[0...dot_index])
+        if in_comment || prefix_stack.last?.in?('"', '\'')
+          line
+        else
+          candidate = "#{line[0...dot_index + 1]}placeholder#{line[dot_index + 1..]}"
+          candidate_stack = [] of Char
+          scan_line_delimiters!(candidate_stack, candidate)
+          closers = closers_for_delimiters(candidate_stack)
+          ternary = ternary_else_suffix(candidate)
+          "#{candidate}#{closers}#{ternary}#{line.ends_with?('\n') ? '\n' : ""}"
+        end
       elsif !line.lstrip.starts_with?("#") && (sigil_match = line.match(/@+$/))
-        # A lone sigil (`@` or `@@`) mid-edit is the same kind of error:
-        # give it a placeholder name so the rest of the source parses.
-        "#{line[0...sigil_match.begin(0)]}#{sigil_match[0]}placeholder#{line.ends_with?('\n') ? '\n' : ""}"
+        prefix_stack = [] of Char
+        in_comment = scan_line_delimiters!(prefix_stack, line[0...sigil_match.begin(0)])
+        if in_comment || prefix_stack.last?.in?('"', '\'')
+          line
+        else
+          closers = prefix_stack.includes?('#') ? closers_for_delimiters(prefix_stack) : ""
+          "#{line[0...sigil_match.begin(0)]}#{sigil_match[0]}placeholder#{closers}#{line.ends_with?('\n') ? '\n' : ""}"
+        end
       elsif !line.lstrip.starts_with?("#") && (colon_match = line.match(/::$/))
-        # A trailing `::` (e.g. `when Severity::` mid-edit) needs a CONST
-        # name after it before the source parses.
-        "#{line[0...colon_match.begin(0)]}::Placeholder#{line.ends_with?('\n') ? '\n' : ""}"
+        prefix_stack = [] of Char
+        in_comment = scan_line_delimiters!(prefix_stack, line[0...colon_match.begin(0)])
+        if in_comment || prefix_stack.last?.in?('"', '\'')
+          line
+        else
+          closers = prefix_stack.includes?('#') ? closers_for_delimiters(prefix_stack) : ""
+          "#{line[0...colon_match.begin(0)]}::Placeholder#{closers}#{line.ends_with?('\n') ? '\n' : ""}"
+        end
       else
         line
       end
@@ -40,6 +51,10 @@ class Crystalline::BrokenSourceFixer
 
     fixed = lines.join("\n")
     return fixed if parses?(fixed)
+
+    if interpolation_fixed = fix_unclosed_interpolations!(lines)
+      return interpolation_fixed
+    end
 
     # A trailing-dot cut can land inside a call opened on an EARLIER line
     # (`Location.new(\n  file_uri.`): the delimiters opened before the cut
@@ -79,6 +94,139 @@ class Crystalline::BrokenSourceFixer
     return delimiter_fixed if parses?(delimiter_fixed)
 
     lines.join("\n")
+  end
+
+  private def self.fix_unclosed_interpolations!(lines : Array(String)) : String?
+    candidates = [] of {Int32, Array(Char)}
+    lines.each_with_index do |line, index|
+      next if line.lstrip.starts_with?('#')
+      next unless line.includes?("\#{")
+      stack = [] of Char
+      scan_line_delimiters!(stack, line)
+      candidates << {index, stack} if stack.includes?('#')
+    end
+    return nil if candidates.empty?
+
+    candidates.each do |index, stack|
+      candidate = lines.dup
+      candidate[index] = "#{lines[index]}#{closers_for_delimiters(stack)}"
+      joined = candidate.join("\n")
+      if parses?(joined)
+        lines[index] = candidate[index]
+        return joined
+      end
+    end
+
+    candidates.each do |index, stack|
+      next if interpolation_closed_ahead?(lines, index, stack)
+      lines[index] = "#{lines[index]}#{closers_for_delimiters(stack)}"
+    end
+    nil
+  end
+
+  private def self.interpolation_closed_ahead?(lines : Array(String), line_index : Int32, initial_stack : Array(Char)) : Bool
+    stack = initial_stack.dup
+    base_indent = line_indent(lines[line_index]) || 0
+    j = line_index + 1
+    while j < lines.size && j - line_index <= 30
+      line = lines[j]
+      if !line.blank? && !line.lstrip.starts_with?('#')
+        indent = line_indent(line) || 0
+        keyword = line_keyword(line)
+        if indent <= base_indent && keyword && keyword.in?("end", "rescue", "ensure", "elsif", "else", "def", "class", "struct", "module")
+          return false
+        end
+      end
+      scan_line_delimiters!(stack, line)
+      return true unless stack.includes?('#')
+      j += 1
+    end
+    false
+  end
+
+  private def self.scan_line_delimiters!(stack : Array(Char), line : String) : Bool
+    prev = nil.as(Char?)
+    chars = line.chars
+    index = 0
+    while index < chars.size
+      char = chars[index]
+      top = stack.last?
+      if top == '"'
+        if char == '\\'
+          index += 2
+          next
+        elsif char == '#' && chars[index + 1]? == '{'
+          stack << '#'
+          prev = nil
+          index += 2
+          next
+        elsif char == '"'
+          stack.pop
+          prev = '"'
+        end
+      elsif top == '\''
+        if char == '\\'
+          index += 2
+          next
+        elsif char == '\''
+          stack.pop
+          prev = '\''
+        end
+      elsif char == '"' || char == '\''
+        stack << char
+      elsif char == '/' && regex_position?(prev)
+        index += 1
+        in_class = false
+        while index < chars.size
+          c = chars[index]
+          if c == '\\'
+            index += 2
+            next
+          elsif c == '['
+            in_class = true
+          elsif c == ']'
+            in_class = false
+          elsif c == '/' && !in_class
+            break
+          end
+          index += 1
+        end
+        prev = '/'
+      elsif char == '#'
+        return true
+      elsif char.in?('(', '[', '{')
+        stack << char
+        prev = char
+      elsif char == ')'
+        stack.pop if stack.last? == '('
+        prev = char
+      elsif char == ']'
+        stack.pop if stack.last? == '['
+        prev = char
+      elsif char == '}'
+        stack.pop if stack.last? == '{' || stack.last? == '#'
+        prev = char
+      else
+        prev = char unless char.whitespace?
+      end
+      index += 1
+    end
+    false
+  end
+
+  private def self.closers_for_delimiters(stack : Array(Char)) : String
+    String.build do |io|
+      stack.reverse_each do |opener|
+        io << case opener
+        when '('      then ')'
+        when '['      then ']'
+        when '{', '#' then '}'
+        when '"'      then '"'
+        when '\''     then '\''
+        else               next
+        end
+      end
+    end
   end
 
   private def self.parses?(source : String) : Bool
@@ -792,7 +940,7 @@ class Crystalline::BrokenSourceFixer
       "{"
     elsif line.ends_with?(/\s*[\w\d]\s*{(\s*\|[^|]+\|)?\s*$/)
       "{"
-    elsif line.matches?(/\s*\{\s*(\|[^|]*\|)?\s*$/)
+    elsif !line.rstrip.ends_with?("\#{") && line.matches?(/\s*\{\s*(\|[^|]*\|)?\s*$/)
       # A bare `{` (or `{ |x|`) on its own line — a multi-line tuple or
       # block opened without a call before it. Without this, the `}` that
       # closes it would rindex-pop an EARLIER `{` (and everything above it,

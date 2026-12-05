@@ -1286,4 +1286,76 @@ describe Crystalline::Lightweight::Completion do
     items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
     (items || [] of LSP::CompletionItem).should be_empty
   end
+
+  it "completes receiver members inside unfinished interpolations without matching literal prose" do
+    header = <<-CRYSTAL
+      class BeaconLedger
+        def beacon_fingerprint : String
+          "fp"
+        end
+      end
+
+      class DecoyRecord
+        def decoy_signal : String
+          "no"
+        end
+      end
+
+      class BeaconFault < Exception
+        def fault_code : Int32
+          42
+        end
+      end
+
+      class Runner
+        def initialize(@ledger : BeaconLedger)
+    CRYSTAL
+
+    [
+      %(    @label = "😀 \#{@ledger.),
+      %(    @label = "😀 \#{@ledger.bea),
+    ].each do |line_text|
+      source = "#{header}#{line_text}\n  end\nend\n"
+      fixed = Crystalline::BrokenSourceFixer.fix(source)
+      query = build_syntax_query(fixed)
+      line_number = source.lines.size - 3
+      cursor = Crystalline::PositionUtils.char_to_utf16_index(line_text, line_text.size)
+      context = Crystalline::CompletionContext.detect(line_text, cursor, line_text.ends_with?('.') ? "." : "a").not_nil!
+      items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
+      names = items.map(&.insert_text).compact
+      names.should contain("beacon_fingerprint")
+      names.should_not contain("decoy_signal")
+    end
+
+    rescue_prefix = <<-CRYSTAL
+      class BeaconFault < Exception
+        def fault_code : Int32
+          42
+        end
+      end
+
+      class DecoyRecord
+        def decoy_signal : String
+          "no"
+        end
+      end
+
+      def run_task
+        yield
+      rescue fault : BeaconFault
+        log { "failed (\#{fault.fau
+        false
+      end
+    CRYSTAL
+
+    fixed_rescue = Crystalline::BrokenSourceFixer.fix(rescue_prefix)
+    rescue_query = build_syntax_query(fixed_rescue)
+    rescue_line_number = rescue_prefix.lines.index!(&.includes?("fault.fau"))
+    rescue_line = rescue_prefix.lines[rescue_line_number]
+    rescue_context = Crystalline::CompletionContext.detect(rescue_line, rescue_line.size, "u").not_nil!
+    rescue_items = Crystalline::Lightweight::Completion.complete(fixed_rescue, rescue_line_number, rescue_context, rescue_query).not_nil!
+    rescue_names = rescue_items.map(&.insert_text).compact
+    rescue_names.should contain("fault_code")
+    rescue_names.should_not contain("decoy_signal")
+  end
 end

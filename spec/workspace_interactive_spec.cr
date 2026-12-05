@@ -1085,4 +1085,103 @@ describe Crystalline::Workspace do
       end
     end
   end
+
+  it "completes receiver members inside unfinished interpolations while preserving UTF-16 ranges, prose rejection, and buffer state" do
+    base = <<-CRYSTAL
+      class BeaconLedger
+        def beacon_fingerprint : String
+          "fp"
+        end
+      end
+
+      class DecoyRecord
+        def decoy_signal : String
+          "no"
+        end
+      end
+
+      class BeaconFault < Exception
+        def fault_code : Int32
+          42
+        end
+      end
+
+      class Coordinator
+        def initialize(@ledger : BeaconLedger)
+          @label = "😀 \#{@ledger.beacon_fingerprint} tail"
+        end
+
+        def capture
+          1
+        rescue fault : BeaconFault
+          log { "Timeout (\#{fault.fault_code})" }
+        end
+      end
+    CRYSTAL
+
+    with_workspace_document(base) do |server, workspace, uri|
+      document = workspace.opened_documents[uri.to_s]
+      label_row = base.lines.index!(&.includes?("@ledger.beacon_fingerprint"))
+      rescue_row = base.lines.index!(&.includes?("fault.fault_code"))
+
+      version = 1
+      [
+        {label_row, %(    @label = "😀 \#{@ledger.), ".", "beacon_fingerprint", 27, 27},
+        {label_row, %(    @label = "😀 \#{@ledger.bea), "a", "beacon_fingerprint", 27, 30},
+        {label_row, %(    @label = "😀 \#{@ledger.}"), ".", "beacon_fingerprint", 27, 27},
+        {label_row, %(    @label = "😀 \#{@ledger.beacon_fingerprint}"), "a", "beacon_fingerprint", 27, 45},
+        {rescue_row, %[    log { "Timeout (\#{fault.], ".", "fault_code", 28, 28},
+        {rescue_row, %[    log { "Timeout (\#{fault.fau], "u", "fault_code", 28, 31},
+      ].each do |row, edited_line, trigger, expected, start_utf16, end_utf16|
+        lines = base.lines
+        lines[row] = edited_line
+        mutated = lines.join("\n") + "\n"
+        version += 1
+        mark_workspace_document_dirty(document, mutated, version)
+
+        cursor_char = edited_line.includes?("beacon_fingerprint") ? edited_line.index!("bea") + 3 : edited_line.ends_with?("}\"") ? edited_line.size - 2 : edited_line.size
+        pos = LSP::Position.new(line: row, character: Crystalline::PositionUtils.char_to_utf16_index(edited_line, cursor_char))
+        result = workspace.completion(server, uri, pos, trigger).as(LSP::CompletionList)
+        names = result.items.map(&.insert_text).compact
+        names.should contain(expected)
+        names.should_not contain("decoy_signal")
+
+        matched = result.items.find { |item| item.insert_text == expected }.not_nil!
+        range = matched.text_edit.not_nil!.range
+        range.start.line.should eq(row)
+        range.start.character.should eq(start_utf16)
+        range.end.line.should eq(row)
+        range.end.character.should eq(end_utf16)
+        document.contents.should eq(mutated)
+      end
+
+      version += 1
+      mark_workspace_document_dirty(document, base, version)
+
+      orig_label = base.lines[label_row]
+      before_interp = Crystalline::PositionUtils.char_to_utf16_index(orig_label, orig_label.index!("\#{"))
+      after_interp = Crystalline::PositionUtils.char_to_utf16_index(orig_label, orig_label.index!("tail") + 2)
+      workspace.completion(server, uri, LSP::Position.new(line: label_row, character: before_interp), nil).should be_nil
+      workspace.completion(server, uri, LSP::Position.new(line: label_row, character: after_interp), nil).should be_nil
+
+      member_col = Crystalline::PositionUtils.char_to_utf16_index(orig_label, orig_label.index!("beacon_fingerprint") + 2)
+      hover = workspace.hover(server, uri, LSP::Position.new(line: label_row, character: member_col)).not_nil!
+      hover.contents.as(LSP::MarkupContent).value.should contain("BeaconLedger#beacon_fingerprint")
+
+      defs = workspace.definitions(server, uri, LSP::Position.new(line: label_row, character: member_col)).as(Array(LSP::Location))
+      defs.map { |loc| loc.range.start.line + 1 }.should eq([2])
+
+      [
+        %(    @label = "😀   @ledger.bea"),
+        %(    @label = "😀 \\\#{@ledger.bea"),
+      ].each do |prose_line|
+        lines = base.lines
+        lines[label_row] = prose_line
+        version += 1
+        mark_workspace_document_dirty(document, lines.join("\n") + "\n", version)
+        pos = LSP::Position.new(line: label_row, character: Crystalline::PositionUtils.char_to_utf16_index(prose_line, prose_line.size - 1))
+        workspace.completion(server, uri, pos, "a").should be_nil
+      end
+    end
+  end
 end

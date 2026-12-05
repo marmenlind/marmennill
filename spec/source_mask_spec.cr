@@ -37,4 +37,39 @@ describe Crystalline::SourceMask do
     mask = Crystalline::SourceMask.new("x << y\nz = 1\n")
     mask.comment_or_string?(1, 0).should be_false
   end
+
+  it "unmasks code inside closed and unfinished interpolations while masking adjacent prose" do
+    open_line = %(x = "prefix \#{receiver.pro)
+    open_mask = Crystalline::SourceMask.new(open_line)
+    open_mask.comment_or_string?(0, 6).should be_true
+    open_mask.comment_or_string?(0, 12).should be_true
+    open_mask.comment_or_string?(0, 13).should be_true
+    open_mask.comment_or_string?(0, 14).should be_false
+    open_mask.comment_or_string?(0, open_line.index('.').not_nil!).should be_false
+    open_mask.inside_interpolation?(0, open_line.size).should be_true
+
+    closed_line = %(x = "prefix \#{receiver.pro} suffix")
+    closed_mask = Crystalline::SourceMask.new(closed_line)
+    closed_mask.comment_or_string?(0, 12).should be_true
+    closed_mask.comment_or_string?(0, closed_line.index('.').not_nil!).should be_false
+    closed_mask.inside_interpolation?(0, closed_line.index('}').not_nil!).should be_true
+    closed_mask.comment_or_string?(0, closed_line.index("suffix").not_nil!).should be_true
+    closed_mask.inside_interpolation?(0, closed_line.index("suffix").not_nil!).should be_false
+
+    escaped_line = %(x = "prefix \\\#{receiver.pro")
+    escaped_mask = Crystalline::SourceMask.new(escaped_line)
+    escaped_mask.comment_or_string?(0, escaped_line.index('.').not_nil!).should be_true
+    escaped_mask.inside_interpolation?(0, escaped_line.index('.').not_nil!).should be_false
+
+    nested_line = %[x = "a \#{foo("prose}text", {k: 1}.si]
+    nested_mask = Crystalline::SourceMask.new(nested_line)
+    nested_mask.comment_or_string?(0, nested_line.index("prose").not_nil!).should be_true
+    nested_mask.comment_or_string?(0, nested_line.rindex('.').not_nil!).should be_false
+    nested_mask.inside_interpolation?(0, nested_line.size).should be_true
+
+    inner_unclosed = %[x = "a \#{foo("prose]
+    inner_mask = Crystalline::SourceMask.new(inner_unclosed)
+    inner_mask.comment_or_string?(0, inner_unclosed.size).should be_true
+    inner_mask.inside_interpolation?(0, inner_unclosed.size).should be_false
+  end
 end

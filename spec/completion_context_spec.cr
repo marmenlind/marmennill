@@ -166,4 +166,36 @@ describe Crystalline::CompletionContext do
     context.trigger_character.should eq("r")
     context.analysis_column.should eq(9)
   end
+
+  it "detects member completions inside unfinished interpolations and rejects literal prose" do
+    open_dot = %(    @label = "😀 \#{receiver.)
+    dot_ctx = Crystalline::CompletionContext.detect(open_dot, Crystalline::PositionUtils.char_to_utf16_index(open_dot, open_dot.size), ".").not_nil!
+    dot_ctx.trigger_character.should eq(".")
+    dot_range = dot_ctx.completion_range(0)
+    dot_range.start.character.should eq(28)
+    dot_range.end.character.should eq(28)
+
+    open_prefix = %(    @label = "😀 \#{receiver.pro)
+    prefix_ctx = Crystalline::CompletionContext.detect(open_prefix, Crystalline::PositionUtils.char_to_utf16_index(open_prefix, open_prefix.size), "o").not_nil!
+    prefix_ctx.trigger_character.should eq(".")
+    prefix_range = prefix_ctx.completion_range(0)
+    prefix_range.start.character.should eq(28)
+    prefix_range.end.character.should eq(31)
+
+    braced = %(    @label = "😀 \#{ {k: 1}.si)
+    braced_ctx = Crystalline::CompletionContext.detect(braced, Crystalline::PositionUtils.char_to_utf16_index(braced, braced.size), "i").not_nil!
+    braced_ctx.trigger_character.should eq(".")
+
+    escaped = %(    @label = "😀 \\\#{receiver.pro")
+    Crystalline::CompletionContext.detect(escaped, Crystalline::PositionUtils.char_to_utf16_index(escaped, escaped.size - 1), "o").should be_nil
+
+    comment = %(# note \#{receiver.pro)
+    Crystalline::CompletionContext.detect(comment, comment.size, "o").should be_nil
+
+    inner_string = %[    @label = "😀 \#{foo("receiver.pro]
+    Crystalline::CompletionContext.detect(inner_string, Crystalline::PositionUtils.char_to_utf16_index(inner_string, inner_string.size), "o").should be_nil
+
+    trailing_prose = %(    @label = "😀 \#{receiver.ok} prose.pro")
+    Crystalline::CompletionContext.detect(trailing_prose, Crystalline::PositionUtils.char_to_utf16_index(trailing_prose, trailing_prose.size - 1), "o").should be_nil
+  end
 end
