@@ -102,10 +102,15 @@ describe Crystalline::Lightweight::Definitions do
     [Crystalline::Lightweight::Query.new(index, secondary: early), build_program_definition_query(source)].each do |query|
       nil_target = {"nil.cr", 100}
       object_target = {"object.cr", 391}
-      {7 => [nil_target, object_target], 10 => [object_target], 22 => [object_target], 23 => [nil_target]}.each do |row, targets|
+      subscriber_target = {"customer.cr", 18}
+      {7 => [subscriber_target, nil_target, object_target], 10 => [subscriber_target, object_target], 22 => [object_target], 23 => [nil_target], 24 => [subscriber_target]}.each do |row, targets|
         column = source.lines[row].index!("try")
         locations = Crystalline::Lightweight::Definitions.definitions(source, uri, row, column, query)
-        locations.try(&.map { |loc| {File.basename(loc.uri), loc.range.start.line + 1} }.sort).should eq(targets)
+        locations.try(&.map { |loc|
+          base = File.basename(loc.uri)
+          base = "customer.cr" if base.starts_with?("crystalline-lightweight-definitions-")
+          {base, loc.range.start.line + 1}
+        }.sort).should eq(targets)
       end
 
       { {7, "try", "String | Nil"}, {8, "customer", "Customer"}, {10, "try", "String"},
@@ -805,6 +810,375 @@ describe "indexed call dispatch" do
       context = Crystalline::CompletionContext.detect(line, column + 1, nil).not_nil!
       items = Crystalline::Lightweight::Completion.complete(source, row - 1, context, query)
       items.try(&.any? { |item| item.filter_text == name }).should be_true, line
+    end
+  end
+
+  it "distinguishes exact concrete receivers from virtual and polymorphic receivers" do
+    source = <<-CRYSTAL
+      class Parent
+        def label : Int32
+          1
+        end
+
+        def from_bare_self : Int32
+          label
+        end
+
+        def from_explicit_self : Int32
+          self.label
+        end
+
+        def dup_self : self
+          self
+        end
+      end
+
+      class Child < Parent
+        def label : Int32
+          2
+        end
+      end
+
+      def restricted(p : Parent)
+        p.label
+      end
+
+      def narrowed_union(p : Parent | String)
+        p.label if p.is_a?(Parent)
+      end
+
+      def branch_reassigned(cond : Bool, other : Parent)
+        p = Parent.new
+        if cond
+          p = other
+        end
+        p.label
+      end
+
+      def exercise(cond : Bool)
+        parent = Parent.new
+        parent.label
+        Parent.new.label
+        copied = parent
+        copied.label
+        Parent.new.dup_self.label
+        Parent.new.tap { |x| x.label }
+        Parent.new.try(&.label)
+
+        maybe_exact = cond ? Parent.new : nil
+        if maybe_exact
+          maybe_exact.label
+        end
+        maybe_exact.not_nil!.label
+
+        exact_union = cond ? Parent.new : "str"
+        if exact_union.is_a?(Parent)
+          exact_union.label
+        end
+
+        first_elem, _ = {Parent.new, 1}
+        first_elem.label
+
+        mixed = cond ? Parent.new : Child.new
+        mixed.label
+
+        reassigned = Parent.new
+        if cond
+          reassigned = Child.new
+        end
+        reassigned.label
+
+        casted = parent.as(Parent)
+        casted.label
+
+        arr = Array(Parent).new
+        arr.first.label
+
+        pairs = Array({Int32, Parent}).new
+        _, item = pairs[0]
+        item.label
+      end
+
+      exercise(true)
+      restricted(Parent.new)
+      restricted(Child.new)
+      narrowed_union(Parent.new)
+      narrowed_union(Child.new)
+      branch_reassigned(true, Child.new)
+      Parent.new.from_bare_self
+      Child.new.from_bare_self
+      Parent.new.from_explicit_self
+      Child.new.from_explicit_self
+    CRYSTAL
+
+    file_uri = URI.parse("file:///tmp/exact_vs_virtual.cr")
+    lines = source.lines
+    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    queries = [
+      Crystalline::Lightweight::Query.new(source_index, secondary: early),
+      build_program_definition_query(source),
+    ]
+
+    parent_label = lines.index! { |l| l.includes?("def label : Int32") }
+    child_label = lines.index!(parent_label + 1) { |l| l.includes?("def label : Int32") }
+
+    queries.each do |query|
+      {
+        {lines.index! { |l| l.strip == "parent.label" }, [parent_label]},
+        {lines.index! { |l| l.strip == "Parent.new.label" }, [parent_label]},
+        {lines.index! { |l| l.strip == "copied.label" }, [parent_label]},
+        {lines.index! { |l| l.strip == "Parent.new.dup_self.label" }, [parent_label]},
+        {lines.index! { |l| l.includes?("Parent.new.tap") }, [parent_label]},
+        {lines.index! { |l| l.includes?("Parent.new.try") }, [parent_label]},
+        {lines.index! { |l| l.strip == "maybe_exact.label" }, [parent_label]},
+        {lines.index! { |l| l.strip == "maybe_exact.not_nil!.label" }, [parent_label]},
+        {lines.index! { |l| l.strip == "exact_union.label" }, [parent_label]},
+        {lines.index! { |l| l.strip == "first_elem.label" }, [parent_label]},
+        {lines.index! { |l| l.strip == "label" }, [parent_label, child_label]},
+        {lines.index! { |l| l.strip == "self.label" }, [parent_label, child_label]},
+        {lines.index! { |l| l.strip == "p.label" }, [parent_label, child_label]},
+        {lines.index! { |l| l.includes?("p.label if p.is_a?") }, [parent_label, child_label]},
+        {lines.rindex! { |l| l.strip == "p.label" }, [parent_label, child_label]},
+        {lines.index! { |l| l.strip == "mixed.label" }, [parent_label, child_label]},
+        {lines.index! { |l| l.strip == "reassigned.label" }, [parent_label, child_label]},
+        {lines.index! { |l| l.strip == "casted.label" }, [parent_label, child_label]},
+        {lines.index! { |l| l.strip == "arr.first.label" }, [parent_label, child_label]},
+        {lines.index! { |l| l.strip == "item.label" }, [parent_label, child_label]},
+      }.each do |line_num, expected|
+        col = lines[line_num].rindex("label").not_nil!
+        locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
+        locs.should_not be_nil, "expected definitions on #{lines[line_num].strip}"
+        locs.not_nil!.map(&.range.start.line).sort.should eq(expected.sort), "mismatch on #{lines[line_num].strip}"
+      end
+    end
+  end
+
+  it "resolves abstract class, abstract module, and virtual subclass dispatch before and after compilation" do
+    source = <<-CRYSTAL
+      module Validatable
+        abstract def validate : Bool
+
+        def valid_label : String
+          validate ? "ok" : "invalid"
+        end
+      end
+
+      module Replicator
+        abstract def replace_file(path : String) : Nil
+        abstract def replace_file(fd : Int32) : Nil
+      end
+
+      class SyncServer
+        include Replicator
+
+        def replace_file(path : String) : Nil
+        end
+
+        def replace_file(fd : Int32) : Nil
+        end
+      end
+
+      abstract class BaseUser
+        abstract def permissions : Array(String)
+
+        def shared : String
+          "base"
+        end
+
+        def all_overridden : String
+          "base"
+        end
+      end
+
+      class OAuthUser < BaseUser
+        include Validatable
+        getter permissions : Array(String) = [] of String
+
+        def validate : Bool
+          true
+        end
+
+        def all_overridden : String
+          "oauth"
+        end
+      end
+
+      class LocalUser < BaseUser
+        include Validatable
+        getter permissions : Array(String) = [] of String
+
+        def validate : Bool
+          false
+        end
+
+        def all_overridden : String
+          "local"
+        end
+      end
+
+      abstract class UnusedAbstract
+        abstract def orphan : Int32
+      end
+
+      class Consumer
+        def self.kind : String
+          "base"
+        end
+
+        def reject(id : Int32, requeue = false)
+          {id, requeue}
+        end
+      end
+
+      class StreamConsumer < Consumer
+        def self.kind : String
+          "stream"
+        end
+
+        def reject(id : Int32, requeue : Bool)
+          {id, requeue}
+        end
+      end
+
+      class Queue
+        private def init_store
+          durable?
+        end
+
+        def durable? : Bool
+          false
+        end
+      end
+
+      class DurableQueue < Queue
+        def durable? : Bool
+          true
+        end
+      end
+
+      class DelayedQueue < Queue
+        private def init_store
+          false
+        end
+
+        def durable? : Bool
+          true
+        end
+      end
+
+      def exercise(user : BaseUser, unused : UnusedAbstract, repl : Replicator, consumer : Consumer, leaf : StreamConsumer, obj : Object)
+        user.permissions
+        user.shared
+        user.all_overridden
+        unused.orphan
+        repl.replace_file(42)
+        consumer.reject(1, requeue: true)
+        leaf.reject(1, requeue: true)
+        Consumer.kind
+        obj.to_s
+      end
+    CRYSTAL
+
+    file_uri = URI.parse("file:///tmp/virtual_dispatch.cr")
+    lines = source.lines
+    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    queries = [
+      Crystalline::Lightweight::Query.new(source_index, secondary: early),
+      build_program_definition_query(source),
+    ]
+
+    oauth_perms = lines.index! { |l| l.includes?("getter permissions") }
+    local_perms = lines.index!(oauth_perms + 1) { |l| l.includes?("getter permissions") }
+    oauth_validate = lines.index! { |l| l.includes?("def validate : Bool") && !l.includes?("abstract") }
+    local_validate = lines.index!(oauth_validate + 1) { |l| l.includes?("def validate : Bool") }
+    base_shared = lines.index! { |l| l.includes?("def shared : String") }
+    oauth_overridden = lines.index! { |l| l.includes?("def all_overridden : String") }
+    oauth_overridden = lines.index!(oauth_overridden + 1) { |l| l.includes?("def all_overridden : String") }
+    local_overridden = lines.index!(oauth_overridden + 1) { |l| l.includes?("def all_overridden : String") }
+    unused_orphan = lines.index! { |l| l.includes?("abstract def orphan : Int32") }
+    server_replace_fd = lines.index! { |l| l.includes?("def replace_file(fd : Int32) : Nil") && !l.includes?("abstract") }
+    consumer_reject = lines.index! { |l| l.includes?("def reject(id : Int32, requeue = false)") }
+    stream_reject = lines.index! { |l| l.includes?("def reject(id : Int32, requeue : Bool)") }
+    consumer_kind = lines.index! { |l| l.includes?("def self.kind : String") }
+    queue_durable = lines.index! { |l| l.includes?("def durable? : Bool") }
+    durable_queue_durable = lines.index!(queue_durable + 1) { |l| l.includes?("def durable? : Bool") }
+
+    queries.each do |query|
+      {
+        {lines.index! { |l| l.includes?("validate ?") }, "validate", [oauth_validate, local_validate]},
+        {lines.index! { |l| l.includes?("user.permissions") }, "permissions", [oauth_perms, local_perms]},
+        {lines.index! { |l| l.includes?("user.shared") }, "shared", [base_shared]},
+        {lines.index! { |l| l.includes?("user.all_overridden") }, "all_overridden", [oauth_overridden, local_overridden]},
+        {lines.index! { |l| l.includes?("unused.orphan") }, "orphan", [unused_orphan]},
+        {lines.index! { |l| l.includes?("repl.replace_file(42)") }, "replace_file", [server_replace_fd]},
+        {lines.index! { |l| l.includes?("consumer.reject(") }, "reject", [consumer_reject, stream_reject]},
+        {lines.index! { |l| l.includes?("leaf.reject(") }, "reject", [stream_reject]},
+        {lines.index! { |l| l.includes?("Consumer.kind") }, "kind", [consumer_kind]},
+        {lines.index! { |l| l.strip == "durable?" }, "durable?", [queue_durable, durable_queue_durable]},
+      }.each do |line_num, token, expected|
+        col = lines[line_num].rindex(token).not_nil!
+        locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
+        locs.should_not be_nil, "expected definitions for #{token}"
+        locs.not_nil!.map(&.range.start.line).sort.should eq(expected.sort), "mismatch for #{token}"
+      end
+
+      obj_line = lines.index! { |l| l.includes?("obj.to_s") }
+      obj_locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, obj_line, lines[obj_line].rindex("to_s").not_nil!, query)
+      obj_locs.should_not be_nil
+      obj_locs.not_nil!.all? { |loc| loc.uri.ends_with?("/object.cr") }.should be_true
+    end
+  end
+
+  it "resolves mixin module self-calls against concrete includers while keeping top-level fallback" do
+    source = <<-CRYSTAL
+      class Controller
+        private def not_found(msg : String)
+          msg
+        end
+      end
+
+      module QueueHelpers
+        private def find_queue(name : String?)
+          not_found("missing") unless name
+          raise "empty" if name == ""
+          name
+        end
+      end
+
+      class QueuesController < Controller
+        include QueueHelpers
+      end
+
+      class BindingsController < Controller
+        include QueueHelpers
+      end
+    CRYSTAL
+
+    file_uri = URI.parse("file:///tmp/mixin_self_call.cr")
+    lines = source.lines
+    not_found_def = lines.index! { |l| l.includes?("private def not_found") }
+    not_found_call = lines.index! { |l| l.includes?(%(not_found("missing"))) }
+    raise_call = lines.index! { |l| l.includes?(%(raise "empty")) }
+
+    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    dirty_source = source + "\n"
+    overlay_index = Crystalline::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
+    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+
+    [
+      {source, Crystalline::Lightweight::Query.new(source_index, secondary: early)},
+      {dirty_source, Crystalline::Lightweight::Query.new(source_index, overlay: overlay_index, secondary: early)},
+      {source, build_program_definition_query(source)},
+    ].each do |text, query|
+      locs = Crystalline::Lightweight::Definitions.definitions(text, file_uri, not_found_call, lines[not_found_call].index("not_found").not_nil!, query)
+      locs.should_not be_nil
+      locs.not_nil!.map(&.range.start.line).should eq([not_found_def])
+
+      raise_locs = Crystalline::Lightweight::Definitions.definitions(text, file_uri, raise_call, lines[raise_call].index("raise").not_nil!, query)
+      raise_locs.should_not be_nil
+      raise_locs.not_nil!.first.uri.should end_with("/raise.cr")
     end
   end
 end

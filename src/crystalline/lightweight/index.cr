@@ -1319,10 +1319,15 @@ module Crystalline::Lightweight
 
       location = definition.location
       name_location = definition.name_location
-      if location && location.filename.is_a?(Crystal::VirtualFile) &&
-         (Lightweight.binary_operator?(definition.name.to_s) ||
-          (owner == "::" && definition.name == "raise" && Lightweight.stdlib_raise_source?(location.original_filename)))
-        location = name_location = location.expanded_location
+      if location && location.filename.is_a?(Crystal::VirtualFile)
+        if expanded = location.expanded_location
+          if Lightweight.binary_operator?(definition.name.to_s) ||
+             (owner == "::" && definition.name == "raise" && Lightweight.stdlib_raise_source?(location.original_filename))
+            location = name_location = expanded
+          else
+            name_location = expanded
+          end
+        end
       end
 
       yields = definition.is_a?(Crystal::Def) && !!definition.block_arity

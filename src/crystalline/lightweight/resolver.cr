@@ -59,6 +59,38 @@ module Crystalline::Lightweight
       {types, class_method, call, inference}
     end
 
+    def exact_receiver_types(receiver : String, method_name : String, call : Crystal::Call?, inference : Inference?, query : Query) : Set(String)
+      if inference && call && (obj = call.obj) && (call.name == method_name || call.name == "#{method_name}=")
+        return inference.exact_receiver_types(obj)
+      end
+
+      trimmed = receiver.lchop('!')
+      return Set{"Nil"} if trimmed == "nil"
+      return Set{"Bool"} if trimmed == "true" || trimmed == "false"
+      return Set{"Int32"} if trimmed =~ /\A-?\d+_\d+\z/ || trimmed =~ /\A-?\d+\z/
+      return Set{"Float64"} if trimmed =~ /\A-?\d+\.\d+\z/ || trimmed =~ /\A-?\d+[eE][+-]?\d+\z/
+      return Set{"String"} if trimmed =~ /\A"[^"]*"\z/
+      return Set{"Char"} if trimmed =~ /\A'[^']*'\z/
+
+      if inference && local_name?(trimmed)
+        return inference.exact_types_for(trimmed)
+      end
+
+      if trimmed.ends_with?(".new")
+        base = trimmed.rchop(".new")
+        if type_name?(base) || generic_type_name?(base)
+          if resolved = query.resolve_type_name(base, namespace: inference.try(&.current_type_name))
+            if !query.abstract_or_module?(resolved) && query.find_type(resolved)
+              found = query.methods_named(resolved, "new", class_method: true)
+              return Set{resolved} if found.empty? || found.all?(&.generated_new)
+            end
+          end
+        end
+      end
+
+      Set(String).new
+    end
+
     def receiver_types(source : String, line_number : Int32, analysis_column : Int32, receiver : String, query : Query, inference : Inference? = nil) : {Array(String), Bool}
       # A quoted-string root (`"= #{a.b}".colorize`) contains dots inside
       # the interpolation: split on dots only outside quotes so the root

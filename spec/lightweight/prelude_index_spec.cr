@@ -64,6 +64,8 @@ describe Crystalline::Lightweight::PreludeIndex do
       string_type.methods.map(&.name).should contain("upcase")
       string_type.methods.map(&.name).should contain("split")
       string_type.superclass.should eq("Reference")
+      string_type.abstract_type.should be_false
+      loaded.types["IO"].not_nil!.abstract_type.should be_true
 
       # Restrictions and return types survive the round trip.
       to_i = string_type.methods.find(&.name.==("to_i"))

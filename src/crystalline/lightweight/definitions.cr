@@ -102,9 +102,17 @@ module Crystalline::Lightweight
             if type_names = inference.self_types[0]?
               unless type_names.empty?
                 call = Resolver.call_at(inference, @line_number + 1, start_index + 1)
+                enclosing_name = inference.current_def.try(&.name)
                 method_infos = type_names.flat_map do |type_name|
-                  found = query.methods_for(type_name, class_method: inference.class_method_context?).select(&.name.==(token))
-                  call ? inference.applicable_methods(found, type_name, call) : found
+                  query.dispatch_methods(
+                    type_name,
+                    token,
+                    class_method: inference.class_method_context?,
+                    virtual: !inference.class_method_context?,
+                    enclosing_def_name: enclosing_name,
+                  ) do |found, owner|
+                    call ? inference.applicable_methods(found, owner, call) : found
+                  end
                 end
                 if locations = build_method_locations(method_infos)
                   return {locations, "resolved self-call"}
@@ -130,17 +138,27 @@ module Crystalline::Lightweight
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query)
       return if type_names.empty?
 
+      exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, method_name, call, inference, query)
+      enclosing_name = receiver == "self" ? inference.try(&.current_def).try(&.name) : nil
       method_infos = type_names.flat_map do |type_name|
-        # methods_named falls back to the subtypes of compiler hierarchy
-        # roots, so `node.name` on an `ASTNode` receiver jumps to `Var#name`.
-        found = query.methods_named(type_name, method_name, class_method: class_method)
-        if found.empty? && !method_name.ends_with?("=")
-          # Assignment targets hover the setter (`parser.filename` matches
-          # the `filename=` def): jump to it the same way.
-          found = query.methods_named(type_name, "#{method_name}=", class_method: class_method)
+        virtual = !exact_types.includes?(type_name)
+        found = query.dispatch_methods(
+          type_name,
+          method_name,
+          class_method: class_method,
+          virtual: virtual,
+          enclosing_def_name: enclosing_name,
+        ) do |candidates, owner|
+          call && inference && call.name == method_name ? inference.applicable_methods(candidates, owner, call) : candidates
         end
-        if call && inference && call.name == method_name
-          found = inference.applicable_methods(found, type_name, call)
+        if found.empty? && !method_name.ends_with?("=")
+          found = query.dispatch_methods(
+            type_name,
+            "#{method_name}=",
+            class_method: class_method,
+            virtual: virtual,
+            enclosing_def_name: enclosing_name,
+          ) { |candidates, _| candidates }
         end
         found
       end
@@ -466,7 +484,7 @@ module Crystalline::Lightweight
         lsp_location(start_location, end_location)
       end
 
-      locations.empty? ? nil : locations.uniq
+      locations.empty? ? nil : locations.uniq { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} }
     end
 
     private def build_locations(definitions : Array(Crystal::Def)) : Array(LSP::Location)?
@@ -483,7 +501,7 @@ module Crystalline::Lightweight
         lsp_location(name_location, end_location)
       end
 
-      locations.empty? ? nil : locations.uniq
+      locations.empty? ? nil : locations.uniq { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} }
     end
 
     private def build_type_locations(type_infos : Array(TypeDefInfo)) : Array(LSP::Location)?
@@ -500,7 +518,7 @@ module Crystalline::Lightweight
         lsp_location(start_location, end_location)
       end
 
-      locations.empty? ? nil : locations.uniq
+      locations.empty? ? nil : locations.uniq { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} }
     end
 
     private def lsp_location(start_location : Crystal::Location, end_location : Crystal::Location) : LSP::Location

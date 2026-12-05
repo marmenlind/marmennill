@@ -90,6 +90,13 @@ module Crystalline::Lightweight
       return unless return_type
 
       summary_type = ensure_type(owner_name)
+      location = typed_def.location
+      name_location = typed_def.name_location
+      if location && location.filename.is_a?(Crystal::VirtualFile)
+        if expanded = location.expanded_location
+          name_location = expanded
+        end
+      end
       method = MethodInfo.new(
         name: typed_def.name.to_s,
         owner: owner_name,
@@ -101,8 +108,8 @@ module Crystalline::Lightweight
         return_type: return_type,
         class_method: class_method,
         doc: typed_def.doc,
-        location: Lightweight.source_location(typed_def.location),
-        name_location: Lightweight.source_location(typed_def.name_location),
+        location: Lightweight.source_location(location),
+        name_location: Lightweight.source_location(name_location),
         name_size: typed_def.name.to_s.size,
         yields: !!typed_def.block_arity,
       )

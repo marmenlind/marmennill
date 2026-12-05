@@ -35,6 +35,7 @@ module Crystalline::Lightweight
       @local_types = merge_branch_types(base_state[0], then_state[0], else_state[0])
       @instance_var_types = merge_branch_types(base_state[1], then_state[1], else_state[1])
       @class_var_types = merge_branch_types(base_state[2], then_state[2], else_state[2])
+      @exact_locals = merge_branch_exact_types(base_state[0], then_state[0], else_state[0], base_state[3], then_state[3], else_state[3])
     end
 
     private def apply_condition_refinement(node : Crystal::ASTNode, *, truthy : Bool)
@@ -82,6 +83,7 @@ module Crystalline::Lightweight
     private def refine_condition_assignment(node : Crystal::Assign, *, truthy : Bool)
       type_names = infer_types(node.value)
       return if type_names.empty?
+      exact = exact_types(node.value)
 
       refined_types = if truthy
                         type_names.reject(&.==("Nil"))
@@ -92,9 +94,13 @@ module Crystalline::Lightweight
                       end
       return if refined_types.empty?
 
-      set_reference_types(node.target, refined_types.map { |type_name|
+      resolved_types = refined_types.map { |type_name|
         @query.resolve_type_name(type_name, namespace: @current_type_name) || type_name
-      }.uniq)
+      }.uniq
+      resolved_exact = exact.select { |type_name| refined_types.includes?(type_name) }.map { |type_name|
+        @query.resolve_type_name(type_name, namespace: @current_type_name) || type_name
+      }.to_set
+      set_reference_types(node.target, resolved_types, resolved_exact)
     end
 
     private def refine_is_a(node : Crystal::IsA, *, truthy : Bool)

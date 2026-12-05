@@ -35,9 +35,12 @@ module Crystalline::Lightweight
     @hierarchy_depths_cache : Hash(String, Hash(String, Int32))? = nil
     @subtype_methods_cache : Hash(String, Array(MethodInfo))? = nil
     @subtypes_index : Hash(String, Array(String))? = nil
+    @direct_subtypes_cache : Hash(String, Array(String))? = nil
+    @known_type_bases_cache : Set(String)? = nil
     @parsed_yield_defs : Hash(String, Crystal::Def?)? = nil
     alias UntypedArgKey = {String, Int32, Int32}
-    @untyped_arg_types : Hash(UntypedArgKey, Hash(String, Array(String)))? = nil
+    alias UntypedArgEntry = {Hash(String, Array(String)), Hash(String, Set(String))}
+    @untyped_arg_types : Hash(UntypedArgKey, UntypedArgEntry)? = nil
 
     def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil)
     end
@@ -53,12 +56,12 @@ module Crystalline::Lightweight
       end
     end
 
-    def cached_untyped_arg_types(key : UntypedArgKey) : Hash(String, Array(String))?
+    def cached_untyped_arg_types(key : UntypedArgKey) : UntypedArgEntry?
       @untyped_arg_types.try(&.[key]?)
     end
 
-    def cache_untyped_arg_types(key : UntypedArgKey, types : Hash(String, Array(String)))
-      (@untyped_arg_types ||= {} of UntypedArgKey => Hash(String, Array(String)))[key] = types
+    def cache_untyped_arg_types(key : UntypedArgKey, entry : UntypedArgEntry)
+      (@untyped_arg_types ||= {} of UntypedArgKey => UntypedArgEntry)[key] = entry
     end
 
     def find_type(name : String) : TypeInfo?
@@ -400,7 +403,8 @@ module Crystalline::Lightweight
       methods
     end
 
-    NO_DEFAULT_NEW_TYPES = Set{"Object", "Value", "Number", "Int", "Float", "Struct", "Enum", "Tuple", "Proc"}
+    NO_DEFAULT_NEW_TYPES   = Set{"Object", "Value", "Number", "Int", "Float", "Struct", "Enum", "Tuple", "Proc"}
+    NON_VIRTUAL_ROOT_TYPES = Set{"Object", "Reference", "Value", "Struct"}
 
     private def effective_constructors(type_name : String, visited = Set(String).new) : Array(MethodInfo)?
       return nil unless visited.add?(type_name)
@@ -1076,7 +1080,7 @@ module Crystalline::Lightweight
             existing = methods[existing_index]
             if existing.location != method.location || existing.block_restriction != method.block_restriction ||
                existing.yield_body != method.yield_body || existing.return_type != method.return_type ||
-               existing.backing_ivar != method.backing_ivar
+               existing.backing_ivar != method.backing_ivar || existing.abstract_def != method.abstract_def
               methods[existing_index] = method
             end
           else
@@ -1222,6 +1226,390 @@ module Crystalline::Lightweight
       return found unless Query.subtype_fallback_type?(type_name)
 
       subtype_methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
+    end
+
+    def subtype_of?(candidate : String, ancestor : String) : Bool
+      return false if candidate == ancestor
+      return false if NON_VIRTUAL_ROOT_TYPES.includes?(ancestor.partition('(').first)
+      type_hierarchy_depths(candidate).has_key?(ancestor)
+    end
+
+    def abstract_or_module?(type_name : String) : Bool
+      canonical = canonical_dispatch_type(type_name)
+      return false if NON_VIRTUAL_ROOT_TYPES.includes?(canonical.partition('(').first)
+      info = find_type_info(canonical)
+      return false unless info
+      info.kind.module? || ((info.kind.class? || info.kind.struct?) && info.abstract_type)
+    end
+
+    def dispatch_methods(
+      type_name : String,
+      method_name : String,
+      *,
+      class_method : Bool,
+      virtual : Bool = true,
+      include_macros : Bool = false,
+      enclosing_def_name : String? = nil,
+      &filter : (Array(MethodInfo), String) -> Array(MethodInfo)
+    ) : Array(MethodInfo)
+      canonical = canonical_dispatch_type(type_name)
+      if class_method
+        base = methods_named(canonical, method_name, class_method: true, include_macros: include_macros)
+        concrete = base.reject(&.abstract_def)
+        return yield concrete, canonical unless concrete.empty?
+        if base.any?(&.abstract_def)
+          expanded = dispatch_across_concrete_types(canonical, method_name, class_method: true, include_macros: include_macros, enclosing_def_name: nil) do |candidates, owner|
+            yield candidates, owner
+          end
+          return expanded unless expanded.empty?
+        end
+        return yield base, canonical
+      end
+
+      base_key = canonical.partition('(').first
+      if NON_VIRTUAL_ROOT_TYPES.includes?(base_key)
+        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
+      end
+
+      info = find_type_info(canonical)
+      unless info && (info.kind.class? || info.kind.module? || (info.kind.struct? && info.abstract_type))
+        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
+      end
+
+      if !virtual && info.kind.class? && !info.abstract_type
+        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
+      end
+
+      direct_children = direct_subtypes_for(canonical)
+      if direct_children.nil? || direct_children.empty?
+        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
+      end
+
+      if info.kind.module?
+        expanded = dispatch_across_concrete_types(canonical, method_name, class_method: false, include_macros: include_macros, enclosing_def_name: enclosing_def_name) do |candidates, owner|
+          yield candidates, owner
+        end
+        return expanded unless expanded.empty?
+        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
+      end
+
+      base_concrete = concrete_methods_named(canonical, method_name, class_method: false, include_macros: include_macros)
+      if !info.abstract_type && base_concrete.empty?
+        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
+      end
+
+      concrete_types, descendants = collect_dispatch_hierarchy(canonical, info, enclosing_def_name: enclosing_def_name)
+      if concrete_types.empty?
+        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
+      end
+
+      if !base_concrete.empty? && descendants.none? { |sub| defines_concrete_method_with_modules?(sub, method_name, class_method: false, include_macros: include_macros) }
+        return yield base_concrete, canonical
+      end
+
+      results = [] of MethodInfo
+      concrete_types.each do |concrete_type|
+        candidates = concrete_methods_named(concrete_type, method_name, class_method: false, include_macros: include_macros)
+        next if candidates.empty?
+        append_unique_dispatch_methods(results, yield(candidates, concrete_type))
+      end
+
+      return results unless results.empty?
+      yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
+    end
+
+    private def dispatch_across_concrete_types(
+      type_name : String,
+      method_name : String,
+      *,
+      class_method : Bool,
+      include_macros : Bool,
+      enclosing_def_name : String?,
+      &filter : (Array(MethodInfo), String) -> Array(MethodInfo)
+    ) : Array(MethodInfo)
+      info = find_type_info(type_name)
+      return [] of MethodInfo unless info
+      concrete_types, _ = collect_dispatch_hierarchy(type_name, info, enclosing_def_name: enclosing_def_name)
+      results = [] of MethodInfo
+      concrete_types.each do |concrete_type|
+        candidates = concrete_methods_named(concrete_type, method_name, class_method: class_method, include_macros: include_macros)
+        next if candidates.empty?
+        append_unique_dispatch_methods(results, yield(candidates, concrete_type))
+      end
+      results
+    end
+
+    private def canonical_dispatch_type(type_name : String) : String
+      if alias_target = resolve_alias_target(type_name)
+        resolve_type_name(alias_target[0], namespace: alias_target[1]) || alias_target[0]
+      else
+        type_name
+      end
+    end
+
+    private def collect_dispatch_hierarchy(type_name : String, info : TypeInfo, *, enclosing_def_name : String? = nil) : {Array(String), Array(String)}
+      concrete = [] of String
+      descendants = [] of String
+      visited = Set{type_name}
+      concrete << type_name if info.kind.class? && !info.abstract_type
+
+      prune_override = enclosing_def_name && enclosing_def_name != "initialize" ? enclosing_def_name : nil
+      queue = (direct_subtypes_for(type_name) || [] of String).dup
+      while sub_name = queue.shift?
+        next unless visited.add?(sub_name)
+        sub_info = find_type_info(sub_name)
+        next unless sub_info
+        if prune_override && defines_concrete_method_directly?(sub_name, prune_override, class_method: false, include_macros: false)
+          next
+        end
+        descendants << sub_name
+        if ((sub_info.kind.class? || sub_info.kind.struct?) && !sub_info.abstract_type) || sub_info.kind.enum?
+          concrete << sub_name
+        end
+        if children = direct_subtypes_for(sub_name)
+          queue.concat(children)
+        end
+      end
+
+      {concrete, descendants}
+    end
+
+    private def direct_subtypes_for(type_name : String) : Array(String)?
+      base = type_name.partition('(').first
+      candidates = direct_subtypes_index[base]?
+      return candidates unless candidates && type_name.includes?('(')
+
+      candidates.select { |sub| compatible_generic_subtype?(sub, type_name, base) }
+    end
+
+    private def compatible_generic_subtype?(sub_name : String, target_type : String, base : String) : Bool
+      sub_params = enclosing_generic_params(sub_name)
+      parents, explicit_count = parent_types_with_explicit_count(sub_name)
+      known_bases = known_type_bases
+      explicit_count.times do |i|
+        resolved = resolve_indexed_parent_name(parents[i], sub_name, known_bases)
+        next unless resolved.partition('(').first == base
+        return true unless resolved.includes?('(')
+        return true if resolved == target_type
+        parent_args = TypeUtils.split_top_level(resolved.partition('(').last.rchop(')'), ',')
+        return true if parent_args.any? { |arg| sub_params.includes?(arg) }
+      end
+      false
+    end
+
+    private def known_type_bases : Set(String)
+      @known_type_bases_cache ||= begin
+        bases = Set(String).new
+        @overlay.try(&.types.each_key { |name| bases << name.partition('(').first })
+        @index.types.each_key { |name| bases << name.partition('(').first }
+        if !@index.types.has_key?("Object") && (secondary = @secondary)
+          secondary.types.each_key { |name| bases << name.partition('(').first }
+        end
+        bases
+      end
+    end
+
+    private def resolve_indexed_parent_name(parent_type : String, type_name : String, known_bases : Set(String)) : String
+      normalized = parent_type.strip
+      global = normalized.starts_with?("::")
+      normalized = normalized.lchop("::")
+      base = normalized.partition('(').first
+      suffix = normalized[base.size..]
+      if !global && !(namespace = type_name.partition('(').first.rpartition("::").first).empty?
+        namespace_candidates(namespace).each do |prefix|
+          candidate = "#{prefix}::#{base}"
+          return "#{candidate}#{suffix}" if known_bases.includes?(candidate)
+        end
+      end
+      return "#{base}#{suffix}" if known_bases.includes?(base)
+      normalized
+    end
+
+    private def direct_subtypes_index : Hash(String, Array(String))
+      @direct_subtypes_cache ||= begin
+        index = {} of String => Array(String)
+        compiled_program = @index.types.has_key?("Object")
+        known_bases = known_type_bases
+        seen = Set(String).new
+
+        record_type = ->(name : String, type_info : TypeInfo, from_secondary : Bool) do
+          return unless seen.add?(name)
+          return unless type_info.kind.class? || type_info.kind.struct? || type_info.kind.module? || type_info.kind.enum?
+
+          parents, explicit_count = parent_types_with_explicit_count(name)
+          explicit_count.times do |i|
+            resolved = resolve_indexed_parent_name(parents[i], name, known_bases)
+            base = resolved.partition('(').first
+            if (alias_info = @overlay.try(&.types[base]?) || @index.types[base]? || (!compiled_program ? @secondary.try(&.types[base]?) : nil)) && alias_info.kind == TypeKind::Alias
+              if alias_target = resolve_alias_target(resolved)
+                resolved = resolve_indexed_parent_name(alias_target[0], alias_target[1] || "", known_bases)
+                base = resolved.partition('(').first
+              end
+            end
+            next if NON_VIRTUAL_ROOT_TYPES.includes?(base)
+            next if from_secondary && name.starts_with?("Crystal::") && !base.starts_with?("Crystal::")
+            list = (index[base] ||= [] of String)
+            list << name unless list.includes?(name)
+          end
+        end
+
+        @overlay.try(&.types.each { |name, type_info| record_type.call(name, type_info, false) })
+        @index.types.each { |name, type_info| record_type.call(name, type_info, false) }
+        if !compiled_program && (secondary = @secondary)
+          secondary.types.each { |name, type_info| record_type.call(name, type_info, true) }
+        end
+
+        index
+      end
+    end
+
+    private def defines_concrete_method_with_modules?(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool, visited : Set(String) = Set(String).new) : Bool
+      return false unless visited.add?(type_name)
+      return true if defines_concrete_method_directly?(type_name, method_name, class_method: class_method, include_macros: include_macros)
+
+      owner_name = generic_template_for(type_name).try(&.[0]) || type_name
+      mixins = type_parents(owner_name, class_method)[0]
+      mixins.any? do |mixin|
+        resolved = mixin == "self" ? type_name : resolve_parent_name(mixin, type_name)
+        defines_concrete_method_with_modules?(resolved, method_name, class_method: false, include_macros: include_macros, visited: visited)
+      end
+    end
+
+    private def defines_concrete_method_directly?(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool) : Bool
+      owner_name = generic_template_for(type_name).try(&.[0]) || type_name
+      if overlay = @overlay.try(&.types[owner_name]?)
+        if match = overlay.methods.find { |m| m.name == method_name && (m.class_method == class_method || (class_method && overlay.kind == TypeKind::Module)) && (include_macros || !m.macro) }
+          return !match.abstract_def
+        end
+      end
+      {@index.types[owner_name]?, @secondary.try(&.types[owner_name]?)}.each do |layer|
+        next unless layer
+        return true if layer.methods.any? { |m| m.name == method_name && !m.abstract_def && (m.class_method == class_method || (class_method && layer.kind == TypeKind::Module)) && (include_macros || !m.macro) }
+        return true if layer.delegates.has_key?(method_name) || layer.forward_missing_to
+      end
+      false
+    end
+
+    private def concrete_methods_named(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool, visited : Set(String) = Set(String).new) : Array(MethodInfo)
+      visit_key = "#{type_name}:#{class_method}:#{include_macros}"
+      return [] of MethodInfo unless visited.add?(visit_key)
+
+      methods = [] of MethodInfo
+      owner_name = nil.as(String?)
+      mapping = nil.as(Hash(String, String)?)
+
+      if type = @index.types[type_name]?
+        methods.concat(select_named_methods(type.methods, type, method_name, class_method, include_macros))
+        append_delegated_named_methods(type, methods, method_name, class_method, include_macros, visited, nil, type_name)
+      elsif specialization = generic_template_for(type_name)
+        owner_name, mapping = specialization
+        if generic_type = @index.types[owner_name]?
+          methods.concat(specialize_methods(select_named_methods(generic_type.methods, generic_type, method_name, class_method, include_macros), type_name, mapping))
+        end
+        if delegating_type = @overlay.try(&.types[owner_name]?) || generic_type || @secondary.try(&.types[owner_name]?)
+          append_delegated_named_methods(delegating_type, methods, method_name, class_method, include_macros, visited, mapping, type_name)
+        end
+      elsif type = find_type(type_name)
+        methods.concat(select_named_methods(type.methods, type, method_name, class_method, include_macros))
+        append_delegated_named_methods(type, methods, method_name, class_method, include_macros, visited, nil, type_name)
+      end
+
+      if secondary_type = @secondary.try(&.types[owner_name || type_name]?)
+        methods = merge_methods(methods, specialize_methods(select_named_methods(secondary_type.methods, secondary_type, method_name, class_method, include_macros), type_name, mapping))
+      end
+
+      methods.reject! { |method| overlaid_block_method?(method) } if @overlay
+      if overlay_type = @overlay.try(&.types[owner_name || type_name]?)
+        overlay_methods = specialize_methods(select_named_methods(overlay_type.methods, overlay_type, method_name, class_method, include_macros), type_name, mapping)
+        overlay_methods.each do |method|
+          if existing_index = methods.index { |existing| Index.same_method?(existing, method) }
+            existing = methods[existing_index]
+            if existing.location != method.location || existing.block_restriction != method.block_restriction ||
+               existing.yield_body != method.yield_body || existing.return_type != method.return_type ||
+               existing.backing_ivar != method.backing_ivar || existing.abstract_def != method.abstract_def
+              methods[existing_index] = method
+            end
+          else
+            methods << method
+          end
+        end
+      end
+
+      methods.reject!(&.abstract_def)
+
+      if class_method
+        extensions = type_parents(owner_name || type_name, true)[0]
+        specialize_parents(extensions, mapping).each do |extension|
+          parent = extension == "self" ? type_name : resolve_parent_name(extension, type_name)
+          methods = merge_methods(methods, concrete_methods_named(parent, method_name, class_method: false, include_macros: include_macros, visited: visited))
+        end
+      end
+
+      specialize_parents(parent_types_for(owner_name || type_name), mapping).each do |parent_type|
+        resolved_parent = resolve_parent_name(parent_type, type_name)
+        if resolved_parent.includes?(" | ")
+          union_parts = TypeUtils.split_top_level(resolved_parent, '|')
+          if union_parts.size > 1
+            union_parts.each do |part|
+              methods = merge_methods(methods, concrete_methods_named(part.strip, method_name, class_method: class_method, include_macros: include_macros, visited: visited))
+            end
+            next
+          end
+        end
+        methods = merge_methods(methods, concrete_methods_named(resolved_parent, method_name, class_method: class_method, include_macros: include_macros, visited: visited))
+      end
+
+      summary_types_for(type_name).each do |summary_type|
+        summary_matches = summary_type.methods.select do |method|
+          method.name == method_name && method.class_method == class_method && !method.abstract_def && !overlaid_block_method?(method)
+        end
+        methods = merge_methods(methods, summary_matches)
+      end
+
+      if methods.empty?
+        if !type_name.includes?('(')
+          generic_candidates_by_size(type_name).each do |candidate|
+            methods = concrete_methods_named(candidate, method_name, class_method: class_method, include_macros: include_macros, visited: visited)
+            break unless methods.empty?
+          end
+        elsif !(base_name = type_name.partition('(').first).empty?
+          methods = concrete_methods_named(base_name, method_name, class_method: class_method, include_macros: include_macros, visited: visited)
+        end
+      end
+
+      methods = fill_summary_returns(methods, type_name)
+      fill_backing_ivar_returns(methods, type_name)
+    end
+
+    private def select_named_methods(methods : Array(MethodInfo), type : TypeInfo, method_name : String, class_method : Bool, include_macros : Bool) : Array(MethodInfo)
+      methods.select do |method|
+        next false unless method.name == method_name
+        matches = method.class_method == class_method || (class_method && type.kind == TypeKind::Module)
+        matches && (include_macros || !method.macro)
+      end
+    end
+
+    private def append_delegated_named_methods(type : TypeInfo, methods : Array(MethodInfo), method_name : String, class_method : Bool, include_macros : Bool, visited : Set(String), mapping : Hash(String, String)? = nil, receiver_name : String? = nil)
+      return if class_method && type.kind != TypeKind::Module
+      target = type.delegates[method_name]? || type.forward_missing_to
+      return unless target
+      delegate_target_methods(type, target, include_macros, visited, mapping, receiver_name)[0].each do |method|
+        next unless method.name == method_name && !method.abstract_def
+        methods << method unless methods.any? { |existing| Index.same_method?(existing, method) }
+      end
+    end
+
+    private def append_unique_dispatch_methods(target : Array(MethodInfo), additions : Array(MethodInfo)) : Nil
+      additions.each do |method|
+        already = target.any? do |existing|
+          if existing.location && method.location
+            existing.location == method.location && existing.name_location == method.name_location && existing.name == method.name
+          else
+            Index.same_method?(existing, method)
+          end
+        end
+        target << method unless already
+      end
     end
 
     private def overlaid_block_method?(method : MethodInfo)

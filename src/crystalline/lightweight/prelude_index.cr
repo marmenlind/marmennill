@@ -18,7 +18,7 @@ module Crystalline::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 19_u8
+    FORMAT_VERSION = 20_u8
 
     EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr int32.cr io.cr io/error.cr io/memory.cr json.cr kernel.cr log.cr nil.cr object.cr primitives.cr raise.cr reference.cr slice.cr socket/address.cr string.cr string/builder.cr uri.cr value.cr)
 
@@ -125,6 +125,7 @@ module Crystalline::Lightweight
           type.methods << read_method(io, name, has_macro: true)
         end
         type.superclass = read_optional_string(io)
+        type.abstract_type = io.read_bytes(UInt8) == 1
         io.read_bytes(UInt32).times { type.parent_types << read_string(io) }
         io.read_bytes(UInt32).times { type.extended_modules << read_string(io) }
         io.read_bytes(UInt32).times do
@@ -167,6 +168,7 @@ module Crystalline::Lightweight
         io.write_bytes(type.methods.size.to_u32)
         type.methods.each { |method| write_method(io, method, include_macro: true) }
         write_optional_string(io, type.superclass)
+        io.write_bytes(type.abstract_type ? 1_u8 : 0_u8)
         io.write_bytes(type.parent_types.size.to_u32)
         type.parent_types.each { |parent_name| write_string(io, parent_name) }
         io.write_bytes(type.extended_modules.size.to_u32)
@@ -239,7 +241,7 @@ module Crystalline::Lightweight
       end
       write_string_list(io, method.free_vars)
       write_optional_string(io, method.block_restriction)
-      write_optional_location(io, method.location)
+      write_optional_location(io, method.name_location || method.location)
       write_optional_arg(io, method.double_splat)
       write_optional_arg(io, method.block_arg)
       io.write_bytes(method.yields ? 1_u8 : 0_u8)
