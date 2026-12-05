@@ -1,10 +1,12 @@
 require "./contracts"
+require "./index"
 require "./type_utils"
 
 module Crystalline::Lightweight
   class SummaryType
+    include NamedMethods
+
     getter name : String
-    getter methods = [] of MethodInfo
     getter method_contracts = {} of String => Array(MethodContract)
     getter instance_vars = {} of String => Array(String)
     getter class_vars = {} of String => Array(String)
@@ -22,6 +24,7 @@ module Crystalline::Lightweight
       new.tap do |summary|
         summary.process_type(result.program)
         summary.prepare_lookup_tables
+        summary.types.each_value(&.prepare_method_lookup)
       end
     end
 

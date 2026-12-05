@@ -619,15 +619,16 @@ module Crystalline::Lightweight
       )
     end
 
-    private def fill_summary_returns(methods : Array(MethodInfo), type_name : String) : Array(MethodInfo)
-      return methods unless @summary
-      summary_methods = summary_types_for(type_name).flat_map(&.methods)
-      if summary_methods.empty? && type_name.includes?("(::")
+    private def fill_summary_returns(methods : Array(MethodInfo), type_name : String, name : String? = nil) : Array(MethodInfo)
+      return methods if methods.empty? || !@summary
+      summary_types = summary_types_for(type_name)
+      if type_name.includes?("(::") && summary_types.all?(&.methods.empty?)
         # Compiled returns render generic args `::`-prefixed
         # (`Priority::Item(::Tuple(...))`) while the summary keys them
         # plain: retry with the normalized name.
-        summary_methods = summary_types_for(type_name.gsub("(::", "(")).flat_map(&.methods)
+        summary_types = summary_types_for(type_name.gsub("(::", "("))
       end
+      summary_methods = summary_types.flat_map { |type| name ? type.methods_named(name) : type.methods }
       return methods if summary_methods.empty?
       summary_returns = {} of {String, Bool, Bool, Crystal::Location?, Int32} => String
       summary_methods.each do |sm|
@@ -1034,7 +1035,13 @@ module Crystalline::Lightweight
       return {[] of MethodInfo, true} unless visiting.add?(visit_key)
 
       begin
-        methods, hit_cycle = build_raw_methods_for(type_name, class_method: class_method, include_macros: include_macros, visiting: visiting)
+        parent_cycle = false
+        methods, delegate_cycle = collect_methods(type_name, class_method, include_macros, visiting) do |parent, on_class|
+          inherited, cycle = raw_methods_for(parent, class_method: on_class, include_macros: include_macros, visiting: visiting)
+          parent_cycle ||= cycle
+          inherited
+        end
+        hit_cycle = delegate_cycle || parent_cycle
         @raw_methods_cache.not_nil![visit_key] = methods unless hit_cycle
         {methods, hit_cycle}
       ensure
@@ -1042,40 +1049,43 @@ module Crystalline::Lightweight
       end
     end
 
-    private def build_raw_methods_for(type_name : String, *, class_method : Bool, include_macros : Bool, visiting : Set(String)) : {Array(MethodInfo), Bool}
-      hit_cycle = false
-      methods = [] of MethodInfo
-      owner_name = nil
+    private def collect_methods(
+      type_name : String,
+      class_method : Bool,
+      include_macros : Bool,
+      visiting : Set(String),
+      method_name : String? = nil,
+      & : String, Bool -> Array(MethodInfo)
+    ) : {Array(MethodInfo), Bool}
+      owner = type_name
       mapping = nil
-
-      if type = @index.types[type_name]?
-        methods.concat(select_methods(type.methods, type, class_method, include_macros))
-        hit_cycle ||= merge_delegated_methods(type, methods, class_method, include_macros, visiting, nil, type_name)
-      elsif specialization = generic_template_for(type_name)
-        owner_name, mapping = specialization
-        if generic_type = @index.types[owner_name]?
-          methods.concat(specialize_methods(select_methods(generic_type.methods, generic_type, class_method, include_macros), type_name, mapping))
-        end
-        if delegating_type = @overlay.try(&.types[owner_name]?) || generic_type || @secondary.try(&.types[owner_name]?)
-          hit_cycle ||= merge_delegated_methods(delegating_type, methods, class_method, include_macros, visiting, mapping, type_name)
-        end
-      elsif type = find_type(type_name)
-        methods.concat(select_methods(type.methods, type, class_method, include_macros))
-        hit_cycle ||= merge_delegated_methods(type, methods, class_method, include_macros, visiting, nil, type_name)
+      type = @index.types[type_name]?
+      if !type && (specialization = generic_template_for(type_name))
+        owner, mapping = specialization
+        type = @index.types[owner]?
+        delegating_type = overlay_type(owner) || type || @secondary.try(&.types[owner]?)
+      else
+        type ||= find_type(type_name)
+        delegating_type = type
       end
 
-      # A project type may shadow a stdlib type of the same name (e.g. the
-      # `class URI` extension in ext/uri.cr, which has no superclass):
-      # merge the secondary's methods and parents so the full stdlib
-      # surface stays available on the extended type.
-      if secondary_type = @secondary.try(&.types[owner_name || type_name]?)
-        methods = merge_methods(methods, specialize_methods(select_methods(secondary_type.methods, secondary_type, class_method, include_macros), type_name, mapping))
+      methods = type ? specialize_methods(select_methods(type, class_method, include_macros, method_name), type_name, mapping) : [] of MethodInfo
+      hit_cycle = false
+      if delegating_type
+        if method_name
+          append_delegated_named_methods(delegating_type, methods, method_name, class_method, include_macros, visiting, mapping, type_name)
+        else
+          hit_cycle = merge_delegated_methods(delegating_type, methods, class_method, include_macros, visiting, mapping, type_name)
+        end
+      end
+
+      if secondary_type = @secondary.try(&.types[owner]?)
+        methods = merge_methods(methods, specialize_methods(select_methods(secondary_type, class_method, include_macros, method_name), type_name, mapping))
       end
 
       methods.reject! { |method| overlaid_block_method?(method) } if @overlay
-      if overlay_type = @overlay.try(&.types[owner_name || type_name]?)
-        overlay_methods = specialize_methods(select_methods(overlay_type.methods, overlay_type, class_method, include_macros), type_name, mapping)
-        overlay_methods.each do |method|
+      if overlay = overlay_type(owner)
+        specialize_methods(select_methods(overlay, class_method, include_macros, method_name), type_name, mapping).each do |method|
           if existing_index = methods.index { |existing| Index.same_method?(existing, method) }
             existing = methods[existing_index]
             if existing.location != method.location || existing.block_restriction != method.block_restriction ||
@@ -1088,62 +1098,49 @@ module Crystalline::Lightweight
           end
         end
       end
+      methods.reject!(&.abstract_def) if method_name
 
       if class_method
-        extensions = type_parents(owner_name || type_name, true)[0]
-        specialize_parents(extensions, mapping).each do |extension|
+        specialize_parents(type_parents(owner, true)[0], mapping).each do |extension|
           parent = extension == "self" ? type_name : resolve_parent_name(extension, type_name)
-          ext_methods, cycle = raw_methods_for(parent, class_method: false, include_macros: include_macros, visiting: visiting)
-          hit_cycle ||= cycle
-          methods = merge_methods(methods, ext_methods) unless ext_methods.empty?
+          inherited = yield parent, false
+          methods = merge_methods(methods, inherited) unless inherited.empty?
         end
       end
-      specialize_parents(parent_types_for(owner_name || type_name), mapping).each do |parent_type|
-        resolved_parent = resolve_parent_name(parent_type, type_name)
-        # An alias to a union (`alias Value = Int8 | Int16 | ...`): split
-        # it so each member's inherited methods (`Number#to_i32`) resolve
-        # on the alias's receivers.
-        if resolved_parent.includes?(" | ")
-          union_parts = TypeUtils.split_top_level(resolved_parent, '|')
-          if union_parts.size > 1
-            union_parts.each do |part|
-              part_methods, cycle = raw_methods_for(part.strip, class_method: class_method, include_macros: include_macros, visiting: visiting)
-              hit_cycle ||= cycle
-              methods = merge_methods(methods, part_methods) unless part_methods.empty?
+      specialize_parents(parent_types_for(owner), mapping).each do |parent_type|
+        parent = resolve_parent_name(parent_type, type_name)
+        if parent.includes?(" | ")
+          parts = TypeUtils.split_top_level(parent, '|')
+          if parts.size > 1
+            parts.each do |part|
+              inherited = yield part.strip, class_method
+              methods = merge_methods(methods, inherited) unless inherited.empty?
             end
             next
           end
         end
-        parent_methods, cycle = raw_methods_for(resolved_parent, class_method: class_method, include_macros: include_macros, visiting: visiting)
-        hit_cycle ||= cycle
-        methods = merge_methods(methods, parent_methods) unless parent_methods.empty?
+        inherited = yield parent, class_method
+        methods = merge_methods(methods, inherited) unless inherited.empty?
       end
 
       summary_types_for(type_name).each do |summary_type|
-        methods = merge_methods(methods, summary_type.methods.select { |method| method.class_method == class_method && !overlaid_block_method?(method) })
-      end
-      if methods.empty?
-        if !type_name.includes?('(')
-          # The source index keys generic classes as `Dispatcher(T)`: a
-          # bare `Dispatcher` lookup falls back to the first
-          # specialization so self-calls, getters and hovers resolve on
-          # generic types too.
-          generic_candidates_by_size(type_name).each do |candidate|
-            cand_methods, cycle = raw_methods_for(candidate, class_method: class_method, include_macros: include_macros, visiting: visiting)
-            hit_cycle ||= cycle
-            methods = cand_methods
-            break unless methods.empty?
-          end
-        elsif !(base_name = type_name.partition('(').first).empty?
-          # A specialization like `Proc(String, URI, String)` (e.g. the
-          # target of an alias) resolves through the generic template
-          # `Proc(*T, R)`.
-          base_methods, cycle = raw_methods_for(base_name, class_method: class_method, include_macros: include_macros, visiting: visiting)
-          hit_cycle ||= cycle
-          methods = base_methods
-        end
+        candidates = method_name ? summary_type.methods_named(method_name) : summary_type.methods
+        methods = merge_methods(methods, candidates.select do |method|
+          method.class_method == class_method && !(method_name && method.abstract_def) && !overlaid_block_method?(method)
+        end)
       end
 
+      if methods.empty?
+        if type_name.includes?('(')
+          base = type_name.partition('(').first
+          methods = yield base, class_method unless base.empty?
+        else
+          generic_candidates_by_size(type_name).each do |candidate|
+            methods = yield candidate, class_method
+            break unless methods.empty?
+          end
+        end
+      end
       {methods, hit_cycle}
     end
 
@@ -1478,13 +1475,13 @@ module Crystalline::Lightweight
     private def defines_concrete_method_directly?(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool) : Bool
       owner_name = generic_template_for(type_name).try(&.[0]) || type_name
       if overlay = @overlay.try(&.types[owner_name]?)
-        if match = overlay.methods.find { |m| m.name == method_name && (m.class_method == class_method || (class_method && overlay.kind == TypeKind::Module)) && (include_macros || !m.macro) }
+        if match = overlay.methods_named(method_name).find { |m| (m.class_method == class_method || (class_method && overlay.kind == TypeKind::Module)) && (include_macros || !m.macro) }
           return !match.abstract_def
         end
       end
       {@index.types[owner_name]?, @secondary.try(&.types[owner_name]?)}.each do |layer|
         next unless layer
-        return true if layer.methods.any? { |m| m.name == method_name && !m.abstract_def && (m.class_method == class_method || (class_method && layer.kind == TypeKind::Module)) && (include_macros || !m.macro) }
+        return true if layer.methods_named(method_name).any? { |m| !m.abstract_def && (m.class_method == class_method || (class_method && layer.kind == TypeKind::Module)) && (include_macros || !m.macro) }
         return true if layer.delegates.has_key?(method_name) || layer.forward_missing_to
       end
       false
@@ -1494,99 +1491,11 @@ module Crystalline::Lightweight
       visit_key = "#{type_name}:#{class_method}:#{include_macros}"
       return [] of MethodInfo unless visited.add?(visit_key)
 
-      methods = [] of MethodInfo
-      owner_name = nil.as(String?)
-      mapping = nil.as(Hash(String, String)?)
-
-      if type = @index.types[type_name]?
-        methods.concat(select_named_methods(type.methods, type, method_name, class_method, include_macros))
-        append_delegated_named_methods(type, methods, method_name, class_method, include_macros, visited, nil, type_name)
-      elsif specialization = generic_template_for(type_name)
-        owner_name, mapping = specialization
-        if generic_type = @index.types[owner_name]?
-          methods.concat(specialize_methods(select_named_methods(generic_type.methods, generic_type, method_name, class_method, include_macros), type_name, mapping))
-        end
-        if delegating_type = @overlay.try(&.types[owner_name]?) || generic_type || @secondary.try(&.types[owner_name]?)
-          append_delegated_named_methods(delegating_type, methods, method_name, class_method, include_macros, visited, mapping, type_name)
-        end
-      elsif type = find_type(type_name)
-        methods.concat(select_named_methods(type.methods, type, method_name, class_method, include_macros))
-        append_delegated_named_methods(type, methods, method_name, class_method, include_macros, visited, nil, type_name)
+      methods, _ = collect_methods(type_name, class_method, include_macros, visited, method_name) do |parent, on_class|
+        concrete_methods_named(parent, method_name, class_method: on_class, include_macros: include_macros, visited: visited)
       end
-
-      if secondary_type = @secondary.try(&.types[owner_name || type_name]?)
-        methods = merge_methods(methods, specialize_methods(select_named_methods(secondary_type.methods, secondary_type, method_name, class_method, include_macros), type_name, mapping))
-      end
-
-      methods.reject! { |method| overlaid_block_method?(method) } if @overlay
-      if overlay_type = @overlay.try(&.types[owner_name || type_name]?)
-        overlay_methods = specialize_methods(select_named_methods(overlay_type.methods, overlay_type, method_name, class_method, include_macros), type_name, mapping)
-        overlay_methods.each do |method|
-          if existing_index = methods.index { |existing| Index.same_method?(existing, method) }
-            existing = methods[existing_index]
-            if existing.location != method.location || existing.block_restriction != method.block_restriction ||
-               existing.yield_body != method.yield_body || existing.return_type != method.return_type ||
-               existing.backing_ivar != method.backing_ivar || existing.abstract_def != method.abstract_def
-              methods[existing_index] = method
-            end
-          else
-            methods << method
-          end
-        end
-      end
-
-      methods.reject!(&.abstract_def)
-
-      if class_method
-        extensions = type_parents(owner_name || type_name, true)[0]
-        specialize_parents(extensions, mapping).each do |extension|
-          parent = extension == "self" ? type_name : resolve_parent_name(extension, type_name)
-          methods = merge_methods(methods, concrete_methods_named(parent, method_name, class_method: false, include_macros: include_macros, visited: visited))
-        end
-      end
-
-      specialize_parents(parent_types_for(owner_name || type_name), mapping).each do |parent_type|
-        resolved_parent = resolve_parent_name(parent_type, type_name)
-        if resolved_parent.includes?(" | ")
-          union_parts = TypeUtils.split_top_level(resolved_parent, '|')
-          if union_parts.size > 1
-            union_parts.each do |part|
-              methods = merge_methods(methods, concrete_methods_named(part.strip, method_name, class_method: class_method, include_macros: include_macros, visited: visited))
-            end
-            next
-          end
-        end
-        methods = merge_methods(methods, concrete_methods_named(resolved_parent, method_name, class_method: class_method, include_macros: include_macros, visited: visited))
-      end
-
-      summary_types_for(type_name).each do |summary_type|
-        summary_matches = summary_type.methods.select do |method|
-          method.name == method_name && method.class_method == class_method && !method.abstract_def && !overlaid_block_method?(method)
-        end
-        methods = merge_methods(methods, summary_matches)
-      end
-
-      if methods.empty?
-        if !type_name.includes?('(')
-          generic_candidates_by_size(type_name).each do |candidate|
-            methods = concrete_methods_named(candidate, method_name, class_method: class_method, include_macros: include_macros, visited: visited)
-            break unless methods.empty?
-          end
-        elsif !(base_name = type_name.partition('(').first).empty?
-          methods = concrete_methods_named(base_name, method_name, class_method: class_method, include_macros: include_macros, visited: visited)
-        end
-      end
-
-      methods = fill_summary_returns(methods, type_name)
+      methods = fill_summary_returns(methods, type_name, method_name)
       fill_backing_ivar_returns(methods, type_name)
-    end
-
-    private def select_named_methods(methods : Array(MethodInfo), type : TypeInfo, method_name : String, class_method : Bool, include_macros : Bool) : Array(MethodInfo)
-      methods.select do |method|
-        next false unless method.name == method_name
-        matches = method.class_method == class_method || (class_method && type.kind == TypeKind::Module)
-        matches && (include_macros || !method.macro)
-      end
     end
 
     private def append_delegated_named_methods(type : TypeInfo, methods : Array(MethodInfo), method_name : String, class_method : Bool, include_macros : Bool, visited : Set(String), mapping : Hash(String, String)? = nil, receiver_name : String? = nil)
@@ -1674,7 +1583,7 @@ module Crystalline::Lightweight
       subtype_names.each do |subtype_name|
         next if visited.includes?(subtype_name)
         if subtype = @index.types[subtype_name]? || @secondary.try(&.types[subtype_name]?) || @overlay.try(&.types[subtype_name]?)
-          collected.concat(select_methods(subtype.methods, subtype, class_method, include_macros))
+          collected.concat(select_methods(subtype, class_method, include_macros))
         end
         collect_subtype_methods(subtype_name, class_method: class_method, include_macros: include_macros, visited: visited, collected: collected)
       end
@@ -1687,8 +1596,9 @@ module Crystalline::Lightweight
     # A module's instance methods are callable on the module itself
     # (`extend self`): offer them in the class-method view too, so
     # `Resolver.` and `TypeUtils.` completions work.
-    private def select_methods(methods : Array(MethodInfo), type : TypeInfo, class_method : Bool, include_macros : Bool) : Array(MethodInfo)
-      methods.select do |method|
+    private def select_methods(type : TypeInfo, class_method : Bool, include_macros : Bool, name : String? = nil) : Array(MethodInfo)
+      candidates = name ? type.methods_named(name) : type.methods
+      candidates.select do |method|
         matches = method.class_method == class_method || (class_method && type.kind == TypeKind::Module)
         matches && (include_macros || !method.macro)
       end

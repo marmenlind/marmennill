@@ -17,10 +17,11 @@ Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with 
 - GC initialization and collection policy come from Crystal’s standard `gc/boehm.cr`. The unused local GC wrapper and tuning declarations have been removed.
 
 ### Lightweight Query Engine (`src/crystalline/lightweight/`)
-- `inference.cr` (2033): Walks the syntax tree to infer variable types and the results of calls and blocks.
+- `inference.cr`: Walks the syntax tree to infer variable types and the results of calls and blocks.
+- `exact_receiver_tracking.cr`: Tracks when a receiver is known to be a particular concrete type, including after branches join.
 - `conditional_flow.cr` (138): Narrows types in `if` and `unless` branches and merges their local types after the conditional.
 - `index.cr` (1609): Extracts `TypeInfo` and `MethodInfo` from both `Crystal::Program` and source ASTs.
-- `query.cr` (1445): Merges project index, per-file dirty overlay, secondary prelude index, and memoized method lookups.
+- `query.cr`: Merges project index, per-file dirty overlay, secondary prelude index, and memoized method lookups.
 - `resolver.cr` (895): Maps cursor tokens, binary operators, and receiver expressions to resolved receiver types.
 - `definitions.cr` (591), `completion.cr` (375), `hover.cr` (630): Interactive LSP feature handlers built on `Query` + `Resolver` + `Inference`.
 - `prelude_index.cr` (374), `contracts.cr` (302), `type_utils.cr` (292), `summary.cr` (132): Disk-cached stdlib index, enumerable/block contracts, type parsing, restriction summaries.
@@ -58,6 +59,12 @@ Each `Query` instance is immutable after construction and owns its per-query loo
 `Query#resolve_type_name_deep` owns relative type-name resolution for nested return and container types. Inference and hover share this API. Hover resolves declared return names against the method's original declaring type and keeps root-qualified names and unbound method type variables intact, so a same-named type in a caller cannot change the signature shown for the selected method.
 
 Lightweight indexes and summaries store source locations without compiler macro objects. A compiler `Location` can reference a `VirtualFile`, whose macro owner leads back to the compiler program. `Lightweight.source_location` replaces that link with the original filename while preserving line and column values, matching the existing disk cache format. Compiler AST locations remain intact for semantic fallback.
+
+## Receiver Tracking and Method Lookup
+
+`ExactReceiverTracking` is part of `Inference`. It records the concrete types known for a local or expression. A type stays exact after a branch join only if every branch that contributes that type supplies an exact receiver. When a branch can supply a descendant as well as an ancestor, the ancestor can require virtual dispatch. Definition lookup uses this evidence to limit a call on an exact parent to its own implementation and to follow reachable overrides for a virtual receiver.
+
+`Query#collect_methods` combines project declarations, secondary declarations, and editor replacements in that order. Both full and named lookup specialize methods and follow parents through this routine. Indexes and compiler summaries prepare method groups by name while keeping the original method order for full lookup. Concrete lookup applies editor replacements first, then removes abstract declarations at each level before merging inherited methods. Delegates keep using the raw target lookup and its cycle checks.
 
 ## Binary Operator Dispatch and Indexing Flow
 

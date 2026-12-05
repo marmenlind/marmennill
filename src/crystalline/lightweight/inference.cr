@@ -1,20 +1,21 @@
 require "compiler/crystal/syntax"
 require "./type_utils"
 require "./query"
+require "./exact_receiver_tracking"
 
 module Crystalline::Lightweight
   class Inference
+    include ExactReceiverTracking
+
     getter local_types = {} of String => Array(String)
     getter instance_var_types = {} of String => Array(String)
     getter class_var_types = {} of String => Array(String)
-    @exact_locals = {} of String => Set(String)
     getter current_def : Crystal::Def?
     getter current_type_name : String?
     getter? class_method_context = false
     @current_type_body : Crystal::ASTNode? = nil
     getter ast : Crystal::ASTNode? = nil
     @assignment_at_cursor : {String, Array(String)}? = nil
-    @exact_assignment_at_cursor : {String, Set(String)}? = nil
     @pending_call_sites : Hash(Crystal::Def, Array(Crystal::Call))? = nil
     @pending_caller : Crystal::Def? = nil
     @pending_definition : Crystal::Def? = nil
@@ -74,19 +75,6 @@ module Crystalline::Lightweight
                 @local_types[name]? || [] of String
               end
       normalized_types(types)
-    end
-
-    def exact_types_for(name : String, *, at_cursor = false) : Set(String)
-      exact = if at_cursor && (assignment = @exact_assignment_at_cursor) && assignment[0] == name
-                assignment[1]
-              else
-                @exact_locals[name]?
-              end
-      exact ? exact.map(&.lchop("::")).to_set : Set(String).new
-    end
-
-    def exact_receiver_types(node : Crystal::ASTNode) : Set(String)
-      exact_types(node).map(&.lchop("::")).to_set
     end
 
     def types_for_instance_var(name : String) : Array(String)
@@ -195,7 +183,6 @@ module Crystalline::Lightweight
              location.line_number == @line && location.column_number == @column
             state = current_state
             @assignment_at_cursor = {target.name, infer_types(value)}
-            @exact_assignment_at_cursor = {target.name, exact_types(value)}
             restore_state(state)
             return
           end
@@ -1102,7 +1089,11 @@ module Crystalline::Lightweight
     # locals must not leak into the caller's scope: the whole walk runs on a
     # saved state that is restored before returning.
     private def same_file_def_last_expression_types(def_node : Crystal::Def) : Array(String)
-      return [] of String unless @visiting_same_file_defs.add?(def_node.object_id)
+      same_file_def_result(def_node) { |body| infer_expression_result_types(body) } || [] of String
+    end
+
+    private def same_file_def_result(def_node : Crystal::Def, & : Crystal::ASTNode -> T) : T? forall T
+      return unless @visiting_same_file_defs.add?(def_node.object_id)
       body = def_node.body
       # `begin ... rescue ... ensure` bodies (compile's channel dance):
       # the value is the body's last expression.
@@ -1113,9 +1104,9 @@ module Crystalline::Lightweight
           body.expressions[0...-1].each do |expression|
             process_node(expression, apply_cursor_bounds: false)
           end
-          infer_expression_result_types(body.expressions.last)
+          yield body.expressions.last
         else
-          infer_expression_result_types(body)
+          yield body
         end
       ensure
         restore_state(saved_state)
@@ -1809,227 +1800,6 @@ module Crystalline::Lightweight
       set_reference_types(node, remaining_types)
     end
 
-    private def exact_types(node : Crystal::ASTNode) : Set(String)
-      case node
-      when Crystal::Expressions
-        node.expressions.last?.try { |last| exact_expression_result_types(last) } || Set(String).new
-      when Crystal::ExceptionHandler
-        exact_expression_result_types(node.body)
-      when Crystal::Var
-        node.name == "self" ? Set(String).new : exact_types_for(node.name)
-      when Crystal::Assign, Crystal::OpAssign
-        exact_types(node.value)
-      when Crystal::NilLiteral
-        Set{"Nil"}
-      when Crystal::BoolLiteral
-        Set{"Bool"}
-      when Crystal::CharLiteral
-        Set{"Char"}
-      when Crystal::StringLiteral, Crystal::StringInterpolation
-        Set{"String"}
-      when Crystal::SymbolLiteral
-        Set{"Symbol"}
-      when Crystal::RegexLiteral
-        Set{"Regex"}
-      when Crystal::NumberLiteral
-        Set{Lightweight.number_kind_name(node.kind)}
-      when Crystal::ArrayLiteral, Crystal::HashLiteral
-        if name = node.name
-          type_name = type_expression_name(name)
-          return Set(String).new unless type_name && !@query.abstract_or_module?(type_name)
-          return Set(String).new if name.is_a?(Crystal::Path) && type_name.includes?('(')
-          exact_constructor_types(Crystal::Call.new(name, "new"))
-        else
-          normalized_types(infer_types(node)).to_set
-        end
-      when Crystal::NamedTupleLiteral, Crystal::TupleLiteral, Crystal::ProcLiteral
-        normalized_types(infer_types(node)).to_set
-      when Crystal::Call
-        exact_call_types(node)
-      when Crystal::If, Crystal::Unless
-        then_exact = node.then.try { |branch| exact_expression_result_types(branch) } || Set(String).new
-        else_exact = node.else.try { |branch| exact_expression_result_types(branch) } || Set(String).new
-        return Set(String).new if then_exact.empty? && else_exact.empty?
-        then_types = node.then.try { |branch| infer_expression_result_types(branch) } || [] of String
-        else_types = node.else.try { |branch| infer_expression_result_types(branch) } || [] of String
-        merge_exact_types(then_types, then_exact, else_types, else_exact)
-      when Crystal::Case
-        branch_exacts = [] of {Array(String), Set(String)}
-        any_exact = false
-        node.whens.each do |when_node|
-          exact = when_node.body.try { |branch| exact_expression_result_types(branch) } || Set(String).new
-          any_exact ||= !exact.empty?
-          types = when_node.body.try { |branch| infer_expression_result_types(branch) } || [] of String
-          branch_exacts << {types, exact}
-        end
-        if else_branch = node.else
-          exact = exact_expression_result_types(else_branch)
-          any_exact ||= !exact.empty?
-          branch_exacts << {infer_expression_result_types(else_branch), exact}
-        end
-        return Set(String).new unless any_exact
-        merged_types = [] of String
-        merged_exact = Set(String).new
-        branch_exacts.each_with_index do |(types, exact), index|
-          if index == 0
-            merged_types = normalized_types(types)
-            merged_exact = exact
-          else
-            merged_exact = merge_exact_types(merged_types, merged_exact, types, exact)
-            merged_types = (merged_types + normalized_types(types)).uniq
-          end
-        end
-        merged_exact
-      when Crystal::Or
-        left_exact = exact_types(node.left).reject(&.==("Nil")).to_set
-        right_exact = exact_types(node.right)
-        return Set(String).new if left_exact.empty? && right_exact.empty?
-        left_types = infer_types(node.left).reject(&.==("Nil"))
-        right_types = infer_types(node.right)
-        merge_exact_types(left_types, left_exact, right_types, right_exact)
-      when Crystal::And
-        right_exact = exact_types(node.right)
-        return Set(String).new if right_exact.empty?
-        left_types = infer_types(node.left)
-        left_types.includes?("Nil") ? (right_exact | Set{"Nil"}) : right_exact
-      else
-        Set(String).new
-      end
-    end
-
-    private def exact_expression_result_types(node : Crystal::ASTNode) : Set(String)
-      case node
-      when Crystal::OpAssign
-        exact_types(node.value)
-      when Crystal::Expressions
-        return Set(String).new if node.expressions.empty?
-        if node.expressions.size == 1
-          exact_types(node.expressions.first)
-        else
-          saved_state = current_state
-          begin
-            node.expressions[0...-1].each do |expression|
-              process_node(expression, apply_cursor_bounds: false)
-            end
-            exact_types(node.expressions.last)
-          ensure
-            restore_state(saved_state)
-          end
-        end
-      else
-        exact_types(node)
-      end
-    end
-
-    private def exact_call_types(node : Crystal::Call) : Set(String)
-      return Set(String).new if node.super?
-      return exact_constructor_types(node) if node.name == "new"
-      if node.name == "allocate" && (object = node.obj) && (target_type = type_expression_name(object))
-        return Set{target_type} if !@query.abstract_or_module?(target_type) && @query.find_type(target_type)
-      end
-      if object = node.obj
-        return exact_types(object).reject(&.==("Nil")).to_set if node.name == "not_nil!"
-        return exact_types(object) if node.name == "tap"
-        object_exact = exact_types(object)
-        return Set(String).new if object_exact.empty?
-        preserved = Set(String).new
-        object_exact.each do |type_name|
-          found = @query.methods_named(type_name, node.name, class_method: false)
-          applicable = applicable_methods(found, type_name, node)
-          if !applicable.empty? && applicable.all? { |method| method.return_type == "self" }
-            preserved << type_name
-          end
-        end
-        return preserved
-      end
-      if (def_node = find_same_file_def(node.name)) && def_node.return_type.nil?
-        return same_file_def_last_expression_exact_types(def_node)
-      end
-      Set(String).new
-    end
-
-    private def exact_constructor_types(node : Crystal::Call) : Set(String)
-      target_type = if object = node.obj
-                      type_expression_name(object)
-                    elsif class_method_context?
-                      @yield_receiver || @current_type_name
-                    end
-      return Set(String).new unless target_type && !@query.abstract_or_module?(target_type) && @query.find_type(target_type)
-      found = @query.methods_named(target_type, "new", class_method: true)
-      return Set{target_type} if found.empty?
-      applicable = applicable_methods(found, target_type, node)
-      return Set(String).new if applicable.empty? || !applicable.all?(&.generated_new)
-      types = applicable.flat_map { |method| method_return_types(method, node, target_type) }.uniq
-      (types.empty? ? [target_type] : normalized_types(types)).to_set
-    end
-
-    private def same_file_def_last_expression_exact_types(def_node : Crystal::Def) : Set(String)
-      return Set(String).new unless @visiting_same_file_defs.add?(def_node.object_id)
-      body = def_node.body
-      body = body.body if body.is_a?(Crystal::ExceptionHandler)
-      saved_state = current_state
-      begin
-        if body.is_a?(Crystal::Expressions) && body.expressions.any?
-          body.expressions[0...-1].each do |expression|
-            process_node(expression, apply_cursor_bounds: false)
-          end
-          exact_expression_result_types(body.expressions.last)
-        else
-          exact_expression_result_types(body)
-        end
-      ensure
-        restore_state(saved_state)
-        @visiting_same_file_defs.delete(def_node.object_id)
-      end
-    end
-
-    private def merge_exact_types(types_a : Array(String), exact_a : Set(String), types_b : Array(String), exact_b : Set(String)) : Set(String)
-      norm_a = normalized_types(types_a)
-      norm_b = normalized_types(types_b)
-      merged = (norm_a + norm_b).uniq
-      exact = Set(String).new
-      merged.each do |type_name|
-        in_a = norm_a.includes?(type_name)
-        in_b = norm_b.includes?(type_name)
-        next if in_a && !exact_a.includes?(type_name)
-        next if in_b && !exact_b.includes?(type_name)
-        exact << type_name if in_a || in_b
-      end
-      devirtualize_conflicting_ancestors!(merged, exact)
-      exact
-    end
-
-    private def devirtualize_conflicting_ancestors!(types : Array(String), exact : Set(String)) : Nil
-      return if types.size < 2 || exact.empty?
-      types.each do |ancestor|
-        next unless exact.includes?(ancestor)
-        if types.any? { |candidate| candidate != ancestor && @query.subtype_of?(candidate, ancestor) }
-          exact.delete(ancestor)
-        end
-      end
-    end
-
-    private def merge_branch_exact_types(
-      base_types : Hash(String, Array(String)),
-      left_types : Hash(String, Array(String)),
-      right_types : Hash(String, Array(String)),
-      base_exact : Hash(String, Set(String)),
-      left_exact : Hash(String, Set(String)),
-      right_exact : Hash(String, Set(String)),
-    ) : Hash(String, Set(String))
-      merged = {} of String => Set(String)
-      (base_types.keys | left_types.keys | right_types.keys).each do |name|
-        l_types = left_types[name]? || base_types[name]? || [] of String
-        r_types = right_types[name]? || base_types[name]? || [] of String
-        l_exact = left_types.has_key?(name) ? (left_exact[name]? || Set(String).new) : (base_exact[name]? || Set(String).new)
-        r_exact = right_types.has_key?(name) ? (right_exact[name]? || Set(String).new) : (base_exact[name]? || Set(String).new)
-        next if l_exact.empty? && r_exact.empty?
-        combined = merge_exact_types(l_types, l_exact, r_types, r_exact)
-        merged[name] = combined unless combined.empty?
-      end
-      merged
-    end
-
     private def merge_branch_types(base : Hash(String, Array(String)), left : Hash(String, Array(String)), right : Hash(String, Array(String)))
       merged = {} of String => Array(String)
 
@@ -2078,7 +1848,7 @@ module Crystalline::Lightweight
       final_exact = {} of String => Set(String)
       arg_types.each do |name, types|
         exact_set = (arg_exact[name]? || Set(String).new) - (arg_virtual[name]? || Set(String).new)
-        devirtualize_conflicting_ancestors!(normalized_types(types), exact_set)
+        remove_exact_ancestors!(normalized_types(types), exact_set)
         final_exact[name] = exact_set unless exact_set.empty?
       end
       @query.cache_untyped_arg_types(cache_key, {arg_types, final_exact}) if cache_key

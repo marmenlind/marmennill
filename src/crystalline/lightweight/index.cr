@@ -128,11 +128,26 @@ module Crystalline::Lightweight
 
   record TypeLocation, location : Crystal::Location, name_location : Crystal::Location
 
+  module NamedMethods
+    getter methods = [] of MethodInfo
+    @methods_by_name : Hash(String, Array(MethodInfo))? = nil
+
+    def prepare_method_lookup : Nil
+      @methods_by_name = @methods.group_by(&.name) unless @methods.empty?
+    end
+
+    def methods_named(name : String) : Array(MethodInfo)
+      return [] of MethodInfo if @methods.empty?
+      (@methods_by_name ||= @methods.group_by(&.name))[name]? || [] of MethodInfo
+    end
+  end
+
   class TypeInfo
+    include NamedMethods
+
     getter name : String
     getter kind : TypeKind
     getter doc : String?
-    getter methods = [] of MethodInfo
     getter subtypes = [] of String
     property superclass : String?
     getter parent_types = [] of String
@@ -165,6 +180,7 @@ module Crystalline::Lightweight
 
     protected def duplicate_collections!
       @methods = @methods.dup
+      @methods_by_name = nil
       @subtypes = @subtypes.dup
       @parent_types = @parent_types.dup
       @extended_modules = @extended_modules.dup
@@ -288,6 +304,7 @@ module Crystalline::Lightweight
         merged.top_level_methods.concat(index.top_level_methods)
       end
       merged.prepare_lookup_tables
+      merged.prepare_method_lookup
       merged
     end
 
@@ -297,6 +314,10 @@ module Crystalline::Lightweight
     # from a newer source wins when its location differs.
     def self.same_method?(left : MethodInfo, right : MethodInfo) : Bool
       left.owner == right.owner && left.macro == right.macro && left.signature_key == right.signature_key
+    end
+
+    def prepare_method_lookup : Nil
+      @types.each_value(&.prepare_method_lookup)
     end
 
     def self.from_program(program : Crystal::Program) : self
@@ -313,6 +334,7 @@ module Crystalline::Lightweight
           end
         end
         index.prepare_lookup_tables
+        index.prepare_method_lookup
       end
     end
 
@@ -329,6 +351,7 @@ module Crystalline::Lightweight
         index.index_syntax_node(ast, relative_requires: relative_requires)
         index.index_stdlib_raise(ast) if Lightweight.stdlib_raise_source?(filename)
         index.index_stdlib_primitives(ast) if Lightweight.stdlib_source?(filename, "primitives.cr")
+        index.prepare_method_lookup
       end
     rescue Crystal::SyntaxException
       nil

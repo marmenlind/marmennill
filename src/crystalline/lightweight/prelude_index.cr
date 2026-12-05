@@ -143,6 +143,7 @@ module Crystalline::Lightweight
       end
 
       index.prepare_lookup_tables
+      index.prepare_method_lookup
       index
     rescue ex
       LSP::Log.warn(exception: ex) { "[prelude] cache load failed: #{ex.message}" }

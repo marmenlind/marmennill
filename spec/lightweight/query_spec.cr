@@ -96,21 +96,45 @@ describe Crystalline::Lightweight::Query do
     shared.not_nil!.return_type.should eq("String")
   end
 
-  it "uses an edited return restriction when the overlay method shares its location" do
-    source = <<-CRYSTAL
-      class Greeter
-        def hello : Int32
+  it "keeps the editor override across a specialized abstract parent" do
+    base = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/dispatch_base.cr").not_nil!
+      class Parent(T)
+        def label(value : T) : Int32
           1
+        end
+      end
+
+      abstract class Middle < Parent(String)
+        abstract def label(value : String) : Int32
+      end
+
+      class Leaf < Middle
+      end
+    CRYSTAL
+    overlay = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/dispatch_base.cr").not_nil!
+      class Parent(T)
+        def label(value : T) : String
+          value.to_s
+        end
+      end
+    CRYSTAL
+    secondary = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/dispatch_secondary.cr").not_nil!
+      class Parent(T)
+        def label(value : Bool) : Bool
+          value
         end
       end
     CRYSTAL
 
-    base = index_from_source(source)
-    overlay = index_from_source(source.gsub(": Int32", ": String"))
-
-    query = Crystalline::Lightweight::Query.new(base, overlay: overlay)
-    hello = query.methods_for("Greeter").find(&.name.==("hello")).should_not be_nil
-    hello.not_nil!.return_type.should eq("String")
+    query = Crystalline::Lightweight::Query.new(base, overlay: overlay, secondary: secondary)
+    raw = query.methods_for("Parent(String)").select(&.name.==("label"))
+    concrete = query.dispatch_methods("Middle", "label", class_method: false) { |methods, _| methods }
+    {raw, concrete}.each do |methods|
+      methods.map { |m| {m.owner, m.args.first.restriction, m.return_type, m.abstract_def} }.should eq([
+        {"Parent(String)", "String", "String", false},
+        {"Parent(String)", "Bool", "Bool", false},
+      ])
+    end
   end
 
   it "resolves types and methods from the secondary index" do

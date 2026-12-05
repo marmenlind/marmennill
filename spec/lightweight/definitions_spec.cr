@@ -954,6 +954,45 @@ describe "indexed call dispatch" do
     end
   end
 
+  it "keeps reachable overrides when an exact receiver joins a virtual receiver" do
+    source = <<-CRYSTAL
+      class Parent
+        def label : Int32
+          1
+        end
+      end
+
+      class Child < Parent
+        def label : Int32
+          2
+        end
+      end
+
+      def exercise(flag : Bool, virtual : Parent)
+        exact = Parent.new
+        exact.label
+        joined = if flag
+                   copy = exact
+                   copy
+                 else
+                   virtual
+                 end
+        joined.label
+      end
+    CRYSTAL
+    uri = URI.parse("file:///tmp/joined_receiver.cr")
+    index = Crystalline::Lightweight::Index.from_source(source, uri.decoded_path).not_nil!
+    query = Crystalline::Lightweight::Query.new(index)
+    lines = source.lines
+    definitions = lines.each_index.select { |line| lines[line].includes?("def label") }.to_a
+
+    {"exact.label" => definitions.first(1), "joined.label" => definitions}.each do |call, expected|
+      line = lines.index!(&.includes?(call))
+      locations = Crystalline::Lightweight::Definitions.definitions(source, uri, line, lines[line].index!("label"), query)
+      locations.not_nil!.map(&.range.start.line).sort.should eq(expected)
+    end
+  end
+
   it "resolves abstract class, abstract module, and virtual subclass dispatch before and after compilation" do
     source = <<-CRYSTAL
       module Validatable
