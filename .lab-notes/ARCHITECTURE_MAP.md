@@ -18,6 +18,7 @@ Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with 
 
 ### Lightweight Query Engine (`src/crystalline/lightweight/`)
 - `inference.cr`: Walks the syntax tree to infer variable types and the results of calls and blocks.
+- `argument_seeding.cr`: Infers method parameter types from restrictions, defaults, and calls in the same file. It also handles the fallback to nearby declarations and assignments with the same parameter name.
 - `exact_receiver_tracking.cr`: Tracks when a receiver is known to be a particular concrete type, including after branches join.
 - `conditional_flow.cr` (138): Narrows types in `if` and `unless` branches and merges their local types after the conditional.
 - `index.cr` (1609): Extracts `TypeInfo` and `MethodInfo` from both `Crystal::Program` and source ASTs.
@@ -63,6 +64,10 @@ Lightweight indexes and summaries store source locations without compiler macro 
 ## Receiver Tracking and Method Lookup
 
 `ExactReceiverTracking` is part of `Inference`. It records the concrete types known for a local or expression. A type stays exact after a branch join only if every branch that contributes that type supplies an exact receiver. When a branch can supply a descendant as well as an ancestor, the ancestor can require virtual dispatch. Definition lookup uses this evidence to limit a call on an exact parent to its own implementation and to follow reachable overrides for a virtual receiver.
+
+`ArgumentSeeding` groups calls by the identity of their enclosing syntax node. Each caller gets its own local types, namespace, and class or instance context. The walk follows branches and nested expressions in source order. Two calls with the same text on the same line keep separate identities, so a reassignment between them can contribute two different argument types.
+
+A call with an explicit receiver cannot supply arguments to a top-level method. For an owned method, inference checks the receiver at the call site. When inheritance, module inclusion, or extension affects the result, `Query#match_receiver_methods` follows the same parent order and overload rules used for `super`. A global call can reach the top level even inside a type that defines the same method. If all calls with that name belong elsewhere, the same-name fallback stays off.
 
 `Query#collect_methods` combines project declarations, secondary declarations, and editor replacements in that order. Both full and named lookup specialize methods and follow parents through this routine. Indexes and compiler summaries prepare method groups by name while keeping the original method order for full lookup. Concrete lookup applies editor replacements first, then removes abstract declarations at each level before merging inherited methods. Delegates keep using the raw target lookup and its cycle checks.
 

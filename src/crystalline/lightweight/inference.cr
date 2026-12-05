@@ -2,10 +2,12 @@ require "compiler/crystal/syntax"
 require "./type_utils"
 require "./query"
 require "./exact_receiver_tracking"
+require "./argument_seeding"
 
 module Crystalline::Lightweight
   class Inference
     include ExactReceiverTracking
+    include ArgumentSeeding
 
     getter local_types = {} of String => Array(String)
     getter instance_var_types = {} of String => Array(String)
@@ -16,13 +18,6 @@ module Crystalline::Lightweight
     @current_type_body : Crystal::ASTNode? = nil
     getter ast : Crystal::ASTNode? = nil
     @assignment_at_cursor : {String, Array(String)}? = nil
-    @pending_call_sites : Hash(Crystal::Def, Array(Crystal::Call))? = nil
-    @pending_caller : Crystal::Def? = nil
-    @pending_definition : Crystal::Def? = nil
-    @pending_untyped : Array(Crystal::Arg)? = nil
-    @pending_types : Hash(String, Array(String))? = nil
-    @pending_exact_types : Hash(String, Set(String))? = nil
-    @pending_virtual_types : Hash(String, Set(String))? = nil
     @visiting_same_file_defs = Set(UInt64).new
 
     def self.for(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil) : self?
@@ -155,6 +150,10 @@ module Crystalline::Lightweight
       end
     end
 
+    private def assigned_types(value : Crystal::ASTNode) : Array(String)
+      @call_replay ? argument_value_types(value) : infer_types(value)
+    end
+
     private def record_assignment_types(target : Crystal::ASTNode, types : Array(String), exact : Set(String)? = nil)
       return if types.empty?
 
@@ -171,6 +170,8 @@ module Crystalline::Lightweight
     end
 
     private def process_node(node : Crystal::ASTNode, *, apply_cursor_bounds = true)
+      return if pending_calls_resolved?
+
       case node
       when Crystal::Expressions
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
@@ -196,9 +197,15 @@ module Crystalline::Lightweight
           return unless before_cursor?(node)
         end
 
-        process_node(value, apply_cursor_bounds: apply_cursor_bounds) if node.is_a?(Crystal::OpAssign) || value.is_a?(Crystal::Assign)
+        if @call_replay
+          process_node(target, apply_cursor_bounds: false) if node.is_a?(Crystal::OpAssign)
+          process_node(value, apply_cursor_bounds: false)
+          return if pending_calls_resolved?
+        elsif node.is_a?(Crystal::OpAssign) || value.is_a?(Crystal::Assign)
+          process_node(value, apply_cursor_bounds: apply_cursor_bounds)
+        end
         exact = target.is_a?(Crystal::Var | Crystal::Path) ? exact_types(value) : nil
-        record_assignment_types(target, infer_types(value), exact)
+        record_assignment_types(target, assigned_types(value), exact)
       when Crystal::And, Crystal::Or
         # `cond && (x = expr)` assigns inside the condition: process both
         # operands so the assignment is recorded like any other statement.
@@ -213,17 +220,15 @@ module Crystalline::Lightweight
         # initializer when present, falling back to the restriction. A
         # nil-only initializer (`@cache : Hash(...)? = nil`) still carries
         # the restriction's real type.
-        if apply_cursor_bounds
-          if value = node.value
-            if contains_cursor?(value)
-              # The cursor sits inside the initializer (e.g. a block value
-              # like `Thread.new do ... end`): descend so locals assigned
-              # in the block type, then record the declaration itself.
-              process_node(value, apply_cursor_bounds: apply_cursor_bounds)
-            end
+        if value = node.value
+          if @call_replay
+            process_node(value, apply_cursor_bounds: false)
+            return if pending_calls_resolved?
+          elsif apply_cursor_bounds && contains_cursor?(value)
+            process_node(value, apply_cursor_bounds: apply_cursor_bounds)
           end
         end
-        types = node.value.try { |value| infer_types(value) } || [] of String
+        types = node.value.try { |value| assigned_types(value) } || [] of String
         exact = node.var.is_a?(Crystal::Var) ? (node.value.try { |value| exact_types(value) } || Set(String).new) : Set(String).new
         if node.declared_type
           restriction_types = resolve_type_names(node.declared_type.to_s)
@@ -232,16 +237,7 @@ module Crystalline::Lightweight
             exact = Set(String).new
           end
         end
-        return if types.empty?
-
-        case var = node.var
-        when Crystal::Var
-          set_local_types(var.name, types, exact)
-        when Crystal::InstanceVar
-          @instance_var_types[var.name] = types
-        when Crystal::ClassVar
-          @class_var_types[var.name] = types
-        end
+        record_assignment_types(node.var, types, exact)
       when Crystal::MultiAssign
         if apply_cursor_bounds && node.values.any? { |value| contains_cursor?(value) }
           node.values.each do |value|
@@ -251,6 +247,11 @@ module Crystalline::Lightweight
         end
 
         return unless !apply_cursor_bounds || before_cursor?(node)
+
+        if @call_replay
+          node.values.each { |value| process_node(value, apply_cursor_bounds: false) }
+          return if pending_calls_resolved?
+        end
 
         assign_multi_types(node)
       when Crystal::TupleLiteral
@@ -264,16 +265,9 @@ module Crystalline::Lightweight
           process_node(element, apply_cursor_bounds: apply_cursor_bounds)
         end
       when Crystal::Call
-        # The untyped-arg seed's pending call sites live inside this
-        # caller: infer their values with the state at the call (one
-        # bounded walk per caller instead of one per call site).
-        if pending = @pending_call_sites
-          if (current_caller = @pending_caller) && (pending_calls = pending[current_caller]?)
-            if pending_calls.includes?(node) && (definition_p = @pending_definition) && (untyped_p = @pending_untyped) &&
-               (types_p = @pending_types) && (exact_p = @pending_exact_types) && (virtual_p = @pending_virtual_types)
-              collect_call_site_value_types(node, definition_p, untyped_p, types_p, exact_p, virtual_p)
-            end
-          end
+        if @call_replay
+          process_pending_call(node)
+          return
         end
         # Descend when the cursor sits anywhere inside the call: its
         # block (whose `&.`-chained form may lack an end location), its
@@ -298,14 +292,10 @@ module Crystalline::Lightweight
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
         node.exp.try { |exp| process_node(exp, apply_cursor_bounds: apply_cursor_bounds) }
-      when Crystal::If
+      when Crystal::If, Crystal::Unless
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
-        process_conditional(node.cond, node.then, node.else, then_truthy: true, apply_cursor_bounds: apply_cursor_bounds)
-      when Crystal::Unless
-        return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
-
-        process_conditional(node.cond, node.then, node.else, then_truthy: false, apply_cursor_bounds: apply_cursor_bounds)
+        process_conditional(node.cond, node.then, node.else, then_truthy: node.is_a?(Crystal::If), apply_cursor_bounds: apply_cursor_bounds)
       when Crystal::Case
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
@@ -316,10 +306,7 @@ module Crystalline::Lightweight
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
         proc_def = node.def
-        proc_def.args.each do |arg|
-          next unless restriction = arg.restriction
-          set_local_types(arg.name, resolve_type_names(restriction.to_s))
-        end
+        seed_declared_arg_types(proc_def)
         process_node(proc_def.body, apply_cursor_bounds: apply_cursor_bounds)
       when Crystal::UninitializedVar
         return unless !apply_cursor_bounds || before_cursor?(node)
@@ -327,11 +314,7 @@ module Crystalline::Lightweight
         if var = node.var.as?(Crystal::Var)
           set_local_types(var.name, [node.declared_type.to_s])
         end
-      when Crystal::While
-        return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
-
-        process_loop(node.cond, node.body, apply_cursor_bounds: apply_cursor_bounds)
-      when Crystal::Until
+      when Crystal::While, Crystal::Until
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
         process_loop(node.cond, node.body, apply_cursor_bounds: apply_cursor_bounds)
@@ -356,7 +339,7 @@ module Crystalline::Lightweight
 
         process_macro_if(node, apply_cursor_bounds: apply_cursor_bounds)
       else
-        return unless !apply_cursor_bounds || before_cursor?(node)
+        visit_pending_children(node) if @call_replay
       end
     end
 
@@ -515,10 +498,7 @@ module Crystalline::Lightweight
     private def proc_literal_output_types(node : Crystal::ProcLiteral) : Array(String)
       saved_state = current_state
       begin
-        node.def.args.each do |arg|
-          next unless restriction = arg.restriction
-          set_local_types(arg.name, resolve_type_names(restriction.to_s))
-        end
+        seed_declared_arg_types(node.def)
         infer_expression_result_types(node.def.body)
       ensure
         restore_state(saved_state)
@@ -529,7 +509,7 @@ module Crystalline::Lightweight
       value_types = if node.values.size == 1
                       destructured_value_types(node.values.first)
                     else
-                      node.values.flat_map { |value| [infer_types(value)] }
+                      node.values.map { |value| assigned_types(value) }
                     end
       value_exact = if node.values.size == 1
                       if tuple = node.values.first.as?(Crystal::TupleLiteral)
@@ -592,13 +572,13 @@ module Crystalline::Lightweight
       return unless block
       # A block before the cursor still assigns locals/ivars the cursor can
       # see; only a block *after* the cursor is out of scope.
-      return unless block_contains_cursor?(block) || before_cursor?(node)
+      return unless !apply_cursor_bounds || block_contains_cursor?(block) || before_cursor?(node)
 
       saved_local_types = @local_types.dup
       saved_exact_locals = @exact_locals.dup
-      seeded_arg_names = seed_block_arg_types(node, block)
+      seeded_arg_names = without_pending_calls { seed_block_arg_types(node, block) }
       process_node(block.body, apply_cursor_bounds: apply_cursor_bounds)
-      unless block_contains_cursor?(block)
+      unless apply_cursor_bounds && block_contains_cursor?(block)
         seeded_arg_names.each do |name|
           @local_types.delete(name)
           @exact_locals.delete(name)
@@ -792,7 +772,7 @@ module Crystalline::Lightweight
     private def destructured_value_types(node : Crystal::ASTNode) : Array(Array(String))
       case node
       when Crystal::TupleLiteral
-        node.elements.map { |element| infer_types(element) }
+        node.elements.map { |element| assigned_types(element) }
       else
         infer_types(node).flat_map do |type_name|
           if tuple_types = TypeUtils.tuple_element_types(type_name)
@@ -970,24 +950,24 @@ module Crystalline::Lightweight
       owner = (receiver = definition.receiver).is_a?(Crystal::Path) ? type_expression_name(receiver) : @current_type_name
       return unless owner
       call = super_call_arguments(node, definition)
-      method = @query.match_super(owner, definition.name, class_method_context?, call) { |arg| super_argument_types(arg) }
+      method = @query.match_super(owner, definition.name, class_method_context?, call) { |arg| argument_value_types(arg) }
       return unless method
       types = if arg = method.returned_argument(call)
-                super_argument_types(arg)
+                argument_value_types(arg)
               else
                 method_return_types(method, call, owner)
               end
       result = if types.empty?
-                 @query.instantiated_super_return(owner, class_method_context?, method, call) { |arg| super_argument_types(arg) }
+                 @query.instantiated_super_return(owner, class_method_context?, method, call) { |arg| argument_value_types(arg) }
                else
                  types.join(" | ")
                end
       method.copy_with(return_type: result)
     end
 
-    private def super_argument_types(arg : Crystal::ASTNode) : Array(String)
+    private def argument_value_types(arg : Crystal::ASTNode) : Array(String)
       types = infer_types(arg)
-      class_receiver?(arg) ? types.map { |name| "#{name}.class" } : types
+      class_receiver?(arg.single_expression) ? types.map { |name| "#{name}.class" } : types
     end
 
     private def super_call_arguments(node : Crystal::Call, definition : Crystal::Def) : Crystal::Call
@@ -1161,13 +1141,15 @@ module Crystalline::Lightweight
       body = body.body if body.is_a?(Crystal::ExceptionHandler)
       saved_state = current_state
       begin
-        if body.is_a?(Crystal::Expressions) && body.expressions.any?
-          body.expressions[0...-1].each do |expression|
-            process_node(expression, apply_cursor_bounds: false)
+        without_pending_calls do
+          if body.is_a?(Crystal::Expressions) && body.expressions.any?
+            body.expressions[0...-1].each do |expression|
+              process_node(expression, apply_cursor_bounds: false)
+            end
+            yield body.expressions.last
+          else
+            yield body
           end
-          yield body.expressions.last
-        else
-          yield body
         end
       ensure
         restore_state(saved_state)
@@ -1430,26 +1412,12 @@ module Crystalline::Lightweight
       normalized_types(type_names).join(" | ")
     end
 
-    private def locate_context(node : Crystal::ASTNode) : Bool
-      found = false
+    private def locate_context(node : Crystal::ASTNode)
       walker = uninitialized Proc(Crystal::ASTNode, String?, Crystal::ASTNode?, Nil)
       walker = ->(current : Crystal::ASTNode, type_name : String?, type_body : Crystal::ASTNode?) do
         case current
-        when Crystal::ClassDef
-          qualified_name = qualify_type_name(current.name.to_s, type_name)
-          if contains_cursor?(current.body) || starts_before_or_at_cursor?(current.body)
-            # The cursor may sit directly in the type body (not inside a
-            # def): remember the enclosing type so ivars still resolve.
-            # Only when the cursor is truly inside the body: top-level code
-            # after the type must stay in the top-level context.
-            if contains_cursor?(current.body)
-              @current_type_name = qualified_name
-              @current_type_body = current.body
-            end
-            walker.call(current.body, qualified_name, current.body)
-          end
-        when Crystal::ModuleDef
-          qualified_name = qualify_type_name(current.name.to_s, type_name)
+        when Crystal::ClassDef, Crystal::ModuleDef
+          qualified_name = Inference.qualify_type_name(current.name.to_s, type_name)
           if contains_cursor?(current.body) || starts_before_or_at_cursor?(current.body)
             if contains_cursor?(current.body)
               @current_type_name = qualified_name
@@ -1458,7 +1426,7 @@ module Crystalline::Lightweight
             walker.call(current.body, qualified_name, current.body)
           end
         when Crystal::EnumDef
-          qualified_name = qualify_type_name(current.name.to_s, type_name)
+          qualified_name = Inference.qualify_type_name(current.name.to_s, type_name)
           current.members.each do |member|
             walker.call(member, qualified_name, type_body) if contains_cursor?(member) || starts_before_or_at_cursor?(member)
           end
@@ -1472,15 +1440,11 @@ module Crystalline::Lightweight
             @current_type_name = type_name
             @class_method_context = !current.receiver.nil?
             @current_type_body = type_body
-            found = true
           end
         when Crystal::VisibilityModifier
           # `private def` / `protected def` wrap the def in a VisibilityModifier.
           walker.call(current.exp, type_name, type_body) if contains_cursor?(current.exp) || starts_before_or_at_cursor?(current.exp)
-        when Crystal::If
-          walker.call(current.then, type_name, type_body) if contains_cursor?(current.then) || starts_before_or_at_cursor?(current.then)
-          walker.call(current.else, type_name, type_body) if contains_cursor?(current.else) || starts_before_or_at_cursor?(current.else)
-        when Crystal::Unless
+        when Crystal::If, Crystal::Unless
           walker.call(current.then, type_name, type_body) if contains_cursor?(current.then) || starts_before_or_at_cursor?(current.then)
           walker.call(current.else, type_name, type_body) if contains_cursor?(current.else) || starts_before_or_at_cursor?(current.else)
         when Crystal::MacroIf
@@ -1494,35 +1458,27 @@ module Crystalline::Lightweight
       end
 
       walker.call(node, nil, nil)
-      found
     end
 
-    # Walks one macro branch during locate_context. An `{% elsif %}` chain
-    # nests as a MacroIf in the else slot: recurse directly on it. A plain
-    # branch is raw macro text whose reparse restarts at 1:1, so the cursor
-    # is translated into the branch text's coordinates first (the branch
-    # node's own location still points at the original file).
     private def walk_macro_if_branch(branch : Crystal::ASTNode?, type_name : String?, type_body : Crystal::ASTNode?, walker : Proc(Crystal::ASTNode, String?, Crystal::ASTNode?, Nil))
       return unless branch
-      if branch.is_a?(Crystal::MacroIf)
-        walker.call(branch, type_name, type_body)
-        return
-      end
+      return walker.call(branch, type_name, type_body) if branch.is_a?(Crystal::MacroIf)
       return unless contains_cursor?(branch) || starts_before_or_at_cursor?(branch)
+      with_parsed_macro_branch(branch) { |parsed| walker.call(parsed, type_name, type_body) }
+    end
+
+    private def with_parsed_macro_branch(branch : Crystal::ASTNode, &)
       text = macro_branch_text(branch)
       return unless text
       saved_line = @line
       saved_column = @column
       begin
         if location = branch.location
-          if @line == location.line_number
-            @column = @column - location.column_number + 1
-          end
+          @column = @column - location.column_number + 1 if @line == location.line_number
           @line = @line - location.line_number + 1
         end
-        walker.call(Crystal::Parser.new(text).parse, type_name, type_body)
+        yield Crystal::Parser.new(text).parse
       rescue Crystal::SyntaxException
-        # A branch may not parse on its own (spliced interpolation): skip.
       ensure
         @line = saved_line
         @column = saved_column
@@ -1581,35 +1537,10 @@ module Crystalline::Lightweight
       process_macro_branch(node.else, apply_cursor_bounds: apply_cursor_bounds)
     end
 
-    # Walks one macro branch's reparsed code. An `{% elsif %}` chain nests
-    # as a MacroIf in the else slot: recurse directly on it. The reparse
-    # restarts at 1:1 while the cursor is in file coordinates, so it is
-    # translated into the branch text's coordinates per branch (the branch
-    # node's own location still points at the original file).
     private def process_macro_branch(branch : Crystal::ASTNode?, *, apply_cursor_bounds : Bool)
       return unless branch
-      if branch.is_a?(Crystal::MacroIf)
-        process_macro_if(branch, apply_cursor_bounds: apply_cursor_bounds)
-        return
-      end
-      text = macro_branch_text(branch)
-      return unless text
-      saved_line = @line
-      saved_column = @column
-      begin
-        if location = branch.location
-          if @line == location.line_number
-            @column = @column - location.column_number + 1
-          end
-          @line = @line - location.line_number + 1
-        end
-        process_node(Crystal::Parser.new(text).parse, apply_cursor_bounds: apply_cursor_bounds)
-      rescue Crystal::SyntaxException
-        # A branch may not parse on its own (spliced interpolation): skip.
-      ensure
-        @line = saved_line
-        @column = saved_column
-      end
+      return process_macro_if(branch, apply_cursor_bounds: apply_cursor_bounds) if branch.is_a?(Crystal::MacroIf)
+      with_parsed_macro_branch(branch) { |parsed| process_node(parsed, apply_cursor_bounds: apply_cursor_bounds) }
     end
 
     private def process_exception_handler(node : Crystal::ExceptionHandler, *, apply_cursor_bounds : Bool)
@@ -1672,7 +1603,10 @@ module Crystalline::Lightweight
       # `case target = node.target` executes the subject assignment once
       # before any branch: record it so the when-branch narrowing has
       # base types to intersect (and the merged state keeps the local).
-      process_node(subject, apply_cursor_bounds: false) if subject.is_a?(Crystal::Assign)
+      if subject && (subject.is_a?(Crystal::Assign) || @call_replay)
+        process_node(subject, apply_cursor_bounds: false)
+        return if pending_calls_resolved?
+      end
       base_state = current_state
 
       # When the cursor sits inside one branch, keep that branch's
@@ -1703,21 +1637,24 @@ module Crystalline::Lightweight
       branch_states = [] of typeof(current_state)
       node.whens.each do |when_node|
         restore_state(base_state)
+        if @call_replay
+          when_node.conds.each { |cond| process_node(cond, apply_cursor_bounds: false) }
+          return if pending_calls_resolved?
+        end
         if subject
           if narrowed = narrow_case_subject(subject, when_node)
             apply_case_subject_narrowing(subject, narrowed)
           end
         end
         process_node(when_node.body, apply_cursor_bounds: apply_cursor_bounds)
+        return if pending_calls_resolved?
         branch_states << current_state
       end
 
       if else_branch = node.else
         restore_state(base_state)
-        # The else branch matches none of the when-types: the complement
-        # is not expressible from the index, so the subject keeps its
-        # pre-case types.
         process_node(else_branch, apply_cursor_bounds: apply_cursor_bounds)
+        return if pending_calls_resolved?
         branch_states << current_state
       end
 
@@ -1857,232 +1794,8 @@ module Crystalline::Lightweight
       merged
     end
 
-    private def seed_arg_types(definition : Crystal::Def, ast : Crystal::ASTNode)
-      definition.args.each do |arg|
-        seed_arg_restriction(arg)
-      end
-      # The block param (`&block : -> T`) is not part of `args`: seed it
-      # separately so `block.call`-style receivers resolve.
-      definition.block_arg.try { |arg| seed_arg_restriction(arg) }
-
-      definition.args.each do |arg|
-        next unless arg.restriction.nil? && (default = arg.default_value)
-        default_types = infer_types(default)
-        set_local_types(arg.name, default_types, exact_types(default)) unless default_types.empty?
-      end
-
-      untyped = definition.args.select { |arg| arg.restriction.nil? && !arg.name.empty? }
-      return if untyped.empty?
-
-      if cache_key = definition.location.try { |loc| {@source, loc.line_number, loc.column_number} }
-        if cached = @query.cached_untyped_arg_types(cache_key)
-          cached_types, cached_exact = cached
-          cached_types.each { |name, types| set_local_types(name, types, cached_exact[name]?) }
-          return
-        end
-      end
-
-      arg_types = {} of String => Array(String)
-      arg_exact = {} of String => Set(String)
-      arg_virtual = {} of String => Set(String)
-      collect_call_site_arg_types(ast, definition, untyped, arg_types, arg_exact, arg_virtual)
-      collect_pending_call_site_types(definition, untyped, arg_types, arg_exact, arg_virtual)
-      collect_same_name_arg_types(ast, untyped, arg_types) if arg_types.empty?
-
-      final_exact = {} of String => Set(String)
-      arg_types.each do |name, types|
-        exact_set = (arg_exact[name]? || Set(String).new) - (arg_virtual[name]? || Set(String).new)
-        remove_exact_ancestors!(normalized_types(types), exact_set)
-        final_exact[name] = exact_set unless exact_set.empty?
-      end
-      @query.cache_untyped_arg_types(cache_key, {arg_types, final_exact}) if cache_key
-
-      untyped.each do |arg|
-        next unless types = arg_types[arg.name]?
-        set_local_types(arg.name, types.uniq, final_exact[arg.name]?)
-      end
-    end
-
-    private def seed_arg_restriction(arg : Crystal::Arg)
-      return unless restriction = arg.restriction
-      restriction_text = restriction.to_s
-      if restriction.is_a?(Crystal::ProcNotation)
-        parts = (restriction.inputs || [] of Crystal::ASTNode).map(&.to_s) + [restriction.output.try(&.to_s) || "Nil"]
-        restriction_text = "Proc(#{parts.join(", ")})"
-      end
-      resolved = resolve_type_names(restriction_text)
-      if resolved.empty? && restriction.is_a?(Crystal::ProcNotation)
-        resolved = resolve_type_names("Proc")
-      end
-      set_local_types(arg.name, resolved)
-    end
-
-    private def record_call_site_arg(name : String, inferred : Array(String), exact : Set(String), types : Hash(String, Array(String)), exact_map : Hash(String, Set(String)), virtual_map : Hash(String, Set(String)))
-      types[name] = (types[name]? || [] of String) + inferred
-      normalized_types(inferred).each do |type_name|
-        if exact.includes?(type_name)
-          (exact_map[name] ||= Set(String).new) << type_name
-        else
-          (virtual_map[name] ||= Set(String).new) << type_name
-        end
-      end
-    end
-
-    private def collect_call_site_arg_types(node : Crystal::ASTNode, definition : Crystal::Def, untyped : Array(Crystal::Arg), types : Hash(String, Array(String)), exact_map : Hash(String, Set(String)), virtual_map : Hash(String, Set(String)), enclosing_def : Crystal::Def? = nil)
-      case node
-      when Crystal::Call
-        if node.name == definition.name
-          untyped.each do |arg|
-            value = call_arg_value(node, definition, arg)
-            next unless value
-            if caller = enclosing_def
-              if caller == definition
-                inferred = infer_types(value)
-                exact = exact_types(value)
-              elsif literal_value?(value)
-                inferred = infer_types(value)
-                exact = exact_types(value)
-              else
-                pending_sites = (@pending_call_sites ||= {} of Crystal::Def => Array(Crystal::Call))
-                (pending_sites[caller] ||= [] of Crystal::Call) << node
-                next
-              end
-            else
-              inferred = infer_types(value)
-              exact = exact_types(value)
-            end
-            next if inferred.empty?
-            record_call_site_arg(arg.name, inferred, exact, types, exact_map, virtual_map)
-          end
-        end
-        if (obj = node.obj)
-          collect_call_site_arg_types(obj, definition, untyped, types, exact_map, virtual_map, enclosing_def)
-        end
-        node.args.each { |arg| collect_call_site_arg_types(arg, definition, untyped, types, exact_map, virtual_map, enclosing_def) }
-        node.block.try { |block| collect_call_site_arg_types(block, definition, untyped, types, exact_map, virtual_map, enclosing_def) }
-      when Crystal::Expressions
-        node.expressions.each { |exp| collect_call_site_arg_types(exp, definition, untyped, types, exact_map, virtual_map, enclosing_def) }
-      when Crystal::Def
-        collect_call_site_arg_types(node.body, definition, untyped, types, exact_map, virtual_map, node)
-      when Crystal::ClassDef, Crystal::ModuleDef
-        collect_call_site_arg_types(node.body, definition, untyped, types, exact_map, virtual_map, enclosing_def)
-      when Crystal::VisibilityModifier
-        collect_call_site_arg_types(node.exp, definition, untyped, types, exact_map, virtual_map, enclosing_def)
-      when Crystal::If, Crystal::Unless
-        collect_call_site_arg_types(node.cond, definition, untyped, types, exact_map, virtual_map, enclosing_def)
-        collect_call_site_arg_types(node.then, definition, untyped, types, exact_map, virtual_map, enclosing_def)
-        node.else.try { |e| collect_call_site_arg_types(e, definition, untyped, types, exact_map, virtual_map, enclosing_def) }
-      when Crystal::While, Crystal::Until
-        collect_call_site_arg_types(node.cond, definition, untyped, types, exact_map, virtual_map, enclosing_def)
-        collect_call_site_arg_types(node.body, definition, untyped, types, exact_map, virtual_map, enclosing_def)
-      when Crystal::Case
-        node.cond.try { |cond| collect_call_site_arg_types(cond, definition, untyped, types, exact_map, virtual_map, enclosing_def) }
-        node.whens.each { |w| collect_call_site_arg_types(w, definition, untyped, types, exact_map, virtual_map, enclosing_def) }
-        node.else.try { |e| collect_call_site_arg_types(e, definition, untyped, types, exact_map, virtual_map, enclosing_def) }
-      when Crystal::ExceptionHandler
-        node.body.try { |body| collect_call_site_arg_types(body, definition, untyped, types, exact_map, virtual_map, enclosing_def) }
-        node.rescues.try { |rescues| rescues.each { |r| collect_call_site_arg_types(r, definition, untyped, types, exact_map, virtual_map, enclosing_def) } }
-      when Crystal::Block
-        collect_call_site_arg_types(node.body, definition, untyped, types, exact_map, virtual_map, enclosing_def)
-      when Crystal::Assign
-        collect_call_site_arg_types(node.value, definition, untyped, types, exact_map, virtual_map, enclosing_def)
-      end
-    end
-
-    private def collect_pending_call_site_types(definition : Crystal::Def, untyped : Array(Crystal::Arg), types : Hash(String, Array(String)), exact_map : Hash(String, Set(String)), virtual_map : Hash(String, Set(String)))
-      pending = @pending_call_sites
-      return unless pending
-      pending.each do |caller, calls|
-        deepest = calls.max_by { |call| call.location.try(&.line_number) || 0 }
-        location = deepest.location
-        next unless location
-
-        saved_line = @line
-        saved_column = @column
-        saved_state = current_state
-        @line = location.line_number
-        @column = location.column_number
-        @pending_caller = caller
-        @pending_definition = definition
-        @pending_untyped = untyped
-        @pending_types = types
-        @pending_exact_types = exact_map
-        @pending_virtual_types = virtual_map
-        begin
-          process_node(caller.body, apply_cursor_bounds: true)
-        ensure
-          @pending_caller = nil
-          @pending_definition = nil
-          @pending_untyped = nil
-          @pending_types = nil
-          @pending_exact_types = nil
-          @pending_virtual_types = nil
-          @line = saved_line
-          @column = saved_column
-          restore_state(saved_state)
-        end
-      end
-      @pending_call_sites = nil
-    end
-
-    private def call_arg_value(call : Crystal::Call, definition : Crystal::Def, arg : Crystal::Arg) : Crystal::ASTNode?
-      if named = call.named_args.try(&.find { |named_arg| named_arg.name == arg.name })
-        named.value
-      elsif arg_index = definition.args.index(arg)
-        call.args[arg_index]?
-      end
-    end
-
-    private def collect_call_site_value_types(call : Crystal::Call, definition : Crystal::Def, untyped : Array(Crystal::Arg), types : Hash(String, Array(String)), exact_map : Hash(String, Set(String)), virtual_map : Hash(String, Set(String)))
-      untyped.each do |arg|
-        value = call_arg_value(call, definition, arg)
-        next unless value
-        inferred = infer_types(value)
-        next if inferred.empty?
-        record_call_site_arg(arg.name, inferred, exact_types(value), types, exact_map, virtual_map)
-      end
-    end
-
-    # Whether the value's type is independent of the caller's locals:
-    # literal nodes need no caller-context walk in the call-site scan.
-    private def literal_value?(node : Crystal::ASTNode) : Bool
-      node.is_a?(Crystal::BoolLiteral) || node.is_a?(Crystal::NumberLiteral) ||
-        node.is_a?(Crystal::StringLiteral) || node.is_a?(Crystal::CharLiteral) ||
-        node.is_a?(Crystal::SymbolLiteral) || node.is_a?(Crystal::NilLiteral)
-    end
-
-    private def collect_same_name_arg_types(node : Crystal::ASTNode, untyped : Array(Crystal::Arg), types : Hash(String, Array(String)))
-      case node
-      when Crystal::Def
-        node.args.each do |arg|
-          next unless untyped.any? { |u| u.name == arg.name }
-          next unless restriction = arg.restriction
-          types[arg.name] = (types[arg.name]? || [] of String) + resolve_type_names(restriction.to_s)
-        end
-        collect_same_name_arg_types(node.body, untyped, types)
-      when Crystal::Expressions
-        node.expressions.each { |exp| collect_same_name_arg_types(exp, untyped, types) }
-      when Crystal::ClassDef, Crystal::ModuleDef
-        collect_same_name_arg_types(node.body, untyped, types)
-      when Crystal::If, Crystal::Unless
-        collect_same_name_arg_types(node.cond, untyped, types)
-        collect_same_name_arg_types(node.then, untyped, types)
-        node.else.try { |e| collect_same_name_arg_types(e, untyped, types) }
-      when Crystal::Assign
-        # A same-name local in another def is a good hint too
-        # (`project = Project.best_fit_for_file(...)`).
-        if (target = node.target).is_a?(Crystal::Var) && untyped.any? { |u| u.name == target.name }
-          inferred = infer_types(node.value)
-          types[target.name] = (types[target.name]? || [] of String) + inferred unless inferred.empty?
-        end
-        collect_same_name_arg_types(node.value, untyped, types)
-      end
-    end
-
     private def resolve_type_names(type_name : String, namespace : String? = @current_type_name) : Array(String)
-      TypeUtils.expand_type_names(type_name).map { |name|
-        @query.resolve_type_name_deep(name, namespace)
-      }.uniq
+      resolve_type_names(TypeUtils.expand_type_names(type_name), namespace).uniq
     end
 
     private def expanded_return_types(return_type : String, self_type : String, namespace : String? = nil) : Array(String)
@@ -2093,20 +1806,8 @@ module Crystalline::Lightweight
     private def seed_type_vars_from_summary
       return unless type_name = @current_type_name
 
-      if class_method_context?
-        @class_var_types = merge_branch_types(@class_var_types, @class_var_types, query_class_var_types(type_name))
-      else
-        @instance_var_types = merge_branch_types(@instance_var_types, @instance_var_types, query_instance_var_types(type_name))
-        @class_var_types = merge_branch_types(@class_var_types, @class_var_types, query_class_var_types(type_name))
-      end
-    end
-
-    private def query_instance_var_types(type_name : String)
-      @query.instance_vars_for(type_name)
-    end
-
-    private def query_class_var_types(type_name : String)
-      @query.class_vars_for(type_name)
+      @instance_var_types = merge_branch_types(@instance_var_types, @instance_var_types, @query.instance_vars_for(type_name)) unless class_method_context?
+      @class_var_types = merge_branch_types(@class_var_types, @class_var_types, @query.class_vars_for(type_name))
     end
 
     # Seeds ivar types from the enclosing type's indexed declarations
@@ -2130,12 +1831,10 @@ module Crystalline::Lightweight
     end
 
     private def process_initialize_defs(ast : Crystal::ASTNode)
-      type_body = @current_type_body
-      return unless type_body
-
-      each_direct_def(type_body) do |definition|
-        next unless definition.name == "initialize"
-        next if definition.receiver
+      return unless type_body = @current_type_body
+      statements = type_body.is_a?(Crystal::Expressions) ? type_body.expressions : {type_body}
+      statements.each do |definition|
+        next unless definition.is_a?(Crystal::Def) && definition.name == "initialize" && !definition.receiver
 
         saved_local_types = @local_types.dup
         saved_exact_locals = @exact_locals.dup
@@ -2151,19 +1850,8 @@ module Crystalline::Lightweight
       end
     end
 
-    private def each_direct_def(node : Crystal::ASTNode, & : Crystal::Def ->)
-      case node
-      when Crystal::Expressions
-        node.expressions.each do |expression|
-          yield expression if expression.is_a?(Crystal::Def)
-        end
-      when Crystal::Def
-        yield node
-      end
-    end
-
-    private def qualify_type_name(name : String, parent_type_name : String?) : String
-      return name if name.includes?("::") || parent_type_name.nil?
+    protected def self.qualify_type_name(name : String, parent_type_name : String?) : String
+      return name.lchop("::") if name.includes?("::") || parent_type_name.nil?
       "#{parent_type_name}::#{name}"
     end
 

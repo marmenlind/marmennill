@@ -52,11 +52,19 @@ module Crystalline::Lightweight
 
   class Query
     def match_super(receiver : String, name : String, class_method : Bool, call : Crystal::Call, &infer : Crystal::ASTNode -> Array(String)) : MethodInfo?
+      matches = match_receiver_methods(receiver, call, class_method: class_method, super_name: name, &infer)
+      matches.first if matches.size == 1
+    end
+
+    def match_receiver_methods(receiver : String, call : Crystal::Call, *, class_method : Bool, super_name : String? = nil, &infer : Crystal::ASTNode -> Array(String)) : Array(MethodInfo)
+      name = super_name || call.name
       candidates = [] of MethodInfo
-      return unless entry = resolve_type_entry(receiver)
+      return candidates unless entry = resolve_type_entry(receiver)
       yields = !!(call.block || call.block_arg)
-      pending = super_parents(receiver, entry, class_method).reverse!
-      visited = Set{ {receiver, class_method} }
+      root = {receiver, class_method}
+      pending = super_name ? method_parents(receiver, entry, class_method).reverse! : [root]
+      visited = Set(typeof(root)).new
+      visited << root if super_name
       found_declaration = false
       while ancestor = pending.pop?
         next unless visited.add?(ancestor)
@@ -67,18 +75,17 @@ module Crystalline::Lightweight
           method.name == name && method.class_method == on_class && method.yields == yields && !method.macro
         end
         unless direct.empty?
-          pending.clear unless found_declaration
+          pending.clear if super_name && !found_declaration
           found_declaration = true
           candidates.concat(specialize_methods(direct.reject(&.abstract_def), parent, mapping))
           break if name == "initialize"
         end
-        pending.concat(super_parents(parent, entry, on_class).reverse!)
+        pending.concat(method_parents(parent, entry, on_class).reverse!)
       end
-      matches = applicable_methods(candidates, receiver, call, strict: true, &infer)
-      matches.first if matches.size == 1
+      applicable_methods(candidates, receiver, call, strict: true, &infer)
     end
 
-    private def super_parents(receiver, entry, class_method)
+    private def method_parents(receiver, entry, class_method)
       _, owner, mapping = entry
       mixins, superclass = type_parents(owner, class_method)
       parents = specialize_parents(mixins, mapping).map do |mixin|

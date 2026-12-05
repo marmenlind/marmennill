@@ -3,6 +3,8 @@ require "../../src/crystalline/requires"
 require "../../src/crystalline/main"
 require "../../src/crystalline/lightweight/query"
 require "../../src/crystalline/lightweight/inference"
+require "../../src/crystalline/lightweight/hover"
+require "../../src/crystalline/lightweight/definitions"
 
 private def build_lightweight_index(source : String)
   path = File.join(Dir.tempdir, "crystalline-lightweight-inference-#{Random::Secure.hex(8)}.cr")
@@ -31,6 +33,27 @@ private def prelude_index : Crystalline::Lightweight::Index
     sleep 50.milliseconds
   end
   index
+end
+
+private def expect_seeded_receiver(source : String, receiver : String, method : String, types : Array(String))
+  uri = URI.parse("file:///tmp/seeded_receiver.cr")
+  index = Crystalline::Lightweight::Index.from_source(source, uri.decoded_path).not_nil!
+  query = Crystalline::Lightweight::Query.new(index)
+  lines = source.lines
+  line = lines.index!(&.includes?("#{receiver}.#{method}"))
+  column = lines[line].index!(receiver)
+  inference = Crystalline::Lightweight::Inference.for(source, line + 1, column + 1, query).not_nil!
+  inference.types_for(receiver).should eq(types)
+  inference.exact_types_for(receiver).should eq(types.to_set)
+
+  hover = Crystalline::Lightweight::Hover.hover(source, line, column, query).not_nil!
+  hover.contents.as(LSP::MarkupContent).value.lines.should contain("#{receiver} : #{types.join(" | ")}")
+  locations = Crystalline::Lightweight::Definitions.definitions(source, uri, line, lines[line].index!(method), query).not_nil!
+  expected = types.map do |owner|
+    start = lines.index! { |l| l.strip == "class #{owner}" }
+    lines.index!(start) { |l| l.strip == "def #{method}" }
+  end
+  locations.map(&.range.start.line).sort.should eq(expected.sort)
 end
 
 describe Crystalline::Lightweight::Inference do
@@ -804,5 +827,342 @@ describe Crystalline::Lightweight::Inference do
 
     inference.should_not be_nil
     inference.not_nil!.types_for("item").should eq(["String"])
+  end
+
+  it "keeps identical named-argument calls across a same-line reassignment" do
+    source = <<-CRYSTAL
+      class Amber
+        def chime
+          1
+        end
+      end
+
+      class Cobalt
+        def chime
+          2
+        end
+      end
+
+      def relay(payload)
+        payload.chime
+      end
+
+      def trigger
+        item = Amber.new; relay(payload: item); item = Cobalt.new; relay(payload: item)
+      end
+    CRYSTAL
+
+    expect_seeded_receiver(source, "payload", "chime", ["Amber", "Cobalt"])
+  end
+
+  it "preserves deferred calls inside when branches alongside later reassignments" do
+    source = <<-CRYSTAL
+      class Linden
+        def measure
+          1
+        end
+      end
+
+      class Rowan
+        def measure
+          2
+        end
+      end
+
+      def inspect_tree(payload)
+        payload.measure
+      end
+
+      def trigger
+        item = Linden.new
+        case
+        when true
+          inspect_tree(payload: item)
+        end
+        item = Rowan.new
+        inspect_tree(payload: item)
+      end
+    CRYSTAL
+
+    expect_seeded_receiver(source, "payload", "measure", ["Linden", "Rowan"])
+  end
+
+  it "preserves calls across sibling branches without leaking branch-local assignments" do
+    source = <<-CRYSTAL
+      class Cedar
+      end
+
+      class Maple
+      end
+
+      class Birch
+      end
+
+      def classify(first, second)
+        first
+      end
+
+      def dispatch(flag : Int32)
+        case flag
+        when 1
+          local = Cedar.new
+          other = Maple.new
+          classify(local, other)
+        when 2
+          local = Birch.new
+          classify(local, other)
+        end
+      end
+    CRYSTAL
+
+    index = Crystalline::Lightweight::Index.from_source(source, "/tmp/sibling_branches.cr").not_nil!
+    query = Crystalline::Lightweight::Query.new(index)
+    lines = source.lines(chomp: false)
+    cursor_line = lines.index! { |line| line.strip == "first" }
+
+    inference = Crystalline::Lightweight::Inference.for(source, cursor_line + 1, lines[cursor_line].index("first").not_nil! + 1, query).not_nil!
+    inference.types_for("first").should eq(["Cedar", "Birch"])
+    inference.exact_types_for("first").should eq(Set{"Cedar", "Birch"})
+    inference.types_for("second").should eq(["Maple"])
+  end
+
+  it "seeds multiple deferred arguments and nested calls from their call-site state" do
+    source = <<-CRYSTAL
+      class Initial
+      end
+
+      class Current
+      end
+
+      class Companion
+      end
+
+      class Recovered < Exception
+      end
+
+      def combine(first, second)
+        first
+      end
+
+      def run
+        first = Initial.new
+        second = Companion.new
+        first = Current.new
+        saved = combine(first, second)
+        begin
+          saved
+        rescue ex : Recovered
+          combine(ex, second)
+        end
+      end
+    CRYSTAL
+
+    index = Crystalline::Lightweight::Index.from_source(source, "/tmp/nested_deferred_calls.cr").not_nil!
+    query = Crystalline::Lightweight::Query.new(index)
+    lines = source.lines(chomp: false)
+    cursor_line = lines.index! { |line| line.strip == "first" }
+
+    inference = Crystalline::Lightweight::Inference.for(source, cursor_line + 1, lines[cursor_line].index("first").not_nil! + 1, query).not_nil!
+    inference.types_for("first").should eq(["Current", "Recovered"])
+    inference.types_for("second").should eq(["Companion"])
+    inference.exact_types_for("first").should eq(Set{"Current"})
+  end
+
+  it "uses only the top-level publish call for hover and definition" do
+    source = <<-CRYSTAL
+      class Canvas
+        def render
+          1
+        end
+      end
+
+      class Console
+        def render
+          2
+        end
+      end
+
+      module Preview
+        def self.publish(item)
+          item
+        end
+      end
+
+      def publish(item)
+        item.render
+      end
+
+      canvas = Canvas.new
+      console = Console.new
+      publish(canvas)
+      case
+      when true
+        Preview.publish(console)
+      end
+    CRYSTAL
+
+    expect_seeded_receiver(source, "item", "render", ["Canvas"])
+  end
+
+  it "keeps instance, class, and top-level calls in the receiving method's scope" do
+    source = <<-CRYSTAL
+      class Target
+        def deliver(instance_item)
+          instance_item
+        end
+
+        def self.deliver(class_item)
+          class_item
+        end
+
+        deliver('a')
+        def self.from_class
+          self.deliver(:class_call)
+        end
+      end
+
+      class Child < Target
+        def from_child
+          deliver(1)
+        end
+      end
+
+      class Other
+        def self.from_other
+          deliver("other")
+          ::deliver(1_i64)
+        end
+      end
+
+      def Other.deliver(other_item)
+        other_item
+      end
+
+      module Mail
+        def deliver(included_item)
+          included_item
+        end
+
+        def self.run
+          deliver(3_u16)
+        end
+      end
+
+      class Outbox
+        extend Mail
+      end
+
+      Outbox.deliver(4_u32)
+
+      def deliver(top_item)
+        top_item
+      end
+
+      class Unused
+        def deliver(unused_item)
+          unused_item
+        end
+      end
+
+      def run(receiver : Target, unused_item : String)
+        receiver.deliver(true)
+        Target.deliver(2.0)
+        klass = Target
+        klass.deliver(1_u8)
+        Other.deliver(nil)
+      end
+    CRYSTAL
+
+    index = Crystalline::Lightweight::Index.from_source(source, "/tmp/deliver.cr").not_nil!
+    query = Crystalline::Lightweight::Query.new(index)
+    lines = source.lines
+    {
+      "instance_item" => ["Bool", "Int32"],
+      "class_item"    => ["Char", "Float64", "Symbol", "UInt8"],
+      "top_item"      => ["Int64", "UInt16"],
+      "included_item" => ["UInt32"],
+      "unused_item"   => [] of String,
+      "other_item"    => ["Nil", "String"],
+    }.each do |name, expected|
+      line = lines.index! { |l| l.strip == name }
+      inference = Crystalline::Lightweight::Inference.for(source, line + 1, lines[line].index!(name) + 1, query).not_nil!
+      inference.types_for(name).sort.should eq(expected)
+    end
+  end
+
+  it "includes the second named call inside a tuple in an if branch" do
+    source = <<-CRYSTAL
+      class Meter
+        def readout
+          1
+        end
+      end
+
+      class Sensor
+        def readout
+          2
+        end
+      end
+
+      def show(sample)
+        sample.readout
+      end
+
+      def run(flag : Bool)
+        meter = Meter.new
+        show(sample: meter)
+        if flag
+          sensor = Sensor.new
+          {show(sample: sensor), meter}
+        end
+      end
+    CRYSTAL
+
+    expect_seeded_receiver(source, "sample", "readout", ["Meter", "Sensor"])
+  end
+
+  it "resolves nested receiver names in the caller and respects module inclusion and overrides" do
+    source = <<-CRYSTAL
+      module East
+        module Sink
+          def write(item)
+            item
+          end
+        end
+
+        class Writer
+          include Sink
+        end
+
+        class Replacement < Writer
+          def write(other)
+            other
+          end
+        end
+
+        def self.run
+          Writer.new.write(1)
+          Replacement.new.write(false)
+        end
+      end
+
+      module West
+        class Writer
+          def write(other)
+            other
+          end
+        end
+
+        def self.run
+          Writer.new.write(:west)
+          East::Writer.new.write('e')
+        end
+      end
+    CRYSTAL
+
+    index = Crystalline::Lightweight::Index.from_source(source, "/tmp/nested_writers.cr").not_nil!
+    line = source.lines.index! { |l| l.strip == "item" }
+    inference = Crystalline::Lightweight::Inference.for(source, line + 1, source.lines[line].index!("item") + 1, Crystalline::Lightweight::Query.new(index)).not_nil!
+    inference.types_for("item").sort.should eq(["Char", "Int32"])
   end
 end
