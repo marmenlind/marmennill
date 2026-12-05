@@ -20,11 +20,11 @@ module Crystalline::Lightweight
 
     # Computes the definitions and their miss reason in a single pass, so
     # that workspace logging does not double the cost of a miss.
-    def self.definitions_and_reason(source : String, file_uri : URI, line_number : Int32, column_number : Int32, query : Query?) : {Array(LSP::Location)?, String}
-      new(source, file_uri, line_number, column_number, query).definitions_or_reason
+    def self.definitions_and_reason(source : String, file_uri : URI, line_number : Int32, column_number : Int32, query : Query?, scope : Proc(Set(String))? = nil) : {Array(LSP::Location)?, String}
+      new(source, file_uri, line_number, column_number, query, scope).definitions_or_reason
     end
 
-    def initialize(@source : String, @file_uri : URI, @line_number : Int32, @column_number : Int32, @query : Query?)
+    def initialize(@source : String, @file_uri : URI, @line_number : Int32, @column_number : Int32, @query : Query?, @scope : Proc(Set(String))? = nil)
     end
 
     def definitions_or_reason : {Array(LSP::Location)?, String}
@@ -67,6 +67,20 @@ module Crystalline::Lightweight
         return {nil, "missing query for method definitions"} unless query = @query
         definitions = locations_for_method(receiver, token, start_index - 1, query)
         return {definitions, definitions ? "resolved" : "no lightweight method definitions for receiver '#{receiver}' and method '#{token}'"}
+      end
+
+      if token == "select" && (query = @query)
+        finder = SelectAt.new(@line_number + 1, start_index + 1)
+        parsed_ast.accept(finder)
+        if node = finder.node
+          method = node.else ? "non_blocking_select" : "select"
+          channel = query.resolve_type_name("::Channel") || "Channel"
+          methods = query.methods_named(channel, method, class_method: true)
+          actions = Crystal::TupleLiteral.new(node.whens.map(&.conds.first))
+          call = Crystal::Call.new(Crystal::Path.global("Channel"), method, actions)
+          matches = query.applicable_methods(methods, channel, call) { ["Tuple"] }
+          return {build_method_locations(matches), "select expression"}
+        end
       end
 
       if token == "super"
@@ -179,7 +193,7 @@ module Crystalline::Lightweight
         if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query)
           if resolved = query.resolve_type_name(type_name, namespace: inference.current_type_name)
             if type_info = query.find_type(resolved)
-              if declarations = query.type_declarations(resolved)
+              if declarations = query.type_declarations(resolved, @scope)
                 name_size = resolved.partition('(').first.rpartition("::").last.size
                 infos = declarations.map do |entry|
                   TypeDefInfo.new(resolved, entry.location, entry.name_location, name_size)
@@ -279,6 +293,24 @@ module Crystalline::Lightweight
         end
       end
       nil
+    end
+
+    private class SelectAt < Crystal::Visitor
+      getter node : Crystal::Select?
+
+      def initialize(@line : Int32, @column : Int32)
+      end
+
+      def visit(node : Crystal::ASTNode)
+        @node.nil?
+      end
+
+      def visit(node : Crystal::Select)
+        if (loc = node.location) && loc.line_number == @line && loc.column_number == @column
+          @node = node
+        end
+        @node.nil?
+      end
     end
 
     private class RaiseArgument < Crystal::Visitor

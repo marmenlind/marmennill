@@ -18,9 +18,9 @@ module Crystalline::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 20_u8
+    FORMAT_VERSION = 21_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr int32.cr io.cr io/error.cr io/memory.cr json.cr kernel.cr log.cr nil.cr object.cr primitives.cr raise.cr reference.cr slice.cr socket/address.cr string.cr string/builder.cr uri.cr value.cr)
+    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr dir.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr http/headers.cr http/request.cr http/server/context.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
 
     def self.get : Index?
       snapshot[0]
@@ -70,6 +70,7 @@ module Crystalline::Lightweight
             publish(index)
             LSP::Log.info { "[prelude] loaded #{index.types.size} types from cache" }
           else
+            available
             LSP::Log.info { "[prelude] generating prelude index (first run)..." }
             if index = generate
               save_to_cache(index)
@@ -124,6 +125,9 @@ module Crystalline::Lightweight
         io.read_bytes(UInt32).times do
           type.methods << read_method(io, name, has_macro: true)
         end
+        if receiver = read_optional_string(io)
+          type.constant_factory = {receiver, read_string(io)}
+        end
         type.superclass = read_optional_string(io)
         type.abstract_type = io.read_bytes(UInt8) == 1
         io.read_bytes(UInt32).times { type.parent_types << read_string(io) }
@@ -142,6 +146,12 @@ module Crystalline::Lightweight
         index.top_level_methods << read_method(io, "::", has_macro: false)
       end
 
+      imports = {} of String => Array(String)
+      io.read_bytes(UInt32).times do
+        file = read_string(io)
+        imports[file] = Array.new(io.read_bytes(UInt32)) { read_string(io) }
+      end
+      index.imports = imports
       index.prepare_lookup_tables
       index.prepare_method_lookup
       index
@@ -168,6 +178,9 @@ module Crystalline::Lightweight
         end
         io.write_bytes(type.methods.size.to_u32)
         type.methods.each { |method| write_method(io, method, include_macro: true) }
+        factory = type.constant_factory
+        write_optional_string(io, factory.try(&.[0]))
+        write_string(io, factory[1]) if factory
         write_optional_string(io, type.superclass)
         io.write_bytes(type.abstract_type ? 1_u8 : 0_u8)
         io.write_bytes(type.parent_types.size.to_u32)
@@ -184,6 +197,14 @@ module Crystalline::Lightweight
 
       io.write_bytes(index.top_level_methods.size.to_u32)
       index.top_level_methods.each { |method| write_method(io, method, include_macro: false) }
+
+      imports = index.imports
+      io.write_bytes((imports.try(&.size) || 0).to_u32)
+      imports.try &.each do |file, names|
+        write_string(io, file)
+        io.write_bytes(names.size.to_u32)
+        names.each { |name| write_string(io, name) }
+      end
 
       temp_path = "#{path}.tmp"
       File.write(temp_path, io.to_s)
@@ -290,7 +311,7 @@ module Crystalline::Lightweight
     end
 
     private def self.write_string(io : IO::Memory, string : String)
-      io.write_bytes(string.size.to_u16)
+      io.write_bytes(string.bytesize.to_u16)
       io << string
     end
 
@@ -351,43 +372,64 @@ module Crystalline::Lightweight
       return unless compiled
 
       source_index = generate_source_index
-      source_index ? Index.merge([compiled, source_index]) : compiled
+      source_index ? Index.merge([compiled, source_index]).tap { |merged| merged.imports = source_index.imports } : compiled
     ensure
       File.delete(path) if path && File.exists?(path)
     end
 
-    private def self.merge_source_files(files : Enumerable(String), indexes : Array(Index))
+    private def self.merge_source_files(files : Enumerable(String), indexes : Array(Index), imports, flags)
       files.each do |file|
         next unless File.file?(file)
-        if index = Index.from_source(File.read(file), file)
+        names = [] of String
+        if index = Index.from_source(File.read(file), file, names, flags)
           indexes << index
+          imports[file] = names
         end
       end
     end
 
     private def self.generate_source_index : Index?
       indexes = [] of Index
+      imports = {} of String => Array(String)
+      flags = Crystal::Program.new.flags
       Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
-        stdlib_files = Dir.glob(File.join(path_entry, "**", "*.cr")).sort.reject(&.includes?("/compiler/"))
-        merge_source_files(stdlib_files, indexes)
+        platform = Crystal::CrystalPath.new([path_entry]).entries[1]?
+        stdlib_files = Dir.glob(File.join(path_entry, "**", "*.cr")).sort.reject do |file|
+          file.includes?("/compiler/") || (file.starts_with?(File.join(path_entry, "lib_c") + "/") && !(platform && file.starts_with?(platform + "/")))
+        end
+        merge_source_files(stdlib_files, indexes, imports, flags)
 
         compiler_dir = File.join(path_entry, "compiler")
-        merge_source_files(Dir.glob(File.join(compiler_dir, "**", "*.cr")).sort, indexes) if Dir.exists?(compiler_dir)
+        merge_source_files(Dir.glob(File.join(compiler_dir, "**", "*.cr")).sort, indexes, imports, flags) if Dir.exists?(compiler_dir)
       end
-      indexes.empty? ? nil : Index.merge(indexes)
+      indexes.empty? ? nil : Index.merge(indexes).tap { |index| index.imports = imports }
     end
 
     private def self.generate_early_source_index : Index?
+      program = Crystal::Program.new
       indexes = [] of Index
+      imports = {} of String => Array(String)
+      flags = program.flags
       Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
         files = EARLY_SOURCE_FILES.map { |file| File.join(path_entry, file) }
-        %w(file json uri).each do |directory|
+        %w(file json uri channel fiber/execution_context log socket string time).each do |directory|
           files.concat(Dir.glob(File.join(path_entry, directory, "**", "*.cr")).sort)
         end
-        files << File.join(path_entry, "http", "headers.cr")
-        merge_source_files(files, indexes)
+        if platform = Crystal::CrystalPath.new([path_entry]).entries[1]?
+          files.concat(Dir.glob(File.join(platform, "c", "*.cr")).sort)
+        end
+        merge_source_files(files, indexes, imports, flags)
       end
-      indexes.empty? ? nil : Index.merge(indexes)
+      return if indexes.empty?
+      index = Index.merge(indexes)
+      index.imports = imports
+      program.types.each do |name, builtin|
+        if info = index.types[name]?
+          info.superclass ||= builtin.superclass.try(&.to_s)
+          info.abstract_type ||= builtin.is_a?(Crystal::ClassType) && builtin.abstract?
+        end
+      end
+      index
     end
 
     def self.early_source_index_for_test : Index?

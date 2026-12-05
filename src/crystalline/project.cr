@@ -14,7 +14,7 @@ class Crystalline::Project
   # The dependencies of the project, meaning the list of files required by the compilation target (entry point).
   property dependencies : Set(String) = Set(String).new
 
-  record SourceIndex, index : Lightweight::Index, relative_requires : Hash(String, Array(String))
+  record SourceIndex, index : Lightweight::Index, requires : Hash(String, Array(String))
 
   # Parse-only index of the project's own source files (src/ + lib/), built
   # lazily before the first compile so receivers of project types resolve
@@ -32,7 +32,29 @@ class Crystalline::Project
   end
 
   def clear_source_index
-    @source_index_lock.synchronize { @source_index = nil }
+    @source_index_lock.synchronize do
+      @source_index = nil
+      @require_graph = nil
+    end
+  end
+
+  getter require_graph : RequireGraph { RequireGraph.new(default_lib_path, entry_point? ? flags : [] of String) }
+
+  def record_dependencies(program : Crystal::Program)
+    @source_index_lock.synchronize do
+      @dependencies = program.requires.dup
+      entry_point?.try { |entry| @dependencies << entry.decoded_path }
+      require_graph.compiled(program)
+    end
+  end
+
+  def required_files(document : String, sources : Hash(String, String), prelude_imports : Hash(String, Array(String))? = nil)
+    @source_index_lock.synchronize do
+      if sources.empty? && @require_graph.try(&.compiled?) && lightweight_index && dependencies.includes?(document)
+        return dependencies
+      end
+      require_graph.reachable(entry_point?.try(&.decoded_path), document, sources, @source_index.try(&.requires), prelude_imports)
+    end
   end
 
   # Determines the project entry point.
@@ -134,20 +156,20 @@ class Crystalline::Project
     files.concat(Dir.glob(Path[lib_dir, "*", "src", "**", "*.cr"]).sort) if Dir.exists?(lib_dir)
 
     indexes = [] of Crystalline::Lightweight::Index
-    relative_requires = {} of String => Array(String)
+    imports = {} of String => Array(String)
     files.each do |file|
       next unless File.file?(file)
       requires = [] of String
-      if index = Lightweight::Index.from_source(File.read(file), file, requires)
+      if index = Lightweight::Index.from_source(File.read(file), file, requires, require_graph.flags)
         indexes << index
-        relative_requires[file] = requires
+        imports[file] = requires
       end
     end
 
     return if indexes.empty?
 
     LSP::Log.info { "[project] source index: #{indexes.size} files for #{root}" }
-    SourceIndex.new(Lightweight::Index.merge(indexes), relative_requires)
+    SourceIndex.new(Lightweight::Index.merge(indexes), imports)
   end
 
   # Finds the best-fitting project to use for the given file. By default only

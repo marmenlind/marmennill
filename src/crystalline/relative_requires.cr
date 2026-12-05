@@ -3,9 +3,6 @@ require "./broken_source_fixer"
 require "./source_mask"
 
 class Crystalline::RelativeRequires
-  @expanded_wildcards = Set(Path).new
-  @crystal_path = Crystal::CrystalPath.new([] of String)
-
   def initialize(@opened_sources : Hash(String, String), @snapshot : Project::SourceIndex?)
   end
 
@@ -14,6 +11,7 @@ class Crystalline::RelativeRequires
     overlay = [] of Lightweight::Index
     seen = Set(String).new
     pending = [root]
+    paths = RequirePaths.new(@opened_sources, Crystal::CrystalPath.new([] of String))
 
     while path = pending.pop?
       source = @opened_sources[path]?
@@ -24,7 +22,7 @@ class Crystalline::RelativeRequires
         path
       end
       next unless seen.add?(identity)
-      requires = source ? nil : @snapshot.try(&.relative_requires[path]?)
+      requires = source ? nil : @snapshot.try(&.requires[path]?)
       unless requires
         requires = [] of String
         contents = source || begin
@@ -37,8 +35,7 @@ class Crystalline::RelativeRequires
         end
       end
 
-      dir = File.dirname(path)
-      dependencies = requires.flat_map { |required| candidates(required, dir) }
+      dependencies = requires.select(&.starts_with?('.')).flat_map { |required| paths.find(required, path) }
       dependencies.reverse_each { |candidate| pending << candidate }
     end
 
@@ -64,44 +61,5 @@ class Crystalline::RelativeRequires
       end
     end
     nil
-  end
-
-  private def candidates(required : String, dir : String) : Array(String)
-    if required.ends_with?("/*") || required.ends_with?("/**")
-      wildcard = Path[dir, required].normalize
-      return [] of String unless @expanded_wildcards.add?(wildcard)
-      return wildcard_files(wildcard.parent, wildcard.basename == "**")
-    end
-
-    @crystal_path.each_file_expansion(required, dir) do |candidate|
-      path = File.expand_path(candidate)
-      return [path] if @opened_sources.has_key?(path) || File.file?(path)
-    end
-    [] of String
-  end
-
-  private def wildcard_files(root : Path, recursive : Bool) : Array(String)
-    files = @opened_sources.keys.select do |path|
-      next false unless path.ends_with?(".cr")
-      parts = Path[path].relative_to?(root).try(&.parts)
-      parts && parts.first? != ".." && (recursive || parts.size == 1)
-    end
-
-    dirs = [root]
-    while dir = dirs.pop?
-      begin
-        Dir.each_child(dir) do |name|
-          path = dir / name
-          if name.ends_with?(".cr") && File.file?(path)
-            files << path.to_s
-          elsif recursive && File.directory?(path) && !File.symlink?(path)
-            dirs << path
-          end
-        end
-      rescue File::Error
-        next
-      end
-    end
-    files.uniq!.sort_by! { |path| {Path[path].parent.parts, path} }
   end
 end

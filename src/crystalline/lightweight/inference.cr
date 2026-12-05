@@ -423,7 +423,7 @@ module Crystalline::Lightweight
       when Crystal::Path, Crystal::Generic
         if type_name = @query.resolve_type_name(node.to_s, namespace: @current_type_name)
           if (type = @query.find_type_info(type_name)) && type.kind == TypeKind::Constant
-            type.parent_types.empty? ? [] of String : resolve_type_names([type.parent_types.first], type_name.rpartition("::").first?)
+            resolve_type_names(@query.constant_types(type_name) || [] of String, type_name.rpartition("::").first?)
           else
             [type_name]
           end
@@ -1270,7 +1270,16 @@ module Crystalline::Lightweight
 
       return_types = [] of String
       object_types.each do |type_name|
-        return_types.concat(container_call_types(type_name, node.name))
+        key = node.args.first?
+        if node.name.in?("[]", "[]?") && node.args.size == 1 && key.is_a?(Crystal::SymbolLiteral | Crystal::StringLiteral) && TypeUtils.named_tuple_type?(type_name)
+          if field = TypeUtils.named_tuple_value_types(type_name, key.value)
+            return_types.concat(field)
+          elsif node.name == "[]?"
+            return_types << "Nil"
+          end
+        else
+          return_types.concat(container_call_types(type_name, node.name))
+        end
       end
       return_types.uniq
     end
@@ -1863,7 +1872,7 @@ module Crystalline::Lightweight
       return unless restriction = arg.restriction
       restriction_text = restriction.to_s
       if restriction.is_a?(Crystal::ProcNotation)
-        parts = (restriction.inputs || [] of Crystal::ASTNode).map(&.to_s) + [restriction.output.to_s]
+        parts = (restriction.inputs || [] of Crystal::ASTNode).map(&.to_s) + [restriction.output.try(&.to_s) || "Nil"]
         restriction_text = "Proc(#{parts.join(", ")})"
       end
       resolved = resolve_type_names(restriction_text)

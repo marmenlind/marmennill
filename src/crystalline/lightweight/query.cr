@@ -64,28 +64,36 @@ module Crystalline::Lightweight
       (@untyped_arg_types ||= {} of UntypedArgKey => UntypedArgEntry)[key] = entry
     end
 
+    def prelude_imports
+      @secondary.try(&.imports)
+    end
+
     def find_type(name : String) : TypeInfo?
       overlay_type(name) || preferred_type(name) || generic_specialization_for(name).try(&.[0])
     end
 
-    def type_declarations(name : String) : Array(TypeLocation)?
+    def type_declarations(name : String, scope : Proc(Set(String))? = nil) : Array(TypeLocation)?
       indexed = @index.types[name]?
       overlay = @overlay.try(&.types[name]?)
-      base = indexed || overlay || @secondary.try(&.types[name]?)
-      return unless base
+      secondary = @secondary.try(&.types[name]?)
       declarations = [] of TypeLocation
+      declarations.concat(overlay.declaration_locations) if overlay
       if indexed
-        if overlay
-          replaced_files = overlay.declaration_locations.map { |entry| entry.location.filename }.to_set
-          declarations.concat(overlay.declaration_locations)
-          declarations.concat(indexed.declaration_locations.reject { |entry| replaced_files.includes?(entry.location.filename) })
-        else
-          declarations.concat(indexed.declaration_locations)
+        indexed.declaration_locations.each do |entry|
+          declarations << entry unless @overlay.try(&.source_files.includes?(entry.location.original_filename))
         end
-      elsif overlay
-        declarations.concat(overlay.declaration_locations)
-      else
-        declarations.concat(base.declaration_locations)
+      end
+      if secondary && scope
+        required = scope.call
+        secondary.declaration_locations.each do |entry|
+          path = entry.location.original_filename
+          next if @index.compiled_files.try(&.includes?(path)) || @overlay.try(&.source_files.includes?(path))
+          declarations << entry
+        end
+        return declarations.select { |entry| required.includes?(entry.location.original_filename) }.uniq
+      end
+      if !indexed && !overlay && secondary
+        declarations.concat(secondary.declaration_locations)
       end
       declarations.empty? ? nil : declarations
     end
@@ -111,6 +119,9 @@ module Crystalline::Lightweight
     def find_type_info(name : String) : TypeInfo?
       if type = find_type(name)
         return type
+      end
+      if name.starts_with?("Proc(") && (proc_type = find_type("Proc"))
+        return proc_type
       end
       generic_candidates_by_size(name.partition('(').first).each do |candidate|
         if type = find_type(candidate)
@@ -304,6 +315,21 @@ module Crystalline::Lightweight
         end
       end
       cache[base_name] = best
+    end
+
+    def constant_types(name : String) : Array(String)?
+      return unless (constant = find_type_info(name)) && constant.kind.constant?
+      return constant.parent_types unless constant.parent_types.empty?
+      return unless factory = constant.constant_factory
+      return unless owner = resolve_type_name(factory[0], namespace: name.rpartition("::").first)
+      return if find_type_info(owner).try(&.kind.constant?)
+      methods = methods_named(owner, factory[1], class_method: true)
+      return if methods.empty?
+      types = methods.map do |method|
+        return unless (type = method.return_type) && method.free_vars.empty? && !method.returns_block
+        type == "self" ? owner : resolve_type_name_deep(type, method.owner)
+      end.uniq
+      types if types.size == 1
     end
 
     def resolve_alias_target(type_name : String, namespace : String? = nil) : {String, String?}?
@@ -823,6 +849,10 @@ module Crystalline::Lightweight
       return single_part ? 100 : 80 if arg_type.lchop("::") == target.lchop("::")
       if distance = arg_depths[target]?
         return Math.max(10, 70 - distance)
+      end
+      if !strict && !arg_type.includes?('(') && target.includes?('(')
+        base = target.partition('(').first
+        return 10 if arg_depths.any? { |ancestor, _| ancestor.partition('(').first == base }
       end
       if arg_type.includes?('(') && arg_type.partition('(').first == target.partition('(').first
         return 50 unless strict && normalized.includes?('(')

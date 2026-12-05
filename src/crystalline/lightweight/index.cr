@@ -1,6 +1,7 @@
 require "compiler/crystal/syntax"
 require "./type_utils"
 require "./yield_body"
+require "../require_graph"
 
 module Crystalline::Lightweight
   def self.source_location(location : Crystal::Location?) : Crystal::Location?
@@ -146,7 +147,7 @@ module Crystalline::Lightweight
     include NamedMethods
 
     getter name : String
-    getter kind : TypeKind
+    property kind : TypeKind
     getter doc : String?
     getter subtypes = [] of String
     property superclass : String?
@@ -161,6 +162,7 @@ module Crystalline::Lightweight
     getter declared_ivars : Hash(String, Array(String))? = nil
     getter shorthand_ivars : Hash(String, Array(String))? = nil
     getter unverified_ivars : Set(String)? = nil
+    property constant_factory : {String, String}?
     property abstract_type : Bool = false
     getter delegates = {} of String => String
     # `forward_missing_to @array` — every unknown method delegates.
@@ -240,6 +242,8 @@ module Crystalline::Lightweight
   class Index
     include TypeLookup
     getter source_files = Set(String).new
+    property compiled_files : Set(String)?
+    property imports : Hash(String, Array(String))?
     getter types = {} of String => TypeInfo
     getter top_level_methods = [] of MethodInfo
     # Word-list constants (`COLORS = %w(...)`) that `{% for name in COLORS %}`
@@ -280,8 +284,10 @@ module Crystalline::Lightweight
                 existing.methods.unshift(method)
               end
             end
+            existing.kind = type.kind if existing.kind.unknown?
             existing.superclass ||= type.superclass
             existing.abstract_type ||= type.abstract_type
+            existing.constant_factory ||= type.constant_factory
             type.declaration_locations.each { |entry| existing.add_declaration(entry.location, entry.name_location) }
             unless type.parent_types.empty?
               existing.parent_types.replace((type.parent_types - existing.parent_types) + existing.parent_types)
@@ -322,6 +328,7 @@ module Crystalline::Lightweight
 
     def self.from_program(program : Crystal::Program) : self
       new.tap do |index|
+        index.compiled_files = program.requires
         program.types.each_value do |type|
           index.index_type(type)
         end
@@ -338,7 +345,7 @@ module Crystalline::Lightweight
       end
     end
 
-    def self.from_source(source : String, filename : String? = nil, relative_requires : Array(String)? = nil) : self?
+    def self.from_source(source : String, filename : String? = nil, requires : Array(String)? = nil, flags : Set(String)? = nil) : self?
       parser = Crystal::Parser.new(source)
       parser.wants_doc = true
       # The parser defaults locations to an empty filename: leave it alone
@@ -348,7 +355,8 @@ module Crystalline::Lightweight
 
       new.tap do |index|
         index.source_files << filename if filename
-        index.index_syntax_node(ast, relative_requires: relative_requires)
+        SourceImports.collect(ast, requires, flags) if requires
+        index.index_syntax_node(ast)
         index.index_stdlib_raise(ast) if Lightweight.stdlib_raise_source?(filename)
         index.index_stdlib_primitives(ast) if Lightweight.stdlib_source?(filename, "primitives.cr")
         index.prepare_method_lookup
@@ -383,6 +391,7 @@ module Crystalline::Lightweight
 
       nums.each do |num|
         type_info = (@types[num] ||= TypeInfo.new(num, TypeKind::Struct))
+        type_info.add_declaration(macro_loc, macro_loc)
         nums.each do |other|
           cmp_ops.each do |op|
             type_info.methods << MethodInfo.new(op, num, [ArgInfo.new("other", other)], "Bool", location: macro_loc, name_location: macro_loc, name_size: op.size)
@@ -412,12 +421,10 @@ module Crystalline::Lightweight
       end
     end
 
-    protected def index_syntax_node(node : Crystal::ASTNode, namespace : String? = nil, relative_requires : Array(String)? = nil)
+    protected def index_syntax_node(node : Crystal::ASTNode, namespace : String? = nil)
       case node
       when Crystal::Expressions
-        node.expressions.each { |expression| index_syntax_node(expression, namespace, relative_requires) }
-      when Crystal::Require
-        relative_requires.try(&.push(node.string)) if node.string.starts_with?('.')
+        node.expressions.each { |expression| index_syntax_node(expression, namespace) }
       when Crystal::Assign
         index_constant(node, namespace)
         # `COLORS = %w(...)` — a top-level word-list constant that macro
@@ -430,8 +437,8 @@ module Crystalline::Lightweight
         index_syntax_node(node.exp, namespace)
       when Crystal::ClassDef
         type_name = qualify_type_name(generic_type_name(node.name, node.type_vars), namespace)
-        type_info = (@types[type_name] ||= TypeInfo.new(type_name, node.struct? ? TypeKind::Struct : TypeKind::Class, node.doc, node.location, node.name_location))
-        type_info.add_declaration(node.location, node.name_location)
+        kind = node.struct? ? TypeKind::Struct : TypeKind::Class
+        type_info = source_type(type_name, kind, node)
         type_info.superclass ||= node.superclass.try(&.to_s)
         type_info.abstract_type = true if node.abstract?
         index_syntax_type_body(type_info, node.body, type_name)
@@ -440,13 +447,11 @@ module Crystalline::Lightweight
         index_new_method(type_info, type_name)
       when Crystal::ModuleDef
         type_name = qualify_type_name(generic_type_name(node.name, node.type_vars), namespace)
-        type_info = (@types[type_name] ||= TypeInfo.new(type_name, TypeKind::Module, node.doc, node.location, node.name_location))
-        type_info.add_declaration(node.location, node.name_location)
+        type_info = source_type(type_name, TypeKind::Module, node)
         index_syntax_type_body(type_info, node.body, type_name)
       when Crystal::EnumDef
         type_name = qualify_type_name(node.name.to_s, namespace)
-        type_info = (@types[type_name] ||= TypeInfo.new(type_name, TypeKind::Enum, node.doc, node.location, node.name_location))
-        type_info.add_declaration(node.location, node.name_location)
+        type_info = source_type(type_name, TypeKind::Enum, node)
         # An enum without an explicit superclass implicitly extends Enum
         # (and thus Value/Object): record it so `to_s`, `try`, ... resolve.
         type_info.parent_types << "Enum" unless type_info.parent_types.includes?("Enum")
@@ -482,24 +487,26 @@ module Crystalline::Lightweight
         end
       when Crystal::AnnotationDef
         type_name = qualify_type_name(node.name.to_s, namespace)
-        type_info = (@types[type_name] ||= TypeInfo.new(type_name, TypeKind::Annotation, node.doc, node.location, node.name_location))
-        type_info.add_declaration(node.location, node.name_location)
+        type_info = source_type(type_name, TypeKind::Annotation, node)
       when Crystal::Alias
         # An alias is a first-class type name: methods resolve through the
         # aliased type (its parent), so `Alias.` completes like the target.
         type_name = qualify_type_name(node.name.to_s, namespace)
-        type_info = (@types[type_name] ||= TypeInfo.new(type_name, TypeKind::Alias, node.doc, node.location, node.name_location))
-        type_info.add_declaration(node.location, node.name_location)
+        type_info = source_type(type_name, TypeKind::Alias, node)
         aliased_name = node.value.to_s
         type_info.parent_types << aliased_name unless type_info.parent_types.includes?(aliased_name)
       when Crystal::LibDef
         type_name = qualify_type_name(node.name.to_s, namespace)
-        type_info = (@types[type_name] ||= TypeInfo.new(type_name, TypeKind::Lib, node.doc, node.location, node.name_location))
-        type_info.add_declaration(node.location, node.name_location)
+        type_info = source_type(type_name, TypeKind::Lib, node)
         index_lib_body(node.body, type_info, type_name)
       when Crystal::Def
-        return if node.receiver
-        @top_level_methods << method_info_for(node, owner: "::")
+        if receiver = node.receiver.as?(Crystal::Path)
+          owner = qualify_type_name(receiver.to_s.lchop("::"), namespace)
+          type = @types[owner] ||= TypeInfo.new(owner, TypeKind::Unknown)
+          type.methods << method_info_for(node, owner: owner, class_method: true)
+        elsif node.receiver.nil?
+          @top_level_methods << method_info_for(node, owner: "::")
+        end
       when Crystal::Macro
         # `macro finished` bodies (the LSP shard's request classes)
         # expand at compile time into real classes under the current
@@ -514,10 +521,19 @@ module Crystalline::Lightweight
       end
     end
 
+    private def source_type(name, kind, node)
+      type = @types[name] ||= TypeInfo.new(name, kind, node.doc)
+      type.kind = kind if type.kind.unknown?
+      type.add_declaration(node.location, node.name_location)
+      type
+    end
+
     private def index_lib_body(node : Crystal::ASTNode, parent : TypeInfo, namespace : String)
       case node
       when Crystal::Expressions
         node.expressions.each { |expression| index_lib_body(expression, parent, namespace) }
+      when Crystal::EnumDef
+        index_syntax_node(node, namespace)
       when Crystal::CStructOrUnionDef
         type_name = qualify_type_name(node.name, namespace)
         name_location = declared_name_location(node.location, type_name)
@@ -745,8 +761,15 @@ module Crystalline::Lightweight
                name
              end
       type_info = (@types[name] ||= TypeInfo.new(name, TypeKind::Constant, node.doc, target.location, target.location))
+      index_constant_factory(type_info, node.value)
       if (value_type = constant_value_type_name(node.value)) && !type_info.parent_types.includes?(value_type)
         type_info.parent_types << value_type
+      end
+    end
+
+    private def index_constant_factory(type : TypeInfo, value : Crystal::ASTNode)
+      if value.is_a?(Crystal::Call) && (receiver = value.obj.as?(Crystal::Path)) && !value.block && !value.block_arg
+        type.constant_factory = {receiver.to_s, value.name}
       end
     end
 
@@ -1205,7 +1228,7 @@ module Crystalline::Lightweight
       type_name = type.to_s
       type_info = (@types[type_name] ||= TypeInfo.new(type_name, kind_for(type), type.doc))
       type.locations.try &.each do |location|
-        source = Lightweight.source_location(location)
+        source = location.expanded_location || Lightweight.source_location(location)
         type_info.add_declaration(source, declared_name_location(source, type_name))
       end
 
@@ -1279,6 +1302,7 @@ module Crystalline::Lightweight
       # resolves `LSP::Log.info` through the value type's instance methods
       # instead of the class-method view on the empty shell.
       if type.is_a?(Crystal::Const)
+        index_constant_factory(type_info, type.value)
         if value_type_name = type.value.try(&.type?).try(&.to_s) || type.value.try { |value| constant_value_type_name(value) }
           type_info.parent_types << value_type_name unless type_info.parent_types.includes?(value_type_name)
         end

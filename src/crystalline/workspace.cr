@@ -130,7 +130,7 @@ class Crystalline::Workspace
     LSP::Log.info { "[compile] dependency recalculation: #{target.decoded_path}" }
     lib_path = project.default_lib_path
     Analysis.compile(server, target, lib_path: lib_path, ignore_diagnostics: true, wants_doc: true, top_level: true, compiler_flags: project.flags).try { |result|
-      project.dependencies = result.program.requires
+      project.record_dependencies(result.program)
       summary, index = build_lightweight_snapshot(result)
       publish_project_snapshot(project, summary, index)
     }
@@ -228,7 +228,7 @@ class Crystalline::Workspace
         if result
           if project.try(&.entry_point?)
             # Store the project dependencies.
-            project.not_nil!.dependencies = result.program.requires
+            project.not_nil!.record_dependencies(result.program)
           end
           "Completed successfully."
         else
@@ -367,6 +367,10 @@ class Crystalline::Workspace
   private def lightweight_query_for(document : TextDocument, completion_source : String? = nil) : Crystalline::Lightweight::Query?
     cache_key = document.uri.to_s
     version = document.version_number
+    project = document.project? || project_for_file(document.uri, require_dependency: false)
+    if project && !project.lightweight_index && !Lightweight::PreludeIndex.get
+      project.source_snapshot
+    end
     prelude, prelude_generation = Crystalline::Lightweight::PreludeIndex.available
     project_generation, cached = @query_cache_lock.synchronize do
       {@project_generation, @query_cache[cache_key]?}
@@ -375,7 +379,6 @@ class Crystalline::Workspace
       return cached[3]
     end
 
-    project = document.project? || project_for_file(document.uri, require_dependency: false)
     query = if project_index = project.try(&.lightweight_index)
               overlay = project_overlay(document, completion_source, project.not_nil!)
               if overlay.nil? && !completion_source
@@ -388,7 +391,7 @@ class Crystalline::Workspace
               if base
                 Lightweight::Query.new(base, overlay: overlay, secondary: prelude)
               elsif prelude
-                Lightweight::Query.new(prelude, overlay: overlay)
+                Lightweight::Query.new(overlay || Lightweight::Index.new, secondary: prelude)
               elsif overlay
                 Lightweight::Query.new(overlay)
               end
@@ -674,7 +677,15 @@ class Crystalline::Workspace
     if text_document = @opened_documents[file_uri.to_s]?
       source = fix_source(text_document.contents)
       query = lightweight_query_for(text_document)
-      locations, reason = Crystalline::Lightweight::Definitions.definitions_and_reason(source, file_uri, position.line, position.character, query)
+      if project = text_document.project? || project_for_file(file_uri, require_dependency: false)
+        scope = ->{
+          sources = @documents_mutex.synchronize do
+            @opened_documents.values.select(&.unsaved?).to_h { |doc| {doc.uri.decoded_path, doc.contents} }
+          end
+          project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports))
+        }
+      end
+      locations, reason = Crystalline::Lightweight::Definitions.definitions_and_reason(source, file_uri, position.line, position.character, query, scope)
       if locations
         LSP::Log.info { "[definitions] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
         return locations

@@ -102,6 +102,51 @@ private def wait_for_workspace_notification(& : -> Bool)
 end
 
 describe Crystalline::Workspace do
+  it "scopes stdlib reopenings to the entry point, including unsaved shard imports" do
+    root = File.join(Dir.tempdir, "crystalline-scoped-types-#{Random::Secure.hex(8)}")
+    main = File.join(root, "src", "main.cr")
+    shard = File.join(root, "lib", "formats", "src", "formats.cr")
+    Dir.mkdir_p(File.dirname(main))
+    Dir.mkdir_p(File.dirname(shard))
+    File.write(File.join(root, "shard.yml"), "name: sample\ntargets:\n  sample:\n    main: src/main.cr\n")
+    File.write(File.join(root, "src", "unused.cr"), "require \"uri/yaml\"\n")
+    source = "require \"formats\"\nclass URI\nend\nURI.parse(\"https://example.org\")\n"
+    File.write(main, source)
+    File.write(shard, "require \"uri\"\n")
+    begin
+      Crystalline::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Crystalline::Workspace.new(server, "file://#{root}")
+      uri = URI.parse("file://#{main}")
+      open_diagnostics_document(server, workspace, uri.to_s, source)
+      open_diagnostics_document(server, workspace, "file://#{shard}", File.read(shard))
+      stdlib = Crystal::CrystalPath.new.find("uri").first.rchop("/uri.cr")
+      base = ["uri.cr", "uri/encoding.cr", "uri/params.cr", "uri/uri_parser.cr"].map { |file| File.join(stdlib, file) } + [main]
+      targets = ->{
+        hits = workspace.definitions(server, uri, LSP::Position.new(line: 3, character: 1)).as(Array(LSP::Location))
+        hits.map { |hit| URI.parse(hit.uri).decoded_path }.sort
+      }
+      targets.call.should eq(base.sort)
+      change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri/json\"", 2)
+      targets.call.should eq((base + [File.join(stdlib, "uri/json.cr")]).sort)
+      change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri\"", 3)
+      targets.call.should eq(base.sort)
+      workspace.recalculate_dependencies(server, workspace.projects.first)
+      targets.call.should eq(base.sort)
+      workspace.projects.first.required_files(shard, {} of String => String).should contain(main)
+      change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri/yaml\"", 4)
+      targets.call.should eq((base + [File.join(stdlib, "uri/yaml.cr")]).sort)
+      change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri/json\"", 5)
+      File.write(shard, "require \"uri/json\"")
+      workspace.save_document(server, LSP::DidSaveTextDocumentParams.new(text_document: LSP::TextDocumentIdentifier.new(uri: "file://#{shard}")))
+      workspace.recalculate_dependencies(server, workspace.projects.first)
+      change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri\"", 6)
+      targets.call.should eq(base.sort)
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
+
   it "publishes syntax errors on open and change and clears them when fixed" do
     with_workspace_document("puts 1\n") do |server, workspace, uri, output|
       file_uri = uri.to_s

@@ -51,7 +51,7 @@ module Crystalline::Lightweight
     def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query)
       inference = Inference.for(source, line + 1, column + 2, query)
       call = call_at(inference, line + 1, column + 2)
-      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast))
+      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral))
         types = inference.receiver_types(obj)
         return {types, inference.class_receiver?(obj.single_expression), call, inference} unless types.empty?
       end
@@ -718,7 +718,7 @@ module Crystalline::Lightweight
           # as a Constant-kind shell whose parent is the value's type: the
           # constant holds an instance, so its methods are the value type's
           # instance methods (`LSP::Log.info`).
-          if constant_types = constant_value_types(resolved_name, query)
+          if constant_types = query.constant_types(resolved_name)
             return {constant_types, false}
           end
           # The compiled index records constants (`CAST_SEGMENT = "..."`)
@@ -861,17 +861,6 @@ module Crystalline::Lightweight
       type = query.find_type_info(resolved_name)
       return false unless type
       type.kind.constant? && type.methods.empty? && type.parent_types.empty?
-    end
-
-    # A Constant-kind entry (`LSP::Log = ::Log.for(self)`) carries the
-    # value's type as its single parent: the constant is an instance
-    # value, so the receiver resolves to the value type's instance
-    # methods.
-    private def constant_value_types(resolved_name : String, query : Query) : Array(String)?
-      type = query.find_type_info(resolved_name)
-      return nil unless type && type.kind == TypeKind::Constant
-      return nil if type.parent_types.empty?
-      [type.parent_types.first]
     end
 
     # Container element/value types can be bare names (`Array(ArgInfo)`):

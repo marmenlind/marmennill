@@ -31,6 +31,79 @@ private def build_program_definition_query(source : String)
 end
 
 describe Crystalline::Lightweight::Definitions do
+  it "resolves stdlib receivers and dispatches overrides to the project" do
+    Crystalline::EnvironmentConfig.run
+    prelude = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    source = <<-CRYSTAL
+      class Stream < IPSocket
+        def close
+        end
+      end
+      class Items
+        include Indexable(Int32)
+        def each(&)
+        end
+      end
+      def run(socket : TCPSocket, ip : Stream, values : StaticArray(Int32, 2), &done : Int32 ->)
+        socket.close
+        ip.close
+        values.each { }
+        Items.new.each { }
+        done.call(1)
+        {answer: 0_u32}[:answer].zero?
+        {answer: 0_u32}["answer"]?.zero?
+        0_u64.zero?
+        Time.instant - 1.second
+      end
+    CRYSTAL
+    file = "/tmp/stdlib-dispatch.cr"
+    project = Crystalline::Lightweight::Index.from_source(source, file).not_nil!
+    query = Crystalline::Lightweight::Query.new(project, secondary: prelude)
+    expected = [
+      {"close", "socket/ip_socket.cr"},
+      {"close", file},
+      {"each", "indexable.cr"},
+      {"each", file},
+      {"call", "primitives.cr"},
+      {"zero?", "number.cr"},
+      {"zero?", "number.cr"},
+      {"zero?", "number.cr"},
+      {"-", "time/instant.cr"},
+    ]
+    expected.each_with_index do |(token, path), i|
+      line = i + 10
+      column = source.lines[line].index!(token)
+      hits, reason = Crystalline::Lightweight::Definitions.definitions_and_reason(source, URI.parse("file://#{file}"), line, column, query)
+      hits = hits || fail("#{source.lines[line]}: #{reason}")
+      hits.map(&.uri).uniq.size.should eq(1)
+      hits.first.uri.ends_with?(path).should be_true
+    end
+  end
+
+  it "navigates blocking and non-blocking select expressions to the tuple overload" do
+    Crystalline::EnvironmentConfig.run
+    prelude = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    query = Crystalline::Lightweight::Query.new(prelude)
+    source = <<-CRYSTAL
+      def wait(channel : Channel(Int32))
+        select
+        when channel.receive
+        end
+        select
+        when channel.receive
+        else
+        end
+      end
+    CRYSTAL
+    [{1, "select"}, {4, "non_blocking_select"}].each do |line, name|
+      hits, reason = Crystalline::Lightweight::Definitions.definitions_and_reason(source, URI.parse("file:///tmp/select.cr"), line, source.lines[line].index!("select"), query)
+      hits = hits || fail("#{name}: #{reason}")
+      hits.size.should eq(1)
+      location = hits.first
+      File.read_lines(URI.parse(location.uri).decoded_path)[location.range.start.line].should contain("def self.#{name}(ops : Indexable")
+    end
+  end
+
   it "resolves reads and writes to the declaration visible at the cursor" do
     source = <<-CRYSTAL
       class Example
