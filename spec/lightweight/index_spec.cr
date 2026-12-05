@@ -591,4 +591,77 @@ describe "Crystalline::Lightweight::Index merge" do
     first.types["AlphaExtra"].ivars["@tag"] << "String"
     overlay_a.types["AlphaExtra"].ivars["@tag"].should eq(["Int32"])
   end
+
+  it "distinguishes shorthand instance/class fields from lookalikes, later writes, and preserves merged ownership" do
+    base = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "base_fields.cr").not_nil!
+      class Service
+        getter host
+        getter kept
+        getter overwritten
+        getter conditional
+        getter lookalike
+        class_getter shared
+
+        def initialize(@host : String, @kept : Int32, @overwritten : String, @conditional : Int32, @@shared : Bool, lookalike : Symbol)
+          @lookalike = lookalike
+          @overwritten = "fallback"
+          if true
+            @conditional = 0
+          end
+        end
+      end
+    CRYSTAL
+
+    extra = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "extra_fields.cr").not_nil!
+      class Service
+        class_getter extra_cvar
+
+        def self.configure(@@extra_cvar : Float64)
+        end
+
+        def reset_kept
+          @kept = 1
+        end
+      end
+    CRYSTAL
+
+    base_service = base.types["Service"]
+    base_service.shorthand_ivars.should eq({
+      "@host"        => ["String"],
+      "@kept"        => ["Int32"],
+      "@overwritten" => ["String"],
+      "@conditional" => ["Int32"],
+      "@@shared"     => ["Bool"],
+    })
+    base_service.unverified_ivars.should eq(Set{"@lookalike", "@overwritten", "@conditional"})
+
+    base_query = Crystalline::Lightweight::Query.new(base)
+    base_methods = base_query.methods_for("Service")
+    base_methods.find(&.name.==("host")).not_nil!.return_type.should eq("String")
+    base_methods.find(&.name.==("kept")).not_nil!.return_type.should eq("Int32")
+    base_methods.find(&.name.==("overwritten")).not_nil!.return_type.should be_nil
+    base_methods.find(&.name.==("conditional")).not_nil!.return_type.should be_nil
+    base_methods.find(&.name.==("lookalike")).not_nil!.return_type.should be_nil
+    base_query.methods_for("Service", class_method: true).find(&.name.==("shared")).not_nil!.return_type.should eq("Bool")
+
+    merged = Crystalline::Lightweight::Index.merge([base, extra])
+    merged_service = merged.types["Service"]
+    merged_service.shorthand_ivars.should eq({
+      "@host"        => ["String"],
+      "@kept"        => ["Int32"],
+      "@overwritten" => ["String"],
+      "@conditional" => ["Int32"],
+      "@@shared"     => ["Bool"],
+      "@@extra_cvar" => ["Float64"],
+    })
+    merged_service.unverified_ivars.should eq(Set{"@lookalike", "@overwritten", "@conditional", "@kept"})
+
+    base_service.shorthand_ivars.try(&.has_key?("@@extra_cvar")).should be_false
+    base_service.unverified_ivars.try(&.includes?("@kept")).should be_false
+
+    merged_query = Crystalline::Lightweight::Query.new(merged)
+    merged_query.methods_for("Service").find(&.name.==("kept")).not_nil!.return_type.should be_nil
+    merged_query.methods_for("Service").find(&.name.==("host")).not_nil!.return_type.should eq("String")
+    merged_query.methods_for("Service", class_method: true).find(&.name.==("extra_cvar")).not_nil!.return_type.should eq("Float64")
+  end
 end

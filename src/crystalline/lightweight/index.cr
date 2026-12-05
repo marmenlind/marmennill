@@ -177,6 +177,10 @@ module Crystalline::Lightweight
       @delegates = @delegates.dup
     end
 
+    def add_var_type(name : String, type_name : String, *, class_var : Bool = false) : Nil
+      append_unique_var(class_var ? @class_vars : @ivars, name, type_name)
+    end
+
     def add_declared_ivar(name : String, type_name : String) : Nil
       append_unique_var(@declared_ivars ||= {} of String => Array(String), name, type_name)
     end
@@ -225,7 +229,6 @@ module Crystalline::Lightweight
     # loops iterate: filled while walking this index's own source.
     @constant_word_lists = {} of String => Array(String)
     @declaration_source_lines = {} of String => Array(String)?
-    @shorthand_assigns : Set(UInt64)? = nil
 
     # Merges several indexes into one (e.g. the project's source files).
     # A type defined in several indexes (e.g. `Crystal::ASTNode` split
@@ -252,9 +255,8 @@ module Crystalline::Lightweight
                 # The semantic def also drops typed return types on free-var
                 # methods (`group_by` keeps `(T -> U)` but loses
                 # `Hash(U, Array(T))`): the source declaration wins.
-                if existing.methods[existing_index].return_type.nil? && method.return_type
-                  existing.methods[existing_index] = method
-                elsif existing.methods[existing_index].backing_ivar && method.backing_ivar.nil?
+                current = existing.methods[existing_index]
+                if (current.return_type.nil? && method.return_type) || (current.backing_ivar && method.backing_ivar.nil?)
                   existing.methods[existing_index] = method
                 end
               else
@@ -518,11 +520,7 @@ module Crystalline::Lightweight
       # boundaries do not align with the code's own structure (a
       # `class ... end` may span several literals): concatenate the raw
       # text and parse it as one unit.
-      text = String.build do |io|
-        node.expressions.each do |expression|
-          io << expression.value if expression.is_a?(Crystal::MacroLiteral)
-        end
-      end
+      text = macro_literal_source(node)
       return if text.strip.empty?
       reparsed = Crystal::Parser.new(text).parse
       index_syntax_node(reparsed, namespace)
@@ -681,9 +679,7 @@ module Crystalline::Lightweight
         else
           type_info.methods << method
         end
-        @shorthand_assigns = index_shorthand_ivar_args(node, type_info)
-        index_ivar_assignments(node.body, type_info)
-        @shorthand_assigns = nil
+        index_def_ivar_assignments(node, type_info)
       when Crystal::VisibilityModifier
         if assign = node.exp.as?(Crystal::Assign)
           index_constant_word_list(assign)
@@ -746,33 +742,21 @@ module Crystalline::Lightweight
     # Records class-level ivar declarations (`@x : T`), so receivers resolve
     # from the very first keystroke, before any compile.
     private def index_ivar_declaration(node : Crystal::TypeDeclaration, type_info : TypeInfo)
-      return unless (declared_type = node.declared_type)
-      case var = node.var
-      when Crystal::InstanceVar
-        (type_info.ivars[var.name] ||= [] of String) << declared_type.to_s
-        type_info.add_declared_ivar(var.name, declared_type.to_s)
-      when Crystal::ClassVar
-        (type_info.class_vars[var.name] ||= [] of String) << declared_type.to_s
-        type_info.add_declared_ivar(var.name, declared_type.to_s)
-      end
+      return unless (declared_type = node.declared_type) && ((var = node.var).is_a?(Crystal::InstanceVar) || var.is_a?(Crystal::ClassVar))
+      type_name = declared_type.to_s
+      type_info.add_var_type(var.name, type_name, class_var: var.is_a?(Crystal::ClassVar))
+      type_info.add_declared_ivar(var.name, type_name)
     end
 
     # Records class-level ivar assignments (`@x = value`), which are the only
     # declaration form for ivars without a type restriction. `||=` counts too
     # (`@cache ||= {} of ...`).
     private def index_ivar_assignment(node : Crystal::Assign | Crystal::OpAssign, type_info : TypeInfo)
-      return if (skip = @shorthand_assigns) && skip.includes?(node.object_id)
       target = node.target
-      if target.is_a?(Crystal::InstanceVar) || target.is_a?(Crystal::ClassVar)
-        type_info.mark_unverified_ivar(target.name)
-      end
+      return unless target.is_a?(Crystal::InstanceVar) || target.is_a?(Crystal::ClassVar)
+      type_info.mark_unverified_ivar(target.name)
       return unless (value_type = syntax_value_type_name(node.value))
-      case target
-      when Crystal::InstanceVar
-        (type_info.ivars[target.name] ||= [] of String) << value_type
-      when Crystal::ClassVar
-        (type_info.class_vars[target.name] ||= [] of String) << value_type
-      end
+      type_info.add_var_type(target.name, value_type, class_var: target.is_a?(Crystal::ClassVar))
     end
 
     # Best-effort type name for a class-level ivar initializer (`Mutex.new` →
@@ -825,18 +809,13 @@ module Crystalline::Lightweight
         index_ivar_assignments(node.body, type_info)
         node.rescues.try { |rescues| rescues.each { |rescue_clause| index_ivar_assignments(rescue_clause.body, type_info) } }
         node.else.try { |else_node| index_ivar_assignments(else_node, type_info) }
-      when Crystal::If
-        index_ivar_assignments(node.then, type_info)
-        index_ivar_assignments(node.else, type_info)
-      when Crystal::Unless
+      when Crystal::If, Crystal::Unless
         index_ivar_assignments(node.then, type_info)
         index_ivar_assignments(node.else, type_info)
       when Crystal::Case
         node.whens.each { |a_when| index_ivar_assignments(a_when.body, type_info) }
         index_ivar_assignments(node.else.not_nil!, type_info) if node.else
-      when Crystal::While, Crystal::Until
-        index_ivar_assignments(node.body, type_info)
-      when Crystal::Block
+      when Crystal::While, Crystal::Until, Crystal::Block
         index_ivar_assignments(node.body, type_info)
       end
     end
@@ -1030,11 +1009,7 @@ module Crystalline::Lightweight
           end
 
           if restriction
-            if !class_method
-              (type_info.ivars[field_name] ||= [] of String) << restriction
-            else
-              (type_info.class_vars[field_name] ||= [] of String) << restriction
-            end
+            type_info.add_var_type(field_name, restriction, class_var: class_method)
             if arg.is_a?(Crystal::TypeDeclaration)
               declared_type = base_name.ends_with?('!') || call.block ? "#{restriction} | ::Nil" : restriction
               type_info.add_declared_ivar(field_name, declared_type)
@@ -1089,32 +1064,48 @@ module Crystalline::Lightweight
       end
     end
 
-    private def index_shorthand_ivar_args(definition : Crystal::Def, type_info : TypeInfo) : Set(UInt64)
-      shorthand_assigns = Set(UInt64).new
-      expressions = (b = definition.body).is_a?(Crystal::Expressions) ? b.expressions : [b]
-      arg_map = definition.args.reject(&.name.empty?).to_h { |arg| {arg.name, arg} }
-      expressions.each do |expression|
-        assign = expression.as?(Crystal::Assign) || break
-        target_name, is_cvar = case t = assign.target
-                               when Crystal::InstanceVar then {t.name, false}
-                               when Crystal::ClassVar    then {t.name, true}
-                               else                           break
-                               end
-        value = assign.value.as?(Crystal::Var) || break
-        arg = arg_map[value.name]?
-        expected_var = is_cvar ? "@@#{arg.try(&.name)}" : "@#{arg.try(&.name)}"
-        break unless arg && assign.target.location == arg.location && target_name == expected_var
-        shorthand_assigns << assign.object_id
-        if restriction = arg.restriction
-          name = restriction.to_s
-          vars = is_cvar ? (type_info.class_vars[target_name] ||= [] of String) : (type_info.ivars[target_name] ||= [] of String)
-          vars << name unless vars.includes?(name)
-          type_info.add_shorthand_ivar(target_name, name)
-        else
-          type_info.mark_unverified_ivar(target_name)
+    private def index_def_ivar_assignments(definition : Crystal::Def, type_info : TypeInfo)
+      body = definition.body
+      args = definition.args
+      return index_ivar_assignments(body, type_info) if args.empty?
+
+      case body
+      when Crystal::Assign
+        index_ivar_assignment(body, type_info) unless index_shorthand_ivar_assign(body, args, type_info)
+      when Crystal::Expressions
+        expressions = body.expressions
+        prefix = 0
+        while prefix < expressions.size && (assign = expressions[prefix].as?(Crystal::Assign)) &&
+              index_shorthand_ivar_assign(assign, args, type_info)
+          prefix += 1
         end
+        (prefix...expressions.size).each { |i| index_ivar_assignments(expressions[i], type_info) }
+      else
+        index_ivar_assignments(body, type_info)
       end
-      shorthand_assigns
+    end
+
+    private def index_shorthand_ivar_assign(assign : Crystal::Assign, args : Array(Crystal::Arg), type_info : TypeInfo) : Bool
+      return false unless (value = assign.value.as?(Crystal::Var)) &&
+                          ((target = assign.target).is_a?(Crystal::InstanceVar) || target.is_a?(Crystal::ClassVar))
+      is_cvar = target.is_a?(Crystal::ClassVar)
+      prefix = is_cvar ? "@@" : "@"
+      target_name = target.name
+      arg = args.find do |candidate|
+        name = candidate.name
+        !name.empty? && name == value.name && target.location == candidate.location &&
+          target_name.bytesize == prefix.bytesize + name.bytesize &&
+          target_name.starts_with?(prefix) && target_name.ends_with?(name)
+      end || return false
+
+      if restriction = arg.restriction
+        name = restriction.to_s
+        type_info.add_var_type(target_name, name, class_var: is_cvar)
+        type_info.add_shorthand_ivar(target_name, name)
+      else
+        type_info.mark_unverified_ivar(target_name)
+      end
+      true
     end
 
     private def accessor_arg_info(arg : Crystal::ASTNode, type_info : TypeInfo) : {String?, String?}
@@ -1478,11 +1469,7 @@ module Crystalline::Lightweight
       when Crystal::TupleLiteral
         # `{@nodes, @context}` — a tuple-valued last expression: record
         # the element types so multi-assigns (`a, b = ...`) split them.
-        parts = node.elements.compact_map do |element|
-          if part_type = syntax_return_type_name(element, ivars, owner)
-            part_type
-          end
-        end
+        parts = node.elements.compact_map { |element| syntax_return_type_name(element, ivars, owner) }
         parts.empty? ? nil : "Tuple(#{parts.join(", ")})"
       when Crystal::ArrayLiteral
         if of = node.of
