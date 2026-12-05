@@ -30,14 +30,6 @@ def it_fixes(from, to, file = __FILE__, line = __LINE__)
 end
 
 describe Crystalline::BrokenSourceFixer do
-  it "normalizes leading underscores on constant names without shifting source positions" do
-    source = "class __LabEiBox\nend\n__LabEiBox.new"
-    fixed = Crystalline::BrokenSourceFixer.fix(source)
-    fixed.should eq("class L_LabEiBox\nend\nL_LabEiBox.new")
-    fixed.lines(chomp: false).map(&.size).should eq(source.lines(chomp: false).map(&.size))
-    Crystal::Parser.parse(fixed)
-  end
-
   it_fixes <<-CRYSTAL, <<-CRYSTAL
     # a comment ending with a dot.
     puts 1

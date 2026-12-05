@@ -642,17 +642,17 @@ describe Crystalline::Workspace do
 
   it "refreshes edited method hovers and definitions and restores them after revert and close" do
     source = <<-CRYSTAL
-      class __LabEiBox
+      class LabX_EiBox
         def val
           1_i32
         end
       end
 
-      __lab_ei_b = __LabEiBox.new.val
+      __lab_ei_b = LabX_EiBox.new.val
       __lab_ei_b
     CRYSTAL
     edited = <<-CRYSTAL
-      class __LabEiBox
+      class LabX_EiBox
         def label
           "box"
         end
@@ -662,7 +662,7 @@ describe Crystalline::Workspace do
         end
       end
 
-      __lab_ei_b = __LabEiBox.new.val
+      __lab_ei_b = LabX_EiBox.new.val
       __lab_ei_b
     CRYSTAL
 
@@ -670,11 +670,11 @@ describe Crystalline::Workspace do
       project = workspace.projects.first
       fixed_source = Crystalline::BrokenSourceFixer.fix(source)
       base = Crystalline::Lightweight::Index.from_source(fixed_source, uri.decoded_path).not_nil!
-      original_method = base.types["L_LabEiBox"].methods.find! { |method| method.name == "val" }
+      original_method = base.types["LabX_EiBox"].methods.find! { |method| method.name == "val" }
       summary = Crystalline::Lightweight::Summary.new
-      summary_type = Crystalline::Lightweight::SummaryType.new("L_LabEiBox")
+      summary_type = Crystalline::Lightweight::SummaryType.new("LabX_EiBox")
       summary_type.methods << original_method.copy_with(return_type: "Int32")
-      summary.types["L_LabEiBox"] = summary_type
+      summary.types["LabX_EiBox"] = summary_type
       project.lightweight_index = base
       project.semantic_summary = summary
       project.dependencies << uri.decoded_path
@@ -691,7 +691,7 @@ describe Crystalline::Workspace do
       }
       definition_line = ->(contents : String) {
         lines = contents.lines(chomp: false)
-        line = lines.index! { |entry| entry.includes?("__LabEiBox.new.val") }
+        line = lines.index! { |entry| entry.includes?("LabX_EiBox.new.val") }
         locations = workspace.definitions(server, uri, LSP::Position.new(line: line, character: lines[line].rindex("val").not_nil! + 1)).as(Array(LSP::Location))
         locations.map(&.range.start.line).should eq([lines.index! { |entry| entry.includes?("def val") }])
       }

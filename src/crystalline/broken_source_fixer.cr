@@ -9,9 +9,6 @@ class Crystalline::BrokenSourceFixer
   # Try to fix a broken source code by adding missing "end" and "}"
   # according to indentation.
   def self.fix(source : String, cursor_line : Int32? = nil) : String
-    source = source.gsub(/(?<![A-Za-z0-9_])__+[A-Z][A-Za-z0-9_]*/) do |match|
-      String.build { |io| io << 'L' << match[1..] }
-    end
     # A trailing dot (mid-typing `foo.`) is a syntax error the parser cannot
     # recover from: append a placeholder identifier so the rest of the source
     # still parses (and completion on the receiver keeps working).
