@@ -289,12 +289,7 @@ module Crystalline::Lightweight
     end
 
     def parent_types_for(name : String) : Array(String)
-      layers = [@overlay.try(&.types[name]?), @index.types[name]?, @secondary.try(&.types[name]?)].compact
-      parents = layers.reverse_each.reduce([] of String) { |parents, layer| (layer.parent_types - parents) + parents }
-      if superclass = layers.compact_map(&.superclass).first? || layers.first?.try(&.default_superclass)
-        parents << superclass
-      end
-      parents
+      parent_types_with_explicit_count(name)[0]
     end
 
     private def lookup_member(scope : String, segment : String, visited : Set(String)) : String?
@@ -443,13 +438,16 @@ module Crystalline::Lightweight
       nil
     end
 
-    private def direct_type_methods(owner_name : String) : Array(MethodInfo)
+    private def direct_type_methods(owner_name : String, *, replace_overlaid = false) : Array(MethodInfo)
       methods = [] of MethodInfo
       if type = @index.types[owner_name]?
         methods.concat(type.methods)
       end
       if secondary = @secondary.try(&.types[owner_name]?)
         methods = merge_methods(methods, secondary.methods)
+      end
+      if replace_overlaid && (overlay = @overlay)
+        methods.reject! { |method| overlay.source_files.includes?(method.location.try(&.original_filename)) }
       end
       if overlay = @overlay.try(&.types[owner_name]?)
         overlay.methods.each do |method|
@@ -464,19 +462,21 @@ module Crystalline::Lightweight
       methods
     end
 
-    private def parent_types_with_explicit_count(name : String) : {Array(String), Int32}
+    private def type_parents(name : String, class_method : Bool)
       layers = [@overlay.try(&.types[name]?), @index.types[name]?, @secondary.try(&.types[name]?)].compact
-      parents = layers.reverse_each.reduce([] of String) { |acc, layer| (layer.parent_types - acc) + acc }
-      if explicit_super = layers.compact_map(&.superclass).first?
-        parents << explicit_super
-        {parents, parents.size}
-      elsif default_super = layers.first?.try(&.default_superclass)
-        explicit_count = parents.size
-        parents << default_super
-        {parents, explicit_count}
-      else
-        {parents, parents.size}
+      parents = layers.reverse_each.reduce([] of String) do |acc, layer|
+        mixins = class_method ? layer.extended_modules : layer.parent_types
+        (mixins - acc) + acc
       end
+      superclass = layers.compact_map(&.superclass).first?
+      {parents, superclass || layers.first?.try(&.default_superclass), !superclass.nil?}
+    end
+
+    private def parent_types_with_explicit_count(name : String) : {Array(String), Int32}
+      parents, superclass, explicit = type_parents(name, false)
+      explicit_count = parents.size + (explicit ? 1 : 0)
+      parents << superclass if superclass
+      {parents, explicit_count}
     end
 
     private def adapt_constructor_arg(arg : ArgInfo, owner_name : String, receiver_type : String, mapping : Hash(String, String)?, free_vars : Array(String)) : ArgInfo
@@ -669,14 +669,14 @@ module Crystalline::Lightweight
       selected
     end
 
-    private def arg_specificity(arg_type : String, arg_depths : Hash(String, Int32), method : MethodInfo, receiver_type : String, restriction : String?) : Int32?
+    private def arg_specificity(arg_type : String, arg_depths : Hash(String, Int32), method : MethodInfo, receiver_type : String, restriction : String?, *, strict = false) : Int32?
       return 1 if restriction.nil? || restriction.empty? || restriction == "_"
 
       parts = TypeUtils.expand_type_names(restriction)
-      parts.compact_map { |part| restriction_part_specificity(arg_type, arg_depths, part, method, receiver_type, parts.size == 1, Set(String).new) }.max?
+      parts.compact_map { |part| restriction_part_specificity(arg_type, arg_depths, part, method, receiver_type, parts.size == 1, Set(String).new, strict) }.max?
     end
 
-    private def restriction_part_specificity(arg_type : String, arg_depths : Hash(String, Int32), part : String, method : MethodInfo, receiver_type : String, single_part : Bool, visited : Set(String)) : Int32?
+    private def restriction_part_specificity(arg_type : String, arg_depths : Hash(String, Int32), part : String, method : MethodInfo, receiver_type : String, single_part : Bool, visited : Set(String), strict : Bool) : Int32?
       normalized = part.lchop("::")
       return 1 if normalized == "_"
 
@@ -687,11 +687,26 @@ module Crystalline::Lightweight
       if distance = arg_depths[target]?
         return Math.max(10, 70 - distance)
       end
-      return 50 if arg_type.includes?('(') && arg_type.partition('(').first == target.partition('(').first
+      if arg_type.includes?('(') && arg_type.partition('(').first == target.partition('(').first
+        return 50 unless strict && normalized.includes?('(')
+        expected = TypeUtils.split_top_level(target.partition('(').last.rchop(')'), ',')
+        actual = TypeUtils.split_top_level(arg_type.partition('(').last.rchop(')'), ',')
+        if expected.size == actual.size
+          bindings = {} of String => String
+          compatible = expected.zip(actual).all? do |param, argument|
+            if method.free_vars.includes?(param)
+              (bindings[param] ||= argument) == argument
+            else
+              param == argument || param == "_"
+            end
+          end
+          return 50 if compatible
+        end
+      end
 
       if (info = find_type_info(target)) && info.kind == TypeKind::Alias
         best = parent_types_for(info.name).flat_map { |alias_parent| TypeUtils.expand_type_names(alias_parent) }.compact_map do |sub_part|
-          restriction_part_specificity(arg_type, arg_depths, sub_part, method, receiver_type, false, visited)
+          restriction_part_specificity(arg_type, arg_depths, sub_part, method, receiver_type, false, visited, strict)
         end.max?
         return best if best
       end
@@ -924,6 +939,13 @@ module Crystalline::Lightweight
         end
       end
 
+      if class_method
+        extensions = type_parents(owner_name || type_name, true)[0]
+        specialize_parents(extensions, mapping).each do |extension|
+          parent = extension == "self" ? type_name : resolve_parent_name(extension, type_name)
+          methods = merge_methods(methods, methods_for(parent, class_method: false, include_macros: include_macros, visited: visited))
+        end
+      end
       specialize_parents(parent_types_for(owner_name || type_name), mapping).each do |parent_type|
         resolved_parent = resolve_parent_name(parent_type, type_name)
         # An alias to a union (`alias Value = Int8 | Int16 | ...`): split

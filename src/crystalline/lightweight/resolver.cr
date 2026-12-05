@@ -43,6 +43,11 @@ module Crystalline::Lightweight
       finder.call
     end
 
+    def super_at(source : String, line : Int32, column : Int32, query : Query) : MethodInfo?
+      return unless inference = Inference.for(source, line + 1, column + 1, query)
+      call_at(inference, line + 1, column + 1).try { |call| inference.super_method(call) }
+    end
+
     def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query)
       inference = Inference.for(source, line + 1, column + 2, query)
       call = call_at(inference, line + 1, column + 2)

@@ -114,7 +114,9 @@ module Crystalline::Lightweight
     returns_block : Bool = false,
     generated_new : Bool = false,
     yield_body : String? = nil,
-    original_owner : String? = nil do
+    original_owner : String? = nil,
+    returned_arg : String? = nil,
+    abstract_def : Bool = false do
     alias Signature = Tuple(String, Bool, Bool, Array(ArgInfo), ArgInfo?)
 
     def signature_key : Signature
@@ -132,6 +134,7 @@ module Crystalline::Lightweight
     getter subtypes = [] of String
     property superclass : String?
     getter parent_types = [] of String
+    getter extended_modules = [] of String
 
     getter location : Crystal::Location?
     getter name_location : Crystal::Location?
@@ -161,6 +164,7 @@ module Crystalline::Lightweight
       @methods = @methods.dup
       @subtypes = @subtypes.dup
       @parent_types = @parent_types.dup
+      @extended_modules = @extended_modules.dup
       @declaration_locations = @declaration_locations.dup
       @ivars = @ivars.transform_values(&.dup)
       @class_vars = @class_vars.transform_values(&.dup)
@@ -235,6 +239,9 @@ module Crystalline::Lightweight
             type.declaration_locations.each { |entry| existing.add_declaration(entry.location, entry.name_location) }
             unless type.parent_types.empty?
               existing.parent_types.replace((type.parent_types - existing.parent_types) + existing.parent_types)
+            end
+            unless type.extended_modules.empty?
+              existing.extended_modules.replace((type.extended_modules - existing.extended_modules) + existing.extended_modules)
             end
             type.subtypes.each { |s| existing.subtypes << s unless existing.subtypes.includes?(s) }
             type.ivars.each { |k, v| (existing.ivars[k] ||= [] of String).concat(v).uniq! }
@@ -797,7 +804,8 @@ module Crystalline::Lightweight
     # (e.g. `process_result` from `Crystal::TypedDefProcessor`).
     private def index_include(node : Crystal::Include | Crystal::Extend, type_info : TypeInfo)
       name = node.name.to_s
-      type_info.parent_types.unshift(name) unless type_info.parent_types.includes?(name)
+      parents = node.is_a?(Crystal::Extend) ? type_info.extended_modules : type_info.parent_types
+      parents.unshift(name) unless parents.includes?(name)
     end
 
     # `new` is compiler-synthesized from `initialize`: synthesize a class
@@ -1155,6 +1163,9 @@ module Crystalline::Lightweight
       end
 
       if metaclass = type.metaclass
+        metaclass.parents.try &.each do |parent|
+          type_info.extended_modules << parent.to_s if parent.module?
+        end
         if defs = metaclass.defs
           defs.each_value do |items|
             items.each do |item|
@@ -1242,6 +1253,13 @@ module Crystalline::Lightweight
         return_type ||= owner
       elsif return_type.nil? && definition.is_a?(Crystal::Def)
         return_type = syntax_return_type_name(definition.body, ivars_for(owner), owner, class_method)
+        if !return_type && (value = returned_local_value(definition.body))
+          if value.is_a?(Crystal::Var)
+            returned_arg = value.name if args.any? { |arg| !arg.splat && arg.name == value.name }
+          else
+            return_type = syntax_return_type_name(value, ivars_for(owner), owner, class_method)
+          end
+        end
       end
 
       free_vars = definition.responds_to?(:free_vars) ? (definition.free_vars || [] of String).map(&.to_s) : [] of String
@@ -1275,7 +1293,28 @@ module Crystalline::Lightweight
         yield_body: definition.is_a?(Crystal::Def) && yields && !block_restriction ? YieldBody.capture(definition) : nil,
         returns_block: yields && return_type.nil? && returns_block?(definition.body),
         generated_new: generated_new,
+        returned_arg: returned_arg,
+        abstract_def: definition.is_a?(Crystal::Def) && definition.abstract?,
       )
+    end
+
+    private def returned_local_value(body : Crystal::ASTNode) : Crystal::ASTNode?
+      expressions = body.as?(Crystal::Expressions).try(&.expressions)
+      last = expressions.try(&.last?) || body
+      last = last.value if last.is_a?(Crystal::Assign)
+      return unless last.is_a?(Crystal::Var)
+      value = last.as(Crystal::ASTNode)
+      if expressions
+        (expressions.size - 2).downto(0) do |i|
+          assignment = expressions[i].as?(Crystal::Assign) || return
+          rhs = assignment.value
+          return unless rhs.simple_literal? || rhs.is_a?(Crystal::Var)
+          if value.is_a?(Crystal::Var) && (target = assignment.target).is_a?(Crystal::Var) && target.name == value.name
+            value = rhs
+          end
+        end
+      end
+      value
     end
 
     # `**kwargs` / `&block` arguments, which live outside `Def#args`.

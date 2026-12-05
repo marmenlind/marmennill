@@ -61,6 +61,12 @@ module Crystalline::Lightweight
         return {hover, hover ? "resolved" : "could not infer self type"}
       end
 
+      if token == "super"
+        method = Resolver.super_at(@source, @line_number, start_index, @query)
+        hover = method.try { |target| build_hover([format_method(target, include_owner: true)], target.doc) }
+        return {hover, hover ? "resolved super" : "no matching ancestor method"}
+      end
+
       type_token = token.rchop('?')
       if Resolver.type_name?(type_token.lchop("::"))
         hover = hover_for_type(type_token, start_index, end_index, line)

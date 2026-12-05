@@ -789,7 +789,58 @@ module Crystalline::Lightweight
       expanded_return_types(return_type, receiver, method.owner)
     end
 
+    def super_method(node : Crystal::Call) : MethodInfo?
+      return unless node.super? && (definition = @current_def)
+      return unless node.name_location.try(&.between?(definition.location, definition.end_location))
+      owner = (receiver = definition.receiver).is_a?(Crystal::Path) ? type_expression_name(receiver) : @current_type_name
+      return unless owner
+      call = super_call_arguments(node, definition)
+      method = @query.match_super(owner, definition.name, class_method_context?, call) { |arg| super_argument_types(arg) }
+      return unless method
+      types = if arg = method.returned_argument(call)
+                super_argument_types(arg)
+              else
+                method_return_types(method, call, owner)
+              end
+      result = if types.empty?
+                 @query.instantiated_super_return(owner, class_method_context?, method, call) { |arg| super_argument_types(arg) }
+               else
+                 types.join(" | ")
+               end
+      method.copy_with(return_type: result)
+    end
+
+    private def super_argument_types(arg : Crystal::ASTNode) : Array(String)
+      types = infer_types(arg)
+      class_receiver?(arg) ? types.map { |name| "#{name}.class" } : types
+    end
+
+    private def super_call_arguments(node : Crystal::Call, definition : Crystal::Def) : Crystal::Call
+      return node if node.has_parentheses? || !node.args.empty? || node.named_args
+      call = node.dup
+      call.args = [] of Crystal::ASTNode
+      splat = definition.splat_index
+      definition.args.each_with_index do |arg, i|
+        value = Crystal::Var.new(arg.name)
+        if splat && i > splat
+          (call.named_args ||= [] of Crystal::NamedArgument) << Crystal::NamedArgument.new(arg.external_name, value)
+        elsif i == splat
+          call.args << Crystal::Splat.new(value) unless arg.external_name.empty?
+        else
+          call.args << value
+        end
+      end
+      if arg = definition.double_splat
+        call.args << Crystal::DoubleSplat.new(Crystal::Var.new(arg.name))
+      end
+      call
+    end
+
     private def infer_call_types(node : Crystal::Call) : Array(String)
+      if node.super?
+        type = super_method(node).try(&.return_type)
+        return type ? TypeUtils.expand_type_names(type) : [] of String
+      end
       if node.name == "new"
         target_type = if object = node.obj
                         type_expression_name(object)
@@ -876,17 +927,7 @@ module Crystalline::Lightweight
           end
         end
       else
-        if node.name == "super" && (current_def = @current_def) && (type_name = @current_type_name)
-          namespace = type_name.rpartition("::").first?
-          @query.parent_types_for(type_name).each do |parent|
-            resolved_parent = @query.resolve_type_name(parent, namespace: namespace) || parent
-            @query.methods_named(resolved_parent, current_def.name, class_method: class_method_context?).each do |method|
-              if (return_type = method.return_type)
-                return_types.concat(expanded_return_types(return_type, type_name, method.owner))
-              end
-            end
-          end
-        elsif type_name = @yield_receiver || @current_type_name
+        if type_name = @yield_receiver || @current_type_name
           found = @query.methods_named(type_name, node.name, class_method: class_method_context?)
           applicable_methods(found, type_name, node).each do |method|
             return_types.concat(method_return_types(method, node, type_name))

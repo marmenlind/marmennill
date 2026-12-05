@@ -67,6 +67,12 @@ module Crystalline::Lightweight
         return {definitions, definitions ? "resolved" : "no lightweight method definitions for receiver '#{receiver}' and method '#{token}'"}
       end
 
+      if token == "super"
+        method = @query.try { |query| Resolver.super_at(@source, @line_number, start_index, query) }
+        locations = method.try { |target| build_method_locations([target]) }
+        return {locations, locations ? "resolved super" : "no matching ancestor method"}
+      end
+
       type_token = token.rchop('?')
       if Resolver.type_name?(type_token.lchop("::"))
         definitions = locations_for_type(type_token)

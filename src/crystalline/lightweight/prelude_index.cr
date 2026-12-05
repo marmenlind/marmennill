@@ -18,7 +18,7 @@ module Crystalline::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 18_u8
+    FORMAT_VERSION = 19_u8
 
     EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr int32.cr io.cr io/error.cr io/memory.cr json.cr kernel.cr log.cr object.cr primitives.cr raise.cr reference.cr slice.cr socket/address.cr string.cr string/builder.cr uri.cr value.cr)
 
@@ -126,6 +126,7 @@ module Crystalline::Lightweight
         end
         type.superclass = read_optional_string(io)
         io.read_bytes(UInt32).times { type.parent_types << read_string(io) }
+        io.read_bytes(UInt32).times { type.extended_modules << read_string(io) }
         io.read_bytes(UInt32).times do
           delegate_name = read_string(io)
           type.delegates[delegate_name] = read_string(io)
@@ -167,6 +168,8 @@ module Crystalline::Lightweight
         write_optional_string(io, type.superclass)
         io.write_bytes(type.parent_types.size.to_u32)
         type.parent_types.each { |parent_name| write_string(io, parent_name) }
+        io.write_bytes(type.extended_modules.size.to_u32)
+        type.extended_modules.each { |name| write_string(io, name) }
         io.write_bytes(type.delegates.size.to_u32)
         type.delegates.each do |delegate_name, target|
           write_string(io, delegate_name)
@@ -215,6 +218,8 @@ module Crystalline::Lightweight
         returns_block: io.read_bytes(UInt8) == 1,
         generated_new: io.read_bytes(UInt8) == 1,
         yield_body: (length = io.read_bytes(UInt32)) > 0 ? io.read_string(length) : nil,
+        returned_arg: read_optional_string(io),
+        abstract_def: io.read_bytes(UInt8) == 1,
       )
     end
 
@@ -242,6 +247,8 @@ module Crystalline::Lightweight
       body = method.yield_body
       io.write_bytes((body.try(&.bytesize) || 0).to_u32)
       io << body if body
+      write_optional_string(io, method.returned_arg)
+      io.write_bytes(method.abstract_def ? 1_u8 : 0_u8)
     end
 
     private def self.read_string(io : IO::Memory) : String

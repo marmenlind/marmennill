@@ -36,13 +36,82 @@ module Crystalline::Lightweight
         args[index]?
       end
     end
+
+    def returned_argument(call : Crystal::Call) : Crystal::ASTNode?
+      return unless param = returned_arg
+      call.named_args.try &.each do |arg|
+        return arg.value if argument_for(0, arg.name).try(&.name) == param
+      end
+      call.args.each_with_index do |arg, i|
+        break if arg.is_a?(Crystal::Splat) || arg.is_a?(Crystal::DoubleSplat)
+        return arg if argument_for(i, nil).try(&.name) == param
+      end
+      nil
+    end
   end
 
   class Query
-    def applicable_methods(methods : Array(MethodInfo), receiver : String, call : Crystal::Call, *, require_signature = false, &infer : Crystal::ASTNode -> Array(String)) : Array(MethodInfo)
+    def match_super(receiver : String, name : String, class_method : Bool, call : Crystal::Call, &infer : Crystal::ASTNode -> Array(String)) : MethodInfo?
+      candidates = [] of MethodInfo
+      return unless entry = resolve_type_entry(receiver)
+      yields = !!(call.block || call.block_arg)
+      pending = super_parents(receiver, entry, class_method).reverse!
+      visited = Set{ {receiver, class_method} }
+      found_declaration = false
+      while ancestor = pending.pop?
+        next unless visited.add?(ancestor)
+        parent, on_class = ancestor
+        next unless entry = resolve_type_entry(parent)
+        _, owner, mapping = entry
+        direct = direct_type_methods(owner, replace_overlaid: true).select do |method|
+          method.name == name && method.class_method == on_class && method.yields == yields && !method.macro
+        end
+        unless direct.empty?
+          pending.clear unless found_declaration
+          found_declaration = true
+          candidates.concat(specialize_methods(direct.reject(&.abstract_def), parent, mapping))
+          break if name == "initialize"
+        end
+        pending.concat(super_parents(parent, entry, on_class).reverse!)
+      end
+      matches = applicable_methods(candidates, receiver, call, strict: true, &infer)
+      matches.first if matches.size == 1
+    end
+
+    private def super_parents(receiver, entry, class_method)
+      _, owner, mapping = entry
+      mixins, superclass = type_parents(owner, class_method)
+      parents = specialize_parents(mixins, mapping).map do |mixin|
+        {mixin == "self" ? receiver : resolve_parent_name(mixin, receiver), false}
+      end
+      if superclass
+        name = mapping ? substitute_type_vars(superclass, mapping).not_nil! : superclass
+        parents << {resolve_parent_name(name, receiver), class_method}
+      end
+      parents
+    end
+
+    def instantiated_super_return(receiver : String, class_method : Bool, method : MethodInfo, call : Crystal::Call, &infer : Crystal::ASTNode -> Array(String)) : String?
+      return unless method.location && (summary = @summary.try(&.type(receiver)))
+      return if call.block || call.block_arg || @overlay.try(&.source_files.includes?(method.location.try(&.original_filename)))
+      arguments = call.args.map_with_index { |arg, i| {method.argument_for(i, nil).try(&.name), infer.call(arg)} }
+      call.named_args.try &.each { |arg| arguments << {method.argument_for(0, arg.name).try(&.name), infer.call(arg.value)} }
+      types = summary.methods.compact_map do |instance|
+        next unless instance.location == method.location && instance.name == method.name && instance.class_method == class_method
+        next unless instance.args.size == arguments.size
+        same_arguments = arguments.all? do |name, actual|
+          actual.size == 1 && instance.args.find(&.name.==(name)).try(&.restriction.try(&.lchop("::"))) == actual.first
+        end
+        instance.return_type if same_arguments
+      end.uniq
+      types.first if types.size == 1
+    end
+
+    def applicable_methods(methods : Array(MethodInfo), receiver : String, call : Crystal::Call, *, require_signature = false, strict = false, &infer : Crystal::ASTNode -> Array(String)) : Array(MethodInfo)
       matches = methods.select(&.accepts?(call))
-      return require_signature ? matches : methods if matches.empty?
-      return matches if matches.size == 1
+      return (require_signature || strict) ? matches : methods if matches.empty?
+      return matches if matches.size == 1 && !strict
+      return matches if strict && call.args.any? { |arg| arg.is_a?(Crystal::Splat) || arg.is_a?(Crystal::DoubleSplat) }
       arguments = call.args.map_with_index { |arg, i| {i, nil.as(String?), infer.call(arg)} }
       call.named_args.try &.each { |arg| arguments << {0, arg.name, infer.call(arg.value)} }
       return matches unless arguments.all? { |_, _, types| types.size == 1 }
@@ -53,18 +122,39 @@ module Crystalline::Lightweight
         arguments.each_with_index do |(i, name, types), position|
           restriction = method.argument_for(i, name).try(&.restriction)
           type = types.first
-          rank = arg_specificity(type, depths[position], method, receiver, restriction)
+          rank = arg_specificity(type, depths[position], method, strict ? method.owner : receiver, restriction, strict: strict)
           break score = -1 unless rank
           score += rank
         end
         score
       end
       first = scores.index { |score| score >= 0 }
-      return matches unless first
+      return strict ? [] of MethodInfo : matches unless first
       owner = matches[first].owner
       candidates = matches.zip(scores).select { |method, score| method.owner == owner && score >= 0 }
+      if strict && candidates.size > 1
+        compatible = candidates.map(&.[0])
+        compatible.reject!(&.double_splat) if compatible.any? { |method| !method.double_splat }
+        compatible.reject!(&.args.any?(&.splat)) if compatible.any? { |method| method.args.none?(&.splat) }
+        return compatible.select do |method|
+          compatible.all? do |other|
+            arguments.all? do |i, name, _|
+              narrower_restriction?(method.argument_for(i, name).try(&.restriction), other.argument_for(i, name).try(&.restriction), method, other)
+            end
+          end
+        end
+      end
       best = candidates.max_of(&.[1])
       candidates.compact_map { |method, score| method if score == best }
+    end
+
+    private def narrower_restriction?(restriction : String?, other_restriction : String?, method : MethodInfo, other : MethodInfo) : Bool
+      return true if restriction == other_restriction || other_restriction.nil? || other_restriction == "_"
+      return false unless restriction
+      TypeUtils.expand_type_names(restriction).all? do |part|
+        type = part == "self" ? method.owner : (resolve_type_name(part, namespace: method.owner) || part)
+        arg_specificity(type, type_hierarchy_depths(type), other, other.owner, other_restriction, strict: true)
+      end
     end
   end
 end
