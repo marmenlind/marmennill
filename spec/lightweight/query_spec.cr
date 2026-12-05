@@ -172,3 +172,78 @@ describe "splat arguments through specialization" do
     method.block_arg.not_nil!.name.should eq("block")
   end
 end
+
+describe "query lookup caching and delegation" do
+  it "reuses parsed yield_body defs per query and ignores invalid yield_body syntax" do
+    index = Crystalline::Lightweight::Index.from_source("class Box\nend\n").not_nil!
+    query = Crystalline::Lightweight::Query.new(index)
+    body = "def each\n  yield 1\nend"
+
+    first = query.parsed_yield_def(body)
+    second = query.parsed_yield_def(body)
+    first.should_not be_nil
+    second.should be(first)
+    query.parsed_yield_def("def broken(").should be_nil
+  end
+
+  it "resolves multiple delegates to one target without leaking onto class methods or looping on cycles" do
+    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
+      class Backing
+        def alpha : String
+          "a"
+        end
+
+        def beta : Int32
+          1
+        end
+      end
+
+      class Store
+        @backing = Backing.new
+        delegate alpha, beta, to: @backing
+      end
+
+      class Cyclic
+        @other : Cyclic?
+        delegate ping, to: @other
+
+        def ping : Bool
+          true
+        end
+      end
+    CRYSTAL
+    query = Crystalline::Lightweight::Query.new(index)
+
+    instance_names = query.methods_for("Store").map(&.name)
+    instance_names.should contain("alpha")
+    instance_names.should contain("beta")
+
+    class_names = query.methods_for("Store", class_method: true).map(&.name)
+    class_names.should_not contain("alpha")
+    class_names.should_not contain("beta")
+
+    query.methods_for("Cyclic").map(&.name).should contain("ping")
+  end
+
+  it "resolves nested generic templates and short-name suffix lookups through TypeLookup" do
+    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
+      module Outer
+        class GenericBox(T)
+          class Inner(U)
+            def value : U
+              raise ""
+            end
+          end
+        end
+      end
+    CRYSTAL
+    query = Crystalline::Lightweight::Query.new(index)
+
+    query.resolve_type_name("GenericBox", namespace: "Outer").should eq("Outer::GenericBox(T)")
+    query.resolve_type_name("GenericBox(T)").should eq("Outer::GenericBox(T)")
+    query.resolve_type_name("Outer::GenericBox").should eq("Outer::GenericBox(T)")
+    query.resolve_type_name("self").should be_nil
+    query.resolve_type_name("(Int32 -> String)").should be_nil
+    query.methods_for("Outer::GenericBox(Int32)::Inner(String)").map(&.name).should contain("value")
+  end
+end

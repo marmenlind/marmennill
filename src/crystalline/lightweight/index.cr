@@ -222,6 +222,7 @@ module Crystalline::Lightweight
   end
 
   class Index
+    include TypeLookup
     getter source_files = Set(String).new
     getter types = {} of String => TypeInfo
     getter top_level_methods = [] of MethodInfo
@@ -286,6 +287,7 @@ module Crystalline::Lightweight
         end
         merged.top_level_methods.concat(index.top_level_methods)
       end
+      merged.prepare_lookup_tables
       merged
     end
 
@@ -310,6 +312,7 @@ module Crystalline::Lightweight
             end
           end
         end
+        index.prepare_lookup_tables
       end
     end
 

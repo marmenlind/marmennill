@@ -14,12 +14,14 @@ module Crystalline::Lightweight
   end
 
   class Summary
+    include TypeLookup
     getter types = {} of String => SummaryType
     @visited_types = Set(String).new
 
     def self.from_result(result : Crystal::Compiler::Result) : self
       new.tap do |summary|
         summary.process_type(result.program)
+        summary.prepare_lookup_tables
       end
     end
 

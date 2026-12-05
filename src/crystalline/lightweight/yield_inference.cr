@@ -8,11 +8,10 @@ module Crystalline::Lightweight
       active = @active_yield_bodies ||= Set(YieldSite).new
       return [] of Array(String) unless active.add?(site = {method.location, body})
       begin
-        definition = Crystal::Parser.parse(body).as(Crystal::Def)
+        definition = @query.parsed_yield_def(body)
+        return [] of Array(String) unless definition
         frame = Inference.new("", 0, 0, @query)
         frame.evaluate_yield(definition, receiver, method, active, class_method, call) { |arg| yield_value_types(arg) }
-      rescue Crystal::SyntaxException
-        [] of Array(String)
       ensure
         active.delete(site)
       end

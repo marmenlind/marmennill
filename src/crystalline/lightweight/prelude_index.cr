@@ -141,6 +141,7 @@ module Crystalline::Lightweight
         index.top_level_methods << read_method(io, "::", has_macro: false)
       end
 
+      index.prepare_lookup_tables
       index
     rescue ex
       LSP::Log.warn(exception: ex) { "[prelude] cache load failed: #{ex.message}" }

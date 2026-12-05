@@ -25,19 +25,34 @@ module Crystalline::Lightweight
 
     # Memoized lookups; queries are immutable after construction.
     @methods_cache : Hash(String, Array(MethodInfo))? = nil
+    @raw_methods_cache : Hash(String, Array(MethodInfo))? = nil
     @contracts_cache : Hash(String, Array(MethodContract))? = nil
     @all_type_names_cache : Array(String)? = nil
     @generic_candidates_cache : Hash(String, Array(String))? = nil
     @generic_candidates_by_size_cache : Hash(String, Array(String))? = nil
     @generic_template_cache : Hash(String, String?)? = nil
+    @resolve_type_cache : Hash({String, String?}, String?)? = nil
+    @hierarchy_depths_cache : Hash(String, Hash(String, Int32))? = nil
     @subtype_methods_cache : Hash(String, Array(MethodInfo))? = nil
     @subtypes_index : Hash(String, Array(String))? = nil
+    @parsed_yield_defs : Hash(String, Crystal::Def?)? = nil
     # The inference walker's untyped-arg seeding result per def (keyed by
     # the def's source location): cursor-independent, so repeated
     # requests on the same buffer skip the whole call-site scan.
     @untyped_arg_types : Hash(String, Hash(String, Array(String)))? = nil
 
     def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil)
+    end
+
+    def parsed_yield_def(body : String) : Crystal::Def?
+      cache = (@parsed_yield_defs ||= {} of String => Crystal::Def?)
+      return cache[body] if cache.has_key?(body)
+
+      begin
+        cache[body] = Crystal::Parser.parse(body).as?(Crystal::Def)
+      rescue Crystal::SyntaxException
+        cache[body] = nil
+      end
     end
 
     def cached_untyped_arg_types(key : String) : Hash(String, Array(String))?
@@ -105,9 +120,18 @@ module Crystalline::Lightweight
     end
 
     def resolve_type_name(name : String, namespace : String? = nil) : String?
+      cache = (@resolve_type_cache ||= {} of {String, String?} => String?)
+      key = {name, namespace}
+      return cache[key] if cache.has_key?(key)
+
+      cache[key] = resolve_type_name_uncached(name, namespace)
+    end
+
+    private def resolve_type_name_uncached(name : String, namespace : String?) : String?
       normalized = name.strip
       global = normalized.starts_with?("::")
       normalized = normalized.lchop("::")
+      return nil if normalized.empty? || normalized == "self" || normalized.includes?(" -> ")
 
       if (open = normalized.index('(')) && simple_generic_suffix?(normalized, open)
         base_raw = normalized[0, open]
@@ -145,9 +169,18 @@ module Crystalline::Lightweight
       return nil if global
 
       suffix = "::#{normalized}"
-      suffix_matches = all_type_names.select do |candidate|
-        candidate == normalized || candidate.ends_with?(suffix)
+      short = TypeUtils.last_top_level_segment(normalized)
+      check_full = normalized.includes?("::")
+      suffix_matches = [] of String
+      each_type_layer do |layer|
+        if matches = layer.types_for_short_name(short)
+          matches.each do |candidate|
+            next if check_full && candidate != normalized && !candidate.ends_with?(suffix)
+            suffix_matches << candidate
+          end
+        end
       end
+      suffix_matches.uniq! if suffix_matches.size > 1
       if suffix_matches.size == 1
         suffix_matches.first
       elsif suffix_matches.size > 1 && namespace
@@ -263,35 +296,18 @@ module Crystalline::Lightweight
       cache = (@generic_template_cache ||= {} of String => String?)
       return cache[base_name] if cache.has_key?(base_name)
 
-      prefix = "#{base_name}("
-      open = prefix.bytesize - 1
       best : String? = nil
-      {@index.types, @overlay.try(&.types), @secondary.try(&.types)}.each do |types|
-        next unless types
-        types.each_key do |name|
-          next unless name.starts_with?(prefix) && simple_generic_suffix?(name, open)
-          best = name if best.nil? || name.size < best.size
+      {@index, @overlay, @secondary}.each do |layer|
+        next unless layer
+        if candidate = layer.generic_template_for(base_name)
+          best = candidate if best.nil? || candidate.size < best.size
         end
       end
       cache[base_name] = best
     end
 
     private def simple_generic_suffix?(name : String, open : Int32) : Bool
-      return false unless name.ends_with?(')')
-      bytes = name.to_slice
-      depth = 0
-      index = open
-      while index < bytes.size
-        byte = bytes[index]
-        if byte == '('.ord
-          depth += 1
-        elsif byte == ')'.ord
-          depth -= 1
-          return false if depth == 0 && index < bytes.size - 1
-        end
-        index += 1
-      end
-      depth == 0
+      TypeUtils.simple_generic_suffix?(name, open)
     end
 
     def resolve_alias_target(type_name : String, namespace : String? = nil) : {String, String?}?
@@ -379,7 +395,7 @@ module Crystalline::Lightweight
         return cached
       end
 
-      methods = methods_for(type_name, class_method: class_method, include_macros: include_macros, visited: Set(String).new)
+      methods = raw_methods_for(type_name, class_method: class_method, include_macros: include_macros, visiting: Set(String).new)[0]
       if class_method
         if constructors = effective_constructors(type_name)
           methods = methods.reject { |method| method.name == "new" && !method.macro } + constructors
@@ -713,6 +729,9 @@ module Crystalline::Lightweight
     # once per method (per-method BFSes with a find_type_info miss scan
     # made completion O(methods × type-key scan)).
     def type_hierarchy_depths(from : String) : Hash(String, Int32)
+      cache = (@hierarchy_depths_cache ||= {} of String => Hash(String, Int32))
+      return cache[from] if cache.has_key?(from)
+
       depths = {from => 0}
       queue = [from]
       until queue.empty?
@@ -733,7 +752,7 @@ module Crystalline::Lightweight
           end
         end
       end
-      depths
+      cache[from] = depths
     end
 
     def match_binary_operator(receiver_type : String, operator : String, arg_types : Array(String), *, class_method : Bool = false) : Array(MethodInfo)
@@ -1010,29 +1029,42 @@ module Crystalline::Lightweight
       types
     end
 
-    private def methods_for(type_name : String, *, class_method : Bool, include_macros : Bool, visited : Set(String)) : Array(MethodInfo)
+    private def raw_methods_for(type_name : String, *, class_method : Bool, include_macros : Bool, visiting : Set(String)) : {Array(MethodInfo), Bool}
       visit_key = "#{type_name}:#{class_method}:#{include_macros}"
-      return [] of MethodInfo if visited.includes?(visit_key)
-      visited << visit_key
+      if cached = (@raw_methods_cache ||= {} of String => Array(MethodInfo))[visit_key]?
+        return {cached, false}
+      end
+      return {[] of MethodInfo, true} unless visiting.add?(visit_key)
 
+      begin
+        methods, hit_cycle = build_raw_methods_for(type_name, class_method: class_method, include_macros: include_macros, visiting: visiting)
+        @raw_methods_cache.not_nil![visit_key] = methods unless hit_cycle
+        {methods, hit_cycle}
+      ensure
+        visiting.delete(visit_key)
+      end
+    end
+
+    private def build_raw_methods_for(type_name : String, *, class_method : Bool, include_macros : Bool, visiting : Set(String)) : {Array(MethodInfo), Bool}
+      hit_cycle = false
       methods = [] of MethodInfo
       owner_name = nil
       mapping = nil
 
       if type = @index.types[type_name]?
         methods.concat(select_methods(type.methods, type, class_method, include_macros))
-        merge_delegated_methods(type, methods, class_method, include_macros, visited, nil, type_name)
+        hit_cycle ||= merge_delegated_methods(type, methods, class_method, include_macros, visiting, nil, type_name)
       elsif specialization = generic_template_for(type_name)
         owner_name, mapping = specialization
         if generic_type = @index.types[owner_name]?
           methods.concat(specialize_methods(select_methods(generic_type.methods, generic_type, class_method, include_macros), type_name, mapping))
         end
         if delegating_type = @overlay.try(&.types[owner_name]?) || generic_type || @secondary.try(&.types[owner_name]?)
-          merge_delegated_methods(delegating_type, methods, class_method, include_macros, visited, mapping, type_name)
+          hit_cycle ||= merge_delegated_methods(delegating_type, methods, class_method, include_macros, visiting, mapping, type_name)
         end
       elsif type = find_type(type_name)
         methods.concat(select_methods(type.methods, type, class_method, include_macros))
-        merge_delegated_methods(type, methods, class_method, include_macros, visited, nil, type_name)
+        hit_cycle ||= merge_delegated_methods(type, methods, class_method, include_macros, visiting, nil, type_name)
       end
 
       # A project type may shadow a stdlib type of the same name (e.g. the
@@ -1064,7 +1096,9 @@ module Crystalline::Lightweight
         extensions = type_parents(owner_name || type_name, true)[0]
         specialize_parents(extensions, mapping).each do |extension|
           parent = extension == "self" ? type_name : resolve_parent_name(extension, type_name)
-          methods = merge_methods(methods, methods_for(parent, class_method: false, include_macros: include_macros, visited: visited))
+          ext_methods, cycle = raw_methods_for(parent, class_method: false, include_macros: include_macros, visiting: visiting)
+          hit_cycle ||= cycle
+          methods = merge_methods(methods, ext_methods) unless ext_methods.empty?
         end
       end
       specialize_parents(parent_types_for(owner_name || type_name), mapping).each do |parent_type|
@@ -1076,12 +1110,16 @@ module Crystalline::Lightweight
           union_parts = TypeUtils.split_top_level(resolved_parent, '|')
           if union_parts.size > 1
             union_parts.each do |part|
-              methods = merge_methods(methods, methods_for(part.strip, class_method: class_method, include_macros: include_macros, visited: visited))
+              part_methods, cycle = raw_methods_for(part.strip, class_method: class_method, include_macros: include_macros, visiting: visiting)
+              hit_cycle ||= cycle
+              methods = merge_methods(methods, part_methods) unless part_methods.empty?
             end
             next
           end
         end
-        methods = merge_methods(methods, methods_for(resolved_parent, class_method: class_method, include_macros: include_macros, visited: visited))
+        parent_methods, cycle = raw_methods_for(resolved_parent, class_method: class_method, include_macros: include_macros, visiting: visiting)
+        hit_cycle ||= cycle
+        methods = merge_methods(methods, parent_methods) unless parent_methods.empty?
       end
 
       summary_types_for(type_name).each do |summary_type|
@@ -1094,42 +1132,60 @@ module Crystalline::Lightweight
           # specialization so self-calls, getters and hovers resolve on
           # generic types too.
           generic_candidates_by_size(type_name).each do |candidate|
-            methods = methods_for(candidate, class_method: class_method, include_macros: include_macros, visited: visited)
+            cand_methods, cycle = raw_methods_for(candidate, class_method: class_method, include_macros: include_macros, visiting: visiting)
+            hit_cycle ||= cycle
+            methods = cand_methods
             break unless methods.empty?
           end
         elsif !(base_name = type_name.partition('(').first).empty?
           # A specialization like `Proc(String, URI, String)` (e.g. the
           # target of an alias) resolves through the generic template
           # `Proc(*T, R)`.
-          methods = methods_for(base_name, class_method: class_method, include_macros: include_macros, visited: visited)
+          base_methods, cycle = raw_methods_for(base_name, class_method: class_method, include_macros: include_macros, visiting: visiting)
+          hit_cycle ||= cycle
+          methods = base_methods
         end
       end
 
-      methods
+      {methods, hit_cycle}
     end
 
     # `delegate foo, to: @array` / `forward_missing_to @array` synthesize
     # no defs in the source parse: resolve the delegated names against the
     # target ivar's indexed type (`Array(Item(V))` → `first?`, `shift`, ...).
-    private def merge_delegated_methods(type : TypeInfo, methods : Array(MethodInfo), class_method : Bool, include_macros : Bool, visited : Set(String), mapping : Hash(String, String)? = nil, receiver_name : String? = nil)
-      return if type.delegates.empty? && type.forward_missing_to.nil?
+    private def merge_delegated_methods(type : TypeInfo, methods : Array(MethodInfo), class_method : Bool, include_macros : Bool, visiting : Set(String), mapping : Hash(String, String)? = nil, receiver_name : String? = nil) : Bool
+      return false if class_method && type.kind != TypeKind::Module
+      return false if type.delegates.empty? && type.forward_missing_to.nil?
 
+      hit_cycle = false
+      target_cache = {} of String => Array(MethodInfo)
       type.delegates.each do |delegate_name, target|
-        delegate_target_methods(type, target, class_method, include_macros, visited, mapping, receiver_name).each do |method|
+        target_methods = target_cache[target] ||= begin
+          list, cycle = delegate_target_methods(type, target, include_macros, visiting, mapping, receiver_name)
+          hit_cycle ||= cycle
+          list
+        end
+        target_methods.each do |method|
           next unless method.name == delegate_name
           methods << method unless methods.any? { |existing| Index.same_method?(existing, method) }
         end
       end
 
       if target = type.forward_missing_to
-        delegate_target_methods(type, target, class_method, include_macros, visited, mapping, receiver_name).each do |method|
+        target_methods = target_cache[target] ||= begin
+          list, cycle = delegate_target_methods(type, target, include_macros, visiting, mapping, receiver_name)
+          hit_cycle ||= cycle
+          list
+        end
+        target_methods.each do |method|
           methods << method unless methods.any? { |existing| Index.same_method?(existing, method) }
         end
       end
+      hit_cycle
     end
 
-    private def delegate_target_methods(type : TypeInfo, target : String, class_method : Bool, include_macros : Bool, visited : Set(String), mapping : Hash(String, String)? = nil, receiver_name : String? = nil) : Array(MethodInfo)
-      return [] of MethodInfo unless target.starts_with?('@')
+    private def delegate_target_methods(type : TypeInfo, target : String, include_macros : Bool, visiting : Set(String), mapping : Hash(String, String)? = nil, receiver_name : String? = nil) : {Array(MethodInfo), Bool}
+      return {[] of MethodInfo, false} unless target.starts_with?('@')
       target_types = type.ivars[target]? || type.class_vars[target]? || [] of String
       if target_types.empty?
         # The compiled index carries no ivars; the semantic summary does
@@ -1143,7 +1199,9 @@ module Crystalline::Lightweight
         end
       end
       namespace = type.name.rpartition("::").first?
-      target_types.flat_map do |target_type|
+      hit_cycle = false
+      collected = [] of MethodInfo
+      target_types.each do |target_type|
         # A generic receiver (`Priority::Queue(Change)`) specializes the
         # target's ivar type (`@array : Array(Priority::Item(V))` →
         # `Array(Priority::Item(Change))`) so the delegated methods return
@@ -1151,12 +1209,11 @@ module Crystalline::Lightweight
         # `Priority::Item(Change) | ::Nil`).
         resolved_target = resolve_type_name_deep(target_type, namespace)
         substituted = mapping ? (substitute_type_vars(resolved_target, mapping) || resolved_target) : resolved_target
-        # A fresh visited copy per call: the first delegate name's lookup
-        # marks the target type as visited, which would silently empty every
-        # later delegate's lookup (cycles are still guarded by the caller's
-        # own key, which the copy carries over).
-        methods_for(substituted, class_method: false, include_macros: include_macros, visited: visited.dup)
+        list, cycle = raw_methods_for(substituted, class_method: false, include_macros: include_macros, visiting: visiting)
+        hit_cycle ||= cycle
+        collected.concat(list)
       end
+      {collected, hit_cycle}
     end
 
     # A base type's own methods may lack accessors that only exist on
@@ -1349,11 +1406,10 @@ module Crystalline::Lightweight
         return cached
       end
 
-      prefix = "#{base_name}("
       candidates = [] of String
-      each_type_source do |types|
-        types.each_key do |name|
-          candidates << name if name.starts_with?(prefix)
+      each_type_layer do |layer|
+        if matches = layer.generic_candidates_for(base_name)
+          candidates.concat(matches)
         end
       end
       cache[base_name] = candidates.uniq!
@@ -1367,17 +1423,21 @@ module Crystalline::Lightweight
       cache[base_name] ||= candidates.sort_by(&.size)
     end
 
-    private def each_type_source(&)
-      yield @index.types
+    private def each_type_layer(&)
+      yield @index
       if overlay = @overlay
-        yield overlay.types
+        yield overlay
       end
       if secondary = @secondary
-        yield secondary.types
+        yield secondary
       end
       if summary = @summary
-        yield summary.types
+        yield summary
       end
+    end
+
+    private def each_type_source(&)
+      each_type_layer { |layer| yield layer.types }
     end
 
     private def specialize_method(method : MethodInfo, owner_name : String, mapping : Hash(String, String)) : MethodInfo

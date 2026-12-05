@@ -289,4 +289,102 @@ module Crystalline::Lightweight::TypeUtils
 
     type_name
   end
+
+  def simple_generic_suffix?(name : String, open : Int32) : Bool
+    return false unless name.ends_with?(')')
+    bytes = name.to_slice
+    depth = 0
+    index = open
+    while index < bytes.size
+      byte = bytes[index]
+      if byte == '('.ord
+        depth += 1
+      elsif byte == ')'.ord
+        depth -= 1
+        return false if depth == 0 && index < bytes.size - 1
+      end
+      index += 1
+    end
+    depth == 0
+  end
+
+  def last_top_level_segment(value : String) : String
+    bytes = value.to_slice
+    paren = 0
+    brace = 0
+    bracket = 0
+    last_sep = -1
+    i = 0
+    while i < bytes.size
+      case bytes[i]
+      when '('.ord then paren += 1
+      when ')'.ord then paren -= 1 if paren > 0
+      when '{'.ord then brace += 1
+      when '}'.ord then brace -= 1 if brace > 0
+      when '['.ord then bracket += 1
+      when ']'.ord then bracket -= 1 if bracket > 0
+      when ':'.ord
+        if paren == 0 && brace == 0 && bracket == 0 && i + 1 < bytes.size && bytes[i + 1] == ':'.ord
+          last_sep = i + 2
+          i += 2
+          next
+        end
+      end
+      i += 1
+    end
+    last_sep >= 0 ? value.byte_slice(last_sep) : value
+  end
+end
+
+module Crystalline::Lightweight::TypeLookup
+  @lookup_lock = Mutex.new
+  @lookup_size = -1
+  @generic_candidates = {} of String => Array(String)
+  @generic_templates = {} of String => String
+  @short_names = {} of String => Array(String)
+
+  def generic_candidates_for(base_name : String) : Array(String)?
+    ensure_lookup_tables
+    @generic_candidates[base_name]?
+  end
+
+  def generic_template_for(base_name : String) : String?
+    ensure_lookup_tables
+    @generic_templates[base_name]?
+  end
+
+  def types_for_short_name(short_name : String) : Array(String)?
+    ensure_lookup_tables
+    @short_names[short_name]?
+  end
+
+  def prepare_lookup_tables
+    ensure_lookup_tables
+  end
+
+  private def ensure_lookup_tables
+    @lookup_lock.synchronize do
+      return if @lookup_size == @types.size
+      @generic_candidates.clear
+      @generic_templates.clear
+      @short_names.clear
+      @types.each_key do |name|
+        if pos = name.byte_index('(')
+          loop do
+            base = name.byte_slice(0, pos)
+            (@generic_candidates[base] ||= [] of String) << name
+            if Crystalline::Lightweight::TypeUtils.simple_generic_suffix?(name, pos)
+              existing = @generic_templates[base]?
+              @generic_templates[base] = name if existing.nil? || name.size < existing.size
+            end
+            break unless next_pos = name.byte_index('(', pos + 1)
+            pos = next_pos
+          end
+        end
+        short = Crystalline::Lightweight::TypeUtils.last_top_level_segment(name)
+        (@short_names[short] ||= [] of String) << name
+      end
+      @lookup_size = @types.size
+    end
+  end
 end

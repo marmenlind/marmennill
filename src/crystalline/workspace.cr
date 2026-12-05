@@ -19,6 +19,7 @@ class Crystalline::Workspace
   # On-disk modification time of every source file at the last successful compile.
   @compiled_source_mtimes : Hash(String, Time) = {} of String => Time
   @query_cache = {} of String => {Int32, UInt64, UInt64, Crystalline::Lightweight::Query}
+  @clean_project_queries = {} of String => {UInt64, UInt64, Crystalline::Lightweight::Query}
   @project_generation = 0_u64
   @query_cache_lock = Mutex.new
   # Guards @opened_documents against the background query warm-up, which runs
@@ -53,8 +54,12 @@ class Crystalline::Workspace
     uri = URI.parse(raw_uri)
     project = project_for_file(uri)
     document = TextDocument.new(uri, project, params.text_document.text)
-    @documents_mutex.synchronize { @opened_documents[raw_uri] = document }
-    invalidate_document_caches(raw_uri, uri, document)
+    previous = @documents_mutex.synchronize do
+      old = @opened_documents[raw_uri]?
+      @opened_documents[raw_uri] = document
+      old
+    end
+    invalidate_document_caches(raw_uri, uri, document) if previous || document.unsaved?
     publish_document_diagnostics(server, raw_uri, document) if server
   end
 
@@ -352,6 +357,7 @@ class Crystalline::Workspace
     @query_cache_lock.synchronize do
       @project_generation += 1
       @query_cache.clear
+      @clean_project_queries.clear
     end
     warm_query_cache
   end
@@ -370,7 +376,11 @@ class Crystalline::Workspace
     project = document.project? || project_for_file(document.uri, require_dependency: false)
     query = if project_index = project.try(&.lightweight_index)
               overlay = project_overlay(document, completion_source, project.not_nil!)
-              Crystalline::Lightweight::Query.new(project_index, project.not_nil!.semantic_summary, overlay: overlay, secondary: prelude)
+              if overlay.nil? && !completion_source
+                shared_clean_query(project.not_nil!, project_index, prelude, prelude_generation, project_generation)
+              else
+                Crystalline::Lightweight::Query.new(project_index, project.not_nil!.semantic_summary, overlay: overlay, secondary: prelude)
+              end
             else
               base, overlay = relative_require_indexes(document, completion_source, project.try(&.source_snapshot))
               if base
@@ -390,6 +400,28 @@ class Crystalline::Workspace
         else
           @query_cache.delete(cache_key)
         end
+      end
+    end
+    query
+  end
+
+  private def shared_clean_query(
+    project : Project,
+    project_index : Crystalline::Lightweight::Index,
+    prelude : Crystalline::Lightweight::Index?,
+    prelude_generation : UInt64,
+    project_generation : UInt64,
+  ) : Crystalline::Lightweight::Query
+    key = project.root_uri.to_s
+    @query_cache_lock.synchronize do
+      if cached = @clean_project_queries[key]?
+        return cached[2] if cached[0] == prelude_generation && cached[1] == project_generation
+      end
+    end
+    query = Crystalline::Lightweight::Query.new(project_index, project.semantic_summary, secondary: prelude)
+    @query_cache_lock.synchronize do
+      if @project_generation == project_generation
+        @clean_project_queries[key] = {prelude_generation, project_generation, query}
       end
     end
     query
@@ -436,6 +468,7 @@ class Crystalline::Workspace
     @query_cache_lock.synchronize do
       @project_generation += 1
       @query_cache.clear
+      @clean_project_queries.clear
     end
   end
 

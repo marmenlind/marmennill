@@ -1323,4 +1323,71 @@ describe Crystalline::Workspace do
       end
     end
   end
+
+  it "shares clean project queries across unmodified documents and refreshes after edits" do
+    dir = File.join(Dir.tempdir, "crystalline-shared-query-#{Random::Secure.hex(8)}")
+    src_dir = File.join(dir, "src")
+    FileUtils.mkdir_p(src_dir)
+    File.write(File.join(dir, "shard.yml"), "name: sample\ntargets:\n  sample:\n    main: src/main.cr\n")
+    main_path = File.join(src_dir, "main.cr")
+    helper_path = File.join(src_dir, "helper.cr")
+    main_source = <<-CRYSTAL
+      require "./helper"
+
+      class Runner
+        def run
+          Helper.new.greet
+        end
+      end
+    CRYSTAL
+    helper_source = <<-CRYSTAL
+      class Helper
+        def greet : String
+          "hi"
+        end
+      end
+    CRYSTAL
+    File.write(main_path, main_source)
+    File.write(helper_path, helper_source)
+
+    begin
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Crystalline::Workspace.new(server, "file://#{dir}")
+      main_uri = URI.parse("file://#{main_path}")
+      helper_uri = URI.parse("file://#{helper_path}")
+      project = workspace.projects.first
+      workspace.recalculate_dependencies(server, project)
+
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: main_uri.to_s, language_id: "crystal", version: 1, text: main_source),
+      ))
+      main_doc = workspace.opened_documents[main_uri.to_s]
+      first_query = workspace.send_lightweight_query_for_test(main_doc).not_nil!
+
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: helper_uri.to_s, language_id: "crystal", version: 1, text: helper_source),
+      ))
+      helper_doc = workspace.opened_documents[helper_uri.to_s]
+      second_query = workspace.send_lightweight_query_for_test(helper_doc).not_nil!
+      second_query.should be(first_query)
+
+      greet_row = main_source.lines.index!(&.includes?("Helper.new.greet"))
+      greet_col = main_source.lines[greet_row].index!("greet")
+      hover_before = workspace.hover(server, main_uri, LSP::Position.new(line: greet_row, character: greet_col)).not_nil!
+      hover_before.contents.as(LSP::MarkupContent).value.should contain("String")
+
+      edited_helper = helper_source.sub("def greet : String", "def greet : Int32").sub("\"hi\"", "42")
+      workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+        text_document: LSP::VersionedTextDocumentIdentifier.new(uri: helper_uri.to_s, version: 2),
+        content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: edited_helper)],
+      ))
+
+      updated_query = workspace.send_lightweight_query_for_test(main_doc).not_nil!
+      updated_query.should_not be(first_query)
+      hover_after = workspace.hover(server, main_uri, LSP::Position.new(line: greet_row, character: greet_col)).not_nil!
+      hover_after.contents.as(LSP::MarkupContent).value.should contain("Int32")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
 end
