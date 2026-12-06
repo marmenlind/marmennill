@@ -1,492 +1,99 @@
 <div align="center">
-	<img src="assets/icon.svg" width="128" height="128" />
-	<h1>marmennill</h1>
-  <h3>A Language Server for Crystal.</h3>
-  <a href="https://github.com/marmenlind/marmennill/actions?query=branch%3Amaster+workflow%3ABuild"><img alt="Build Status" src="https://github.com/marmenlind/marmennill/workflows/Build/badge.svg?branch=master"></a>
-  <a href="https://github.com/marmenlind/marmennill/tags"><img alt="GitHub tag (latest SemVer)" src="https://img.shields.io/github/v/tag/marmenlind/marmennill"></a>
-  <a href="https://github.com/marmenlind/marmennill/blob/master/LICENSE"><img alt="GitHub" src="https://img.shields.io/github/license/marmenlind/marmennill"></a>
+  <img src="assets/marmennill.jpg" alt="Marmennill woodcut" width="240" />
+  <h1>Marmennill</h1>
+  <p><strong>A semantic Language Server for Crystal.</strong></p>
+  <a href="https://github.com/marmenlind/marmennill/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
 </div>
 
-<hr/>
+---
 
-**`Marmennill` is an implementation of the
-[Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
-written in and for the [Crystal Language](https://crystal-lang.org/). It aims to
-provide limited language features (like go-to, autocompletion, syntax and
-semantic checking) and ease development with any compatible code editor.**
+**Marmennill** is a [Language Server Protocol (LSP)](https://microsoft.github.io/language-server-protocol/) implementation written in and for [Crystal](https://crystal-lang.org/). It pairs a fast incremental source and type-inference index with an asynchronous background `Crystal::Compiler` pass, so navigation and completion stay responsive while edits are in flight.
 
-> [!IMPORTANT]
->
-> ### Project Status
->
-> I am **passively** maintaining this project which means that I will not be
-> regularly adding new features or fixing bugs. My time is **very** limited and I have
-> other projects that I want to work on.
->
-> Marmennill builds on [elbywan/crystalline](https://github.com/elbywan/crystalline) (MIT), which begun as a fun experiment because at the time there was no working LSP for
-> Crystal, and was written mainly to cater to my own needs - on my free time. I was happy to
-> open-source it and share it with the community because I thought it could be
-> useful to others.
->
-> But over time, some vocal people in the Crystal community have been openly
-> trash-talking the project in the (un)official discord channel, telling users
-> to avoid using it and spreading misinformation, which I am not cool with.
->
-> Marmennill has a bunch of issues, but if you know what you are doing, it can be a very
-> useful tool. I know that because I am the primary user of it.
->
-> Due to the nature of the Crystal language and the way the compiler works, it
-> is not possible to provide a full-fledged language server with all the
-> features that one would expect. If you have a problem
-> with that, then I suggest you use another language - or wait for someone else
-> to write a better LSP (which I would be happy to see, but doubt will happen).
->
-> I am not paid to work on this project, I do it for fun.
->
-> **And unfortunately, the fun has been sucked out of it.**
+## Features
 
-<hr/>
+- **Go to definition:** Jump to methods, classes, structs, modules, constants, macros, and standard library targets across files.
+- **Hover:** Inspect inferred variable types, method signatures, and expanded macros.
+- **Completion:** Complete methods, types, modules, constants, instance variables, and macros on `.`, `::`, `@`, or identifier input.
+- **Signature help:** View active call parameters, splats, named tuples, and block arguments.
+- **Diagnostics:** Report syntax and semantic compiler errors across saved files and unsaved edits.
+- **Formatting:** Format whole files or selected ranges.
+- **Symbols & navigation:** Outline documents with document symbols, workspace symbol search, folding ranges, selection ranges, and document highlights.
+- **Semantic tokens:** Refine editor syntax highlighting with parsed symbols.
 
-<div align="center">
-<img src="assets/small_demo.gif" height="300" width="360"/>
-</div>
+## Build from source
 
-## Installation
-
-_Recommended method is to download and use pre-built binaries when possible.
-Building from source does take a long time._
-
-### Compatibility
-
-| Crystal   | Marmennill |
-| --------- | ----------- |
-| **1.21**  | **0.20**    |
-
-### Pre-built binaries
-
-#### Latest Release
-
-##### Linux (x86_64)
+Requires Crystal `>= 1.20.0` (`< 2.0.0`), LLVM development headers matching your Crystal toolchain, and `shards`.
 
 ```sh
-wget https://github.com/marmenlind/marmennill/releases/latest/download/marmennill_x86_64-unknown-linux-musl.gz -O marmennill.gz &&\
-gzip -d marmennill.gz &&\
-chmod u+x marmennill
-```
-
-###### ArchLinux
-
-```sh
-yay -S marmennill
-```
-
-##### MacOS
-
-Install using [homebrew](https://brew.sh):
-
-```sh
-brew install marmennill
-```
-
-#### Specific release
-
-[See the releases page.](https://github.com/marmenlind/marmennill/releases)
-
-#### Specific commit
-
-[Binaries are uploaded as artifacts during the CI
-build.](https://github.com/marmenlind/marmennill/actions)
-
-### Build from source
-
-**Warning: this can take a long time! (several minutes - up to 20 minutes,
-depending on your hardware)**
-
-#### Scoped install
-
-In the `.shard.yml` file:
-
-```yml
-development_dependencies:
-  marmennill:
-    github: marmenlind/marmennill
-    branch: master
-```
-
-Then:
-
-```sh
-# Produces a binary at ./bin/marmennill
-shards build marmennill --release --no-debug --progress
-```
-
-On Crystal 1.21+ the execution-contexts runtime is used by default and
-compilations run on a dedicated context, keeping the server responsive while
-building. On older versions, add `-Dpreview_mt` to build the legacy
-multithreaded runtime instead.
-
-#### Global install
-
-```sh
-git clone https://github.com/marmenlind/marmennill
+git clone https://github.com/marmenlind/marmennill.git
 cd marmennill
 shards install
-mkdir bin
-crystal build ./src/marmennill.cr  -o ./bin/marmennill --release --no-debug --progress
+mkdir -p bin
+
+# Fast multi-module build
+CRYSTAL_PATH=lib:/usr/share/crystal/src crystal build ./src/marmennill.cr -o ./bin/marmennill -O2 --no-debug
+
+# Or full single-module release build (slower to compile)
+crystal build ./src/marmennill.cr -o ./bin/marmennill --release --no-debug --progress
 ```
 
-#### Known Build Issues
-
-_Potential errors when building from source._
-
-<details><summary><strong>llvm-config path</strong></summary>
-<p>
-
-`llvm` is required in order to build `marmennill`, if you get the following
-error message it means that the crystal compiler is unable to locate the
-`llvm-config` binary:
+Check the compiled binary:
 
 ```sh
---: : command not found
-Showing last frame. Use --error-trace for full trace.
-
-In /usr/local/Cellar/crystal/0.35.1/src/llvm/lib_llvm.cr:13:17
-
- 13 | VERSION = {{`#{LibLLVM::LLVM_CONFIG} --version`.chomp.stringify}}
-                  ^
-Error: error executing command: "" --version, got exit status 127
+./bin/marmennill --version
 ```
 
-This can be solved by adding the location of the `llvm-config` binary to the
-`LLVM_CONFIG` environment variable. (or the containing directory to the `PATH`
-env. variable)
-
-For instance on a typical macOS setup, prefixing the command with the following
-declaration would solve the issue:
+If compilation fails because `llvm-config` is not on `PATH` (common on macOS Homebrew), pass `LLVM_CONFIG` explicitly:
 
 ```sh
-# Prepend the command with this:
-env LLVM_CONFIG=/usr/local/opt/llvm/bin/llvm-config
-# For Example:
-env LLVM_CONFIG=/usr/local/opt/llvm/bin/llvm-config crystal build ./src/marmennill.cr  -o ./bin/marmennill --release --no-debug
+env LLVM_CONFIG=/usr/local/opt/llvm/bin/llvm-config crystal build ./src/marmennill.cr -o ./bin/marmennill -O2 --no-debug
 ```
 
-> Replace `env` by `export` on Debian and derived (Ubuntu, Mint, ...)
+## Editor setup
 
-</p>
-</details>
+Point your editor's Crystal LSP client at `./bin/marmennill` (or place `marmennill` on your `PATH`).
 
-<details><summary><strong>ld: library not found for -llibxml2.tbd</strong></summary>
-<p>
+- **VS Code:** Install the Crystal Language extension and set the server executable path to `marmennill`.
+- **Zed:** Use `zed-crystal` and configure it to launch `marmennill`.
+- **Neovim:** Configure `nvim-lspconfig` or `coc.nvim` with `cmd = { "marmennill" }` for filetype `crystal`.
+- **Emacs (`lsp-mode`):** Register `(lsp-stdio-connection '("marmennill"))` for `crystal-mode`.
+- **JetBrains IDEs:** Works across all editions (including Community) via Red Hat's [LSP4IJ](https://plugins.jetbrains.com/plugin/23257-lsp4ij) plugin as a custom stdio server for `*.cr`, or via JetBrains' native LSP Client API (IntelliJ Platform `2026.2+` / `2026.1.4+`).
 
-LLVM **10.0.1** has some issues when reporting required system libraries on
-macOS.
+## Project configuration (`shard.yml`)
 
-More info: [here](https://github.com/ziglang/zig/issues/6087)
-
-```sh
-# Wrong: -llibxml2.tbd
-$ llvm-config --system-libs
--lm -lz -lcurses -llibxml2.tbd
-# `liblibxml2.tbd.dylib` is unlikely to be found during compilation,
-# hence the "library not found" error…
-```
-
-A hacky solution until llvm produces a solution would be to add a symbolic link
-to the correct shared library file:
-
-`ln -s /usr/lib/libxml2.2.dylib /usr/local/lib/liblibxml2.tbd.dylib`
-
-Or just use a different LLVM major version until this issue is fixed upstream.
-
-</p>
-</details>
-
-## Usage
-
-`Marmennill` is meant to be used alongside an editor extension.
-
-#### VSCode
-
-- Add the
-  [Crystal Language extension](https://marketplace.visualstudio.com/items?itemName=crystal-lang-tools.crystal-lang).
-
-- In the configuration, type the **absolute** location of the binary in the
-  following field:
-
-![vscode screen](assets/vscode_extension_screen.png)
-
-- Reload the window by pressing CMD/CTRL + SHIFT + P and select
-  `Developer: Reload Window` (or as an alternative, restart VSCode).
-
-#### Vim/Neovim
-
-Using Conquer of Completion we can configure Marmennill as our LSP backend and get all the features of Marmennill
-we would get with VSCode.
-
-- Download [vim-crystal](https://github.com/vim-crystal/vim-crystal) plugin.
-- Download [CoC](https://github.com/neoclide/coc.nvim) plugin.
-- Make sure `marmennill` binary is in your PATH.
-
-Add the following snippet to your `coc-settings.json` file:
-
-```json
-{
-"languageserver": {
-    "crystal": {
-      "command": "marmennill",
-      "args": [
-        "--stdio"
-      ],
-      "filetypes": [
-        "crystal"
-      ],
-      "rootPatterns": ["shard.yml"]
-    }
-  }
-}
-```
-
-#### Emacs
-
-- Download the `crystal-mode` [package](https://melpa.org/#/crystal-mode).
-- Download the `lsp-mode` [package](https://melpa.org/#/lsp-mode).
-- Make sure `marmennill` binary is in your PATH.
-
-At the moment, `lsp-mode` only knows about `scry` as the Crystal language server. So, to get it working
-with `marmennill` we need to configure `lsp-mode` to look for `marmennill`.
-
-You can use the following config snippet to achieve this:
-```elisp
-(with-eval-after-load 'lsp-mode
-  (add-to-list 'lsp-language-id-configuration
-               '(crystal-mode . "crystal"))
-  (lsp-register-client
-  (make-lsp-client :new-connection (lsp-stdio-connection '("marmennill"))
-                   :activation-fn (lsp-activate-on "crystal")
-                   :priority '1
-                   :server-id 'marmennill)))
-```
-
-This will give higher priority to `marmennill`, and Emacs should automatically connect to the
-backend whenever you're in `crystal-mode`.
-
-
-### Entry point
-
-**Important:** Marmennill will try to determine which file is best suited as an
-entry point when providing language features.
-
-The default behaviour is to check the `shard.yml` file for a `target` entry
-with the same name as the shard.
-
-```yml
-name: my_shard
-
-targets:
-  my_shard:
-    main: src/entry.cr
-```
-
-With the configuration above, every file required by `src/entry.cr` will use
-`src/entry.cr` as the entry point.
-
-If this `shard.yml` entry is not present, or if the file is not part of the main
-dependency tree then `marmennill` will use the file itself as the entry point.
-
-**To override this behaviour**, you can add a configuration key in the
-`shard.yml` file.
+By default, Marmennill uses the main target matching `name` in `shard.yml`. To override the entrypoint, workspace subprojects, or compiler flags:
 
 ```yml
 marmennill:
   main: .marmennill_main.cr
+  flags:
+    - execution_context
+  projects:
+    - packages/*
 ```
 
-This can be extremely important to understand when you are writing a code
-library that does not call any of its own methods - it will skip code analysis.
-In this case, and if you are writing `specs`, you should point to a file that
-require the specs (or anything calling the library) and then `marmennill` will
-use it as the entry point.
+Legacy `crystalline:` keys in existing `shard.yml` files remain supported as fallbacks.
+
+For library shards whose code is only exercised by tests, pointing `main` at a spec entrypoint lets the background compiler analyze library code too:
 
 ```crystal
-# Contents of a file at the root of the project.
-# Will require the specs that call the library methods and enable the code analysis.
 require "./spec/**"
 ```
 
-### Multiple projects
-
-If you have multiple Crystal projects in a single folder (e.g. a monorepo), you can add a `projects` field in the root `shard.yml` file, containing an array of paths or globs to the underlying Crystal projects:
-
-```yml
-marmennill:
-  projects:
-    - projects/my_project_1
-    - workspaces/**
-```
-
-Each of these projects must contain the `shard.yml`, ideally with the entry point as mentioned above. However, even if no entry point is present, `require`s will still be resolved relative to the project directory rather than the root directory.
-
-### Compilation flags
-
-To use specific compilation flags, you can add a `marmennill/flags` key in the
-`shard.yml` file. They are passed to the compiler when type-checking the
-project:
-
-```yml
-marmennill:
-  flags:
-    - execution_context
-```
-
-On Crystal 1.21+ the execution-contexts runtime is the default; `preview_mt`
-selects the legacy multithreaded runtime on older versions.
-
-## Features
-
-**Disclaimer: `Marmennill` is not as extensive in terms of features as other
-Language Servers but still provides very convenient tools.**
-
-#### Code Diagnostics
-
-Syntax and semantic checks on save.
-
-#### Limited Autocompletion
-
-List (depending on the target) method definitions, macros or module/class/struct
-names or symbols available in the current context.
-
-#### Formatting
-
-A whole document or a text selection.
-
-#### Go to definition
-
-By clicking on a symbol with the Cmd or Ctrl key pressed (editor/platform
-dependent).
-
-#### Hover information
-
-Hovering should display (when possible) either a variable type, a function
-definition signature or the expanded macro.
-
-#### Document symbols
-
-Fetch all the symbols in a given file, used in VSCode to populate the Outline
-view and the Breadcrumbs. Folding ranges, selection ranges and document
-highlights are provided too, so the editor does not have to fall back to its
-own indentation and word matching heuristics.
-
-#### Semantic tokens
-
-Refines the editor's grammar based colors with the symbols the parser resolves
-exactly: namespaces and types, methods and macros, parameters, local variables,
-instance and class variables, literals and comments. Keywords inside
-expressions and operators keep the grammar's colors, and a buffer that does not
-parse only keeps its comments.
-
-#### Signature help
-
-Parameters of the call being typed, with the active parameter highlighted,
-tolerating code that does not parse yet. Splat, double splat and block
-arguments are part of the rendered signature.
-
-#### Workspace symbols
-
-Search the project sources for types, methods, macros and top level functions.
-
-#### Lightweight analysis
-
-Hover, completion and go-to definitions resolve from an incremental source
-index without waiting for the compiler — including on unsaved buffers —
-completion triggers while typing plain identifiers, and results are ranked
-closest-type-first. A background compile refines the results once it finishes.
-
-## Limitations
-
-- Memory usage is high due to the boehm GC behaviour and the crystal compiler
-  itself. See: https://github.com/marmenlind/marmennill/issues/23
-
-- Due to Crystal having a wide type inference system (which is incredibly
-  convenient and practical), compilation times can unfortunately be relatively
-  long for big projects and depending on the hardware. Marmennill mitigates
-  this by answering hover, completion and go-to requests immediately from a
-  lightweight source index while the full compile runs in the background, and
-  by caching compilation outcome when possible.
-
-- Methods that are not called anywhere will not be analyzed, as this is how the
-  Crystal compiler works.
-
-- The parser is not permissive, nor incremental which means that the features
-  will sometimes not work. It would involve a massive amount of work to change
-  that. The syntax tree based providers (semantic tokens, folding and selection
-  ranges, document highlights) degrade to the part they can still compute on a
-  buffer that does not parse.
-
-- Document highlights resolve local variables, parameters and block arguments:
-  the lightweight engine has no reference index for methods, types and instance
-  variables, so occurrences of those are not highlighted.
-
-- Workspace symbols list the project sources only: standard library and
-  dependency (`lib/`) symbols are left out.
-
 ## Development
 
-### Dev build
-
-[Sentry](https://github.com/samueleaton/sentry) is used to re-build marmennill
-in debug mode on code change.
-
 ```sh
-# To build sentry (once):
-shards build --release sentry
-# Then, to launch it and watch the filesystem:
-./bin/sentry -i
+# Run the test suite
+CRYSTAL_PATH=src:lib:/usr/share/crystal/src crystal spec
+
+# Format source files
+crystal tool format
 ```
 
-### Logs
+To enable debug LSP logging, compile with `-Ddebug`.
 
-Logging is the most practical way to debug the LSP.
+## Credits & name
 
-```crystal
-# Use the LSP logger to display logs in the editor.
-LSP::Log.info { "log" }
-```
-
-Debug logs are deactivated by default, uncomment this line in
-`src/marmennill/main.cr` to enable them:
-
-```crystal
-# Uncomment:
-# ::Log.setup(:debug, LSP::Log.backend.not_nil!)
-```
-
-## Contributing
-
-1. Fork it (<https://github.com/marmenlind/marmennill/fork>)
-2. Create your feature branch (`git checkout -b my-new-feature`)
-3. Commit your changes (`git commit -am 'Add some feature'`)
-4. Push to the branch (`git push origin my-new-feature`)
-5. Create a new Pull Request
-
-**Please always `crystal tool format` your code!**
-
-## [Contributors](https://github.com/marmenlind/marmennill/graphs/contributors)
-
-## Credit
-
-- [Scry](https://github.com/crystal-lang-tools/scry), the original LSP for
-  Crystal has been a great source of inspiration. I also re-used tiny bits of
-  code from there.
-- Icon made by [Smashicons](https://www.flaticon.com/authors/smashicons) from
-  [www.flaticon.com](https://www.flaticon.com).
-
-## Trivia
-
-#### Why the name `marmennill`?
-
-Aside of the obvious reasons (crystal-lang), `cristaline` is a famous bottled
-water brand in France that published silly TV commercials. It is pronounced the
-same as `marmennill`.
-
-![guy roux](assets/guyroux.gif)
+- Builds on [elbywan/crystalline](https://github.com/elbywan/crystalline) (MIT) by Julien Elbaz, which drew early inspiration from [Scry](https://github.com/crystal-lang-tools/scry).
+- Named after **Marmennill**, the prophetic sea-being (*marbendill* / *marmennill*) from Old Norse and Icelandic folklore.
+- Header woodcut artwork: public-domain historical print (`assets/marmennill.jpg`).
