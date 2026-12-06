@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/marmennill.jpg" alt="Marmennill woodcut" width="240" />
+  <img src="assets/3-1 merman.jpg" alt="Marmennill woodcut" width="240" />
   <h1>Marmennill</h1>
   <p><strong>A semantic Language Server for Crystal.</strong></p>
   <a href="https://github.com/marmenlind/marmennill/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
