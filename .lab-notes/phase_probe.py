@@ -8,7 +8,7 @@ class ProfileClient(LSPClient):
    print('event',round(time.monotonic()-t,2),json.dumps(msg.get('params')),flush=True)
   super()._dispatch_incoming(msg)
 t=time.monotonic()
-c=ProfileClient('/worktrees/crystalline/bin/crystalline',Path('/corpora-dev/lavinmq'))
+c=ProfileClient('/worktrees/marmennill/bin/marmennill',Path('/corpora-dev/lavinmq'))
 t=time.monotonic(); print('init',c.initialize(60),flush=True)
 p=Path('/corpora-dev/lavinmq/src/lavinmq/amqp/queue/queue.cr'); uri=c.ensure_open(p)
 lat=[]

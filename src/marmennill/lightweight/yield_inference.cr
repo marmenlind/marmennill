@@ -1,0 +1,104 @@
+module Marmennill::Lightweight
+  class Inference
+    @yield_receiver : String?
+    alias YieldSite = Tuple(Crystal::Location?, String)
+    @active_yield_bodies : Set(YieldSite)?
+
+    private def inferred_yield_inputs(body : String, receiver : String, method : MethodInfo, call : Crystal::Call, class_method : Bool) : Array(Array(String))
+      active = @active_yield_bodies ||= Set(YieldSite).new
+      return [] of Array(String) unless active.add?(site = {method.location, body})
+      begin
+        definition = @query.parsed_yield_def(body)
+        return [] of Array(String) unless definition
+        frame = Inference.new("", 0, 0, @query)
+        frame.evaluate_yield(definition, receiver, method, active, class_method, call) { |arg| yield_value_types(arg) }
+      ensure
+        active.delete(site)
+      end
+    end
+
+    protected def evaluate_yield(definition : Crystal::Def, receiver : String, method : MethodInfo, active : Set(YieldSite), class_method : Bool, call : Crystal::Call, &infer : Crystal::ASTNode -> Array(String)) : Array(Array(String))
+      @current_def = definition
+      @current_type_name = method.owner
+      @yield_receiver = receiver
+      @class_method_context = class_method
+      @active_yield_bodies = active
+      definition.args.each_with_index do |formal, i|
+        actual = call.args[i]? || call.named_args.try(&.find { |a| a.name == formal.external_name }).try(&.value)
+        @local_types[formal.name] = if actual
+                                      infer.call(actual)
+                                    elsif default = formal.default_value
+                                      yield_value_types(default)
+                                    else
+                                      [] of String
+                                    end
+      end
+
+      collected = [] of Array(String)
+      collect_yield_inputs(definition.body, collected)
+      collected
+    end
+
+    private def collect_yield_inputs(node : Crystal::ASTNode, collected : Array(Array(String))) : Nil
+      case node
+      when Crystal::Expressions
+        node.expressions.each do |statement|
+          if statement.is_a?(Crystal::Assign) && (var = statement.target.as?(Crystal::Var))
+            @local_types[var.name] = yield_value_types(statement.value)
+          else
+            collect_yield_inputs(statement, collected)
+          end
+        end
+      when Crystal::If, Crystal::Unless
+        then_truthy = node.is_a?(Crystal::If)
+        base_state = current_state
+        unless node.then.is_a?(Crystal::Nop)
+          apply_yield_condition(node.cond, truthy: then_truthy)
+          collect_yield_inputs(node.then, collected)
+          restore_state(base_state)
+        end
+        unless node.else.is_a?(Crystal::Nop)
+          apply_yield_condition(node.cond, truthy: !then_truthy)
+          collect_yield_inputs(node.else, collected)
+          restore_state(base_state)
+        end
+      when Crystal::Call
+        if block = node.block
+          saved_locals = @local_types.dup
+          seed_block_arg_types(node, block)
+          collect_yield_inputs(block.body, collected)
+          @local_types = saved_locals
+        end
+      when Crystal::Yield
+        node.exps.each_with_index do |exp, index|
+          types = yield_value_types(exp)
+          if existing = collected[index]?
+            collected[index] = existing | types
+          else
+            while collected.size < index
+              collected << [] of String
+            end
+            collected << types
+          end
+        end
+      end
+    end
+
+    private def apply_yield_condition(cond : Crystal::ASTNode, *, truthy : Bool) : Nil
+      if cond.is_a?(Crystal::Assign) && (var = cond.target.as?(Crystal::Var))
+        @local_types[var.name] = yield_value_types(cond.value)
+      elsif cond.is_a?(Crystal::And) && truthy
+        apply_yield_condition(cond.left, truthy: true)
+        apply_yield_condition(cond.right, truthy: true)
+        return
+      end
+      apply_condition_refinement(cond, truthy: truthy)
+    end
+
+    private def yield_value_types(value : Crystal::ASTNode) : Array(String)
+      return [] of String if class_receiver?(value)
+      return types_for(value.name) if value.is_a?(Crystal::Var) && value.name != "self"
+      infer_types(value)
+    end
+  end
+end

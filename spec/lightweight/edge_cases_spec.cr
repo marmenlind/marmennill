@@ -1,31 +1,31 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/broken_source_fixer"
-require "../../src/crystalline/lightweight/query"
-require "../../src/crystalline/lightweight/definitions"
-require "../../src/crystalline/lightweight/completion"
-require "../../src/crystalline/completion_context"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/broken_source_fixer"
+require "../../src/marmennill/lightweight/query"
+require "../../src/marmennill/lightweight/definitions"
+require "../../src/marmennill/lightweight/completion"
+require "../../src/marmennill/completion_context"
 require "uri"
 
 private def fix_parses(source : String)
-  fixed = Crystalline::BrokenSourceFixer.fix(source)
+  fixed = Marmennill::BrokenSourceFixer.fix(source)
   Crystal::Parser.parse(fixed)
   fixed
 end
 
-private def prelude_index : Crystalline::Lightweight::Index
-  Crystalline::Lightweight::PreludeIndex.ensure_loaded
-  until (index = Crystalline::Lightweight::PreludeIndex.get)
+private def prelude_index : Marmennill::Lightweight::Index
+  Marmennill::Lightweight::PreludeIndex.ensure_loaded
+  until (index = Marmennill::Lightweight::PreludeIndex.get)
     sleep 50.milliseconds
   end
   index
 end
 
 private def syntax_query(source : String)
-  index = Crystalline::Lightweight::Index.from_source(source)
+  index = Marmennill::Lightweight::Index.from_source(source)
   raise "expected syntax index" unless index
-  Crystalline::Lightweight::Query.new(index, secondary: prelude_index)
+  Marmennill::Lightweight::Query.new(index, secondary: prelude_index)
 end
 
 describe "lightweight edge cases" do
@@ -85,7 +85,7 @@ describe "lightweight edge cases" do
     line_number = lines.index! { |item| item.strip == ".shout" }
     character = lines[line_number].index("shout").not_nil! + 2
 
-    locations = Crystalline::Lightweight::Definitions.definitions(source, uri, line_number, character, query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, uri, line_number, character, query)
     locations.should_not be_nil
   end
 
@@ -108,21 +108,21 @@ describe "lightweight edge cases" do
     line_number = lines.index! { |item| item.includes?(".shou") }
     line = lines[line_number]
     cursor = line.index("shou").not_nil! + 4
-    context = Crystalline::CompletionContext.detect(line, cursor, nil)
+    context = Marmennill::CompletionContext.detect(line, cursor, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
     items.should_not be_nil
     items.not_nil!.map(&.insert_text).compact.should contain("shout")
   end
 
   it "definitions resolve a require to a real file" do
-    Crystalline::EnvironmentConfig.run
+    Marmennill::EnvironmentConfig.run
     source = %(require "uri"\n)
     query = syntax_query("class A\nend\n")
     uri = URI.parse("file:///tmp/def_require.cr")
     # Cursor on the string content.
-    locations = Crystalline::Lightweight::Definitions.definitions(source, uri, 0, 10, query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, uri, 0, 10, query)
     locations.should_not be_nil
     locations.not_nil!.first.uri.should contain("uri.cr")
   end
@@ -146,10 +146,10 @@ describe "lightweight edge cases" do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?(".fi") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
     items.should_not be_nil
     names = items.not_nil!.map(&.insert_text).compact
     names.should contain("first?")
@@ -167,10 +167,10 @@ describe "lightweight edge cases" do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?(".to_") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
     items.should_not be_nil
     names = items.not_nil!.map(&.insert_text).compact
     names.should contain("to_s")
@@ -188,10 +188,10 @@ describe "lightweight edge cases" do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("walker.ca") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
     items.should_not be_nil
     items.not_nil!.map(&.insert_text).compact.should contain("call")
   end
@@ -220,10 +220,10 @@ describe "lightweight edge cases" do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.strip == "node.na" }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
     items.should_not be_nil
     items.not_nil!.map(&.insert_text).compact.should contain("name")
   end
@@ -239,10 +239,10 @@ describe "lightweight edge cases" do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?(".fi") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
     items.should_not be_nil
     # A slice returns the array: `first?`/`find` belong to the array, not
     # to its Int32 element.
@@ -268,10 +268,10 @@ describe "lightweight edge cases" do
     line_number = lines.index! { |item| item.includes?(".upca") }
     line = lines[line_number]
     cursor = line.index(".upca").not_nil! + 4
-    context = Crystalline::CompletionContext.detect(line, cursor, nil)
+    context = Marmennill::CompletionContext.detect(line, cursor, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
     items.should_not be_nil
     items.not_nil!.map(&.insert_text).compact.should contain("upcase")
   end

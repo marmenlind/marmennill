@@ -1,16 +1,16 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/lightweight/hover"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/lightweight/hover"
 
 private def build_lightweight_hover_query(source : String)
-  path = File.join(Dir.tempdir, "crystalline-lightweight-hover-#{Random::Secure.hex(8)}.cr")
+  path = File.join(Dir.tempdir, "marmennill-lightweight-hover-#{Random::Secure.hex(8)}.cr")
   File.write(path, source)
 
   begin
-    Crystalline::EnvironmentConfig.run
+    Marmennill::EnvironmentConfig.run
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-    result = Crystalline::Analysis.compile(
+    result = Marmennill::Analysis.compile(
       server,
       URI.parse("file://#{path}"),
       lib_path: File.join(Dir.current, "lib"),
@@ -18,7 +18,7 @@ private def build_lightweight_hover_query(source : String)
       ignore_diagnostics: true,
     )
     raise "expected top-level semantic result" unless result
-    Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.from_program(result.program), secondary: prelude_index)
+    Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.from_program(result.program), secondary: prelude_index)
   ensure
     File.delete(path) if File.exists?(path)
   end
@@ -29,20 +29,20 @@ private def hover_value(hover : LSP::Hover)
 end
 
 private def build_syntax_hover_query(source : String)
-  index = Crystalline::Lightweight::Index.from_source(source)
+  index = Marmennill::Lightweight::Index.from_source(source)
   raise "expected syntax index" unless index
-  Crystalline::Lightweight::Query.new(index)
+  Marmennill::Lightweight::Query.new(index)
 end
 
-private def prelude_index : Crystalline::Lightweight::Index
-  Crystalline::Lightweight::PreludeIndex.ensure_loaded
-  until (index = Crystalline::Lightweight::PreludeIndex.get)
+private def prelude_index : Marmennill::Lightweight::Index
+  Marmennill::Lightweight::PreludeIndex.ensure_loaded
+  until (index = Marmennill::Lightweight::PreludeIndex.get)
     sleep 50.milliseconds
   end
   index
 end
 
-describe Crystalline::Lightweight::Hover do
+describe Marmennill::Lightweight::Hover do
   it "renders nilable method returns in compiler type notation" do
     source = <<-CRYSTAL
       module Example
@@ -69,19 +69,19 @@ describe Crystalline::Lightweight::Hover do
     lines = source.lines(chomp: false)
     method_line = lines.index! { |line| line.includes?("selected = contact.lookup_label") }
     method_column = lines[method_line].index("lookup_label").not_nil! + 2
-    method_hover = Crystalline::Lightweight::Hover.hover(source, method_line, method_column, query)
+    method_hover = Marmennill::Lightweight::Hover.hover(source, method_line, method_column, query)
     method_hover.should_not be_nil
     hover_value(method_hover.not_nil!).lines[1].should eq("Example::Contact#lookup_label() : String | Nil")
 
     identity_line = lines.index! { |line| line.includes?("def identity") }
     identity_column = lines[identity_line].index("identity").not_nil! + 2
-    identity_hover = Crystalline::Lightweight::Hover.hover(source, identity_line, identity_column, query)
+    identity_hover = Marmennill::Lightweight::Hover.hover(source, identity_line, identity_column, query)
     identity_hover.should_not be_nil
     hover_value(identity_hover.not_nil!).lines[1].should eq("Example::Contact#identity() : Example::Nil")
 
     selected_line = lines.index! { |line| line.strip == "selected" }
     selected_column = lines[selected_line].index("selected").not_nil! + 2
-    selected_hover = Crystalline::Lightweight::Hover.hover(source, selected_line, selected_column, query)
+    selected_hover = Marmennill::Lightweight::Hover.hover(source, selected_line, selected_column, query)
     selected_hover.should_not be_nil
     hover_value(selected_hover.not_nil!).lines[1].should eq("selected : String")
   end
@@ -112,12 +112,12 @@ describe Crystalline::Lightweight::Hover do
     query = build_lightweight_hover_query(source)
     lines = source.lines(chomp: false)
     call_line = lines.index! { |line| line.includes?("selected = fetch") }
-    call_hover = Crystalline::Lightweight::Hover.hover(source, call_line, lines[call_line].index("fetch").not_nil! + 2, query)
+    call_hover = Marmennill::Lightweight::Hover.hover(source, call_line, lines[call_line].index("fetch").not_nil! + 2, query)
     call_hover.should_not be_nil
     hover_value(call_hover.not_nil!).lines[1].should eq("Factory::Parent#fetch() : Factory::Packet | Nil")
 
     value_line = lines.index! { |line| line.strip == "selected" }
-    value_hover = Crystalline::Lightweight::Hover.hover(source, value_line, lines[value_line].index("selected").not_nil! + 2, query)
+    value_hover = Marmennill::Lightweight::Hover.hover(source, value_line, lines[value_line].index("selected").not_nil! + 2, query)
     value_hover.should_not be_nil
     hover_value(value_hover.not_nil!).lines[1].should eq("selected : Factory::Packet | Nil")
   end
@@ -150,17 +150,17 @@ describe Crystalline::Lightweight::Hover do
     query = build_lightweight_hover_query(source)
     lines = source.lines(chomp: false)
     bool_line = lines.index! { |line| line.strip == "typeof(flag)" }
-    bool_hover = Crystalline::Lightweight::Hover.hover(source, bool_line, lines[bool_line].index("flag").not_nil! + 2, query)
+    bool_hover = Marmennill::Lightweight::Hover.hover(source, bool_line, lines[bool_line].index("flag").not_nil! + 2, query)
     bool_hover.should_not be_nil
     hover_value(bool_hover.not_nil!).should contain("flag : Bool | Nil")
 
     if_line = (bool_line + 1...lines.size).find { |index| lines[index].strip == "typeof(flag)" }.not_nil!
-    if_hover = Crystalline::Lightweight::Hover.hover(source, if_line, lines[if_line].index("flag").not_nil! + 2, query)
+    if_hover = Marmennill::Lightweight::Hover.hover(source, if_line, lines[if_line].index("flag").not_nil! + 2, query)
     if_hover.should_not be_nil
     hover_value(if_hover.not_nil!).should contain("flag : Bool | Nil")
 
     string_line = lines.index! { |line| line.strip == "typeof(value)" }
-    string_hover = Crystalline::Lightweight::Hover.hover(source, string_line, lines[string_line].index("value").not_nil! + 2, query)
+    string_hover = Marmennill::Lightweight::Hover.hover(source, string_line, lines[string_line].index("value").not_nil! + 2, query)
     string_hover.should_not be_nil
     hover_value(string_hover.not_nil!).should contain("value : Nil")
   end
@@ -194,7 +194,7 @@ describe Crystalline::Lightweight::Hover do
       line_number = lines.index! { |item| item.strip == expression }
       column_number = lines[line_number].size - lines[line_number].lstrip.size + 2
 
-      hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
+      hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
       actual = hover.try { |result| hover_value(result).lines[1] }
       actual.should eq(signature), "Expected #{signature} at #{expression}, got #{actual.inspect}"
     end
@@ -215,7 +215,7 @@ describe Crystalline::Lightweight::Hover do
     lines = source.lines
     [{1, 0, "Int32"}, {2, 0, "Int32"}, {3, 0, "String"}, {3, 1, "String"}, {3, 4, "Int32"}, {4, 0, "String"}].each do |line, offset, type|
       column = lines[line].size - lines[line].lstrip.size + offset
-      hover = Crystalline::Lightweight::Hover.hover(source, line, column, query)
+      hover = Marmennill::Lightweight::Hover.hover(source, line, column, query)
       actual = hover.try { |result| hover_value(result).lines[1] }
       actual.should eq("x : #{type}"), "Expected x : #{type} at #{line + 1}:#{column + 1}, got #{actual.inspect}"
     end
@@ -255,7 +255,7 @@ describe Crystalline::Lightweight::Hover do
       {13, 0} => "x : String",
     }.each do |(line, offset), signature|
       column = lines[line].size - lines[line].lstrip.size + offset
-      hover = Crystalline::Lightweight::Hover.hover(source, line, column, query)
+      hover = Marmennill::Lightweight::Hover.hover(source, line, column, query)
       actual = hover.try { |result| hover_value(result).lines[1] }
       actual.should eq(signature), "Expected #{signature} at #{line + 1}:#{column + 1}, got #{actual.inspect}"
     end
@@ -280,7 +280,7 @@ describe Crystalline::Lightweight::Hover do
     line_number = lines.index! { |item| item.strip == "greeter.greet" }
     column_number = lines[line_number].rindex("greet").not_nil! + 2
 
-    hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
+    hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
     hover_value(hover.not_nil!).should contain("Greeter#greet(name : String) : String")
   end
@@ -303,7 +303,7 @@ describe Crystalline::Lightweight::Hover do
     line_number = lines.index! { |item| item.strip == "Greeter.build" }
     column_number = lines[line_number].rindex("build").not_nil! + 2
 
-    hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
+    hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
     hover_value(hover.not_nil!).should contain("Greeter.build(name : String) : Greeter")
   end
@@ -324,7 +324,7 @@ describe Crystalline::Lightweight::Hover do
     line_number = lines.index! { |item| item.strip == "Greeter" }
     column_number = lines[line_number].index("Greeter").not_nil! + 2
 
-    hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
+    hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
     value = hover_value(hover.not_nil!)
     value.should contain("Greeter")
@@ -355,7 +355,7 @@ describe Crystalline::Lightweight::Hover do
     line_number = lines.index! { |item| item.strip == "factory.build.shout" }
     column_number = lines[line_number].rindex("shout").not_nil! + 2
 
-    hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
+    hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
     hover_value(hover.not_nil!).should contain("Greeter#shout() : String")
   end
@@ -391,25 +391,25 @@ describe Crystalline::Lightweight::Hover do
 
     self_line_number = lines.index! { |item| item.strip == "self" }
     self_column_number = lines[self_line_number].index("self").not_nil! + 1
-    self_hover = Crystalline::Lightweight::Hover.hover(source, self_line_number, self_column_number, query)
+    self_hover = Marmennill::Lightweight::Hover.hover(source, self_line_number, self_column_number, query)
     self_hover.should_not be_nil
     hover_value(self_hover.not_nil!).should contain("self : Wrapper")
 
     ivar_line_number = lines.index! { |item| item.strip == "@greeter" }
     ivar_column_number = lines[ivar_line_number].index("@greeter").not_nil! + 2
-    ivar_hover = Crystalline::Lightweight::Hover.hover(source, ivar_line_number, ivar_column_number, query)
+    ivar_hover = Marmennill::Lightweight::Hover.hover(source, ivar_line_number, ivar_column_number, query)
     ivar_hover.should_not be_nil
     hover_value(ivar_hover.not_nil!).should contain("@greeter : Greeter")
 
     self_method_line_number = lines.index! { |item| item.strip == "self.hello" }
     self_method_column_number = lines[self_method_line_number].rindex("hello").not_nil! + 2
-    self_method_hover = Crystalline::Lightweight::Hover.hover(source, self_method_line_number, self_method_column_number, query)
+    self_method_hover = Marmennill::Lightweight::Hover.hover(source, self_method_line_number, self_method_column_number, query)
     self_method_hover.should_not be_nil
     hover_value(self_method_hover.not_nil!).should contain("Wrapper#hello() : String")
 
     ivar_method_line_number = lines.index! { |item| item.strip == "@greeter.shout" }
     ivar_method_column_number = lines[ivar_method_line_number].rindex("shout").not_nil! + 2
-    ivar_method_hover = Crystalline::Lightweight::Hover.hover(source, ivar_method_line_number, ivar_method_column_number, query)
+    ivar_method_hover = Marmennill::Lightweight::Hover.hover(source, ivar_method_line_number, ivar_method_column_number, query)
     ivar_method_hover.should_not be_nil
     hover_value(ivar_method_hover.not_nil!).should contain("Greeter#shout() : String")
   end
@@ -434,13 +434,13 @@ describe Crystalline::Lightweight::Hover do
 
     first_line_number = lines.index! { |item| item.strip == "items.first.shout" }
     first_column_number = lines[first_line_number].rindex("shout").not_nil! + 2
-    first_hover = Crystalline::Lightweight::Hover.hover(source, first_line_number, first_column_number, query)
+    first_hover = Marmennill::Lightweight::Hover.hover(source, first_line_number, first_column_number, query)
     first_hover.should_not be_nil
     hover_value(first_hover.not_nil!).should contain("Greeter#shout() : String")
 
     not_nil_line_number = lines.index! { |item| item.strip == "candidate.not_nil!.shout" }
     not_nil_column_number = lines[not_nil_line_number].rindex("shout").not_nil! + 2
-    not_nil_hover = Crystalline::Lightweight::Hover.hover(source, not_nil_line_number, not_nil_column_number, query)
+    not_nil_hover = Marmennill::Lightweight::Hover.hover(source, not_nil_line_number, not_nil_column_number, query)
     not_nil_hover.should_not be_nil
     hover_value(not_nil_hover.not_nil!).should contain("Greeter#shout() : String")
   end
@@ -461,7 +461,7 @@ describe Crystalline::Lightweight::Hover do
     line_number = lines.index! { |item| item.includes?("Clazz.new.method1") }
     column_number = lines[line_number].rindex("method1").not_nil! + 2
 
-    hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
+    hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
     hover_value(hover.not_nil!).should contain("Clazz#method1(num : Int32)")
   end
@@ -492,19 +492,19 @@ describe Crystalline::Lightweight::Hover do
 
     item_line_number = lines.index! { |item| item.strip == "item" }
     item_column_number = lines[item_line_number].index("item").not_nil! + 1
-    item_hover = Crystalline::Lightweight::Hover.hover(source, item_line_number, item_column_number, query)
+    item_hover = Marmennill::Lightweight::Hover.hover(source, item_line_number, item_column_number, query)
     item_hover.should_not be_nil
     hover_value(item_hover.not_nil!).should contain("item : Greeter")
 
     index_line_number = lines.index! { |item| item.strip == "index" }
     index_column_number = lines[index_line_number].index("index").not_nil! + 1
-    index_hover = Crystalline::Lightweight::Hover.hover(source, index_line_number, index_column_number, query)
+    index_hover = Marmennill::Lightweight::Hover.hover(source, index_line_number, index_column_number, query)
     index_hover.should_not be_nil
     hover_value(index_hover.not_nil!).should contain("index : Int32")
 
     value_line_number = lines.index! { |item| item.strip == "value" }
     value_column_number = lines[value_line_number].index("value").not_nil! + 1
-    value_hover = Crystalline::Lightweight::Hover.hover(source, value_line_number, value_column_number, query)
+    value_hover = Marmennill::Lightweight::Hover.hover(source, value_line_number, value_column_number, query)
     value_hover.should_not be_nil
     hover_value(value_hover.not_nil!).should contain("value : Greeter")
   end
@@ -534,19 +534,19 @@ describe Crystalline::Lightweight::Hover do
 
     tuple_line_number = lines.index! { |item| item.strip == "pair.first.shout" }
     tuple_column_number = lines[tuple_line_number].rindex("shout").not_nil! + 2
-    tuple_hover = Crystalline::Lightweight::Hover.hover(source, tuple_line_number, tuple_column_number, query)
+    tuple_hover = Marmennill::Lightweight::Hover.hover(source, tuple_line_number, tuple_column_number, query)
     tuple_hover.should_not be_nil
     hover_value(tuple_hover.not_nil!).should contain("Greeter#shout() : String")
 
     tuple_map_line_number = lines.index! { |item| item.strip == "tuple_pair.map" }
     tuple_map_column_number = lines[tuple_map_line_number].rindex("map").not_nil! + 2
-    tuple_map_hover = Crystalline::Lightweight::Hover.hover(source, tuple_map_line_number, tuple_map_column_number, query)
+    tuple_map_hover = Marmennill::Lightweight::Hover.hover(source, tuple_map_line_number, tuple_map_column_number, query)
     tuple_map_hover.should_not be_nil
     hover_value(tuple_map_hover.not_nil!).should contain("Tuple(Int32, String)#map()")
 
     named_line_number = lines.index! { |item| item.strip == "named.greeter.shout" }
     named_column_number = lines[named_line_number].rindex("shout").not_nil! + 2
-    named_hover = Crystalline::Lightweight::Hover.hover(source, named_line_number, named_column_number, query)
+    named_hover = Marmennill::Lightweight::Hover.hover(source, named_line_number, named_column_number, query)
     named_hover.should_not be_nil
     hover_value(named_hover.not_nil!).should contain("Greeter#shout() : String")
   end
@@ -571,19 +571,19 @@ describe Crystalline::Lightweight::Hover do
 
     select_line_number = lines.index! { |item| item.strip == "items.select.first?.not_nil!.shout" }
     select_column_number = lines[select_line_number].rindex("shout").not_nil! + 2
-    select_hover = Crystalline::Lightweight::Hover.hover(source, select_line_number, select_column_number, query)
+    select_hover = Marmennill::Lightweight::Hover.hover(source, select_line_number, select_column_number, query)
     select_hover.should_not be_nil
     hover_value(select_hover.not_nil!).should contain("Greeter#shout() : String")
 
     find_line_number = lines.index! { |item| item.strip == "items.find.not_nil!.shout" }
     find_column_number = lines[find_line_number].rindex("shout").not_nil! + 2
-    find_hover = Crystalline::Lightweight::Hover.hover(source, find_line_number, find_column_number, query)
+    find_hover = Marmennill::Lightweight::Hover.hover(source, find_line_number, find_column_number, query)
     find_hover.should_not be_nil
     hover_value(find_hover.not_nil!).should contain("Greeter#shout() : String")
 
     try_line_number = lines.index! { |item| item.strip == "candidate.try &.shout" }
     try_column_number = lines[try_line_number].rindex("shout").not_nil! + 2
-    try_hover = Crystalline::Lightweight::Hover.hover(source, try_line_number, try_column_number, query)
+    try_hover = Marmennill::Lightweight::Hover.hover(source, try_line_number, try_column_number, query)
     try_hover.should_not be_nil
     hover_value(try_hover.not_nil!).should contain("Greeter#shout() : String")
   end
@@ -653,103 +653,103 @@ describe Crystalline::Lightweight::Hover do
 
     key_line_number = lines.index! { |item| item.strip == "key" }
     key_column_number = lines[key_line_number].index("key").not_nil! + 1
-    key_hover = Crystalline::Lightweight::Hover.hover(source, key_line_number, key_column_number, query)
+    key_hover = Marmennill::Lightweight::Hover.hover(source, key_line_number, key_column_number, query)
     key_hover.should_not be_nil
     hover_value(key_hover.not_nil!).should contain("key : String")
 
     value_line_number = lines.index! { |item| item.strip == "value" }
     value_column_number = lines[value_line_number].index("value").not_nil! + 1
-    value_hover = Crystalline::Lightweight::Hover.hover(source, value_line_number, value_column_number, query)
+    value_hover = Marmennill::Lightweight::Hover.hover(source, value_line_number, value_column_number, query)
     value_hover.should_not be_nil
     hover_value(value_hover.not_nil!).should contain("value : Greeter")
 
     memo_line_number = lines.index! { |item| item.strip == "memo" }
     memo_column_number = lines[memo_line_number].index("memo").not_nil! + 1
-    memo_hover = Crystalline::Lightweight::Hover.hover(source, memo_line_number, memo_column_number, query)
+    memo_hover = Marmennill::Lightweight::Hover.hover(source, memo_line_number, memo_column_number, query)
     memo_hover.should_not be_nil
     hover_value(memo_hover.not_nil!).should contain("memo : Int32")
 
     item_line_number = lines.index! { |item| item.strip == "item" }
     item_column_number = lines[item_line_number].index("item").not_nil! + 1
-    item_hover = Crystalline::Lightweight::Hover.hover(source, item_line_number, item_column_number, query)
+    item_hover = Marmennill::Lightweight::Hover.hover(source, item_line_number, item_column_number, query)
     item_hover.should_not be_nil
     hover_value(item_hover.not_nil!).should contain("item : Int32")
 
     each_with_object_item_line_number = lines.index! { |item| item.strip == "collected_item" }
     each_with_object_item_column_number = lines[each_with_object_item_line_number].index("collected_item").not_nil! + 1
-    each_with_object_item_hover = Crystalline::Lightweight::Hover.hover(source, each_with_object_item_line_number, each_with_object_item_column_number, query)
+    each_with_object_item_hover = Marmennill::Lightweight::Hover.hover(source, each_with_object_item_line_number, each_with_object_item_column_number, query)
     each_with_object_item_hover.should_not be_nil
     hover_value(each_with_object_item_hover.not_nil!).should contain("collected_item : Greeter")
 
     each_with_object_memo_line_number = lines.index! { |item| item.strip == "collected_memo" }
     each_with_object_memo_column_number = lines[each_with_object_memo_line_number].index("collected_memo").not_nil! + 1
-    each_with_object_memo_hover = Crystalline::Lightweight::Hover.hover(source, each_with_object_memo_line_number, each_with_object_memo_column_number, query)
+    each_with_object_memo_hover = Marmennill::Lightweight::Hover.hover(source, each_with_object_memo_line_number, each_with_object_memo_column_number, query)
     each_with_object_memo_hover.should_not be_nil
     hover_value(each_with_object_memo_hover.not_nil!).should contain("collected_memo : Array(String)")
 
     collected_line_number = lines.index! { |item| item.strip == "collected.first.upcase" }
     collected_column_number = lines[collected_line_number].rindex("upcase").not_nil! + 2
-    collected_hover = Crystalline::Lightweight::Hover.hover(source, collected_line_number, collected_column_number, query)
+    collected_hover = Marmennill::Lightweight::Hover.hover(source, collected_line_number, collected_column_number, query)
     collected_hover.should_not be_nil
     hover_value(collected_hover.not_nil!).should contain("String#upcase(")
 
     mapped_line_number = lines.index! { |item| item.strip == "mapped.first.upcase" }
     mapped_column_number = lines[mapped_line_number].rindex("upcase").not_nil! + 2
-    mapped_hover = Crystalline::Lightweight::Hover.hover(source, mapped_line_number, mapped_column_number, query)
+    mapped_hover = Marmennill::Lightweight::Hover.hover(source, mapped_line_number, mapped_column_number, query)
     mapped_hover.should_not be_nil
     hover_value(mapped_hover.not_nil!).should contain("String#upcase(")
 
     flat_mapped_line_number = lines.index! { |item| item.strip == "flat_mapped.first.upcase" }
     flat_mapped_column_number = lines[flat_mapped_line_number].rindex("upcase").not_nil! + 2
-    flat_mapped_hover = Crystalline::Lightweight::Hover.hover(source, flat_mapped_line_number, flat_mapped_column_number, query)
+    flat_mapped_hover = Marmennill::Lightweight::Hover.hover(source, flat_mapped_line_number, flat_mapped_column_number, query)
     flat_mapped_hover.should_not be_nil
     hover_value(flat_mapped_hover.not_nil!).should contain("String#upcase(")
 
     compacted_line_number = lines.index! { |item| item.strip == "compacted.first.upcase" }
     compacted_column_number = lines[compacted_line_number].rindex("upcase").not_nil! + 2
-    compacted_hover = Crystalline::Lightweight::Hover.hover(source, compacted_line_number, compacted_column_number, query)
+    compacted_hover = Marmennill::Lightweight::Hover.hover(source, compacted_line_number, compacted_column_number, query)
     compacted_hover.should_not be_nil
     hover_value(compacted_hover.not_nil!).should contain("String#upcase(")
 
     indexed_line_number = lines.index! { |item| item.strip == "indexed[\"primary\"].shout" }
     indexed_column_number = lines[indexed_line_number].rindex("shout").not_nil! + 2
-    indexed_hover = Crystalline::Lightweight::Hover.hover(source, indexed_line_number, indexed_column_number, query)
+    indexed_hover = Marmennill::Lightweight::Hover.hover(source, indexed_line_number, indexed_column_number, query)
     indexed_hover.should_not be_nil
     hover_value(indexed_hover.not_nil!).should contain("Greeter#shout() : String")
 
     grouped_line_number = lines.index! { |item| item.strip == "grouped[\"primary\"].first.shout" }
     grouped_column_number = lines[grouped_line_number].rindex("shout").not_nil! + 2
-    grouped_hover = Crystalline::Lightweight::Hover.hover(source, grouped_line_number, grouped_column_number, query)
+    grouped_hover = Marmennill::Lightweight::Hover.hover(source, grouped_line_number, grouped_column_number, query)
     grouped_hover.should_not be_nil
     hover_value(grouped_hover.not_nil!).should contain("Greeter#shout() : String")
 
     found_value_line_number = lines.index! { |item| item.strip == "found_value.not_nil!.upcase" }
     found_value_column_number = lines[found_value_line_number].rindex("upcase").not_nil! + 2
-    found_value_hover = Crystalline::Lightweight::Hover.hover(source, found_value_line_number, found_value_column_number, query)
+    found_value_hover = Marmennill::Lightweight::Hover.hover(source, found_value_line_number, found_value_column_number, query)
     found_value_hover.should_not be_nil
     hover_value(found_value_hover.not_nil!).should contain("String#upcase(")
 
     resolved_line_number = lines.index! { |item| item.strip == "resolved.not_nil!.upcase" }
     resolved_column_number = lines[resolved_line_number].rindex("upcase").not_nil! + 2
-    resolved_hover = Crystalline::Lightweight::Hover.hover(source, resolved_line_number, resolved_column_number, query)
+    resolved_hover = Marmennill::Lightweight::Hover.hover(source, resolved_line_number, resolved_column_number, query)
     resolved_hover.should_not be_nil
     hover_value(resolved_hover.not_nil!).should contain("String#upcase(")
 
     dig_line_number = lines.index! { |item| item.strip == "lookup.dig.shout" }
     dig_column_number = lines[dig_line_number].rindex("shout").not_nil! + 2
-    dig_hover = Crystalline::Lightweight::Hover.hover(source, dig_line_number, dig_column_number, query)
+    dig_hover = Marmennill::Lightweight::Hover.hover(source, dig_line_number, dig_column_number, query)
     dig_hover.should_not be_nil
     hover_value(dig_hover.not_nil!).should contain("Greeter#shout() : String")
 
     find_bang_line_number = lines.index! { |item| item.strip == "items.find!.shout" }
     find_bang_column_number = lines[find_bang_line_number].rindex("shout").not_nil! + 2
-    find_bang_hover = Crystalline::Lightweight::Hover.hover(source, find_bang_line_number, find_bang_column_number, query)
+    find_bang_hover = Marmennill::Lightweight::Hover.hover(source, find_bang_line_number, find_bang_column_number, query)
     find_bang_hover.should_not be_nil
     hover_value(find_bang_hover.not_nil!).should contain("Greeter#shout() : String")
 
     inherited_line_number = lines.index! { |item| item.strip == "items.compact_map" }
     inherited_column_number = lines[inherited_line_number].rindex("compact_map").not_nil! + 2
-    inherited_hover = Crystalline::Lightweight::Hover.hover(source, inherited_line_number, inherited_column_number, query)
+    inherited_hover = Marmennill::Lightweight::Hover.hover(source, inherited_line_number, inherited_column_number, query)
     inherited_hover.should_not be_nil
     hover_value(inherited_hover.not_nil!).should contain("compact_map")
   end
@@ -779,13 +779,13 @@ describe Crystalline::Lightweight::Hover do
 
     new_line_number = lines.index! { |item| item.strip == "Greeter.new(\"hi\").shout" }
     new_column_number = lines[new_line_number].rindex("shout").not_nil! + 2
-    new_hover = Crystalline::Lightweight::Hover.hover(source, new_line_number, new_column_number, query)
+    new_hover = Marmennill::Lightweight::Hover.hover(source, new_line_number, new_column_number, query)
     new_hover.should_not be_nil
     hover_value(new_hover.not_nil!).should contain("Greeter#shout() : String")
 
     build_line_number = lines.index! { |item| item.strip == "factory.build(\"hi\").shout" }
     build_column_number = lines[build_line_number].rindex("shout").not_nil! + 2
-    build_hover = Crystalline::Lightweight::Hover.hover(source, build_line_number, build_column_number, query)
+    build_hover = Marmennill::Lightweight::Hover.hover(source, build_line_number, build_column_number, query)
     build_hover.should_not be_nil
     hover_value(build_hover.not_nil!).should contain("Greeter#shout() : String")
   end
@@ -807,7 +807,7 @@ describe Crystalline::Lightweight::Hover do
     line_number = lines.index! { |item| item.strip == "Inner.new" }
     column_number = lines[line_number].index("Inner").not_nil! + 2
 
-    hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
+    hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
     hover_value(hover.not_nil!).should contain("Outer::Inner")
   end
@@ -825,7 +825,7 @@ describe Crystalline::Lightweight::Hover do
     line_number = lines.index! { |item| item.includes?("requests") }
     column_number = lines[line_number].index("requests").not_nil! + 2
 
-    Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query).should be_nil
+    Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query).should be_nil
   end
 
   it "does not resolve tokens inside string literals" do
@@ -842,7 +842,7 @@ describe Crystalline::Lightweight::Hover do
     line_number = lines.index! { |item| item.includes?("workspace") }
     column_number = lines[line_number].index("workspace").not_nil! + 2
 
-    Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query).should be_nil
+    Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query).should be_nil
   end
 
   it "hovers a bare getter self-call" do
@@ -861,7 +861,7 @@ describe Crystalline::Lightweight::Hover do
     line_number = lines.index! { |item| item.strip == "workspace" }
     column_number = lines[line_number].index("workspace").not_nil! + 2
 
-    hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
+    hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
     hover_value(hover.not_nil!).should contain("workspace")
   end
@@ -883,7 +883,7 @@ describe Crystalline::Lightweight::Hover do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("entry_point?") }
     column_number = lines[line_number].index("entry_point?").not_nil! + 1
-    hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
+    hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
     hover_value(hover.not_nil!).should contain("entry_point?")
   end
@@ -901,7 +901,7 @@ describe Crystalline::Lightweight::Hover do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("path.nil?") }
     column_number = lines[line_number].index("nil?").not_nil! + 1
-    hover = Crystalline::Lightweight::Hover.hover(source, line_number, column_number, query)
+    hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
     hover_value(hover.not_nil!).should contain("nil? : Bool")
   end
@@ -981,17 +981,17 @@ describe Crystalline::Lightweight::Hover do
       {overload_line, lines[overload_line].index("+").not_nil!, "Parent#+(other : Int32) : OverloadChild"},
       {overload_line, lines[overload_line].rindex("+").not_nil!, "OverloadChild#+(other : String) : String"},
     }.each do |line_num, col, expected|
-      hover = Crystalline::Lightweight::Hover.hover(source, line_num, col, query)
+      hover = Marmennill::Lightweight::Hover.hover(source, line_num, col, query)
       hover.should_not be_nil
       hover_value(hover.not_nil!).should contain(expected)
     end
 
-    Crystalline::Lightweight::Hover.hover(source, untyped_line, lines[untyped_line].index("+").not_nil!, query).should be_nil
+    Marmennill::Lightweight::Hover.hover(source, untyped_line, lines[untyped_line].index("+").not_nil!, query).should be_nil
   end
 
   it "does not hover non-new constant calls with their receiver type" do
-    Crystalline::EnvironmentConfig.run
-    early_index = Crystalline::Lightweight::PreludeIndex.available[0].not_nil!
+    Marmennill::EnvironmentConfig.run
+    early_index = Marmennill::Lightweight::PreludeIndex.available[0].not_nil!
 
     source = <<-CRYSTAL
       class Product
@@ -1027,48 +1027,48 @@ describe Crystalline::Lightweight::Hover do
     count_to_s_line = lines.index! { |line| line.includes?("COUNT.to_s") }
     count_plus_line = lines.index! { |line| line.includes?("COUNT + 1") }
 
-    cold_index = Crystalline::Lightweight::Index.from_source(source).not_nil!
-    cold_query = Crystalline::Lightweight::Query.new(cold_index, secondary: early_index)
-    cold_result = Crystalline::Lightweight::Hover.hover(source, result_line, lines[result_line].index("run").not_nil!, cold_query)
+    cold_index = Marmennill::Lightweight::Index.from_source(source).not_nil!
+    cold_query = Marmennill::Lightweight::Query.new(cold_index, secondary: early_index)
+    cold_result = Marmennill::Lightweight::Hover.hover(source, result_line, lines[result_line].index("run").not_nil!, cold_query)
     if cold_result
       hover_value(cold_result).should contain("Product#run() : String")
       hover_value(cold_result).should_not contain("Builder#run")
     end
-    cold_to_s = Crystalline::Lightweight::Hover.hover(source, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, cold_query)
+    cold_to_s = Marmennill::Lightweight::Hover.hover(source, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, cold_query)
     if cold_to_s
       hover_value(cold_to_s).should_not contain("String#to_s")
     end
-    cold_plus = Crystalline::Lightweight::Hover.hover(source, count_plus_line, lines[count_plus_line].index("+").not_nil!, cold_query)
+    cold_plus = Marmennill::Lightweight::Hover.hover(source, count_plus_line, lines[count_plus_line].index("+").not_nil!, cold_query)
     if cold_plus
       hover_value(cold_plus).should_not contain("String#+")
     end
 
-    compiled_index = Crystalline::Lightweight::Index.from_source(source).not_nil!
+    compiled_index = Marmennill::Lightweight::Index.from_source(source).not_nil!
     compiled_index.types["App::RESULT"].parent_types << "Product"
     compiled_index.types["App::COUNT"].parent_types << "Int32"
     dirty_source = source + "\n"
-    overlay_index = Crystalline::Lightweight::Index.from_source(dirty_source).not_nil!
-    dirty_query = Crystalline::Lightweight::Query.new(compiled_index, overlay: overlay_index, secondary: early_index)
+    overlay_index = Marmennill::Lightweight::Index.from_source(dirty_source).not_nil!
+    dirty_query = Marmennill::Lightweight::Query.new(compiled_index, overlay: overlay_index, secondary: early_index)
 
-    result_hover = Crystalline::Lightweight::Hover.hover(dirty_source, result_line, lines[result_line].index("run").not_nil!, dirty_query)
+    result_hover = Marmennill::Lightweight::Hover.hover(dirty_source, result_line, lines[result_line].index("run").not_nil!, dirty_query)
     result_hover.should_not be_nil
     hover_value(result_hover.not_nil!).should contain("Product#run() : String")
     hover_value(result_hover.not_nil!).should_not contain("Builder#run")
 
-    to_s_hover = Crystalline::Lightweight::Hover.hover(dirty_source, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, dirty_query)
+    to_s_hover = Marmennill::Lightweight::Hover.hover(dirty_source, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, dirty_query)
     if to_s_hover
       hover_value(to_s_hover).should_not contain("String#to_s")
     end
 
-    plus_hover = Crystalline::Lightweight::Hover.hover(dirty_source, count_plus_line, lines[count_plus_line].index("+").not_nil!, dirty_query)
+    plus_hover = Marmennill::Lightweight::Hover.hover(dirty_source, count_plus_line, lines[count_plus_line].index("+").not_nil!, dirty_query)
     if plus_hover
       hover_value(plus_hover).should_not contain("String#+")
     end
   end
 
   it "hovers class-valued receivers, modules, constants, generics, aliases, and type annotations consistently with the compiler" do
-    Crystalline::EnvironmentConfig.run
-    early_index = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    Marmennill::EnvironmentConfig.run
+    early_index = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
 
     source = [
       %(require "uri"),
@@ -1232,7 +1232,7 @@ describe Crystalline::Lightweight::Hover do
       %(Domain::Wrapper.new(A.new)),
     ].join("\n") + "\n"
 
-    path = File.join(Dir.tempdir, "crystalline-type-hover-#{Random::Secure.hex(8)}.cr")
+    path = File.join(Dir.tempdir, "marmennill-type-hover-#{Random::Secure.hex(8)}.cr")
     File.write(path, source)
     begin
       output = IO::Memory.new
@@ -1248,7 +1248,7 @@ describe Crystalline::Lightweight::Hover do
       compiler_types.should contain("ctrl_leaf : Domain::TimeoutFault\n")
 
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         URI.parse("file://#{path}"),
         lib_path: File.join(Dir.current, "lib"),
@@ -1256,13 +1256,13 @@ describe Crystalline::Lightweight::Hover do
         wants_doc: true,
       ).not_nil!
 
-      cold_query = Crystalline::Lightweight::Query.new(
-        Crystalline::Lightweight::Index.from_source(source, path).not_nil!,
+      cold_query = Marmennill::Lightweight::Query.new(
+        Marmennill::Lightweight::Index.from_source(source, path).not_nil!,
         secondary: early_index,
       )
-      published_query = Crystalline::Lightweight::Query.new(
-        Crystalline::Lightweight::Index.from_program(result.program),
-        Crystalline::Lightweight::Summary.from_result(result),
+      published_query = Marmennill::Lightweight::Query.new(
+        Marmennill::Lightweight::Index.from_program(result.program),
+        Marmennill::Lightweight::Summary.from_result(result),
         secondary: prelude_index,
       )
 
@@ -1353,7 +1353,7 @@ describe Crystalline::Lightweight::Hover do
           (occurrence + 1).times do |step|
             col = lines[row].index!(token, step == 0 ? 0 : col + 1)
           end
-          hover = Crystalline::Lightweight::Hover.hover(source, row, col, query)
+          hover = Marmennill::Lightweight::Hover.hover(source, row, col, query)
           hover.should_not be_nil, "#{phase}: missing hover for #{token}##{occurrence} on #{needle.strip}"
           value = hover_value(hover.not_nil!)
           value.lines[1]?.should eq(expected_type), "#{phase}: wrong hover for #{token}##{occurrence} on #{needle.strip}"
@@ -1364,7 +1364,7 @@ describe Crystalline::Lightweight::Hover do
       end
 
       fun_row = lines.index! { |item| item.includes?("fun calc(p : Point) : Int32") }
-      point_hover = Crystalline::Lightweight::Hover.hover(source, fun_row, lines[fun_row].index!("Point"), published_query)
+      point_hover = Marmennill::Lightweight::Hover.hover(source, fun_row, lines[fun_row].index!("Point"), published_query)
       point_hover.should_not be_nil
       hover_value(point_hover.not_nil!).lines[1]?.should eq("LibSample::Point")
     ensure
@@ -1378,14 +1378,14 @@ describe Crystalline::Lightweight::Hover do
       value = Quantity
       typed : Quantity = 1
       CRYSTAL
-    indexed = Crystalline::Lightweight::Index.from_source(source).not_nil!
-    query = Crystalline::Lightweight::Query.new(indexed)
+    indexed = Marmennill::Lightweight::Index.from_source(source).not_nil!
+    query = Marmennill::Lightweight::Query.new(indexed)
 
-    value_hover = Crystalline::Lightweight::Hover.hover(source, 1, 8, query)
+    value_hover = Marmennill::Lightweight::Hover.hover(source, 1, 8, query)
     value_hover.should_not be_nil
     hover_value(value_hover.not_nil!).lines[1]?.should eq("typeof(1)")
 
-    typed_hover = Crystalline::Lightweight::Hover.hover(source, 2, 8, query)
+    typed_hover = Marmennill::Lightweight::Hover.hover(source, 2, 8, query)
     typed_hover.should_not be_nil
     hover_value(typed_hover.not_nil!).lines[1]?.should eq("typeof(1)")
   end

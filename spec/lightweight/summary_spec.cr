@@ -1,19 +1,19 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/completion_context"
-require "../../src/crystalline/lightweight/completion"
-require "../../src/crystalline/lightweight/summary"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/completion_context"
+require "../../src/marmennill/lightweight/completion"
+require "../../src/marmennill/lightweight/summary"
 
 private def build_query_with_summary(source : String)
-  path = File.join(Dir.tempdir, "crystalline-lightweight-summary-#{Random::Secure.hex(8)}.cr")
+  path = File.join(Dir.tempdir, "marmennill-lightweight-summary-#{Random::Secure.hex(8)}.cr")
   File.write(path, source)
 
   begin
-    Crystalline::EnvironmentConfig.run
+    Marmennill::EnvironmentConfig.run
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
 
-    top_level_result = Crystalline::Analysis.compile(
+    top_level_result = Marmennill::Analysis.compile(
       server,
       URI.parse("file://#{path}"),
       lib_path: File.join(Dir.current, "lib"),
@@ -22,7 +22,7 @@ private def build_query_with_summary(source : String)
     )
     raise "expected top-level semantic result" unless top_level_result
 
-    semantic_result = Crystalline::Analysis.compile(
+    semantic_result = Marmennill::Analysis.compile(
       server,
       URI.parse("file://#{path}"),
       lib_path: File.join(Dir.current, "lib"),
@@ -31,15 +31,15 @@ private def build_query_with_summary(source : String)
     )
     raise "expected semantic result" unless semantic_result
 
-    index = Crystalline::Lightweight::Index.from_program(top_level_result.program)
-    summary = Crystalline::Lightweight::Summary.from_result(semantic_result)
-    Crystalline::Lightweight::Query.new(index, summary)
+    index = Marmennill::Lightweight::Index.from_program(top_level_result.program)
+    summary = Marmennill::Lightweight::Summary.from_result(semantic_result)
+    Marmennill::Lightweight::Query.new(index, summary)
   ensure
     File.delete(path) if File.exists?(path)
   end
 end
 
-describe Crystalline::Lightweight::Summary do
+describe Marmennill::Lightweight::Summary do
   it "derives method contracts from available method summaries" do
     query = build_query_with_summary <<-CRYSTAL
       class Greeter
@@ -66,14 +66,14 @@ describe Crystalline::Lightweight::Summary do
     CRYSTAL
 
     tap_contracts = query.method_contracts_for("Wrapper", "tap")
-    tap_contracts.map(&.kind).should contain(Crystalline::Lightweight::MethodContractKind::YieldSelf)
-    tap_contracts.map(&.kind).should contain(Crystalline::Lightweight::MethodContractKind::PreserveReceiver)
+    tap_contracts.map(&.kind).should contain(Marmennill::Lightweight::MethodContractKind::YieldSelf)
+    tap_contracts.map(&.kind).should contain(Marmennill::Lightweight::MethodContractKind::PreserveReceiver)
 
     current_contracts = query.method_contracts_for("Wrapper", "current")
-    current_contracts.map(&.kind).should contain(Crystalline::Lightweight::MethodContractKind::ReturnValue)
+    current_contracts.map(&.kind).should contain(Marmennill::Lightweight::MethodContractKind::ReturnValue)
 
     current_nilable_contracts = query.method_contracts_for("Wrapper", "current?")
-    current_nilable_contracts.map(&.kind).should contain(Crystalline::Lightweight::MethodContractKind::ReturnValueOrNil)
+    current_nilable_contracts.map(&.kind).should contain(Marmennill::Lightweight::MethodContractKind::ReturnValueOrNil)
   end
 
   it "captures inferred return types for typed defs" do
@@ -133,10 +133,10 @@ describe Crystalline::Lightweight::Summary do
 
     lines = completion_source.lines(chomp: false)
     line_number = lines.index! { |line| line.includes?("wrapper.build.sh") }
-    context = Crystalline::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
+    context = Marmennill::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(completion_source, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(completion_source, line_number, context.not_nil!, query)
     items.should_not be_nil
     items.not_nil!.map(&.insert_text).compact.should contain("shout")
   end
@@ -186,10 +186,10 @@ describe Crystalline::Lightweight::Summary do
     lines = completion_source.lines(chomp: false)
     line_number = lines.index! { |line| line.includes?("node.sh") }
     cursor = lines[line_number].index("node.sh").not_nil! + "node.sh".size
-    context = Crystalline::CompletionContext.detect(lines[line_number], cursor, nil)
+    context = Marmennill::CompletionContext.detect(lines[line_number], cursor, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(completion_source, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(completion_source, line_number, context.not_nil!, query)
     items.should_not be_nil
     items.not_nil!.map(&.insert_text).compact.should contain("shout")
   end

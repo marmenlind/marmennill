@@ -1,22 +1,22 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/lightweight/definitions"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/lightweight/definitions"
 
 private def build_definition_query(source : String)
-  index = Crystalline::Lightweight::Index.from_source(source)
+  index = Marmennill::Lightweight::Index.from_source(source)
   raise "expected syntax index" unless index
-  Crystalline::Lightweight::Query.new(index)
+  Marmennill::Lightweight::Query.new(index)
 end
 
 private def build_program_definition_query(source : String)
-  path = File.join(Dir.tempdir, "crystalline-lightweight-definitions-#{Random::Secure.hex(8)}.cr")
+  path = File.join(Dir.tempdir, "marmennill-lightweight-definitions-#{Random::Secure.hex(8)}.cr")
   File.write(path, source)
 
   begin
-    Crystalline::EnvironmentConfig.run
+    Marmennill::EnvironmentConfig.run
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-    result = Crystalline::Analysis.compile(
+    result = Marmennill::Analysis.compile(
       server,
       URI.parse("file://#{path}"),
       lib_path: File.join(Dir.current, "lib"),
@@ -24,16 +24,16 @@ private def build_program_definition_query(source : String)
       ignore_diagnostics: true,
     )
     raise "expected top-level semantic result" unless result
-    Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.from_program(result.program))
+    Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.from_program(result.program))
   ensure
     File.delete(path) if File.exists?(path)
   end
 end
 
-describe Crystalline::Lightweight::Definitions do
+describe Marmennill::Lightweight::Definitions do
   it "resolves stdlib receivers and dispatches overrides to the project" do
-    Crystalline::EnvironmentConfig.run
-    prelude = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    Marmennill::EnvironmentConfig.run
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     source = <<-CRYSTAL
       class Stream < IPSocket
         def close
@@ -57,8 +57,8 @@ describe Crystalline::Lightweight::Definitions do
       end
     CRYSTAL
     file = "/tmp/stdlib-dispatch.cr"
-    project = Crystalline::Lightweight::Index.from_source(source, file).not_nil!
-    query = Crystalline::Lightweight::Query.new(project, secondary: prelude)
+    project = Marmennill::Lightweight::Index.from_source(source, file).not_nil!
+    query = Marmennill::Lightweight::Query.new(project, secondary: prelude)
     expected = [
       {"close", "socket/ip_socket.cr"},
       {"close", file},
@@ -73,7 +73,7 @@ describe Crystalline::Lightweight::Definitions do
     expected.each_with_index do |(token, path), i|
       line = i + 10
       column = source.lines[line].index!(token)
-      hits, reason = Crystalline::Lightweight::Definitions.definitions_and_reason(source, URI.parse("file://#{file}"), line, column, query)
+      hits, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, URI.parse("file://#{file}"), line, column, query)
       hits = hits || fail("#{source.lines[line]}: #{reason}")
       hits.map(&.uri).uniq.size.should eq(1)
       hits.first.uri.ends_with?(path).should be_true
@@ -81,9 +81,9 @@ describe Crystalline::Lightweight::Definitions do
   end
 
   it "navigates blocking and non-blocking select expressions to the tuple overload" do
-    Crystalline::EnvironmentConfig.run
-    prelude = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
-    query = Crystalline::Lightweight::Query.new(prelude)
+    Marmennill::EnvironmentConfig.run
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    query = Marmennill::Lightweight::Query.new(prelude)
     source = <<-CRYSTAL
       def wait(channel : Channel(Int32))
         select
@@ -96,7 +96,7 @@ describe Crystalline::Lightweight::Definitions do
       end
     CRYSTAL
     [{1, "select"}, {4, "non_blocking_select"}].each do |line, name|
-      hits, reason = Crystalline::Lightweight::Definitions.definitions_and_reason(source, URI.parse("file:///tmp/select.cr"), line, source.lines[line].index!("select"), query)
+      hits, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, URI.parse("file:///tmp/select.cr"), line, source.lines[line].index!("select"), query)
       hits = hits || fail("#{name}: #{reason}")
       hits.size.should eq(1)
       location = hits.first
@@ -132,12 +132,12 @@ describe Crystalline::Lightweight::Definitions do
       {5, lines[5].rindex!("outer"), 4, lines[4].index!("outer"), "outer"},
       {11, lines[11].index!("arg"), 10, lines[10].rindex!("arg"), "arg"},
     }.each do |row, col, target, start, name|
-      locations = Crystalline::Lightweight::Definitions.definitions(source, uri, row, col, query)
+      locations = Marmennill::Lightweight::Definitions.definitions(source, uri, row, col, query)
       locations.try(&.map { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} })
         .should eq([{uri.to_s, target, start, target, start + name.size}]), lines[row]
     end
     { {6, "local"}, {7, "later"} }.each do |row, name|
-      Crystalline::Lightweight::Definitions.definitions(source, uri, row, lines[row].index!(name), query).should be_nil
+      Marmennill::Lightweight::Definitions.definitions(source, uri, row, lines[row].index!(name), query).should be_nil
     end
   end
 
@@ -170,25 +170,25 @@ describe Crystalline::Lightweight::Definitions do
       Subscriber.new.try { |ticket| ticket }
     CRYSTAL
     uri = URI.parse("file:///tmp/customer.cr")
-    index = Crystalline::Lightweight::Index.from_source(source, uri.path).not_nil!
-    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
-    [Crystalline::Lightweight::Query.new(index, secondary: early), build_program_definition_query(source)].each do |query|
+    index = Marmennill::Lightweight::Index.from_source(source, uri.path).not_nil!
+    early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    [Marmennill::Lightweight::Query.new(index, secondary: early), build_program_definition_query(source)].each do |query|
       nil_target = {"nil.cr", 100}
       object_target = {"object.cr", 391}
       subscriber_target = {"customer.cr", 18}
       {7 => [subscriber_target, nil_target, object_target], 10 => [subscriber_target, object_target], 22 => [object_target], 23 => [nil_target], 24 => [subscriber_target]}.each do |row, targets|
         column = source.lines[row].index!("try")
-        locations = Crystalline::Lightweight::Definitions.definitions(source, uri, row, column, query)
+        locations = Marmennill::Lightweight::Definitions.definitions(source, uri, row, column, query)
         locations.try(&.map { |loc|
           base = File.basename(loc.uri)
-          base = "customer.cr" if base.starts_with?("crystalline-lightweight-definitions-")
+          base = "customer.cr" if base.starts_with?("marmennill-lightweight-definitions-")
           {base, loc.range.start.line + 1}
         }.sort).should eq(targets)
       end
 
       { {7, "try", "String | Nil"}, {8, "customer", "Customer"}, {10, "try", "String"},
         {11, "present", "String"}, {13, "tried", "String"}, {23, "try", "Nil"}, {24, "ticket", "Int32"} }.each do |row, name, type|
-        hover = Crystalline::Lightweight::Hover.hover(source, row, source.lines[row].rindex!(name), query)
+        hover = Marmennill::Lightweight::Hover.hover(source, row, source.lines[row].rindex!(name), query)
         hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should match(/ : #{Regex.escape(type)}$/), source.lines[row]
       end
     end
@@ -207,11 +207,11 @@ describe Crystalline::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/standalone.cr")
-    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
-    old_index = Crystalline::Lightweight::Index.from_source("Log = 0\nmodule Outer\n  Log = 0\nend", "/tmp/old.cr").not_nil!
+    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    old_index = Marmennill::Lightweight::Index.from_source("Log = 0\nmodule Outer\n  Log = 0\nend", "/tmp/old.cr").not_nil!
     queries = [
-      Crystalline::Lightweight::Query.new(source_index),
-      Crystalline::Lightweight::Query.new(old_index, overlay: source_index),
+      Marmennill::Lightweight::Query.new(source_index),
+      Marmennill::Lightweight::Query.new(old_index, overlay: source_index),
       build_program_definition_query(source),
     ]
     queries.each do |query|
@@ -220,7 +220,7 @@ describe Crystalline::Lightweight::Definitions do
        {4, lines[4].index("Log").not_nil!, 2},
        {4, lines[4].index("::Log").not_nil! + 2, 0},
        {4, lines[4].index("Outer::Log").not_nil! + 7, 2} }.each do |line, column, expected|
-        locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line, column, query)
+        locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line, column, query)
         locations.should_not be_nil
         locations.not_nil!.first.range.start.line.should eq(expected)
         locations.not_nil!.first.uri.should eq(file_uri.to_s) unless query == queries.last
@@ -242,7 +242,7 @@ describe Crystalline::Lightweight::Definitions do
     line_number = lines.index! { |line| line.includes?("puts Clazz") }
     character = lines[line_number].rindex("Clazz").not_nil! + 2
 
-    locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
     locations.should_not be_nil
     locations.not_nil!.first.range.start.line.should eq(0)
   end
@@ -259,13 +259,13 @@ describe Crystalline::Lightweight::Definitions do
       end
     CRYSTAL
     file_uri = URI.parse("file:///tmp/reopened-widget.cr")
-    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
     compiled_index = build_program_definition_query(source)
-    {Crystalline::Lightweight::Query.new(source_index), compiled_index}.each do |query|
+    {Marmennill::Lightweight::Query.new(source_index), compiled_index}.each do |query|
       lines = source.lines(chomp: false)
       line_number = lines.index! { |line| line.includes?("Widget?") }
       column = lines[line_number].index("Widget").not_nil! + 2
-      locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_number, column, query)
+      locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_number, column, query)
       locations.should_not be_nil
       actual = locations.not_nil!
       actual.map(&.range.start.line).should eq([0, 3])
@@ -290,7 +290,7 @@ describe Crystalline::Lightweight::Definitions do
     line_number = lines.index! { |line| line.includes?("Clazz.new.method1") }
     character = lines[line_number].rindex("method1").not_nil! + 2
 
-    locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
     locations.should_not be_nil
     locations.not_nil!.first.range.start.line.should eq(1)
   end
@@ -310,7 +310,7 @@ describe Crystalline::Lightweight::Definitions do
     line_number = lines.index! { |line| line.strip == "helper" }
     character = lines[line_number].index("helper").not_nil! + 2
 
-    locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
     locations.should_not be_nil
     locations.not_nil!.first.range.start.line.should eq(0)
   end
@@ -344,20 +344,20 @@ describe Crystalline::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/standalone.cr")
-    index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
-    prelude = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
-    cold_query = Crystalline::Lightweight::Query.new(index, secondary: prelude)
+    index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    cold_query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
 
     [cold_query, build_program_definition_query(source)].each do |query|
       { {5, 242}, {6, 266}, {7, 242}, {20, 17}, {21, 17} }.each do |line, expected|
         column = source.lines[line].index("raise").not_nil!
-        locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line, column, query).not_nil!
+        locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line, column, query).not_nil!
         locations.map { |location| location.range.start.line + 1 }.should eq([expected])
         locations.first.uri.ends_with?("/raise.cr").should eq(expected > 200)
       end
 
       column = source.lines[11].index("raise").not_nil!
-      locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, 11, column, query).not_nil!
+      locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, 11, column, query).not_nil!
       locations.map { |location| location.range.start.line + 1 }.sort.should eq([242, 266])
     end
   end
@@ -387,24 +387,24 @@ describe Crystalline::Lightweight::Definitions do
 
     dig_line_number = lines.index! { |line| line.strip == "lookup.dig.shout" }
     dig_character = lines[dig_line_number].rindex("shout").not_nil! + 2
-    dig_locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, dig_line_number, dig_character, query)
+    dig_locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, dig_line_number, dig_character, query)
     dig_locations.should_not be_nil
     dig_locations.not_nil!.first.range.start.line.should eq(1)
 
     find_bang_line_number = lines.index! { |line| line.strip == "items.find!.shout" }
     find_bang_character = lines[find_bang_line_number].rindex("shout").not_nil! + 2
-    find_bang_locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, find_bang_line_number, find_bang_character, query)
+    find_bang_locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, find_bang_line_number, find_bang_character, query)
     find_bang_locations.should_not be_nil
     find_bang_locations.not_nil!.first.range.start.line.should eq(1)
 
     inherited_line_number = lines.index! { |line| line.strip == "items.compact_map" }
     inherited_character = lines[inherited_line_number].rindex("compact_map").not_nil! + 2
-    inherited_locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, inherited_line_number, inherited_character, query)
+    inherited_locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, inherited_line_number, inherited_character, query)
     inherited_locations.should_not be_nil
 
     try_line_number = lines.index! { |line| line.strip == "candidate.try &.shout" }
     try_character = lines[try_line_number].rindex("shout").not_nil! + 2
-    try_locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, try_line_number, try_character, query)
+    try_locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, try_line_number, try_character, query)
     try_locations.should_not be_nil
     try_locations.not_nil!.first.range.start.line.should eq(1)
   end
@@ -427,7 +427,7 @@ describe Crystalline::Lightweight::Definitions do
     line_number = lines.index! { |line| line.strip == "Inner.new" }
     character = lines[line_number].rindex("Inner").not_nil! + 2
 
-    locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
     locations.should_not be_nil
     locations.not_nil!.first.range.start.line.should eq(1)
   end
@@ -453,7 +453,7 @@ describe Crystalline::Lightweight::Definitions do
     line_number = lines.index! { |line| line.strip == "@server" }
     character = lines[line_number].rindex("@server").not_nil! + 2
 
-    locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
     locations.should_not be_nil
     locations.not_nil!.first.range.start.line.should eq(1)
   end
@@ -475,7 +475,7 @@ describe Crystalline::Lightweight::Definitions do
     line_number = lines.index! { |line| line.strip == "workspace" }
     character = lines[line_number].index("workspace").not_nil! + 2
 
-    locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
     locations.should_not be_nil
     locations.not_nil!.first.range.start.line.should eq(1)
   end
@@ -499,7 +499,7 @@ describe Crystalline::Lightweight::Definitions do
     line_number = lines.index! { |line| line.strip == "@service" }
     character = lines[line_number].index("@service").not_nil! + 2
 
-    locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
     locations.should_not be_nil
     locations.not_nil!.first.range.start.line.should eq(2)
   end
@@ -519,7 +519,7 @@ describe Crystalline::Lightweight::Definitions do
     line_number = lines.index! { |line| line.includes?("initialize") }
     character = lines[line_number].index("@server").not_nil! + 2
 
-    locations = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_number, character, query)
     locations.should_not be_nil
     locations.not_nil!.first.range.start.line.should eq(1)
   end
@@ -598,7 +598,7 @@ describe Crystalline::Lightweight::Definitions do
     first_shift = lines[chain_line].index("<<").not_nil!
     last_shift = lines[chain_line].rindex("<<").not_nil!
     [first_shift, last_shift].each do |col|
-      locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, chain_line, col, query)
+      locs = Marmennill::Lightweight::Definitions.definitions(source, file_uri, chain_line, col, query)
       locs.should_not be_nil
       locs.not_nil!.map(&.range.start.line).should eq([parent_lshift])
     end
@@ -627,28 +627,28 @@ describe Crystalline::Lightweight::Definitions do
       {eq_line, lines[eq_line].index("==").not_nil!, parent_eq},
       {bang_line, lines[bang_line].index("!").not_nil!, foo_bang},
     }.each do |line_num, col, expected_line|
-      locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
+      locs = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
       locs.should_not be_nil
       locs.not_nil!.map(&.range.start.line).should eq([expected_line])
     end
 
-    Crystalline::Lightweight::Definitions.definitions(source, file_uri, untyped_line, lines[untyped_line].index("+").not_nil!, query).should be_nil
+    Marmennill::Lightweight::Definitions.definitions(source, file_uri, untyped_line, lines[untyped_line].index("+").not_nil!, query).should be_nil
 
     dirty_source = source.sub(/class Child < Parent\n\s*end/, "class Child < Parent\n  def +(other : Int32) : self\n    self\n  end\nend")
-    base_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
-    overlay_index = Crystalline::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
-    dirty_query = Crystalline::Lightweight::Query.new(base_index, overlay: overlay_index)
+    base_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    overlay_index = Marmennill::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
+    dirty_query = Marmennill::Lightweight::Query.new(base_index, overlay: overlay_index)
     dirty_lines = dirty_source.lines(chomp: false)
     child_override = dirty_lines.index!(parent_plus + 1) { |line| line.includes?("def +(other : Int32)") }
     dirty_compact = dirty_lines.index! { |line| line.strip == "x+1" }
-    dirty_locs = Crystalline::Lightweight::Definitions.definitions(dirty_source, file_uri, dirty_compact, dirty_lines[dirty_compact].index("+").not_nil!, dirty_query)
+    dirty_locs = Marmennill::Lightweight::Definitions.definitions(dirty_source, file_uri, dirty_compact, dirty_lines[dirty_compact].index("+").not_nil!, dirty_query)
     dirty_locs.should_not be_nil
     dirty_locs.not_nil!.map(&.range.start.line).should eq([child_override])
   end
 
   it "resolves cold stdlib primitive, comparison, string, and io binary operators" do
-    Crystalline::EnvironmentConfig.run
-    early_index = Crystalline::Lightweight::PreludeIndex.available[0].not_nil!
+    Marmennill::EnvironmentConfig.run
+    early_index = Marmennill::Lightweight::PreludeIndex.available[0].not_nil!
 
     source = <<-CRYSTAL
       class Writer
@@ -682,8 +682,8 @@ describe Crystalline::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/stdlib_ops.cr")
-    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
-    query = Crystalline::Lightweight::Query.new(source_index, secondary: early_index)
+    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    query = Marmennill::Lightweight::Query.new(source_index, secondary: early_index)
     lines = source.lines(chomp: false)
 
     shift_line = lines.index! { |line| line.includes?(%(io << "# " << name <<)) }
@@ -701,7 +701,7 @@ describe Crystalline::Lightweight::Definitions do
       {str_plus_line, lines[str_plus_line].index("+").not_nil!, "string.cr", 3262},
       {op_assign_line, lines[op_assign_line].index("+=").not_nil!, "primitives.cr", 427},
     }.each do |line_num, col, expected_file, expected_line|
-      locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
+      locs = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
       locs.should_not be_nil
       locs.not_nil!.size.should eq(1)
       locs.not_nil!.first.uri.should end_with("/#{expected_file}")
@@ -710,8 +710,8 @@ describe Crystalline::Lightweight::Definitions do
   end
 
   it "does not mis-type non-new factory or literal-call constants on cold or dirty queries" do
-    Crystalline::EnvironmentConfig.run
-    early_index = Crystalline::Lightweight::PreludeIndex.available[0].not_nil!
+    Marmennill::EnvironmentConfig.run
+    early_index = Marmennill::Lightweight::PreludeIndex.available[0].not_nil!
 
     source = <<-CRYSTAL
       class Product
@@ -750,40 +750,40 @@ describe Crystalline::Lightweight::Definitions do
     count_to_s_line = lines.index! { |line| line.includes?("COUNT.to_s") }
     count_plus_line = lines.index! { |line| line.includes?("COUNT + 1") }
 
-    cold_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
-    cold_query = Crystalline::Lightweight::Query.new(cold_index, secondary: early_index)
-    cold_result = Crystalline::Lightweight::Definitions.definitions(source, file_uri, result_line, lines[result_line].index("run").not_nil!, cold_query)
+    cold_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    cold_query = Marmennill::Lightweight::Query.new(cold_index, secondary: early_index)
+    cold_result = Marmennill::Lightweight::Definitions.definitions(source, file_uri, result_line, lines[result_line].index("run").not_nil!, cold_query)
     if cold_result
       cold_result.map(&.range.start.line).should eq([product_run])
       cold_result.map(&.range.start.line).should_not contain(builder_run)
     end
-    cold_to_s = Crystalline::Lightweight::Definitions.definitions(source, file_uri, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, cold_query)
+    cold_to_s = Marmennill::Lightweight::Definitions.definitions(source, file_uri, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, cold_query)
     if cold_to_s
       cold_to_s.each { |loc| loc.uri.should_not end_with("/string.cr") }
     end
-    cold_plus = Crystalline::Lightweight::Definitions.definitions(source, file_uri, count_plus_line, lines[count_plus_line].index("+").not_nil!, cold_query)
+    cold_plus = Marmennill::Lightweight::Definitions.definitions(source, file_uri, count_plus_line, lines[count_plus_line].index("+").not_nil!, cold_query)
     if cold_plus
       cold_plus.each { |loc| loc.uri.should_not end_with("/string.cr") }
     end
 
-    compiled_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    compiled_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
     compiled_index.types["App::RESULT"].parent_types << "Product"
     compiled_index.types["App::COUNT"].parent_types << "Int32"
     dirty_source = source + "\n"
-    overlay_index = Crystalline::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
-    dirty_query = Crystalline::Lightweight::Query.new(compiled_index, overlay: overlay_index, secondary: early_index)
+    overlay_index = Marmennill::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
+    dirty_query = Marmennill::Lightweight::Query.new(compiled_index, overlay: overlay_index, secondary: early_index)
 
-    result_locs = Crystalline::Lightweight::Definitions.definitions(dirty_source, file_uri, result_line, lines[result_line].index("run").not_nil!, dirty_query)
+    result_locs = Marmennill::Lightweight::Definitions.definitions(dirty_source, file_uri, result_line, lines[result_line].index("run").not_nil!, dirty_query)
     result_locs.should_not be_nil
     result_locs.not_nil!.map(&.range.start.line).should eq([product_run])
     result_locs.not_nil!.map(&.range.start.line).should_not contain(builder_run)
 
-    to_s_locs = Crystalline::Lightweight::Definitions.definitions(dirty_source, file_uri, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, dirty_query)
+    to_s_locs = Marmennill::Lightweight::Definitions.definitions(dirty_source, file_uri, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, dirty_query)
     if to_s_locs
       to_s_locs.each { |loc| loc.uri.should_not end_with("/string.cr") }
     end
 
-    plus_locs = Crystalline::Lightweight::Definitions.definitions(dirty_source, file_uri, count_plus_line, lines[count_plus_line].index("+").not_nil!, dirty_query)
+    plus_locs = Marmennill::Lightweight::Definitions.definitions(dirty_source, file_uri, count_plus_line, lines[count_plus_line].index("+").not_nil!, dirty_query)
     if plus_locs
       plus_locs.each { |loc| loc.uri.should_not end_with("/string.cr") }
     end
@@ -799,17 +799,17 @@ describe "indexed call dispatch" do
     Process.run("crystal", ["run", path], output: output).success?.should be_true
     output.to_s.lines.should eq(%w(plain2 block2 named plain2 block3 entry entry entry entry entry 42 first1 last first3 plain2 block2 12 plain2 key))
     source = File.read(path)
-    index = Crystalline::Lightweight::Index.merge(["parent.cr", "main.cr"].map do |name|
+    index = Marmennill::Lightweight::Index.merge(["parent.cr", "main.cr"].map do |name|
       file = File.join(directory, name)
-      Crystalline::Lightweight::Index.from_source(File.read(file), file).not_nil!
+      Marmennill::Lightweight::Index.from_source(File.read(file), file).not_nil!
     end)
-    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-    result = Crystalline::Analysis.compile(server, uri, lib_path: File.join(Dir.current, "lib")).not_nil!
+    result = Marmennill::Analysis.compile(server, uri, lib_path: File.join(Dir.current, "lib")).not_nil!
     [
-      Crystalline::Lightweight::Query.new(index, secondary: early),
-      Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.from_program(result.program),
-        Crystalline::Lightweight::Summary.from_result(result), secondary: early),
+      Marmennill::Lightweight::Query.new(index, secondary: early),
+      Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.from_program(result.program),
+        Marmennill::Lightweight::Summary.from_result(result), secondary: early),
     ].each do |query|
       {
         17 => {"label", "parent.cr", 4},
@@ -834,17 +834,17 @@ describe "indexed call dispatch" do
       }.each do |row, (name, filename, expected)|
         line = source.lines[row - 1]
         column = line.index!(name)
-        locations = Crystalline::Lightweight::Definitions.definitions(source, uri, row - 1, column, query)
+        locations = Marmennill::Lightweight::Definitions.definitions(source, uri, row - 1, column, query)
         locations.try(&.map { |location| {File.basename(location.uri), location.range.start.line + 1} }).should eq([{filename, expected}]), line
         if row == 34
-          hover = Crystalline::Lightweight::Hover.hover(source, row - 1, column, query).not_nil!
+          hover = Marmennill::Lightweight::Hover.hover(source, row - 1, column, query).not_nil!
           hover.contents.as(LSP::MarkupContent).value.should contain("#around() : Int32")
         end
         next unless name == "label"
-        hover = Crystalline::Lightweight::Hover.hover(source, row - 1, column, query)
+        hover = Marmennill::Lightweight::Hover.hover(source, row - 1, column, query)
         (hover.try(&.contents.as(LSP::MarkupContent).value) || "").should contain("#label() : String"), line
-        context = Crystalline::CompletionContext.detect(line, column + 1, nil).not_nil!
-        items = Crystalline::Lightweight::Completion.complete(source, row - 1, context, query)
+        context = Marmennill::CompletionContext.detect(line, column + 1, nil).not_nil!
+        items = Marmennill::Lightweight::Completion.complete(source, row - 1, context, query)
         items.try(&.any? { |item| item.filter_text == name }).should be_true, line
       end
     end
@@ -857,11 +857,11 @@ describe "indexed call dispatch" do
     output = IO::Memory.new
     Process.run("crystal", ["run", path], output: output).success?.should be_true
     output.to_s.lines.should eq(%w(one two item item locked locked one one))
-    index = Crystalline::Lightweight::Index.from_source(source, uri.path).not_nil!
-    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
-    query = Crystalline::Lightweight::Query.new(index, secondary: early)
+    index = Marmennill::Lightweight::Index.from_source(source, uri.path).not_nil!
+    early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    query = Marmennill::Lightweight::Query.new(index, secondary: early)
     bracket = source.lines[12].index!('[')
-    indexed = Crystalline::Lightweight::Definitions.definitions(source, uri, 12, bracket, query).not_nil!
+    indexed = Marmennill::Lightweight::Definitions.definitions(source, uri, 12, bracket, query).not_nil!
     indexed.map(&.range.start.line).should eq([109])
     {
        7 => {"synchronize", "sync/mutex.cr", 28},
@@ -878,10 +878,10 @@ describe "indexed call dispatch" do
     }.each do |row, (name, target, expected)|
       line = source.lines[row - 1]
       column = line.index!(name)
-      locations = Crystalline::Lightweight::Definitions.definitions(source, uri, row - 1, column, query)
+      locations = Marmennill::Lightweight::Definitions.definitions(source, uri, row - 1, column, query)
       locations.try(&.map { |loc| {loc.uri.ends_with?(target), loc.range.start.line + 1} }).should eq([{true, expected}]), line
-      context = Crystalline::CompletionContext.detect(line, column + 1, nil).not_nil!
-      items = Crystalline::Lightweight::Completion.complete(source, row - 1, context, query)
+      context = Marmennill::CompletionContext.detect(line, column + 1, nil).not_nil!
+      items = Marmennill::Lightweight::Completion.complete(source, row - 1, context, query)
       items.try(&.any? { |item| item.filter_text == name }).should be_true, line
     end
   end
@@ -986,10 +986,10 @@ describe "indexed call dispatch" do
 
     file_uri = URI.parse("file:///tmp/exact_vs_virtual.cr")
     lines = source.lines
-    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
-    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     queries = [
-      Crystalline::Lightweight::Query.new(source_index, secondary: early),
+      Marmennill::Lightweight::Query.new(source_index, secondary: early),
       build_program_definition_query(source),
     ]
 
@@ -1020,7 +1020,7 @@ describe "indexed call dispatch" do
         {lines.index! { |l| l.strip == "item.label" }, [parent_label, child_label]},
       }.each do |line_num, expected|
         col = lines[line_num].rindex("label").not_nil!
-        locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
+        locs = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
         locs.should_not be_nil, "expected definitions on #{lines[line_num].strip}"
         locs.not_nil!.map(&.range.start.line).sort.should eq(expected.sort), "mismatch on #{lines[line_num].strip}"
       end
@@ -1054,14 +1054,14 @@ describe "indexed call dispatch" do
       end
     CRYSTAL
     uri = URI.parse("file:///tmp/joined_receiver.cr")
-    index = Crystalline::Lightweight::Index.from_source(source, uri.decoded_path).not_nil!
-    query = Crystalline::Lightweight::Query.new(index)
+    index = Marmennill::Lightweight::Index.from_source(source, uri.decoded_path).not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
     lines = source.lines
     definitions = lines.each_index.select { |line| lines[line].includes?("def label") }.to_a
 
     {"exact.label" => definitions.first(1), "joined.label" => definitions}.each do |call, expected|
       line = lines.index!(&.includes?(call))
-      locations = Crystalline::Lightweight::Definitions.definitions(source, uri, line, lines[line].index!("label"), query)
+      locations = Marmennill::Lightweight::Definitions.definitions(source, uri, line, lines[line].index!("label"), query)
       locations.not_nil!.map(&.range.start.line).sort.should eq(expected)
     end
   end
@@ -1194,10 +1194,10 @@ describe "indexed call dispatch" do
 
     file_uri = URI.parse("file:///tmp/virtual_dispatch.cr")
     lines = source.lines
-    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
-    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     queries = [
-      Crystalline::Lightweight::Query.new(source_index, secondary: early),
+      Marmennill::Lightweight::Query.new(source_index, secondary: early),
       build_program_definition_query(source),
     ]
 
@@ -1231,13 +1231,13 @@ describe "indexed call dispatch" do
         {lines.index! { |l| l.strip == "durable?" }, "durable?", [queue_durable, durable_queue_durable]},
       }.each do |line_num, token, expected|
         col = lines[line_num].rindex(token).not_nil!
-        locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
+        locs = Marmennill::Lightweight::Definitions.definitions(source, file_uri, line_num, col, query)
         locs.should_not be_nil, "expected definitions for #{token}"
         locs.not_nil!.map(&.range.start.line).sort.should eq(expected.sort), "mismatch for #{token}"
       end
 
       obj_line = lines.index! { |l| l.includes?("obj.to_s") }
-      obj_locs = Crystalline::Lightweight::Definitions.definitions(source, file_uri, obj_line, lines[obj_line].rindex("to_s").not_nil!, query)
+      obj_locs = Marmennill::Lightweight::Definitions.definitions(source, file_uri, obj_line, lines[obj_line].rindex("to_s").not_nil!, query)
       obj_locs.should_not be_nil
       obj_locs.not_nil!.all? { |loc| loc.uri.ends_with?("/object.cr") }.should be_true
     end
@@ -1274,21 +1274,21 @@ describe "indexed call dispatch" do
     not_found_call = lines.index! { |l| l.includes?(%(not_found("missing"))) }
     raise_call = lines.index! { |l| l.includes?(%(raise "empty")) }
 
-    source_index = Crystalline::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
     dirty_source = source + "\n"
-    overlay_index = Crystalline::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
-    early = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    overlay_index = Marmennill::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
+    early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
 
     [
-      {source, Crystalline::Lightweight::Query.new(source_index, secondary: early)},
-      {dirty_source, Crystalline::Lightweight::Query.new(source_index, overlay: overlay_index, secondary: early)},
+      {source, Marmennill::Lightweight::Query.new(source_index, secondary: early)},
+      {dirty_source, Marmennill::Lightweight::Query.new(source_index, overlay: overlay_index, secondary: early)},
       {source, build_program_definition_query(source)},
     ].each do |text, query|
-      locs = Crystalline::Lightweight::Definitions.definitions(text, file_uri, not_found_call, lines[not_found_call].index("not_found").not_nil!, query)
+      locs = Marmennill::Lightweight::Definitions.definitions(text, file_uri, not_found_call, lines[not_found_call].index("not_found").not_nil!, query)
       locs.should_not be_nil
       locs.not_nil!.map(&.range.start.line).should eq([not_found_def])
 
-      raise_locs = Crystalline::Lightweight::Definitions.definitions(text, file_uri, raise_call, lines[raise_call].index("raise").not_nil!, query)
+      raise_locs = Marmennill::Lightweight::Definitions.definitions(text, file_uri, raise_call, lines[raise_call].index("raise").not_nil!, query)
       raise_locs.should_not be_nil
       raise_locs.not_nil!.first.uri.should end_with("/raise.cr")
     end

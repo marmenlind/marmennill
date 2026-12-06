@@ -1,12 +1,13 @@
-name: crystalline
+name: marmennill
 version: 0.20.0
 
 authors:
+  - Olle Marmenlind <olle@marmenlind.com>
   - Julien Elbaz <elbywan@hotmail.com>
 
 targets:
-  crystalline:
-    main: src/crystalline.cr
+  marmennill:
+    main: src/marmennill.cr
   sentry:
     main: lib/sentry/src/sentry_cli.cr
 

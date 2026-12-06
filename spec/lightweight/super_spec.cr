@@ -1,6 +1,6 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
 
 private SUPER_SOURCE = <<-CRYSTAL
   module Routing
@@ -137,17 +137,17 @@ private SUPER_SOURCE = <<-CRYSTAL
   CRYSTAL
 
 private def super_queries(source = SUPER_SOURCE, *, top_level = true, &)
-  path = File.join(Dir.tempdir, "crystalline-super-#{Random::Secure.hex(8)}.cr")
+  path = File.join(Dir.tempdir, "marmennill-super-#{Random::Secure.hex(8)}.cr")
   File.write(path, source)
   uri = URI.parse("file://#{path}")
   begin
-    index = Crystalline::Lightweight::Index.from_source(source, path).not_nil!
-    yield Crystalline::Lightweight::Query.new(index), uri
-    Crystalline::EnvironmentConfig.run
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    yield Marmennill::Lightweight::Query.new(index), uri
+    Marmennill::EnvironmentConfig.run
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-    result = Crystalline::Analysis.compile(server, uri, lib_path: File.join(Dir.current, "lib"), top_level: top_level, ignore_diagnostics: true).not_nil!
-    summary = Crystalline::Lightweight::Summary.from_result(result) unless top_level
-    yield Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.from_program(result.program), summary), uri
+    result = Marmennill::Analysis.compile(server, uri, lib_path: File.join(Dir.current, "lib"), top_level: top_level, ignore_diagnostics: true).not_nil!
+    summary = Marmennill::Lightweight::Summary.from_result(result) unless top_level
+    yield Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.from_program(result.program), summary), uri
   ensure
     File.delete(path)
   end
@@ -177,7 +177,7 @@ describe "super dispatch" do
     super_queries do |query, uri|
       locations = ->(prefix : String) {
         line, column = super_position(prefix)
-        Crystalline::Lightweight::Definitions.definitions(SUPER_SOURCE, uri, line, column, query).not_nil!.map { |loc| {loc.uri, loc.range.start.line} }
+        Marmennill::Lightweight::Definitions.definitions(SUPER_SOURCE, uri, line, column, query).not_nil!.map { |loc| {loc.uri, loc.range.start.line} }
       }
       targets.each do |prefix, declaration|
         locations.call(prefix).should eq([{uri.to_s, lines.index!(declaration)}])
@@ -204,20 +204,20 @@ describe "super dispatch" do
     super_queries do |query, _|
       types.each do |prefix, expected|
         line, column = super_position(prefix)
-        hover = Crystalline::Lightweight::Hover.hover(SUPER_SOURCE, line, column, query).should_not be_nil
+        hover = Marmennill::Lightweight::Hover.hover(SUPER_SOURCE, line, column, query).should_not be_nil
         hover.contents.as(LSP::MarkupContent).value.lines[1].should end_with(") : #{expected}")
       end
       line, column = super_position("details =")
-      hover = Crystalline::Lightweight::Hover.hover(SUPER_SOURCE, line, column, query).should_not be_nil
+      hover = Marmennill::Lightweight::Hover.hover(SUPER_SOURCE, line, column, query).should_not be_nil
       hover.contents.as(LSP::MarkupContent).value.lines[1].should eq("Routing::Parent#details(value : Int32)")
       line = SUPER_SOURCE.lines.index!(&.includes?("{forwarded, empty, changed}"))
       {"forwarded" => "String", "empty" => "Symbol", "changed" => "Int64"}.each do |name, expected|
         column = SUPER_SOURCE.lines[line].index!(name)
-        hover = Crystalline::Lightweight::Hover.hover(SUPER_SOURCE, line, column, query).should_not be_nil
+        hover = Marmennill::Lightweight::Hover.hover(SUPER_SOURCE, line, column, query).should_not be_nil
         hover.contents.as(LSP::MarkupContent).value.lines[1].should eq("#{name} : #{expected}")
       end
       line = SUPER_SOURCE.lines.size - 1
-      hover = Crystalline::Lightweight::Hover.hover(SUPER_SOURCE, line, SUPER_SOURCE.lines.last.index!("echo"), query).should_not be_nil
+      hover = Marmennill::Lightweight::Hover.hover(SUPER_SOURCE, line, SUPER_SOURCE.lines.last.index!("echo"), query).should_not be_nil
       hover.contents.as(LSP::MarkupContent).value.lines[1].should eq("Routing::Parent#echo(value : Int32) : String")
     end
   end
@@ -249,12 +249,12 @@ describe "super dispatch" do
       end
       CRYSTAL
     uri = URI.parse("file:///tmp/invalid_super.cr")
-    index = Crystalline::Lightweight::Index.from_source(source, uri.decoded_path).not_nil!
-    query = Crystalline::Lightweight::Query.new(index)
+    index = Marmennill::Lightweight::Index.from_source(source, uri.decoded_path).not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
     source.lines.each_with_index do |line, row|
       next unless column = line.index("super")
-      Crystalline::Lightweight::Definitions.definitions(source, uri, row, column, query).should be_nil
-      Crystalline::Lightweight::Hover.hover(source, row, column, query).should be_nil
+      Marmennill::Lightweight::Definitions.definitions(source, uri, row, column, query).should be_nil
+      Marmennill::Lightweight::Hover.hover(source, row, column, query).should be_nil
     end
   end
 
@@ -263,7 +263,7 @@ describe "super dispatch" do
     line, column = super_position("details =")
     signatures = [] of String
     super_queries(source, top_level: false) do |query, _|
-      hover = Crystalline::Lightweight::Hover.hover(source, line, column, query).should_not be_nil
+      hover = Marmennill::Lightweight::Hover.hover(source, line, column, query).should_not be_nil
       signatures << hover.contents.as(LSP::MarkupContent).value.lines[1]
     end
     signature = "Routing::Parent#details(value : Int32)"
@@ -272,12 +272,12 @@ describe "super dispatch" do
 
   it "reads the reassigned parameter from a parent edited at the same location" do
     path = "/tmp/reassigned_super.cr"
-    saved = Crystalline::Lightweight::Index.from_source(SUPER_SOURCE, path).not_nil!
+    saved = Marmennill::Lightweight::Index.from_source(SUPER_SOURCE, path).not_nil!
     source = SUPER_SOURCE.sub(%(value = "changed"), "value = 7_i64")
-    edited = Crystalline::Lightweight::Index.from_source(source, path).not_nil!
-    query = Crystalline::Lightweight::Query.new(saved, overlay: edited)
+    edited = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    query = Marmennill::Lightweight::Query.new(saved, overlay: edited)
     line, column = super_position("forwarded =")
-    hover = Crystalline::Lightweight::Hover.hover(source, line, column, query).should_not be_nil
+    hover = Marmennill::Lightweight::Hover.hover(source, line, column, query).should_not be_nil
     hover.contents.as(LSP::MarkupContent).value.lines[1].should eq("Routing::Parent#echo(value : Int32) : Int64")
   end
 end

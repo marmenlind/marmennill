@@ -1,9 +1,9 @@
 require "spec"
 require "lsp/server"
-require "../../src/crystalline/lightweight/semantic_tokens"
+require "../../src/marmennill/lightweight/semantic_tokens"
 
 private def decode_tokens(source : String) : Array({Int32, Int32, Int32, Int32})
-  tokens = Crystalline::Lightweight::SemanticTokens.tokens(source)
+  tokens = Marmennill::Lightweight::SemanticTokens.tokens(source)
   return [] of {Int32, Int32, Int32, Int32} unless tokens
 
   data = tokens.data
@@ -26,11 +26,11 @@ private def token_type(source : String, line : Int32, character : Int32) : Int32
   decode_tokens(source).find { |token| token[0] == line && token[1] == character }.try &.[3]
 end
 
-describe Crystalline::Lightweight::SemanticTokens do
+describe Marmennill::Lightweight::SemanticTokens do
   it "announces a legend matching the emitted types" do
-    legend = Crystalline::Lightweight::SemanticTokens.legend
+    legend = Marmennill::Lightweight::SemanticTokens.legend
 
-    legend.token_types.size.should eq(Crystalline::Lightweight::SemanticTokens::TOKEN_TYPES.size)
+    legend.token_types.size.should eq(Marmennill::Lightweight::SemanticTokens::TOKEN_TYPES.size)
     legend.token_types.includes?("method").should be_true
     legend.token_types.includes?("variable").should be_true
     legend.token_modifiers.should be_empty
@@ -149,7 +149,7 @@ describe Crystalline::Lightweight::SemanticTokens do
   end
 
   it "returns nothing for a buffer without tokens" do
-    Crystalline::Lightweight::SemanticTokens.tokens("").should be_nil
-    Crystalline::Lightweight::SemanticTokens.tokens("  \n").should be_nil
+    Marmennill::Lightweight::SemanticTokens.tokens("").should be_nil
+    Marmennill::Lightweight::SemanticTokens.tokens("  \n").should be_nil
   end
 end

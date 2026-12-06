@@ -1,15 +1,15 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/lightweight/signature_help"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/lightweight/signature_help"
 
 # The cursor marker, removed from the source before the request.
 SIGNATURE_HELP_CURSOR = "‸"
 
 private def build_signature_query(source : String)
-  index = Crystalline::Lightweight::Index.from_source(source)
+  index = Marmennill::Lightweight::Index.from_source(source)
   raise "expected syntax index" unless index
-  Crystalline::Lightweight::Query.new(index)
+  Marmennill::Lightweight::Query.new(index)
 end
 
 private def locate_signature_cursor(source : String) : {String, Int32, Int32}
@@ -18,23 +18,23 @@ private def locate_signature_cursor(source : String) : {String, Int32, Int32}
   prefix = stripped[0, marker]
   if newline = prefix.rindex('\n')
     line = prefix[newline + 1..]
-    {stripped, prefix.count('\n'), Crystalline::PositionUtils.char_to_utf16_index(line, line.size)}
+    {stripped, prefix.count('\n'), Marmennill::PositionUtils.char_to_utf16_index(line, line.size)}
   else
-    {stripped, 0, Crystalline::PositionUtils.char_to_utf16_index(prefix, prefix.size)}
+    {stripped, 0, Marmennill::PositionUtils.char_to_utf16_index(prefix, prefix.size)}
   end
 end
 
 private def signature_help(source : String, query_source : String? = nil) : LSP::SignatureHelp?
   stripped, line_number, column_number = locate_signature_cursor(source)
   query = build_signature_query(query_source || stripped)
-  Crystalline::Lightweight::SignatureHelp.help(stripped, line_number, column_number, query)
+  Marmennill::Lightweight::SignatureHelp.help(stripped, line_number, column_number, query)
 end
 
 private def signature_labels(help : LSP::SignatureHelp) : Array(String)
   help.signatures.map(&.label)
 end
 
-describe Crystalline::Lightweight::SignatureHelp do
+describe Marmennill::Lightweight::SignatureHelp do
   it "reports the active parameter of a plain call" do
     source = <<-CRYSTAL
       def foo(a : Int32, b : Int32, c : Int32)
@@ -54,7 +54,7 @@ describe Crystalline::Lightweight::SignatureHelp do
 
   it "returns nil without a query" do
     source = "def foo(a, b)\nend\n\nfoo(1, )\n"
-    Crystalline::Lightweight::SignatureHelp.help(source, 3, 6, nil).should be_nil
+    Marmennill::Lightweight::SignatureHelp.help(source, 3, 6, nil).should be_nil
   end
 
   it "counts only top-level commas of nested calls" do
@@ -313,7 +313,7 @@ describe Crystalline::Lightweight::SignatureHelp do
   it "resolves a plain call in an unparseable buffer" do
     query_source = "def foo(a : Int32, b : Int32)\nend\n"
     broken = "def foo(a : Int32, b : Int32)\nend\nfoo(1, ‸"
-    Crystalline::Lightweight::Index.from_source(broken.sub(SIGNATURE_HELP_CURSOR, "")).should be_nil
+    Marmennill::Lightweight::Index.from_source(broken.sub(SIGNATURE_HELP_CURSOR, "")).should be_nil
 
     help = signature_help(broken, query_source)
     help.should_not be_nil

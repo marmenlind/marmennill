@@ -1,15 +1,15 @@
 <div align="center">
 	<img src="assets/icon.svg" width="128" height="128" />
-	<h1>crystalline</h1>
+	<h1>marmennill</h1>
   <h3>A Language Server for Crystal.</h3>
-  <a href="https://github.com/elbywan/crystalline/actions?query=branch%3Amaster+workflow%3ABuild"><img alt="Build Status" src="https://github.com/elbywan/crystalline/workflows/Build/badge.svg?branch=master"></a>
-  <a href="https://github.com/elbywan/crystalline/tags"><img alt="GitHub tag (latest SemVer)" src="https://img.shields.io/github/v/tag/elbywan/crystalline"></a>
-  <a href="https://github.com/elbywan/crystalline/blob/master/LICENSE"><img alt="GitHub" src="https://img.shields.io/github/license/elbywan/crystalline"></a>
+  <a href="https://github.com/marmenlind/marmennill/actions?query=branch%3Amaster+workflow%3ABuild"><img alt="Build Status" src="https://github.com/marmenlind/marmennill/workflows/Build/badge.svg?branch=master"></a>
+  <a href="https://github.com/marmenlind/marmennill/tags"><img alt="GitHub tag (latest SemVer)" src="https://img.shields.io/github/v/tag/marmenlind/marmennill"></a>
+  <a href="https://github.com/marmenlind/marmennill/blob/master/LICENSE"><img alt="GitHub" src="https://img.shields.io/github/license/marmenlind/marmennill"></a>
 </div>
 
 <hr/>
 
-**`Crystalline` is an implementation of the
+**`Marmennill` is an implementation of the
 [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
 written in and for the [Crystal Language](https://crystal-lang.org/). It aims to
 provide limited language features (like go-to, autocompletion, syntax and
@@ -23,7 +23,7 @@ semantic checking) and ease development with any compatible code editor.**
 > regularly adding new features or fixing bugs. My time is **very** limited and I have
 > other projects that I want to work on.
 >
-> Crystalline begun as a fun experiment because at the time there was no working LSP for
+> Marmennill builds on [elbywan/crystalline](https://github.com/elbywan/crystalline) (MIT), which begun as a fun experiment because at the time there was no working LSP for
 > Crystal, and was written mainly to cater to my own needs - on my free time. I was happy to
 > open-source it and share it with the community because I thought it could be
 > useful to others.
@@ -32,7 +32,7 @@ semantic checking) and ease development with any compatible code editor.**
 > trash-talking the project in the (un)official discord channel, telling users
 > to avoid using it and spreading misinformation, which I am not cool with.
 >
-> Crystalline has a bunch of issues, but if you know what you are doing, it can be a very
+> Marmennill has a bunch of issues, but if you know what you are doing, it can be a very
 > useful tool. I know that because I am the primary user of it.
 >
 > Due to the nature of the Crystal language and the way the compiler works, it
@@ -58,7 +58,7 @@ Building from source does take a long time._
 
 ### Compatibility
 
-| Crystal   | Crystalline |
+| Crystal   | Marmennill |
 | --------- | ----------- |
 | **1.21**  | **0.20**    |
 
@@ -69,15 +69,15 @@ Building from source does take a long time._
 ##### Linux (x86_64)
 
 ```sh
-wget https://github.com/elbywan/crystalline/releases/latest/download/crystalline_x86_64-unknown-linux-musl.gz -O crystalline.gz &&\
-gzip -d crystalline.gz &&\
-chmod u+x crystalline
+wget https://github.com/marmenlind/marmennill/releases/latest/download/marmennill_x86_64-unknown-linux-musl.gz -O marmennill.gz &&\
+gzip -d marmennill.gz &&\
+chmod u+x marmennill
 ```
 
 ###### ArchLinux
 
 ```sh
-yay -S crystalline
+yay -S marmennill
 ```
 
 ##### MacOS
@@ -85,17 +85,17 @@ yay -S crystalline
 Install using [homebrew](https://brew.sh):
 
 ```sh
-brew install crystalline
+brew install marmennill
 ```
 
 #### Specific release
 
-[See the releases page.](https://github.com/elbywan/crystalline/releases)
+[See the releases page.](https://github.com/marmenlind/marmennill/releases)
 
 #### Specific commit
 
 [Binaries are uploaded as artifacts during the CI
-build.](https://github.com/elbywan/crystalline/actions)
+build.](https://github.com/marmenlind/marmennill/actions)
 
 ### Build from source
 
@@ -108,16 +108,16 @@ In the `.shard.yml` file:
 
 ```yml
 development_dependencies:
-  crystalline:
-    github: elbywan/crystalline
+  marmennill:
+    github: marmenlind/marmennill
     branch: master
 ```
 
 Then:
 
 ```sh
-# Produces a binary at ./bin/crystalline
-shards build crystalline --release --no-debug --progress
+# Produces a binary at ./bin/marmennill
+shards build marmennill --release --no-debug --progress
 ```
 
 On Crystal 1.21+ the execution-contexts runtime is used by default and
@@ -128,11 +128,11 @@ multithreaded runtime instead.
 #### Global install
 
 ```sh
-git clone https://github.com/elbywan/crystalline
-cd crystalline
+git clone https://github.com/marmenlind/marmennill
+cd marmennill
 shards install
 mkdir bin
-crystal build ./src/crystalline.cr  -o ./bin/crystalline --release --no-debug --progress
+crystal build ./src/marmennill.cr  -o ./bin/marmennill --release --no-debug --progress
 ```
 
 #### Known Build Issues
@@ -142,7 +142,7 @@ _Potential errors when building from source._
 <details><summary><strong>llvm-config path</strong></summary>
 <p>
 
-`llvm` is required in order to build `crystalline`, if you get the following
+`llvm` is required in order to build `marmennill`, if you get the following
 error message it means that the crystal compiler is unable to locate the
 `llvm-config` binary:
 
@@ -168,7 +168,7 @@ declaration would solve the issue:
 # Prepend the command with this:
 env LLVM_CONFIG=/usr/local/opt/llvm/bin/llvm-config
 # For Example:
-env LLVM_CONFIG=/usr/local/opt/llvm/bin/llvm-config crystal build ./src/crystalline.cr  -o ./bin/crystalline --release --no-debug
+env LLVM_CONFIG=/usr/local/opt/llvm/bin/llvm-config crystal build ./src/marmennill.cr  -o ./bin/marmennill --release --no-debug
 ```
 
 > Replace `env` by `export` on Debian and derived (Ubuntu, Mint, ...)
@@ -204,7 +204,7 @@ Or just use a different LLVM major version until this issue is fixed upstream.
 
 ## Usage
 
-`Crystalline` is meant to be used alongside an editor extension.
+`Marmennill` is meant to be used alongside an editor extension.
 
 #### VSCode
 
@@ -221,12 +221,12 @@ Or just use a different LLVM major version until this issue is fixed upstream.
 
 #### Vim/Neovim
 
-Using Conquer of Completion we can configure Crystalline as our LSP backend and get all the features of Crystalline
+Using Conquer of Completion we can configure Marmennill as our LSP backend and get all the features of Marmennill
 we would get with VSCode.
 
 - Download [vim-crystal](https://github.com/vim-crystal/vim-crystal) plugin.
 - Download [CoC](https://github.com/neoclide/coc.nvim) plugin.
-- Make sure `crystalline` binary is in your PATH.
+- Make sure `marmennill` binary is in your PATH.
 
 Add the following snippet to your `coc-settings.json` file:
 
@@ -234,7 +234,7 @@ Add the following snippet to your `coc-settings.json` file:
 {
 "languageserver": {
     "crystal": {
-      "command": "crystalline",
+      "command": "marmennill",
       "args": [
         "--stdio"
       ],
@@ -251,10 +251,10 @@ Add the following snippet to your `coc-settings.json` file:
 
 - Download the `crystal-mode` [package](https://melpa.org/#/crystal-mode).
 - Download the `lsp-mode` [package](https://melpa.org/#/lsp-mode).
-- Make sure `crystalline` binary is in your PATH.
+- Make sure `marmennill` binary is in your PATH.
 
 At the moment, `lsp-mode` only knows about `scry` as the Crystal language server. So, to get it working
-with `crystalline` we need to configure `lsp-mode` to look for `crystalline`.
+with `marmennill` we need to configure `lsp-mode` to look for `marmennill`.
 
 You can use the following config snippet to achieve this:
 ```elisp
@@ -262,19 +262,19 @@ You can use the following config snippet to achieve this:
   (add-to-list 'lsp-language-id-configuration
                '(crystal-mode . "crystal"))
   (lsp-register-client
-  (make-lsp-client :new-connection (lsp-stdio-connection '("crystalline"))
+  (make-lsp-client :new-connection (lsp-stdio-connection '("marmennill"))
                    :activation-fn (lsp-activate-on "crystal")
                    :priority '1
-                   :server-id 'crystalline)))
+                   :server-id 'marmennill)))
 ```
 
-This will give higher priority to `crystalline`, and Emacs should automatically connect to the
+This will give higher priority to `marmennill`, and Emacs should automatically connect to the
 backend whenever you're in `crystal-mode`.
 
 
 ### Entry point
 
-**Important:** Crystalline will try to determine which file is best suited as an
+**Important:** Marmennill will try to determine which file is best suited as an
 entry point when providing language features.
 
 The default behaviour is to check the `shard.yml` file for a `target` entry
@@ -292,20 +292,20 @@ With the configuration above, every file required by `src/entry.cr` will use
 `src/entry.cr` as the entry point.
 
 If this `shard.yml` entry is not present, or if the file is not part of the main
-dependency tree then `crystalline` will use the file itself as the entry point.
+dependency tree then `marmennill` will use the file itself as the entry point.
 
 **To override this behaviour**, you can add a configuration key in the
 `shard.yml` file.
 
 ```yml
-crystalline:
-  main: .crystalline_main.cr
+marmennill:
+  main: .marmennill_main.cr
 ```
 
 This can be extremely important to understand when you are writing a code
 library that does not call any of its own methods - it will skip code analysis.
 In this case, and if you are writing `specs`, you should point to a file that
-require the specs (or anything calling the library) and then `crystalline` will
+require the specs (or anything calling the library) and then `marmennill` will
 use it as the entry point.
 
 ```crystal
@@ -319,7 +319,7 @@ require "./spec/**"
 If you have multiple Crystal projects in a single folder (e.g. a monorepo), you can add a `projects` field in the root `shard.yml` file, containing an array of paths or globs to the underlying Crystal projects:
 
 ```yml
-crystalline:
+marmennill:
   projects:
     - projects/my_project_1
     - workspaces/**
@@ -329,12 +329,12 @@ Each of these projects must contain the `shard.yml`, ideally with the entry poin
 
 ### Compilation flags
 
-To use specific compilation flags, you can add a `crystalline/flags` key in the
+To use specific compilation flags, you can add a `marmennill/flags` key in the
 `shard.yml` file. They are passed to the compiler when type-checking the
 project:
 
 ```yml
-crystalline:
+marmennill:
   flags:
     - execution_context
 ```
@@ -344,7 +344,7 @@ selects the legacy multithreaded runtime on older versions.
 
 ## Features
 
-**Disclaimer: `Crystalline` is not as extensive in terms of features as other
+**Disclaimer: `Marmennill` is not as extensive in terms of features as other
 Language Servers but still provides very convenient tools.**
 
 #### Code Diagnostics
@@ -405,11 +405,11 @@ closest-type-first. A background compile refines the results once it finishes.
 ## Limitations
 
 - Memory usage is high due to the boehm GC behaviour and the crystal compiler
-  itself. See: https://github.com/elbywan/crystalline/issues/23
+  itself. See: https://github.com/marmenlind/marmennill/issues/23
 
 - Due to Crystal having a wide type inference system (which is incredibly
   convenient and practical), compilation times can unfortunately be relatively
-  long for big projects and depending on the hardware. Crystalline mitigates
+  long for big projects and depending on the hardware. Marmennill mitigates
   this by answering hover, completion and go-to requests immediately from a
   lightweight source index while the full compile runs in the background, and
   by caching compilation outcome when possible.
@@ -434,7 +434,7 @@ closest-type-first. A background compile refines the results once it finishes.
 
 ### Dev build
 
-[Sentry](https://github.com/samueleaton/sentry) is used to re-build crystalline
+[Sentry](https://github.com/samueleaton/sentry) is used to re-build marmennill
 in debug mode on code change.
 
 ```sh
@@ -454,7 +454,7 @@ LSP::Log.info { "log" }
 ```
 
 Debug logs are deactivated by default, uncomment this line in
-`src/crystalline/main.cr` to enable them:
+`src/marmennill/main.cr` to enable them:
 
 ```crystal
 # Uncomment:
@@ -463,7 +463,7 @@ Debug logs are deactivated by default, uncomment this line in
 
 ## Contributing
 
-1. Fork it (<https://github.com/elbywan/crystalline/fork>)
+1. Fork it (<https://github.com/marmenlind/marmennill/fork>)
 2. Create your feature branch (`git checkout -b my-new-feature`)
 3. Commit your changes (`git commit -am 'Add some feature'`)
 4. Push to the branch (`git push origin my-new-feature`)
@@ -471,7 +471,7 @@ Debug logs are deactivated by default, uncomment this line in
 
 **Please always `crystal tool format` your code!**
 
-## [Contributors](https://github.com/elbywan/crystalline/graphs/contributors)
+## [Contributors](https://github.com/marmenlind/marmennill/graphs/contributors)
 
 ## Credit
 
@@ -483,10 +483,10 @@ Debug logs are deactivated by default, uncomment this line in
 
 ## Trivia
 
-#### Why the name `crystalline`?
+#### Why the name `marmennill`?
 
 Aside of the obvious reasons (crystal-lang), `cristaline` is a famous bottled
 water brand in France that published silly TV commercials. It is pronounced the
-same as `crystalline`.
+same as `marmennill`.
 
 ![guy roux](assets/guyroux.gif)

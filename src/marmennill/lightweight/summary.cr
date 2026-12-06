@@ -1,0 +1,228 @@
+require "./contracts"
+require "./index"
+require "./type_utils"
+
+module Marmennill::Lightweight
+  record MethodSite, filename : String, line : Int32, column : Int32, name : String do
+    def self.for(method : Crystal::Def | MethodInfo, filename : String? = nil) : self?
+      if (loc = method.name_location) && (file = filename || loc.filename.as?(String))
+        new(file, loc.line_number, loc.column_number, method.name)
+      end
+    end
+  end
+
+  class SummaryType
+    include NamedMethods
+
+    getter name : String
+    getter method_contracts = {} of String => Array(MethodContract)
+    getter instance_vars = {} of String => Array(String)
+    getter class_vars = {} of String => Array(String)
+
+    def initialize(@name : String)
+    end
+  end
+
+  class Summary
+    include TypeLookup
+    alias FieldTypes = Hash(String, Array(String))
+    getter types = {} of String => SummaryType
+    class MethodBody
+      getter arguments = FieldTypes.new
+      getter virtual_arguments = {} of String => Set(String)
+      getter fields = [] of FieldTypes
+      getter bindings = [] of Hash(String, String)
+
+      def add_argument(name : String, type : Crystal::Type)
+        types = arguments[name] ||= [] of String
+        TypeUtils.expand_type_names(type.to_s).each do |raw|
+          value = raw.lchop("::")
+          types << value unless types.includes?(value)
+        end
+        if type.is_a?(Crystal::UnionType)
+          type.union_types.each { |member| record_virtual_argument(name, member) }
+        else
+          record_virtual_argument(name, type)
+        end
+      end
+
+      private def record_virtual_argument(name, type)
+        if type.virtual? || type.virtual_metaclass? || type.module?
+          (virtual_arguments[name] ||= Set(String).new) << type.devirtualize.to_s.lchop("::")
+        end
+      end
+
+      def instance_vars
+        fields.reduce? { |left, right| left.merge(right) { |_, previous, added| previous | added } }
+      end
+    end
+
+    getter method_bodies = {} of MethodSite => MethodBody
+    @visited_types = Set(String).new
+
+    def self.from_result(result : Crystal::Compiler::Result) : self
+      new.tap do |summary|
+        summary.process_type(result.program)
+        summary.read_method_bodies(result.program)
+        summary.prepare_lookup_tables
+        summary.types.each_value(&.prepare_method_lookup)
+      end
+    end
+
+    def type(name : String) : SummaryType?
+      @types[name]?
+    end
+
+    protected def process_type(type : Crystal::Type)
+      # The type graph can contain cycles (metaclasses, generic
+      # instantiations): never process the same type twice.
+      return unless @visited_types.add?(type.to_s)
+      if type.is_a?(Crystal::NamedType) || type.is_a?(Crystal::Program) || type.is_a?(Crystal::FileModule)
+        type.types?.try &.each_value do |inner_type|
+          process_type(inner_type)
+        end
+      end
+
+      if type.is_a?(Crystal::GenericType)
+        type.each_instantiated_type do |instance|
+          process_type(instance)
+        end
+      end
+
+      summarize_type(type)
+      process_type(type.metaclass) if type.metaclass != type
+
+      if type.is_a?(Crystal::DefInstanceContainer)
+        type.def_instances.each_value { |typed_def| summarize_typed_def(type, typed_def) }
+      end
+    end
+
+    protected def read_method_bodies(program : Crystal::Program)
+      fields_by_type = {} of Crystal::Type => FieldTypes
+      program.method_body_instances.each do |definition, instances|
+        next unless site = MethodSite.for(definition)
+        body = @method_bodies[site] ||= MethodBody.new
+        instances.arguments.each do |name, types|
+          next if types.includes?(nil)
+          types.each { |type| body.add_argument(name, type.not_nil!) }
+        end
+        instances.receivers.each do |receiver|
+          fields = fields_by_type[receiver] ||= concrete_fields(receiver)
+          body.fields << fields unless fields.empty? || body.fields.any?(&.same?(fields))
+        end
+        instances.bindings.each do |scope, free_vars|
+          mapping = {} of String => String
+          if scope && !scope.unbound?
+            scope.type_vars.each do |name, value|
+              mapping[name] = value.type.to_s if value.is_a?(Crystal::Var) && value.type?
+            end
+          end
+          definition.free_vars.try &.each { |name| mapping.delete(name) }
+          free_vars.try &.each do |name, value|
+            mapping[name] = value.to_s if value.is_a?(Crystal::Type) && !value.unbound?
+          end
+          body.bindings << mapping unless body.bindings.includes?(mapping)
+        end
+      end
+    end
+
+    private def concrete_fields(type : Crystal::Type) : FieldTypes
+      if type.is_a?(Crystal::GenericClassInstanceType) && !type.unbound?
+        FieldTypes.new.tap { |fields| read_instance_vars(type, fields) }
+      elsif type.is_a?(Crystal::NonGenericClassType) && (summary = @types[type.to_s]?)
+        summary.instance_vars
+      else
+        FieldTypes.new
+      end
+    end
+
+    private def read_instance_vars(type : Crystal::Type, fields : FieldTypes)
+      return unless type.allows_instance_vars?
+      type.all_instance_vars.each do |name, ivar|
+        if ivar_type = ivar.type?
+          key = name.starts_with?('@') ? name : "@#{name}"
+          fields[key] = TypeUtils.expand_type_names(ivar_type.to_s)
+        end
+      end
+    rescue
+    end
+
+    private def summarize_type(type : Crystal::Type)
+      return unless type.is_a?(Crystal::NamedType)
+
+      summary_type = ensure_type(type.to_s)
+
+      read_instance_vars(type, summary_type.instance_vars)
+
+      metaclass = type.metaclass
+      if metaclass.is_a?(Crystal::MetaclassType)
+        begin
+          metaclass.all_class_vars.each do |name, cvar|
+            if cvar_type = cvar.type?
+              summary_type.class_vars[name] = TypeUtils.expand_type_names(cvar_type.to_s)
+            end
+          end
+        rescue
+        end
+      end
+    end
+
+    private def summarize_typed_def(type : Crystal::Type, typed_def : Crystal::Def)
+      owner_name, class_method = owner_info(type)
+      return_type = typed_def.type?.try(&.to_s) || typed_def.body.type?.try(&.to_s)
+      return unless return_type
+
+      summary_type = ensure_type(owner_name)
+      location = typed_def.location
+      name_location = typed_def.name_location
+      if location && location.filename.is_a?(Crystal::VirtualFile)
+        if expanded = location.expanded_location
+          name_location = expanded
+        end
+      end
+      method = MethodInfo.new(
+        name: typed_def.name.to_s,
+        owner: owner_name,
+        original_owner: typed_def.original_owner?.try { |original| owner_info(original)[0] },
+        args: typed_def.args.map { |arg|
+          restriction = arg.type?.try(&.to_s) || arg.restriction.try(&.to_s)
+          ArgInfo.new(name: arg.name.to_s, restriction: restriction)
+        },
+        return_type: return_type,
+        class_method: class_method,
+        doc: typed_def.doc,
+        location: Lightweight.source_location(location),
+        name_location: Lightweight.source_location(name_location),
+        name_size: typed_def.name.to_s.size,
+        yields: !!typed_def.block_arity,
+      )
+
+      existing_index = summary_type.methods.index do |existing|
+        Index.same_method?(existing, method)
+      end
+
+      if existing_index
+        summary_type.methods[existing_index] = method
+      else
+        summary_type.methods << method
+      end
+
+      contracts = summary_type.method_contracts[method.name] ||= [] of MethodContract
+      Contracts.derive(owner_name, method).each do |contract|
+        contracts << contract unless contracts.includes?(contract)
+      end
+    end
+
+    private def owner_info(type : Crystal::Type) : {String, Bool}
+      if type.is_a?(Crystal::MetaclassType)
+        {type.instance_type.to_s, true}
+      else
+        {type.to_s, false}
+      end
+    end
+
+    private def ensure_type(name : String) : SummaryType
+      @types[name] ||= SummaryType.new(name)
+    end
+  end
+end

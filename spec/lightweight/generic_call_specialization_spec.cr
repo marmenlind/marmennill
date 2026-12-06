@@ -1,12 +1,12 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
 
 private def generic_hover(source, query, line_fragment, token, *, filename : String? = nil)
   lines = source.lines
   row = lines.index!(&.includes?(line_fragment))
   col = lines[row].index!(token)
-  hover = Crystalline::Lightweight::Hover.hover(source, row, col, query, filename: filename).not_nil!
+  hover = Marmennill::Lightweight::Hover.hover(source, row, col, query, filename: filename).not_nil!
   hover.contents.as(LSP::MarkupContent).value.split("```")[1].lines.skip(1)
 end
 
@@ -15,15 +15,15 @@ describe "generic call specialization" do
     path = File.expand_path("../fixtures/generic_call_specialization.cr", __DIR__)
     source = File.read(path)
     uri = URI.parse("file://#{path}")
-    syntax = Crystalline::Lightweight::Index.from_source(source, path).not_nil!
-    prelude = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    syntax = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-    result = Crystalline::Analysis.compile(server, uri, fail_fast: true).not_nil!
-    compiled = Crystalline::Lightweight::Index.from_program(result.program)
-    summary = Crystalline::Lightweight::Summary.from_result(result)
+    result = Marmennill::Analysis.compile(server, uri, fail_fast: true).not_nil!
+    compiled = Marmennill::Lightweight::Index.from_program(result.program)
+    summary = Marmennill::Lightweight::Summary.from_result(result)
 
     [{syntax, nil}, {compiled, summary}].each do |base, summaries|
-      query = Crystalline::Lightweight::Query.new(base, summaries, secondary: prelude)
+      query = Marmennill::Lightweight::Query.new(base, summaries, secondary: prelude)
       active_file = summaries ? path : nil
 
       generic_hover(source, query, "numbers = Shelf::Box.new(1)", "new", filename: active_file).should eq(["Shelf::Box(T).new(item : T) : Shelf::Box(Int32)"])
@@ -77,8 +77,8 @@ describe "generic call specialization" do
       generic_hover(source, query, "|only,", "only", filename: active_file).should eq([summaries ? "only : String" : "only : T"])
 
       edited = source.sub("{ |number| Label.new }", "{ |number| unavailable }")
-      overlay = Crystalline::Lightweight::Index.from_source(edited, path).not_nil!
-      dirty = Crystalline::Lightweight::Query.new(base, summaries, overlay: overlay, secondary: prelude)
+      overlay = Marmennill::Lightweight::Index.from_source(edited, path).not_nil!
+      dirty = Marmennill::Lightweight::Query.new(base, summaries, overlay: overlay, secondary: prelude)
       generic_hover(edited, dirty, "labeled =", "labeled", filename: active_file).should eq(["labeled : Shelf::Box(U)"])
       generic_hover(edited, dirty, "|only,", "only", filename: active_file).should eq(["only : T"])
     end

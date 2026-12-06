@@ -1,6 +1,6 @@
-require "crystalline/main"
+require "marmennill/main"
 
-class Crystalline::Progress
+class Marmennill::Progress
   def report(server, *, async = false, &cb : Proc(String?))
     cb.call
   end
@@ -15,13 +15,13 @@ def measure_phase(name, &)
   value
 end
 
-Crystalline::EnvironmentConfig.run
+Marmennill::EnvironmentConfig.run
 server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-workspace = Crystalline::Workspace.new(server, "file:///corpora-dev/lavinmq")
+workspace = Marmennill::Workspace.new(server, "file:///corpora-dev/lavinmq")
 measure_phase("prelude") do
-  Crystalline::Lightweight::PreludeIndex.ensure_loaded
+  Marmennill::Lightweight::PreludeIndex.ensure_loaded
   deadline = Time.instant + 60.seconds
-  until Crystalline::Lightweight::PreludeIndex.get
+  until Marmennill::Lightweight::PreludeIndex.get
     raise "Prelude publication timed out" if Time.instant > deadline
     sleep 10.milliseconds
   end
@@ -31,7 +31,7 @@ workspace.projects.each do |project|
   result = measure_phase("full_compile_and_publication") { workspace.compile(server, project.entry_point?.not_nil!, ignore_diagnostics: true, wants_doc: true) }.not_nil!
   location = Crystal::Location.new("/corpora-dev/lavinmq/src/lavinmq/amqp/queue/queue.cr", 101, 9)
   10.times do |i|
-    nodes, context = measure_phase("query_#{i}") { Crystalline::Analysis.nodes_at_cursor(result, location) }
+    nodes, context = measure_phase("query_#{i}") { Marmennill::Analysis.nodes_at_cursor(result, location) }
     puts({nodes: nodes.size, variables: context.size}.to_json)
   end
 end

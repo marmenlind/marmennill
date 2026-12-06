@@ -1,17 +1,17 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/completion_context"
-require "../../src/crystalline/lightweight/completion"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/completion_context"
+require "../../src/marmennill/lightweight/completion"
 
 private def build_lightweight_query(source : String)
-  path = File.join(Dir.tempdir, "crystalline-lightweight-completion-#{Random::Secure.hex(8)}.cr")
+  path = File.join(Dir.tempdir, "marmennill-lightweight-completion-#{Random::Secure.hex(8)}.cr")
   File.write(path, source)
 
   begin
-    Crystalline::EnvironmentConfig.run
+    Marmennill::EnvironmentConfig.run
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-    result = Crystalline::Analysis.compile(
+    result = Marmennill::Analysis.compile(
       server,
       URI.parse("file://#{path}"),
       lib_path: File.join(Dir.current, "lib"),
@@ -19,8 +19,8 @@ private def build_lightweight_query(source : String)
       ignore_diagnostics: true,
     )
     raise "expected top-level semantic result" unless result
-    Crystalline::Lightweight::Query.new(
-      Crystalline::Lightweight::Index.from_program(result.program),
+    Marmennill::Lightweight::Query.new(
+      Marmennill::Lightweight::Index.from_program(result.program),
       secondary: prelude_index,
     )
   ensure
@@ -28,21 +28,21 @@ private def build_lightweight_query(source : String)
   end
 end
 
-private def prelude_index : Crystalline::Lightweight::Index
-  Crystalline::Lightweight::PreludeIndex.ensure_loaded
-  until (index = Crystalline::Lightweight::PreludeIndex.get)
+private def prelude_index : Marmennill::Lightweight::Index
+  Marmennill::Lightweight::PreludeIndex.ensure_loaded
+  until (index = Marmennill::Lightweight::PreludeIndex.get)
     sleep 50.milliseconds
   end
   index
 end
 
 private def build_syntax_query(source : String)
-  index = Crystalline::Lightweight::Index.from_source(source)
+  index = Marmennill::Lightweight::Index.from_source(source)
   raise "expected syntax index" unless index
-  Crystalline::Lightweight::Query.new(index)
+  Marmennill::Lightweight::Query.new(index)
 end
 
-describe Crystalline::Lightweight::Completion do
+describe Marmennill::Lightweight::Completion do
   it "completes instance methods from inferred local receiver types" do
     source = <<-CRYSTAL
       class Greeter
@@ -65,10 +65,10 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("greeter.gr") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       source,
       line_number,
       context.not_nil!,
@@ -108,10 +108,10 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("result.node.ac") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       source,
       line_number,
       context.not_nil!,
@@ -149,10 +149,10 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.strip == "proc" }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       source,
       line_number,
       context.not_nil!,
@@ -194,10 +194,10 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("@root_uri.") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       source,
       line_number,
       context.not_nil!,
@@ -231,10 +231,10 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("Greeter.bui") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       source,
       line_number,
       context.not_nil!,
@@ -273,10 +273,10 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("Helpers.gr") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       source,
       line_number,
       context.not_nil!,
@@ -307,10 +307,10 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("Greeter.bu") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       source,
       line_number,
       context.not_nil!,
@@ -346,10 +346,10 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("factory.build.sh") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       source,
       line_number,
       context.not_nil!,
@@ -389,10 +389,10 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
 
     self_line_number = lines.index! { |item| item.includes?("self.he") }
-    self_context = Crystalline::CompletionContext.detect(lines[self_line_number], lines[self_line_number].size - 1, nil)
+    self_context = Marmennill::CompletionContext.detect(lines[self_line_number], lines[self_line_number].size - 1, nil)
     self_context.should_not be_nil
 
-    self_items = Crystalline::Lightweight::Completion.complete(
+    self_items = Marmennill::Lightweight::Completion.complete(
       source,
       self_line_number,
       self_context.not_nil!,
@@ -403,10 +403,10 @@ describe Crystalline::Lightweight::Completion do
     self_items.not_nil!.map(&.insert_text).compact.should contain("hello")
 
     ivar_line_number = lines.index! { |item| item.includes?("@greeter.sh") }
-    ivar_context = Crystalline::CompletionContext.detect(lines[ivar_line_number], lines[ivar_line_number].size - 1, nil)
+    ivar_context = Marmennill::CompletionContext.detect(lines[ivar_line_number], lines[ivar_line_number].size - 1, nil)
     ivar_context.should_not be_nil
 
-    ivar_items = Crystalline::Lightweight::Completion.complete(
+    ivar_items = Marmennill::Lightweight::Completion.complete(
       source,
       ivar_line_number,
       ivar_context.not_nil!,
@@ -446,28 +446,28 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
 
     local_line_number = lines.index! { |item| item.strip == "loc" }
-    local_context = Crystalline::CompletionContext.detect(lines[local_line_number], lines[local_line_number].index("loc").not_nil! + 3, nil)
-    local_items = Crystalline::Lightweight::Completion.complete(source, local_line_number, local_context.not_nil!, query).not_nil!
+    local_context = Marmennill::CompletionContext.detect(lines[local_line_number], lines[local_line_number].index("loc").not_nil! + 3, nil)
+    local_items = Marmennill::Lightweight::Completion.complete(source, local_line_number, local_context.not_nil!, query).not_nil!
     local_items.map(&.insert_text).compact.should contain("local_copy")
 
     method_line_number = lines.index! { |item| item.strip == "top_lev" }
-    method_context = Crystalline::CompletionContext.detect(lines[method_line_number], lines[method_line_number].index("top_lev").not_nil! + 7, nil)
-    method_items = Crystalline::Lightweight::Completion.complete(source, method_line_number, method_context.not_nil!, query).not_nil!
+    method_context = Marmennill::CompletionContext.detect(lines[method_line_number], lines[method_line_number].index("top_lev").not_nil! + 7, nil)
+    method_items = Marmennill::Lightweight::Completion.complete(source, method_line_number, method_context.not_nil!, query).not_nil!
     method_items.map(&.insert_text).compact.should contain("top_level_name")
 
     self_line_number = lines.index! { |item| item.strip == "sel" }
-    self_context = Crystalline::CompletionContext.detect(lines[self_line_number], lines[self_line_number].index("sel").not_nil! + 3, nil)
-    self_items = Crystalline::Lightweight::Completion.complete(source, self_line_number, self_context.not_nil!, query).not_nil!
+    self_context = Marmennill::CompletionContext.detect(lines[self_line_number], lines[self_line_number].index("sel").not_nil! + 3, nil)
+    self_items = Marmennill::Lightweight::Completion.complete(source, self_line_number, self_context.not_nil!, query).not_nil!
     self_items.map(&.insert_text).compact.should contain("self")
 
     ivar_line_number = lines.index! { |item| item.strip == "@gre" }
-    ivar_context = Crystalline::CompletionContext.detect(lines[ivar_line_number], lines[ivar_line_number].index("@gre").not_nil! + 4, nil)
-    ivar_items = Crystalline::Lightweight::Completion.complete(source, ivar_line_number, ivar_context.not_nil!, query).not_nil!
+    ivar_context = Marmennill::CompletionContext.detect(lines[ivar_line_number], lines[ivar_line_number].index("@gre").not_nil! + 4, nil)
+    ivar_items = Marmennill::Lightweight::Completion.complete(source, ivar_line_number, ivar_context.not_nil!, query).not_nil!
     ivar_items.map(&.insert_text).compact.should contain("@greeter")
 
     type_line_number = lines.index! { |item| item.strip == "Gre" }
-    type_context = Crystalline::CompletionContext.detect(lines[type_line_number], lines[type_line_number].index("Gre").not_nil! + 3, nil)
-    type_items = Crystalline::Lightweight::Completion.complete(source, type_line_number, type_context.not_nil!, query).not_nil!
+    type_context = Marmennill::CompletionContext.detect(lines[type_line_number], lines[type_line_number].index("Gre").not_nil! + 3, nil)
+    type_items = Marmennill::Lightweight::Completion.complete(source, type_line_number, type_context.not_nil!, query).not_nil!
     type_items.map(&.insert_text).compact.should contain("Greeter")
   end
 
@@ -489,8 +489,8 @@ describe Crystalline::Lightweight::Completion do
     query = build_lightweight_query(isa_source)
     isa_lines = isa_source.lines(chomp: false)
     isa_line_number = isa_lines.index! { |item| item.includes?("candidate.sh") }
-    isa_context = Crystalline::CompletionContext.detect(isa_lines[isa_line_number], isa_lines[isa_line_number].size - 1, nil)
-    isa_items = Crystalline::Lightweight::Completion.complete(isa_source, isa_line_number, isa_context.not_nil!, query).not_nil!
+    isa_context = Marmennill::CompletionContext.detect(isa_lines[isa_line_number], isa_lines[isa_line_number].size - 1, nil)
+    isa_items = Marmennill::Lightweight::Completion.complete(isa_source, isa_line_number, isa_context.not_nil!, query).not_nil!
     isa_items.map(&.insert_text).compact.should contain("shout")
 
     truthy_source = <<-CRYSTAL
@@ -510,8 +510,8 @@ describe Crystalline::Lightweight::Completion do
     truthy_query = build_lightweight_query(truthy_source)
     truthy_lines = truthy_source.lines(chomp: false)
     truthy_line_number = truthy_lines.index! { |item| item.includes?("candidate.sh") }
-    truthy_context = Crystalline::CompletionContext.detect(truthy_lines[truthy_line_number], truthy_lines[truthy_line_number].size - 1, nil)
-    truthy_items = Crystalline::Lightweight::Completion.complete(truthy_source, truthy_line_number, truthy_context.not_nil!, truthy_query).not_nil!
+    truthy_context = Marmennill::CompletionContext.detect(truthy_lines[truthy_line_number], truthy_lines[truthy_line_number].size - 1, nil)
+    truthy_items = Marmennill::Lightweight::Completion.complete(truthy_source, truthy_line_number, truthy_context.not_nil!, truthy_query).not_nil!
     truthy_items.map(&.insert_text).compact.should contain("shout")
   end
 
@@ -532,8 +532,8 @@ describe Crystalline::Lightweight::Completion do
     query = build_lightweight_query(source)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("resolved.sh") }
-    context = Crystalline::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context.not_nil!, query).not_nil!
+    context = Marmennill::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query).not_nil!
     items.map(&.insert_text).compact.should contain("shout")
   end
 
@@ -556,13 +556,13 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
 
     first_line_number = lines.index! { |item| item.includes?("items.first.sh") }
-    first_context = Crystalline::CompletionContext.detect(lines[first_line_number], lines[first_line_number].size - 1, nil)
-    first_items = Crystalline::Lightweight::Completion.complete(source, first_line_number, first_context.not_nil!, query).not_nil!
+    first_context = Marmennill::CompletionContext.detect(lines[first_line_number], lines[first_line_number].size - 1, nil)
+    first_items = Marmennill::Lightweight::Completion.complete(source, first_line_number, first_context.not_nil!, query).not_nil!
     first_items.map(&.insert_text).compact.should contain("shout")
 
     not_nil_line_number = lines.index! { |item| item.includes?("candidate.not_nil!.sh") }
-    not_nil_context = Crystalline::CompletionContext.detect(lines[not_nil_line_number], lines[not_nil_line_number].size - 1, nil)
-    not_nil_items = Crystalline::Lightweight::Completion.complete(source, not_nil_line_number, not_nil_context.not_nil!, query).not_nil!
+    not_nil_context = Marmennill::CompletionContext.detect(lines[not_nil_line_number], lines[not_nil_line_number].size - 1, nil)
+    not_nil_items = Marmennill::Lightweight::Completion.complete(source, not_nil_line_number, not_nil_context.not_nil!, query).not_nil!
     not_nil_items.map(&.insert_text).compact.should contain("shout")
   end
 
@@ -580,8 +580,8 @@ describe Crystalline::Lightweight::Completion do
     query = build_syntax_query(source)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("Clazz.new.method") }
-    context = Crystalline::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context.not_nil!, query).not_nil!
+    context = Marmennill::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query).not_nil!
     items.map(&.insert_text).compact.should contain("method1")
   end
 
@@ -610,18 +610,18 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
 
     item_line_number = lines.index! { |item| item.includes?("item.sh") }
-    item_context = Crystalline::CompletionContext.detect(lines[item_line_number], lines[item_line_number].size - 1, nil)
-    item_items = Crystalline::Lightweight::Completion.complete(source, item_line_number, item_context.not_nil!, query).not_nil!
+    item_context = Marmennill::CompletionContext.detect(lines[item_line_number], lines[item_line_number].size - 1, nil)
+    item_items = Marmennill::Lightweight::Completion.complete(source, item_line_number, item_context.not_nil!, query).not_nil!
     item_items.map(&.insert_text).compact.should contain("shout")
 
     index_line_number = lines.index! { |item| item.includes?("index.to_") }
-    index_context = Crystalline::CompletionContext.detect(lines[index_line_number], lines[index_line_number].size - 1, nil)
-    index_items = Crystalline::Lightweight::Completion.complete(source, index_line_number, index_context.not_nil!, query).not_nil!
+    index_context = Marmennill::CompletionContext.detect(lines[index_line_number], lines[index_line_number].size - 1, nil)
+    index_items = Marmennill::Lightweight::Completion.complete(source, index_line_number, index_context.not_nil!, query).not_nil!
     index_items.map(&.insert_text).compact.should contain("to_i")
 
     value_line_number = lines.index! { |item| item.includes?("value.sh") }
-    value_context = Crystalline::CompletionContext.detect(lines[value_line_number], lines[value_line_number].size - 1, nil)
-    value_items = Crystalline::Lightweight::Completion.complete(source, value_line_number, value_context.not_nil!, query).not_nil!
+    value_context = Marmennill::CompletionContext.detect(lines[value_line_number], lines[value_line_number].size - 1, nil)
+    value_items = Marmennill::Lightweight::Completion.complete(source, value_line_number, value_context.not_nil!, query).not_nil!
     value_items.map(&.insert_text).compact.should contain("shout")
   end
 
@@ -646,13 +646,13 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
 
     tuple_line_number = lines.index! { |item| item.includes?("pair.first.sh") }
-    tuple_context = Crystalline::CompletionContext.detect(lines[tuple_line_number], lines[tuple_line_number].size - 1, nil)
-    tuple_items = Crystalline::Lightweight::Completion.complete(source, tuple_line_number, tuple_context.not_nil!, query).not_nil!
+    tuple_context = Marmennill::CompletionContext.detect(lines[tuple_line_number], lines[tuple_line_number].size - 1, nil)
+    tuple_items = Marmennill::Lightweight::Completion.complete(source, tuple_line_number, tuple_context.not_nil!, query).not_nil!
     tuple_items.map(&.insert_text).compact.should contain("shout")
 
     named_line_number = lines.index! { |item| item.includes?("named.greeter.sh") }
-    named_context = Crystalline::CompletionContext.detect(lines[named_line_number], lines[named_line_number].size - 1, nil)
-    named_items = Crystalline::Lightweight::Completion.complete(source, named_line_number, named_context.not_nil!, query).not_nil!
+    named_context = Marmennill::CompletionContext.detect(lines[named_line_number], lines[named_line_number].size - 1, nil)
+    named_items = Marmennill::Lightweight::Completion.complete(source, named_line_number, named_context.not_nil!, query).not_nil!
     named_items.map(&.insert_text).compact.should contain("shout")
   end
 
@@ -675,18 +675,18 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
 
     select_line_number = lines.index! { |item| item.includes?("items.select.first?.not_nil!.sh") }
-    select_context = Crystalline::CompletionContext.detect(lines[select_line_number], lines[select_line_number].size - 1, nil)
-    select_items = Crystalline::Lightweight::Completion.complete(source, select_line_number, select_context.not_nil!, query).not_nil!
+    select_context = Marmennill::CompletionContext.detect(lines[select_line_number], lines[select_line_number].size - 1, nil)
+    select_items = Marmennill::Lightweight::Completion.complete(source, select_line_number, select_context.not_nil!, query).not_nil!
     select_items.map(&.insert_text).compact.should contain("shout")
 
     find_line_number = lines.index! { |item| item.includes?("items.find.not_nil!.sh") }
-    find_context = Crystalline::CompletionContext.detect(lines[find_line_number], lines[find_line_number].size - 1, nil)
-    find_items = Crystalline::Lightweight::Completion.complete(source, find_line_number, find_context.not_nil!, query).not_nil!
+    find_context = Marmennill::CompletionContext.detect(lines[find_line_number], lines[find_line_number].size - 1, nil)
+    find_items = Marmennill::Lightweight::Completion.complete(source, find_line_number, find_context.not_nil!, query).not_nil!
     find_items.map(&.insert_text).compact.should contain("shout")
 
     try_line_number = lines.index! { |item| item.includes?("candidate.try &.sh") }
-    try_context = Crystalline::CompletionContext.detect(lines[try_line_number], lines[try_line_number].size - 1, nil)
-    try_items = Crystalline::Lightweight::Completion.complete(source, try_line_number, try_context.not_nil!, query).not_nil!
+    try_context = Marmennill::CompletionContext.detect(lines[try_line_number], lines[try_line_number].size - 1, nil)
+    try_items = Marmennill::Lightweight::Completion.complete(source, try_line_number, try_context.not_nil!, query).not_nil!
     try_items.map(&.insert_text).compact.should contain("shout")
   end
 
@@ -754,88 +754,88 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
 
     key_line_number = lines.index! { |item| item.includes?("key.up") }
-    key_context = Crystalline::CompletionContext.detect(lines[key_line_number], lines[key_line_number].size - 1, nil)
-    key_items = Crystalline::Lightweight::Completion.complete(source, key_line_number, key_context.not_nil!, query).not_nil!
+    key_context = Marmennill::CompletionContext.detect(lines[key_line_number], lines[key_line_number].size - 1, nil)
+    key_items = Marmennill::Lightweight::Completion.complete(source, key_line_number, key_context.not_nil!, query).not_nil!
     key_items.map(&.insert_text).compact.should contain("upcase")
 
     value_line_number = lines.index! { |item| item.includes?("value.sh") }
-    value_context = Crystalline::CompletionContext.detect(lines[value_line_number], lines[value_line_number].size - 1, nil)
-    value_items = Crystalline::Lightweight::Completion.complete(source, value_line_number, value_context.not_nil!, query).not_nil!
+    value_context = Marmennill::CompletionContext.detect(lines[value_line_number], lines[value_line_number].size - 1, nil)
+    value_items = Marmennill::Lightweight::Completion.complete(source, value_line_number, value_context.not_nil!, query).not_nil!
     value_items.map(&.insert_text).compact.should contain("shout")
 
     memo_line_number = lines.index! { |item| item.includes?("memo.to_") }
-    memo_context = Crystalline::CompletionContext.detect(lines[memo_line_number], lines[memo_line_number].size - 1, nil)
-    memo_items = Crystalline::Lightweight::Completion.complete(source, memo_line_number, memo_context.not_nil!, query).not_nil!
+    memo_context = Marmennill::CompletionContext.detect(lines[memo_line_number], lines[memo_line_number].size - 1, nil)
+    memo_items = Marmennill::Lightweight::Completion.complete(source, memo_line_number, memo_context.not_nil!, query).not_nil!
     memo_items.map(&.insert_text).compact.should contain("to_i")
 
     item_line_number = lines.index! { |item| item.includes?("item.to_") }
-    item_context = Crystalline::CompletionContext.detect(lines[item_line_number], lines[item_line_number].size - 1, nil)
-    item_items = Crystalline::Lightweight::Completion.complete(source, item_line_number, item_context.not_nil!, query).not_nil!
+    item_context = Marmennill::CompletionContext.detect(lines[item_line_number], lines[item_line_number].size - 1, nil)
+    item_items = Marmennill::Lightweight::Completion.complete(source, item_line_number, item_context.not_nil!, query).not_nil!
     item_items.map(&.insert_text).compact.should contain("to_i")
 
     each_with_object_item_line_number = lines.index! { |item| item.includes?("collected_item.sh") }
-    each_with_object_item_context = Crystalline::CompletionContext.detect(lines[each_with_object_item_line_number], lines[each_with_object_item_line_number].size - 1, nil)
-    each_with_object_item_items = Crystalline::Lightweight::Completion.complete(source, each_with_object_item_line_number, each_with_object_item_context.not_nil!, query).not_nil!
+    each_with_object_item_context = Marmennill::CompletionContext.detect(lines[each_with_object_item_line_number], lines[each_with_object_item_line_number].size - 1, nil)
+    each_with_object_item_items = Marmennill::Lightweight::Completion.complete(source, each_with_object_item_line_number, each_with_object_item_context.not_nil!, query).not_nil!
     each_with_object_item_items.map(&.insert_text).compact.should contain("shout")
 
     each_with_object_memo_line_number = lines.index! { |item| item.includes?("collected_memo.fi") }
-    each_with_object_memo_context = Crystalline::CompletionContext.detect(lines[each_with_object_memo_line_number], lines[each_with_object_memo_line_number].size - 1, nil)
-    each_with_object_memo_items = Crystalline::Lightweight::Completion.complete(source, each_with_object_memo_line_number, each_with_object_memo_context.not_nil!, query).not_nil!
+    each_with_object_memo_context = Marmennill::CompletionContext.detect(lines[each_with_object_memo_line_number], lines[each_with_object_memo_line_number].size - 1, nil)
+    each_with_object_memo_items = Marmennill::Lightweight::Completion.complete(source, each_with_object_memo_line_number, each_with_object_memo_context.not_nil!, query).not_nil!
     each_with_object_memo_items.map(&.insert_text).compact.should contain("first?")
 
     collected_line_number = lines.index! { |item| item.includes?("collected.first.up") }
-    collected_context = Crystalline::CompletionContext.detect(lines[collected_line_number], lines[collected_line_number].size - 1, nil)
-    collected_items = Crystalline::Lightweight::Completion.complete(source, collected_line_number, collected_context.not_nil!, query).not_nil!
+    collected_context = Marmennill::CompletionContext.detect(lines[collected_line_number], lines[collected_line_number].size - 1, nil)
+    collected_items = Marmennill::Lightweight::Completion.complete(source, collected_line_number, collected_context.not_nil!, query).not_nil!
     collected_items.map(&.insert_text).compact.should contain("upcase")
 
     mapped_line_number = lines.index! { |item| item.includes?("mapped.first.up") }
-    mapped_context = Crystalline::CompletionContext.detect(lines[mapped_line_number], lines[mapped_line_number].size - 1, nil)
-    mapped_items = Crystalline::Lightweight::Completion.complete(source, mapped_line_number, mapped_context.not_nil!, query).not_nil!
+    mapped_context = Marmennill::CompletionContext.detect(lines[mapped_line_number], lines[mapped_line_number].size - 1, nil)
+    mapped_items = Marmennill::Lightweight::Completion.complete(source, mapped_line_number, mapped_context.not_nil!, query).not_nil!
     mapped_items.map(&.insert_text).compact.should contain("upcase")
 
     flat_mapped_line_number = lines.index! { |item| item.includes?("flat_mapped.first.up") }
-    flat_mapped_context = Crystalline::CompletionContext.detect(lines[flat_mapped_line_number], lines[flat_mapped_line_number].size - 1, nil)
-    flat_mapped_items = Crystalline::Lightweight::Completion.complete(source, flat_mapped_line_number, flat_mapped_context.not_nil!, query).not_nil!
+    flat_mapped_context = Marmennill::CompletionContext.detect(lines[flat_mapped_line_number], lines[flat_mapped_line_number].size - 1, nil)
+    flat_mapped_items = Marmennill::Lightweight::Completion.complete(source, flat_mapped_line_number, flat_mapped_context.not_nil!, query).not_nil!
     flat_mapped_items.map(&.insert_text).compact.should contain("upcase")
 
     compacted_line_number = lines.index! { |item| item.includes?("compacted.first.up") }
-    compacted_context = Crystalline::CompletionContext.detect(lines[compacted_line_number], lines[compacted_line_number].size - 1, nil)
-    compacted_items = Crystalline::Lightweight::Completion.complete(source, compacted_line_number, compacted_context.not_nil!, query).not_nil!
+    compacted_context = Marmennill::CompletionContext.detect(lines[compacted_line_number], lines[compacted_line_number].size - 1, nil)
+    compacted_items = Marmennill::Lightweight::Completion.complete(source, compacted_line_number, compacted_context.not_nil!, query).not_nil!
     compacted_items.map(&.insert_text).compact.should contain("upcase")
 
     indexed_line_number = lines.index! { |item| item.includes?("indexed[\"primary\"].sh") }
-    indexed_context = Crystalline::CompletionContext.detect(lines[indexed_line_number], lines[indexed_line_number].size - 1, nil)
-    indexed_items = Crystalline::Lightweight::Completion.complete(source, indexed_line_number, indexed_context.not_nil!, query).not_nil!
+    indexed_context = Marmennill::CompletionContext.detect(lines[indexed_line_number], lines[indexed_line_number].size - 1, nil)
+    indexed_items = Marmennill::Lightweight::Completion.complete(source, indexed_line_number, indexed_context.not_nil!, query).not_nil!
     indexed_items.map(&.insert_text).compact.should contain("shout")
 
     grouped_line_number = lines.index! { |item| item.includes?("grouped[\"primary\"].first.sh") }
-    grouped_context = Crystalline::CompletionContext.detect(lines[grouped_line_number], lines[grouped_line_number].size - 1, nil)
-    grouped_items = Crystalline::Lightweight::Completion.complete(source, grouped_line_number, grouped_context.not_nil!, query).not_nil!
+    grouped_context = Marmennill::CompletionContext.detect(lines[grouped_line_number], lines[grouped_line_number].size - 1, nil)
+    grouped_items = Marmennill::Lightweight::Completion.complete(source, grouped_line_number, grouped_context.not_nil!, query).not_nil!
     grouped_items.map(&.insert_text).compact.should contain("shout")
 
     found_value_line_number = lines.index! { |item| item.includes?("found_value.not_nil!.up") }
-    found_value_context = Crystalline::CompletionContext.detect(lines[found_value_line_number], lines[found_value_line_number].size - 1, nil)
-    found_value_items = Crystalline::Lightweight::Completion.complete(source, found_value_line_number, found_value_context.not_nil!, query).not_nil!
+    found_value_context = Marmennill::CompletionContext.detect(lines[found_value_line_number], lines[found_value_line_number].size - 1, nil)
+    found_value_items = Marmennill::Lightweight::Completion.complete(source, found_value_line_number, found_value_context.not_nil!, query).not_nil!
     found_value_items.map(&.insert_text).compact.should contain("upcase")
 
     resolved_line_number = lines.index! { |item| item.includes?("resolved.not_nil!.up") }
-    resolved_context = Crystalline::CompletionContext.detect(lines[resolved_line_number], lines[resolved_line_number].size - 1, nil)
-    resolved_items = Crystalline::Lightweight::Completion.complete(source, resolved_line_number, resolved_context.not_nil!, query).not_nil!
+    resolved_context = Marmennill::CompletionContext.detect(lines[resolved_line_number], lines[resolved_line_number].size - 1, nil)
+    resolved_items = Marmennill::Lightweight::Completion.complete(source, resolved_line_number, resolved_context.not_nil!, query).not_nil!
     resolved_items.map(&.insert_text).compact.should contain("upcase")
 
     dig_line_number = lines.index! { |item| item.includes?("lookup.dig.sh") }
-    dig_context = Crystalline::CompletionContext.detect(lines[dig_line_number], lines[dig_line_number].size - 1, nil)
-    dig_items = Crystalline::Lightweight::Completion.complete(source, dig_line_number, dig_context.not_nil!, query).not_nil!
+    dig_context = Marmennill::CompletionContext.detect(lines[dig_line_number], lines[dig_line_number].size - 1, nil)
+    dig_items = Marmennill::Lightweight::Completion.complete(source, dig_line_number, dig_context.not_nil!, query).not_nil!
     dig_items.map(&.insert_text).compact.should contain("shout")
 
     find_bang_line_number = lines.index! { |item| item.includes?("items.find!.sh") }
-    find_bang_context = Crystalline::CompletionContext.detect(lines[find_bang_line_number], lines[find_bang_line_number].size - 1, nil)
-    find_bang_items = Crystalline::Lightweight::Completion.complete(source, find_bang_line_number, find_bang_context.not_nil!, query).not_nil!
+    find_bang_context = Marmennill::CompletionContext.detect(lines[find_bang_line_number], lines[find_bang_line_number].size - 1, nil)
+    find_bang_items = Marmennill::Lightweight::Completion.complete(source, find_bang_line_number, find_bang_context.not_nil!, query).not_nil!
     find_bang_items.map(&.insert_text).compact.should contain("shout")
 
     inherited_line_number = lines.index! { |item| item.includes?("items.comp") }
-    inherited_context = Crystalline::CompletionContext.detect(lines[inherited_line_number], lines[inherited_line_number].size - 1, nil)
-    inherited_items = Crystalline::Lightweight::Completion.complete(source, inherited_line_number, inherited_context.not_nil!, query).not_nil!
+    inherited_context = Marmennill::CompletionContext.detect(lines[inherited_line_number], lines[inherited_line_number].size - 1, nil)
+    inherited_items = Marmennill::Lightweight::Completion.complete(source, inherited_line_number, inherited_context.not_nil!, query).not_nil!
     inherited_items.map(&.insert_text).compact.should contain("compact_map")
   end
 
@@ -855,10 +855,10 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("Foo::In") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       source,
       line_number,
       context.not_nil!,
@@ -897,13 +897,13 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
 
     new_line_number = lines.index! { |item| item.strip == "Greeter.new(\"hi\").sh" }
-    new_context = Crystalline::CompletionContext.detect(lines[new_line_number], lines[new_line_number].size - 1, nil)
-    new_items = Crystalline::Lightweight::Completion.complete(source, new_line_number, new_context.not_nil!, query).not_nil!
+    new_context = Marmennill::CompletionContext.detect(lines[new_line_number], lines[new_line_number].size - 1, nil)
+    new_items = Marmennill::Lightweight::Completion.complete(source, new_line_number, new_context.not_nil!, query).not_nil!
     new_items.map(&.insert_text).compact.should contain("shout")
 
     build_line_number = lines.index! { |item| item.strip == "factory.build(\"hi\").sh" }
-    build_context = Crystalline::CompletionContext.detect(lines[build_line_number], lines[build_line_number].size - 1, nil)
-    build_items = Crystalline::Lightweight::Completion.complete(source, build_line_number, build_context.not_nil!, query).not_nil!
+    build_context = Marmennill::CompletionContext.detect(lines[build_line_number], lines[build_line_number].size - 1, nil)
+    build_items = Marmennill::Lightweight::Completion.complete(source, build_line_number, build_context.not_nil!, query).not_nil!
     build_items.map(&.insert_text).compact.should contain("shout")
   end
 
@@ -921,8 +921,8 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
 
     accessor_line_number = lines.index! { |item| item.strip == "user.na" }
-    accessor_context = Crystalline::CompletionContext.detect(lines[accessor_line_number], lines[accessor_line_number].size - 1, nil)
-    accessor_items = Crystalline::Lightweight::Completion.complete(source, accessor_line_number, accessor_context.not_nil!, query).not_nil!
+    accessor_context = Marmennill::CompletionContext.detect(lines[accessor_line_number], lines[accessor_line_number].size - 1, nil)
+    accessor_items = Marmennill::Lightweight::Completion.complete(source, accessor_line_number, accessor_context.not_nil!, query).not_nil!
     accessor_items.map(&.insert_text).compact.should contain("name")
   end
 
@@ -941,16 +941,16 @@ describe Crystalline::Lightweight::Completion do
       end
     CRYSTAL
 
-    fixed = Crystalline::BrokenSourceFixer.fix(source)
+    fixed = Marmennill::BrokenSourceFixer.fix(source)
     query = build_syntax_query(fixed)
     # Locate the marker in the raw source: the fixer rewrites the line to
     # `@service.placeholder` but keeps line positions intact.
     line_number = source.lines.index! { |item| item.strip == "@service." }
     fixed_lines = fixed.lines(chomp: false)
-    context = Crystalline::CompletionContext.detect(fixed_lines[line_number], fixed_lines[line_number].size - 1, nil)
+    context = Marmennill::CompletionContext.detect(fixed_lines[line_number], fixed_lines[line_number].size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
     items.should_not be_nil
     items.not_nil!.map(&.insert_text).compact.should contain("ping")
   end
@@ -964,17 +964,17 @@ describe Crystalline::Lightweight::Completion do
       end
     CRYSTAL
 
-    fixed = Crystalline::BrokenSourceFixer.fix(source)
-    primary = Crystalline::Lightweight::Index.from_source(fixed).not_nil!
-    secondary = Crystalline::Lightweight::Index.from_source("class Set(T)\n  def add(x : T) : Nil\n  end\nend\n").not_nil!
-    query = Crystalline::Lightweight::Query.new(primary, secondary: secondary)
+    fixed = Marmennill::BrokenSourceFixer.fix(source)
+    primary = Marmennill::Lightweight::Index.from_source(fixed).not_nil!
+    secondary = Marmennill::Lightweight::Index.from_source("class Set(T)\n  def add(x : T) : Nil\n  end\nend\n").not_nil!
+    query = Marmennill::Lightweight::Query.new(primary, secondary: secondary)
 
     line_number = source.lines.index! { |item| item.strip == "@pending." }
     fixed_lines = fixed.lines(chomp: false)
-    context = Crystalline::CompletionContext.detect(fixed_lines[line_number], fixed_lines[line_number].size - 1, nil)
+    context = Marmennill::CompletionContext.detect(fixed_lines[line_number], fixed_lines[line_number].size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
     items.should_not be_nil
     items.not_nil!.map(&.insert_text).compact.should contain("add")
   end
@@ -998,10 +998,10 @@ describe Crystalline::Lightweight::Completion do
     query = build_lightweight_query(source)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("greeter.he") }
-    context = Crystalline::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
+    context = Marmennill::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
     items.should_not be_nil
     items.not_nil!.map(&.insert_text).compact.should contain("hello")
   end
@@ -1023,8 +1023,8 @@ describe Crystalline::Lightweight::Completion do
     query = build_syntax_query(source.sub(/\n[ \t]*x = "unclosed/, "\n"))
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.strip == "@p" }
-    context = Crystalline::CompletionContext.detect(lines[line_number], lines[line_number].size, "@").not_nil!
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context, query).not_nil!
+    context = Marmennill::CompletionContext.detect(lines[line_number], lines[line_number].size, "@").not_nil!
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context, query).not_nil!
     items.map(&.insert_text).compact.should contain("@pending")
   end
 
@@ -1044,10 +1044,10 @@ describe Crystalline::Lightweight::Completion do
     query = build_syntax_query(source)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.strip == "@documents_" }
-    context = Crystalline::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
+    context = Marmennill::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
     items.should_not be_nil
     item = items.not_nil!.find { |i| i.filter_text == "@documents_lock" }
     item.should_not be_nil
@@ -1071,14 +1071,14 @@ describe Crystalline::Lightweight::Completion do
       end
     CRYSTAL
 
-    fixed = Crystalline::BrokenSourceFixer.fix(source)
+    fixed = Marmennill::BrokenSourceFixer.fix(source)
     query = build_syntax_query(fixed)
     lines = fixed.lines(chomp: false)
     line_number = source.lines.index! { |item| item.strip == "@" }
-    context = Crystalline::CompletionContext.detect(lines[line_number], lines[line_number].index("@").not_nil! + 1, nil)
+    context = Marmennill::CompletionContext.detect(lines[line_number], lines[line_number].index("@").not_nil! + 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
     items.should_not be_nil
     names = items.not_nil!.map(&.insert_text).compact
     names.should contain("@documents_mutex")
@@ -1101,21 +1101,21 @@ describe Crystalline::Lightweight::Completion do
       end
     CRYSTAL
 
-    fixed = Crystalline::BrokenSourceFixer.fix(source)
+    fixed = Marmennill::BrokenSourceFixer.fix(source)
     query = build_lightweight_query(fixed)
     lines = fixed.lines(chomp: false)
     line_number = source.lines.index! { |item| item.strip == "target." }
-    context = Crystalline::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
+    context = Marmennill::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
     items.should_not be_nil
     items.not_nil!.map(&.insert_text).compact.should contain("dirname")
   end
 
   it "resolves constant receivers and class methods when inferring calls" do
     source = <<-CRYSTAL
-      module Crystalline
+      module Marmennill
         class Project
           def self.best_fit_for_file(projects, file_uri) : Project?
             nil
@@ -1138,14 +1138,14 @@ describe Crystalline::Lightweight::Completion do
       end
     CRYSTAL
 
-    fixed = Crystalline::BrokenSourceFixer.fix(source)
+    fixed = Marmennill::BrokenSourceFixer.fix(source)
     query = build_lightweight_query(fixed)
     lines = fixed.lines(chomp: false)
     line_number = source.lines.index! { |item| item.strip == "target." }
-    context = Crystalline::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
+    context = Marmennill::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
     items.should_not be_nil
     items.not_nil!.map(&.insert_text).compact.should contain("dirname")
   end
@@ -1174,10 +1174,10 @@ describe Crystalline::Lightweight::Completion do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("overloads.fo") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       source,
       line_number,
       context.not_nil!,
@@ -1206,18 +1206,18 @@ describe Crystalline::Lightweight::Completion do
 
     # A lone sigil does not parse: the fixer appends the placeholder, and
     # completion must still offer the ivars through the sigil trigger.
-    fixed = Crystalline::BrokenSourceFixer.fix(source)
+    fixed = Marmennill::BrokenSourceFixer.fix(source)
     query = build_syntax_query(fixed)
     lines = fixed.lines(chomp: false)
     line_number = lines.index! { |item| item.strip == "@placeholder" }
     line = lines[line_number]
     cursor = line.index('@').not_nil! + 1
-    context = Crystalline::CompletionContext.detect(line, cursor, "@")
+    context = Marmennill::CompletionContext.detect(line, cursor, "@")
     context.should_not be_nil
     # The analysis prefix ends at the sigil so the fragment stays empty.
     context.not_nil!.analysis_column.should eq(cursor - 1)
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       fixed,
       line_number,
       context.not_nil!,
@@ -1241,16 +1241,16 @@ describe Crystalline::Lightweight::Completion do
       end
     CRYSTAL
 
-    index = Crystalline::Lightweight::Index.from_source(source)
+    index = Marmennill::Lightweight::Index.from_source(source)
     raise "expected syntax index" unless index
-    query = Crystalline::Lightweight::Query.new(index, secondary: prelude_index)
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude_index)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("cache.has_") }
     line = lines[line_number]
-    context = Crystalline::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(
+    items = Marmennill::Lightweight::Completion.complete(
       source,
       line_number,
       context.not_nil!,
@@ -1274,16 +1274,16 @@ describe Crystalline::Lightweight::Completion do
       end
     CRYSTAL
 
-    fixed = Crystalline::BrokenSourceFixer.fix(source)
+    fixed = Marmennill::BrokenSourceFixer.fix(source)
     query = build_syntax_query(fixed)
     lines = fixed.lines(chomp: false)
     line_number = source.lines.index! { |item| item.strip == "Recorder::" }
     line = lines[line_number]
     cursor = line.index("::").not_nil! + 2
-    context = Crystalline::CompletionContext.detect(line, cursor, ":")
+    context = Marmennill::CompletionContext.detect(line, cursor, ":")
     context.should_not be_nil
 
-    items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
+    items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context.not_nil!, query)
     (items || [] of LSP::CompletionItem).should be_empty
   end
 
@@ -1316,12 +1316,12 @@ describe Crystalline::Lightweight::Completion do
       %(    @label = "😀 \#{@ledger.bea),
     ].each do |line_text|
       source = "#{header}#{line_text}\n  end\nend\n"
-      fixed = Crystalline::BrokenSourceFixer.fix(source)
+      fixed = Marmennill::BrokenSourceFixer.fix(source)
       query = build_syntax_query(fixed)
       line_number = source.lines.size - 3
-      cursor = Crystalline::PositionUtils.char_to_utf16_index(line_text, line_text.size)
-      context = Crystalline::CompletionContext.detect(line_text, cursor, line_text.ends_with?('.') ? "." : "a").not_nil!
-      items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
+      cursor = Marmennill::PositionUtils.char_to_utf16_index(line_text, line_text.size)
+      context = Marmennill::CompletionContext.detect(line_text, cursor, line_text.ends_with?('.') ? "." : "a").not_nil!
+      items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
       names = items.map(&.insert_text).compact
       names.should contain("beacon_fingerprint")
       names.should_not contain("decoy_signal")
@@ -1348,12 +1348,12 @@ describe Crystalline::Lightweight::Completion do
       end
     CRYSTAL
 
-    fixed_rescue = Crystalline::BrokenSourceFixer.fix(rescue_prefix)
+    fixed_rescue = Marmennill::BrokenSourceFixer.fix(rescue_prefix)
     rescue_query = build_syntax_query(fixed_rescue)
     rescue_line_number = rescue_prefix.lines.index!(&.includes?("fault.fau"))
     rescue_line = rescue_prefix.lines[rescue_line_number]
-    rescue_context = Crystalline::CompletionContext.detect(rescue_line, rescue_line.size, "u").not_nil!
-    rescue_items = Crystalline::Lightweight::Completion.complete(fixed_rescue, rescue_line_number, rescue_context, rescue_query).not_nil!
+    rescue_context = Marmennill::CompletionContext.detect(rescue_line, rescue_line.size, "u").not_nil!
+    rescue_items = Marmennill::Lightweight::Completion.complete(fixed_rescue, rescue_line_number, rescue_context, rescue_query).not_nil!
     rescue_names = rescue_items.map(&.insert_text).compact
     rescue_names.should contain("fault_code")
     rescue_names.should_not contain("decoy_signal")
@@ -1392,10 +1392,10 @@ describe Crystalline::Lightweight::Completion do
 
       line_number = source.lines.index!(&.includes?("cust.balance."))
       line = source.lines[line_number]
-      fixed = Crystalline::BrokenSourceFixer.fix(source, cursor_line: line_number)
+      fixed = Marmennill::BrokenSourceFixer.fix(source, cursor_line: line_number)
       query = build_syntax_query(fixed)
-      context = Crystalline::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "o").not_nil!
-      items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
+      context = Marmennill::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "o").not_nil!
+      items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
       items.map(&.insert_text).compact.should contain("formatted")
     end
   end
@@ -1438,10 +1438,10 @@ describe Crystalline::Lightweight::Completion do
 
       line_number = source.lines.index!(&.includes?("context.request."))
       line = source.lines[line_number]
-      fixed = Crystalline::BrokenSourceFixer.fix(source, cursor_line: line_number)
+      fixed = Marmennill::BrokenSourceFixer.fix(source, cursor_line: line_number)
       query = build_syntax_query(fixed)
-      context = Crystalline::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "u").not_nil!
-      items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
+      context = Marmennill::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "u").not_nil!
+      items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
       items.map(&.insert_text).compact.should contain("query_params")
     end
   end
@@ -1483,10 +1483,10 @@ describe Crystalline::Lightweight::Completion do
 
       line_number = source.lines.index!(&.includes?("with_channel frame, &."))
       line = source.lines[line_number]
-      fixed = Crystalline::BrokenSourceFixer.fix(source, cursor_line: line_number)
+      fixed = Marmennill::BrokenSourceFixer.fix(source, cursor_line: line_number)
       query = build_syntax_query(fixed)
-      context = Crystalline::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "a").not_nil!
-      items = Crystalline::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
+      context = Marmennill::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "a").not_nil!
+      items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
       items.map(&.insert_text).compact.should contain("basic_recover")
     end
   end
@@ -1531,17 +1531,17 @@ describe Crystalline::Lightweight::Completion do
       CRYSTAL
 
       state_line = source.lines.index!(&.includes?("@broker.vhost."))
-      fixed_state = Crystalline::BrokenSourceFixer.fix(source, cursor_line: state_line)
+      fixed_state = Marmennill::BrokenSourceFixer.fix(source, cursor_line: state_line)
       query = build_syntax_query(fixed_state)
       line = source.lines[state_line]
-      ctx = Crystalline::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "l").not_nil!
-      items = Crystalline::Lightweight::Completion.complete(fixed_state, state_line, ctx, query).not_nil!
+      ctx = Marmennill::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "l").not_nil!
+      items = Marmennill::Lightweight::Completion.complete(fixed_state, state_line, ctx, query).not_nil!
       items.map(&.insert_text).compact.should contain("flow?")
 
       tick_line = source.lines.rindex!(&.includes?("vhost.#{prefix}"))
       tick_text = source.lines[tick_line]
-      tick_ctx = Crystalline::CompletionContext.detect(tick_text, tick_text.size, prefix.empty? ? "." : "l").not_nil!
-      tick_items = Crystalline::Lightweight::Completion.complete(fixed_state, tick_line, tick_ctx, query).not_nil!
+      tick_ctx = Marmennill::CompletionContext.detect(tick_text, tick_text.size, prefix.empty? ? "." : "l").not_nil!
+      tick_items = Marmennill::Lightweight::Completion.complete(fixed_state, tick_line, tick_ctx, query).not_nil!
       tick_items.map(&.insert_text).compact.should contain("event_tick")
     end
 
@@ -1573,11 +1573,11 @@ describe Crystalline::Lightweight::Completion do
       Shelf.new.parcel.
     CRYSTAL
 
-    fixed_decoy = Crystalline::BrokenSourceFixer.fix(decoy_source)
+    fixed_decoy = Marmennill::BrokenSourceFixer.fix(decoy_source)
     decoy_query = build_syntax_query(fixed_decoy)
     decoy_line = decoy_source.lines.size - 1
-    decoy_ctx = Crystalline::CompletionContext.detect(decoy_source.lines[decoy_line], decoy_source.lines[decoy_line].size, ".").not_nil!
-    decoy_items = Crystalline::Lightweight::Completion.complete(fixed_decoy, decoy_line, decoy_ctx, decoy_query)
+    decoy_ctx = Marmennill::CompletionContext.detect(decoy_source.lines[decoy_line], decoy_source.lines[decoy_line].size, ".").not_nil!
+    decoy_items = Marmennill::Lightweight::Completion.complete(fixed_decoy, decoy_line, decoy_ctx, decoy_query)
     decoy_items.should be_nil
 
     reassigned_source = <<-CRYSTAL
@@ -1606,11 +1606,11 @@ describe Crystalline::Lightweight::Completion do
       Holder.new(Incoming.new).item.
     CRYSTAL
 
-    fixed_reassigned = Crystalline::BrokenSourceFixer.fix(reassigned_source)
+    fixed_reassigned = Marmennill::BrokenSourceFixer.fix(reassigned_source)
     reassigned_query = build_syntax_query(fixed_reassigned)
     reassigned_line = reassigned_source.lines.size - 1
-    reassigned_ctx = Crystalline::CompletionContext.detect(reassigned_source.lines[reassigned_line], reassigned_source.lines[reassigned_line].size, ".").not_nil!
-    reassigned_items = Crystalline::Lightweight::Completion.complete(fixed_reassigned, reassigned_line, reassigned_ctx, reassigned_query)
+    reassigned_ctx = Marmennill::CompletionContext.detect(reassigned_source.lines[reassigned_line], reassigned_source.lines[reassigned_line].size, ".").not_nil!
+    reassigned_items = Marmennill::Lightweight::Completion.complete(fixed_reassigned, reassigned_line, reassigned_ctx, reassigned_query)
     reassigned_items.should be_nil
   end
 
@@ -1632,11 +1632,11 @@ describe Crystalline::Lightweight::Completion do
       end
     CRYSTAL
 
-    fixed = Crystalline::BrokenSourceFixer.fix(unique_source)
+    fixed = Marmennill::BrokenSourceFixer.fix(unique_source)
     query = build_syntax_query(fixed)
     line_num = unique_source.lines.index!(&.includes?("ch."))
-    ctx = Crystalline::CompletionContext.detect(unique_source.lines[line_num], unique_source.lines[line_num].size, ".").not_nil!
-    items = Crystalline::Lightweight::Completion.complete(fixed, line_num, ctx, query).not_nil!
+    ctx = Marmennill::CompletionContext.detect(unique_source.lines[line_num], unique_source.lines[line_num].size, ".").not_nil!
+    items = Marmennill::Lightweight::Completion.complete(fixed, line_num, ctx, query).not_nil!
     names = items.map(&.insert_text).compact
     names.should contain("basic_recover")
     names.should contain("running?")
@@ -1663,11 +1663,11 @@ describe Crystalline::Lightweight::Completion do
       end
     CRYSTAL
 
-    fixed_multi = Crystalline::BrokenSourceFixer.fix(multi_source)
+    fixed_multi = Marmennill::BrokenSourceFixer.fix(multi_source)
     multi_query = build_syntax_query(fixed_multi)
     multi_line = multi_source.lines.index!(&.includes?("ch."))
-    multi_ctx = Crystalline::CompletionContext.detect(multi_source.lines[multi_line], multi_source.lines[multi_line].size, ".").not_nil!
-    multi_items = Crystalline::Lightweight::Completion.complete(fixed_multi, multi_line, multi_ctx, multi_query).not_nil!
+    multi_ctx = Marmennill::CompletionContext.detect(multi_source.lines[multi_line], multi_source.lines[multi_line].size, ".").not_nil!
+    multi_items = Marmennill::Lightweight::Completion.complete(fixed_multi, multi_line, multi_ctx, multi_query).not_nil!
     multi_names = multi_items.map(&.insert_text).compact
     multi_names.should contain("running?")
     multi_names.should_not contain("basic_recover")

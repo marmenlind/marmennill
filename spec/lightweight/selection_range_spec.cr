@@ -1,10 +1,10 @@
 require "spec"
-require "../../src/crystalline/lightweight/selection_range"
+require "../../src/marmennill/lightweight/selection_range"
 
 private def selection_chains(source : String, positions : Array(Tuple(Int32, Int32))) : Array(LSP::SelectionRange)
   lines = source.lines(chomp: false)
   lsp_positions = positions.map { |(line, character)| LSP::Position.new(line: line, character: character) }
-  Crystalline::Lightweight::SelectionRange.ranges(source, lsp_positions, lines)
+  Marmennill::Lightweight::SelectionRange.ranges(source, lsp_positions, lines)
 end
 
 # The chain as `{start.line, start.character, end.line, end.character}`
@@ -33,7 +33,7 @@ private def assert_chain_nested(chain : LSP::SelectionRange) : Nil
   end
 end
 
-describe Crystalline::Lightweight::SelectionRange do
+describe Marmennill::Lightweight::SelectionRange do
   it "returns the chain of a nested call inside a def, innermost first" do
     source = "def foo\n  bar(baz(1))\nend\n"
 

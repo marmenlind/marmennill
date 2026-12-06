@@ -1,11 +1,11 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/lightweight/prelude_index"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/lightweight/prelude_index"
 
-describe Crystalline::Lightweight::PreludeIndex do
+describe Marmennill::Lightweight::PreludeIndex do
   it "provides a source-derived stdlib index before semantic generation" do
-    index = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test
+    index = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test
     index.should_not be_nil
     index.not_nil!.types["URI"]?.should_not be_nil
     index.not_nil!.types["String"]?.should_not be_nil
@@ -17,42 +17,42 @@ describe Crystalline::Lightweight::PreludeIndex do
   end
 
   it "does not overwrite a published prelude with an empty-only early index" do
-    previous = Crystalline::Lightweight::PreludeIndex.snapshot[0]
+    previous = Marmennill::Lightweight::PreludeIndex.snapshot[0]
     begin
-      Crystalline::Lightweight::PreludeIndex.replace_for_test(nil)
+      Marmennill::Lightweight::PreludeIndex.replace_for_test(nil)
 
-      early = Crystalline::Lightweight::Index.new
-      early.types["EarlyOnly"] = Crystalline::Lightweight::TypeInfo.new("EarlyOnly", Crystalline::Lightweight::TypeKind::Class)
-      published, early_gen = Crystalline::Lightweight::PreludeIndex.replace_for_test(early, only_if_empty: true)
+      early = Marmennill::Lightweight::Index.new
+      early.types["EarlyOnly"] = Marmennill::Lightweight::TypeInfo.new("EarlyOnly", Marmennill::Lightweight::TypeKind::Class)
+      published, early_gen = Marmennill::Lightweight::PreludeIndex.replace_for_test(early, only_if_empty: true)
       published.should be(early)
 
-      full = Crystalline::Lightweight::Index.new
-      full.types["FullPrelude"] = Crystalline::Lightweight::TypeInfo.new("FullPrelude", Crystalline::Lightweight::TypeKind::Class)
-      published_full, full_gen = Crystalline::Lightweight::PreludeIndex.replace_for_test(full)
+      full = Marmennill::Lightweight::Index.new
+      full.types["FullPrelude"] = Marmennill::Lightweight::TypeInfo.new("FullPrelude", Marmennill::Lightweight::TypeKind::Class)
+      published_full, full_gen = Marmennill::Lightweight::PreludeIndex.replace_for_test(full)
       published_full.should be(full)
       full_gen.should be > early_gen
 
-      late_early = Crystalline::Lightweight::Index.new
-      late_early.types["LateEarly"] = Crystalline::Lightweight::TypeInfo.new("LateEarly", Crystalline::Lightweight::TypeKind::Class)
-      after, after_gen = Crystalline::Lightweight::PreludeIndex.replace_for_test(late_early, only_if_empty: true)
+      late_early = Marmennill::Lightweight::Index.new
+      late_early.types["LateEarly"] = Marmennill::Lightweight::TypeInfo.new("LateEarly", Marmennill::Lightweight::TypeKind::Class)
+      after, after_gen = Marmennill::Lightweight::PreludeIndex.replace_for_test(late_early, only_if_empty: true)
       after.should be(full)
       after_gen.should eq(full_gen)
     ensure
-      Crystalline::Lightweight::PreludeIndex.replace_for_test(previous)
+      Marmennill::Lightweight::PreludeIndex.replace_for_test(previous)
     end
   end
 
   it "round-trips the prelude index through the cache format" do
-    original = Crystalline::Lightweight::PreludeIndex.generate
+    original = Marmennill::Lightweight::PreludeIndex.generate
     original.should_not be_nil
     original = original.not_nil!
     original.types.size.should be > 500
     original.types["String"]?.should_not be_nil
 
-    path = File.join(Dir.tempdir, "crystalline-prelude-test-#{Random::Secure.hex(8)}.bin")
+    path = File.join(Dir.tempdir, "marmennill-prelude-test-#{Random::Secure.hex(8)}.bin")
     begin
-      Crystalline::Lightweight::PreludeIndex.save_to_cache_for_test(original, path)
-      loaded = Crystalline::Lightweight::PreludeIndex.load_from_cache_for_test(path)
+      Marmennill::Lightweight::PreludeIndex.save_to_cache_for_test(original, path)
+      loaded = Marmennill::Lightweight::PreludeIndex.load_from_cache_for_test(path)
       loaded.should_not be_nil
       loaded = loaded.not_nil!
 
@@ -81,50 +81,50 @@ describe Crystalline::Lightweight::PreludeIndex do
   end
 
   it "indexes aliases with the aliased type as their parent" do
-    index = Crystalline::Lightweight::PreludeIndex.generate
+    index = Marmennill::Lightweight::PreludeIndex.generate
     index.should_not be_nil
     index = index.not_nil!
 
     mutex = index.types["Mutex"]?
     mutex.should_not be_nil
-    mutex.not_nil!.kind.should eq(Crystalline::Lightweight::TypeKind::Alias)
+    mutex.not_nil!.kind.should eq(Marmennill::Lightweight::TypeKind::Alias)
     mutex.not_nil!.parent_types.should contain("Sync::Mutex")
   end
 end
 
-describe "Crystalline::Lightweight::PreludeIndex cache" do
+describe "Marmennill::Lightweight::PreludeIndex cache" do
   it "round trips splat, double splat and block arguments" do
-    index = Crystalline::Lightweight::Index.new
-    type = Crystalline::Lightweight::TypeInfo.new("CacheProbe", Crystalline::Lightweight::TypeKind::Class)
-    type.methods << Crystalline::Lightweight::MethodInfo.new(
+    index = Marmennill::Lightweight::Index.new
+    type = Marmennill::Lightweight::TypeInfo.new("CacheProbe", Marmennill::Lightweight::TypeKind::Class)
+    type.methods << Marmennill::Lightweight::MethodInfo.new(
       name: "each_entry",
       owner: "CacheProbe",
       args: [
-        Crystalline::Lightweight::ArgInfo.new(name: "name", restriction: "String", optional: true, external_name: "with"),
-        Crystalline::Lightweight::ArgInfo.new(name: "values", restriction: "Int32", splat: true),
+        Marmennill::Lightweight::ArgInfo.new(name: "name", restriction: "String", optional: true, external_name: "with"),
+        Marmennill::Lightweight::ArgInfo.new(name: "values", restriction: "Int32", splat: true),
       ],
       return_type: "Nil",
       yields: true,
       returns_block: true,
-      double_splat: Crystalline::Lightweight::ArgInfo.new(name: "options", restriction: "String"),
-      block_arg: Crystalline::Lightweight::ArgInfo.new(name: "block", restriction: "Int32"),
+      double_splat: Marmennill::Lightweight::ArgInfo.new(name: "options", restriction: "String"),
+      block_arg: Marmennill::Lightweight::ArgInfo.new(name: "block", restriction: "Int32"),
     )
     index.types["CacheProbe"] = type
-    index.top_level_methods << Crystalline::Lightweight::MethodInfo.new(
+    index.top_level_methods << Marmennill::Lightweight::MethodInfo.new(
       name: "top_level_probe",
       owner: "::",
-      args: [] of Crystalline::Lightweight::ArgInfo,
+      args: [] of Marmennill::Lightweight::ArgInfo,
       return_type: nil,
       yields: true,
       yield_body: "def top_level_probe\n  yield \"café\"\nend",
-      double_splat: Crystalline::Lightweight::ArgInfo.new(name: "kwargs", restriction: nil),
-      block_arg: Crystalline::Lightweight::ArgInfo.new(name: "block", restriction: nil),
+      double_splat: Marmennill::Lightweight::ArgInfo.new(name: "kwargs", restriction: nil),
+      block_arg: Marmennill::Lightweight::ArgInfo.new(name: "block", restriction: nil),
     )
 
-    path = File.join(Dir.tempdir, "crystalline-prelude-cache-#{Random::Secure.hex(8)}.bin")
+    path = File.join(Dir.tempdir, "marmennill-prelude-cache-#{Random::Secure.hex(8)}.bin")
     begin
-      Crystalline::Lightweight::PreludeIndex.save_to_cache_for_test(index, path)
-      loaded = Crystalline::Lightweight::PreludeIndex.load_from_cache_for_test(path).not_nil!
+      Marmennill::Lightweight::PreludeIndex.save_to_cache_for_test(index, path)
+      loaded = Marmennill::Lightweight::PreludeIndex.load_from_cache_for_test(path).not_nil!
 
       method = loaded.types["CacheProbe"].methods.first
       method.args.map { |arg| {arg.name, arg.splat} }.should eq([{"name", false}, {"values", true}])

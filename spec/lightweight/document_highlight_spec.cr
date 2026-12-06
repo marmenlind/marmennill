@@ -1,9 +1,9 @@
 require "spec"
 require "lsp/server"
-require "../../src/crystalline/lightweight/document_highlight"
+require "../../src/marmennill/lightweight/document_highlight"
 
 private def highlight_spans(source : String, line : Int32, character : Int32) : Array({Int32, Int32, Int32, Int32?})?
-  highlights = Crystalline::Lightweight::DocumentHighlight.highlights(source, line, character)
+  highlights = Marmennill::Lightweight::DocumentHighlight.highlights(source, line, character)
   highlights.try &.map do |highlight|
     {
       highlight.range.start.line,
@@ -14,7 +14,7 @@ private def highlight_spans(source : String, line : Int32, character : Int32) : 
   end
 end
 
-describe Crystalline::Lightweight::DocumentHighlight do
+describe Marmennill::Lightweight::DocumentHighlight do
   it "classifies the writes and reads of a local variable" do
     source = "def f\n  count = 1\n  count += 2\n  puts count\n  count, other = 3, 4\nend\n"
 
@@ -84,8 +84,8 @@ describe Crystalline::Lightweight::DocumentHighlight do
 
     # A type name, an instance variable, a method call and a token in a
     # comment cannot be resolved without a full compilation.
-    Crystalline::Lightweight::DocumentHighlight.highlights(source, 0, 7).should be_nil
-    Crystalline::Lightweight::DocumentHighlight.highlights(source, 4, 8).should be_nil
-    Crystalline::Lightweight::DocumentHighlight.highlights(source, 4, 17).should be_nil
+    Marmennill::Lightweight::DocumentHighlight.highlights(source, 0, 7).should be_nil
+    Marmennill::Lightweight::DocumentHighlight.highlights(source, 4, 8).should be_nil
+    Marmennill::Lightweight::DocumentHighlight.highlights(source, 4, 17).should be_nil
   end
 end

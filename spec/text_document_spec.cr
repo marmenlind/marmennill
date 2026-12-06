@@ -1,12 +1,12 @@
 require "spec"
 require "lsp/server"
-require "../src/crystalline/text_document"
+require "../src/marmennill/text_document"
 
 private def doc(contents : String)
-  Crystalline::TextDocument.new(URI.parse("file:///tmp/test.cr"), nil, contents)
+  Marmennill::TextDocument.new(URI.parse("file:///tmp/test.cr"), nil, contents)
 end
 
-describe Crystalline::TextDocument do
+describe Marmennill::TextDocument do
   it "reuses text until an applied change, including drained queued changes" do
     document = doc("a😀b\r\n")
     original = document.contents

@@ -1,10 +1,10 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/lightweight/query"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/lightweight/query"
 
-private def source_index(source : String) : Crystalline::Lightweight::Index
-  Crystalline::Lightweight::Index.from_source(source).should_not be_nil
+private def source_index(source : String) : Marmennill::Lightweight::Index
+  Marmennill::Lightweight::Index.from_source(source).should_not be_nil
 end
 
 private PROTOCOL = <<-CRYSTAL
@@ -39,7 +39,7 @@ describe "qualified lookup through included modules" do
         end
       end
       CRYSTAL
-    query = Crystalline::Lightweight::Query.new(index)
+    query = Marmennill::Lightweight::Query.new(index)
     query.resolve_type_name("Wire::Frame::Ok", namespace: "App::Wire::Client").should eq("Proto::Frame::Ok")
   end
 
@@ -56,8 +56,8 @@ describe "qualified lookup through included modules" do
         include Proto
       end
       CRYSTAL
-    Crystalline::Lightweight::Query.new(forward).resolve_type_name("App::Frame::Ok").should eq("Other::Frame::Ok")
-    Crystalline::Lightweight::Query.new(reversed).resolve_type_name("App::Frame::Ok").should eq("Proto::Frame::Ok")
+    Marmennill::Lightweight::Query.new(forward).resolve_type_name("App::Frame::Ok").should eq("Other::Frame::Ok")
+    Marmennill::Lightweight::Query.new(reversed).resolve_type_name("App::Frame::Ok").should eq("Proto::Frame::Ok")
   end
 
   it "keeps indexed parent edges when an unsaved buffer reopens the module" do
@@ -72,8 +72,8 @@ describe "qualified lookup through included modules" do
         end
       end
       CRYSTAL
-    with_overlay = Crystalline::Lightweight::Query.new(indexed, overlay: overlay)
-    without_overlay = Crystalline::Lightweight::Query.new(indexed)
+    with_overlay = Marmennill::Lightweight::Query.new(indexed, overlay: overlay)
+    without_overlay = Marmennill::Lightweight::Query.new(indexed)
     with_overlay.resolve_type_name("App::Frame::Ok", namespace: "App::Client").should eq("Proto::Frame::Ok")
     without_overlay.resolve_type_name("App::Frame::Ok", namespace: "App::Client").should eq("Proto::Frame::Ok")
   end
@@ -89,7 +89,7 @@ describe "qualified lookup through included modules" do
         include Other
       end
       CRYSTAL
-    query = Crystalline::Lightweight::Query.new(indexed, overlay: overlay)
+    query = Marmennill::Lightweight::Query.new(indexed, overlay: overlay)
     query.parent_types_for("App").should eq(["Other", "Proto"])
     query.resolve_type_name("App::Frame::Ok").should eq("Other::Frame::Ok")
   end
@@ -111,11 +111,11 @@ describe "qualified lookup through included modules" do
         end
       end
       CRYSTAL
-    summary = Crystalline::Lightweight::Summary.new
+    summary = Marmennill::Lightweight::Summary.new
     ["Wrapper(A)", "Wrapper(A).class", "Domain::Wrapper(A)", "Domain::Wrapper(A).class"].each do |name|
-      summary.types[name] = Crystalline::Lightweight::SummaryType.new(name)
+      summary.types[name] = Marmennill::Lightweight::SummaryType.new(name)
     end
-    query = Crystalline::Lightweight::Query.new(indexed, summary)
+    query = Marmennill::Lightweight::Query.new(indexed, summary)
     query.resolve_type_name("Wrapper").should eq("Wrapper(Element)")
     query.resolve_type_name("Wrapper", namespace: "Domain").should eq("Domain::Wrapper(Value)")
     query.resolve_type_name("::Wrapper", namespace: "Domain").should eq("Wrapper(Element)")

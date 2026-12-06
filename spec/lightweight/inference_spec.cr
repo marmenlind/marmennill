@@ -1,19 +1,19 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/lightweight/query"
-require "../../src/crystalline/lightweight/inference"
-require "../../src/crystalline/lightweight/hover"
-require "../../src/crystalline/lightweight/definitions"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/lightweight/query"
+require "../../src/marmennill/lightweight/inference"
+require "../../src/marmennill/lightweight/hover"
+require "../../src/marmennill/lightweight/definitions"
 
 private def build_lightweight_index(source : String)
-  path = File.join(Dir.tempdir, "crystalline-lightweight-inference-#{Random::Secure.hex(8)}.cr")
+  path = File.join(Dir.tempdir, "marmennill-lightweight-inference-#{Random::Secure.hex(8)}.cr")
   File.write(path, source)
 
   begin
-    Crystalline::EnvironmentConfig.run
+    Marmennill::EnvironmentConfig.run
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-    result = Crystalline::Analysis.compile(
+    result = Marmennill::Analysis.compile(
       server,
       URI.parse("file://#{path}"),
       lib_path: File.join(Dir.current, "lib"),
@@ -21,15 +21,15 @@ private def build_lightweight_index(source : String)
       ignore_diagnostics: true,
     )
     raise "expected top-level semantic result" unless result
-    Crystalline::Lightweight::Index.from_program(result.program)
+    Marmennill::Lightweight::Index.from_program(result.program)
   ensure
     File.delete(path) if File.exists?(path)
   end
 end
 
-private def prelude_index : Crystalline::Lightweight::Index
-  Crystalline::Lightweight::PreludeIndex.ensure_loaded
-  until (index = Crystalline::Lightweight::PreludeIndex.get)
+private def prelude_index : Marmennill::Lightweight::Index
+  Marmennill::Lightweight::PreludeIndex.ensure_loaded
+  until (index = Marmennill::Lightweight::PreludeIndex.get)
     sleep 50.milliseconds
   end
   index
@@ -37,18 +37,18 @@ end
 
 private def expect_seeded_receiver(source : String, receiver : String, method : String, types : Array(String))
   uri = URI.parse("file:///tmp/seeded_receiver.cr")
-  index = Crystalline::Lightweight::Index.from_source(source, uri.decoded_path).not_nil!
-  query = Crystalline::Lightweight::Query.new(index)
+  index = Marmennill::Lightweight::Index.from_source(source, uri.decoded_path).not_nil!
+  query = Marmennill::Lightweight::Query.new(index)
   lines = source.lines
   line = lines.index!(&.includes?("#{receiver}.#{method}"))
   column = lines[line].index!(receiver)
-  inference = Crystalline::Lightweight::Inference.for(source, line + 1, column + 1, query).not_nil!
+  inference = Marmennill::Lightweight::Inference.for(source, line + 1, column + 1, query).not_nil!
   inference.types_for(receiver).should eq(types)
   inference.exact_types_for(receiver).should eq(types.to_set)
 
-  hover = Crystalline::Lightweight::Hover.hover(source, line, column, query).not_nil!
+  hover = Marmennill::Lightweight::Hover.hover(source, line, column, query).not_nil!
   hover.contents.as(LSP::MarkupContent).value.lines.should contain("#{receiver} : #{types.join(" | ")}")
-  locations = Crystalline::Lightweight::Definitions.definitions(source, uri, line, lines[line].index!(method), query).not_nil!
+  locations = Marmennill::Lightweight::Definitions.definitions(source, uri, line, lines[line].index!(method), query).not_nil!
   expected = types.map do |owner|
     start = lines.index! { |l| l.strip == "class #{owner}" }
     lines.index!(start) { |l| l.strip == "def #{method}" }
@@ -56,7 +56,7 @@ private def expect_seeded_receiver(source : String, receiver : String, method : 
   locations.map(&.range.start.line).sort.should eq(expected.sort)
 end
 
-describe Crystalline::Lightweight::Inference do
+describe Marmennill::Lightweight::Inference do
   it "infers argument restrictions and simple literal assignments before the cursor" do
     index = build_lightweight_index <<-CRYSTAL
       class Foo
@@ -78,11 +78,11 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       7,
       14,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -128,11 +128,11 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       8,
       12,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -164,11 +164,11 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       11,
       8,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -197,11 +197,11 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       3,
       8,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -228,11 +228,11 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    narrowed_inference = Crystalline::Lightweight::Inference.for(
+    narrowed_inference = Marmennill::Lightweight::Inference.for(
       isa_source,
       4,
       10,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     narrowed_inference.should_not be_nil
@@ -249,11 +249,11 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    truthy_inference = Crystalline::Lightweight::Inference.for(
+    truthy_inference = Marmennill::Lightweight::Inference.for(
       truthy_source,
       4,
       12,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     truthy_inference.should_not be_nil
@@ -273,11 +273,11 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       6,
       10,
-      Crystalline::Lightweight::Query.new(build_lightweight_index(""), secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(build_lightweight_index(""), secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -309,11 +309,11 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    case_inference = Crystalline::Lightweight::Inference.for(
+    case_inference = Marmennill::Lightweight::Inference.for(
       case_source,
       5,
       1,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     case_inference.should_not be_nil
@@ -332,11 +332,11 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    union_inference = Crystalline::Lightweight::Inference.for(
+    union_inference = Marmennill::Lightweight::Inference.for(
       union_source,
       4,
       11,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
     union_inference.should_not be_nil
     union_inference = union_inference.not_nil!
@@ -352,7 +352,7 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    query = Crystalline::Lightweight::Query.new(index, secondary: prelude_index)
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude_index)
     names = query.methods_for("Crystal::Def").map(&.name)
     # `location`/`doc` live on Crystal::ASTNode, which the prelude
     # records as a bare-named parent of Crystal::Def.
@@ -376,11 +376,11 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       3,
       12,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -401,11 +401,11 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       3,
       6,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -464,11 +464,11 @@ describe Crystalline::Lightweight::Inference do
 
     key_line_number = lines.index! { |line| line.strip == "key" } + 1
     key_column_number = lines[key_line_number - 1].index("key").not_nil! + 2
-    hash_inference = Crystalline::Lightweight::Inference.for(
+    hash_inference = Marmennill::Lightweight::Inference.for(
       source,
       key_line_number,
       key_column_number,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     hash_inference.should_not be_nil
@@ -478,11 +478,11 @@ describe Crystalline::Lightweight::Inference do
 
     memo_line_number = lines.index! { |line| line.strip == "memo" } + 1
     memo_column_number = lines[memo_line_number - 1].index("memo").not_nil! + 2
-    reduce_inference = Crystalline::Lightweight::Inference.for(
+    reduce_inference = Marmennill::Lightweight::Inference.for(
       source,
       memo_line_number,
       memo_column_number,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     reduce_inference.should_not be_nil
@@ -492,11 +492,11 @@ describe Crystalline::Lightweight::Inference do
 
     each_with_object_line_number = lines.index! { |line| line.includes?("memo.first?") } + 1
     each_with_object_column_number = lines[each_with_object_line_number - 1].index("memo").not_nil! + 2
-    each_with_object_inference = Crystalline::Lightweight::Inference.for(
+    each_with_object_inference = Marmennill::Lightweight::Inference.for(
       source,
       each_with_object_line_number,
       each_with_object_column_number,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     each_with_object_inference.should_not be_nil
@@ -506,11 +506,11 @@ describe Crystalline::Lightweight::Inference do
 
     found_line_number = lines.index! { |line| line.strip == "found" } + 1
     found_column_number = lines[found_line_number - 1].index("found").not_nil! + 2
-    return_inference = Crystalline::Lightweight::Inference.for(
+    return_inference = Marmennill::Lightweight::Inference.for(
       source,
       found_line_number,
       found_column_number,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     return_inference.should_not be_nil
@@ -544,11 +544,11 @@ describe Crystalline::Lightweight::Inference do
     lines = source.lines(chomp: false)
     acc_line_number = lines.index! { |line| line.strip == "acc" } + 1
     acc_column_number = lines[acc_line_number - 1].index("acc").not_nil! + 2
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       acc_line_number,
       acc_column_number,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -573,11 +573,11 @@ describe Crystalline::Lightweight::Inference do
     lines = source.lines(chomp: false)
     cursor_line_number = lines.index! { |line| line.strip == "foo" } + 1
     cursor_column_number = lines[cursor_line_number - 1].index("foo").not_nil! + 2
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       cursor_line_number,
       cursor_column_number,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -616,11 +616,11 @@ describe Crystalline::Lightweight::Inference do
     lines = source.lines(chomp: false)
     cursor_line_number = lines.index! { |line| line.strip == "m" } + 1
     cursor_column_number = lines[cursor_line_number - 1].index("m").not_nil! + 2
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       cursor_line_number,
       cursor_column_number,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -645,11 +645,11 @@ describe Crystalline::Lightweight::Inference do
     lines = source.lines(chomp: false)
     cursor_line_number = lines.rindex { |line| line.strip == "message" }.not_nil! + 1
     cursor_column_number = lines[cursor_line_number - 1].index("message").not_nil! + 2
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       cursor_line_number,
       cursor_column_number,
-      Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.new),
+      Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.new),
     )
 
     inference.should_not be_nil
@@ -681,11 +681,11 @@ describe Crystalline::Lightweight::Inference do
     lines = source.lines(chomp: false)
     cursor_line_number = lines.rindex { |line| line.strip == "message" }.not_nil! + 1
     cursor_column_number = lines[cursor_line_number - 1].index("message").not_nil! + 2
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       cursor_line_number,
       cursor_column_number,
-      Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.new),
+      Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.new),
     )
 
     inference.should_not be_nil
@@ -705,7 +705,7 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    fixed = Crystalline::BrokenSourceFixer.fix(source)
+    fixed = Marmennill::BrokenSourceFixer.fix(source)
     lines = fixed.lines(chomp: false)
     cursor_line_number = lines.index! { |line| line.includes?("server.") } + 1
     cursor_column_number = lines[cursor_line_number - 1].index("server").not_nil! + 2
@@ -716,11 +716,11 @@ describe Crystalline::Lightweight::Inference do
         end
       end
     CRYSTAL
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       fixed,
       cursor_line_number,
       cursor_column_number,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -742,7 +742,7 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    fixed = Crystalline::BrokenSourceFixer.fix(source)
+    fixed = Marmennill::BrokenSourceFixer.fix(source)
     lines = fixed.lines(chomp: false)
     cursor_line_number = lines.index! { |line| line.includes?("target.") } + 1
     cursor_column_number = lines[cursor_line_number - 1].index("target").not_nil! + 2
@@ -753,11 +753,11 @@ describe Crystalline::Lightweight::Inference do
         end
       end
     CRYSTAL
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       fixed,
       cursor_line_number,
       cursor_column_number,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -782,11 +782,11 @@ describe Crystalline::Lightweight::Inference do
     line_number = lines.index! { |item| item.includes?("@values[key]") }
     cursor = lines[line_number].index("@values").not_nil! + "@values".size
 
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       line_number + 1,
       cursor + 1,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -818,11 +818,11 @@ describe Crystalline::Lightweight::Inference do
     line_number = lines.index! { |line| line.includes?("probe_target = item") }
     cursor = lines[line_number].index("item").not_nil! + "item".size
 
-    inference = Crystalline::Lightweight::Inference.for(
+    inference = Marmennill::Lightweight::Inference.for(
       source,
       line_number + 1,
       cursor + 1,
-      Crystalline::Lightweight::Query.new(index, secondary: prelude_index),
+      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
     )
 
     inference.should_not be_nil
@@ -915,12 +915,12 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    index = Crystalline::Lightweight::Index.from_source(source, "/tmp/sibling_branches.cr").not_nil!
-    query = Crystalline::Lightweight::Query.new(index)
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/sibling_branches.cr").not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
     lines = source.lines(chomp: false)
     cursor_line = lines.index! { |line| line.strip == "first" }
 
-    inference = Crystalline::Lightweight::Inference.for(source, cursor_line + 1, lines[cursor_line].index("first").not_nil! + 1, query).not_nil!
+    inference = Marmennill::Lightweight::Inference.for(source, cursor_line + 1, lines[cursor_line].index("first").not_nil! + 1, query).not_nil!
     inference.types_for("first").should eq(["Cedar", "Birch"])
     inference.exact_types_for("first").should eq(Set{"Cedar", "Birch"})
     inference.types_for("second").should eq(["Maple"])
@@ -957,12 +957,12 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    index = Crystalline::Lightweight::Index.from_source(source, "/tmp/nested_deferred_calls.cr").not_nil!
-    query = Crystalline::Lightweight::Query.new(index)
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/nested_deferred_calls.cr").not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
     lines = source.lines(chomp: false)
     cursor_line = lines.index! { |line| line.strip == "first" }
 
-    inference = Crystalline::Lightweight::Inference.for(source, cursor_line + 1, lines[cursor_line].index("first").not_nil! + 1, query).not_nil!
+    inference = Marmennill::Lightweight::Inference.for(source, cursor_line + 1, lines[cursor_line].index("first").not_nil! + 1, query).not_nil!
     inference.types_for("first").should eq(["Current", "Recovered"])
     inference.types_for("second").should eq(["Companion"])
     inference.exact_types_for("first").should eq(Set{"Current"})
@@ -1073,8 +1073,8 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    index = Crystalline::Lightweight::Index.from_source(source, "/tmp/deliver.cr").not_nil!
-    query = Crystalline::Lightweight::Query.new(index)
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/deliver.cr").not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
     lines = source.lines
     {
       "instance_item" => ["Bool", "Int32"],
@@ -1085,7 +1085,7 @@ describe Crystalline::Lightweight::Inference do
       "other_item"    => ["Nil", "String"],
     }.each do |name, expected|
       line = lines.index! { |l| l.strip == name }
-      inference = Crystalline::Lightweight::Inference.for(source, line + 1, lines[line].index!(name) + 1, query).not_nil!
+      inference = Marmennill::Lightweight::Inference.for(source, line + 1, lines[line].index!(name) + 1, query).not_nil!
       inference.types_for(name).sort.should eq(expected)
     end
   end
@@ -1160,9 +1160,9 @@ describe Crystalline::Lightweight::Inference do
       end
     CRYSTAL
 
-    index = Crystalline::Lightweight::Index.from_source(source, "/tmp/nested_writers.cr").not_nil!
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/nested_writers.cr").not_nil!
     line = source.lines.index! { |l| l.strip == "item" }
-    inference = Crystalline::Lightweight::Inference.for(source, line + 1, source.lines[line].index!("item") + 1, Crystalline::Lightweight::Query.new(index)).not_nil!
+    inference = Marmennill::Lightweight::Inference.for(source, line + 1, source.lines[line].index!("item") + 1, Marmennill::Lightweight::Query.new(index)).not_nil!
     inference.types_for("item").sort.should eq(["Char", "Int32"])
   end
 end

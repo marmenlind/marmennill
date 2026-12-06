@@ -1,0 +1,669 @@
+require "lsp/server"
+require "../source_mask"
+require "./query"
+require "./resolver"
+
+module Marmennill::Lightweight
+  class Hover
+    def self.hover(source : String, line_number : Int32, column_number : Int32, query : Query, *, filename : String? = nil) : LSP::Hover?
+      hover_and_reason(source, line_number, column_number, query, filename: filename)[0]
+    end
+
+    def self.diagnose(source : String, line_number : Int32, column_number : Int32, query : Query, *, filename : String? = nil) : String
+      hover_and_reason(source, line_number, column_number, query, filename: filename)[1]
+    end
+
+    def self.hover_and_reason(source : String, line_number : Int32, column_number : Int32, query : Query, *, filename : String? = nil) : {LSP::Hover?, String}
+      new(source, line_number, column_number, query, filename).hover_or_reason
+    end
+
+    def initialize(@source : String, @line_number : Int32, @column_number : Int32, @query : Query, @filename : String? = nil)
+    end
+
+    def hover_or_reason : {LSP::Hover?, String}
+      line = @source.lines(chomp: false)[@line_number]?
+      return {nil, "no line at cursor"} unless line
+
+      span = Resolver.token_span(line, @column_number)
+      mask = SourceMask.new(@source)
+      if op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, @query, mask, allow_preceding: span.nil?, filename: @filename)
+        return binary_operator_hover(op_result[0], op_result[1])
+      end
+
+      return {nil, "no token at cursor"} unless span
+
+      start_index, end_index = span
+      if mask.comment_or_string?(@line_number, start_index)
+        return {nil, "token inside comment or string"}
+      end
+
+      token = line[start_index, end_index - start_index]?
+      return {nil, "empty token at cursor"} unless token && !token.empty?
+
+      if start_index > 0 && line[start_index - 1] == '.' && !(start_index > 1 && line[start_index - 2] == '.')
+        # The receiver may span lines: walk back over the whole source
+        # when the single-line receiver suggests a block closer or a
+        # continuation (see Resolver.receiver_from_line_prefix).
+        # A token preceded by `..`/`...` is a range bound (`a..b`,
+        # `c...d`), not a method call: fall through to the local/type
+        # hovers instead of building a bogus receiver.
+        line_prefix = line[0, start_index - 1]
+        receiver = Resolver.receiver_from_line_prefix(@source, @line_number, line_prefix)
+
+        hover = hover_for_method(receiver, token, start_index - 1)
+        return {hover, hover ? "resolved" : "no lightweight method hover for receiver '#{receiver}' and method '#{token}'"}
+      end
+
+      if token == "self"
+        hover = hover_for_self
+        return {hover, hover ? "resolved" : "could not infer self type"}
+      end
+
+      if token == "super"
+        method = Resolver.super_at(@source, @line_number, start_index, @query, filename: @filename)
+        hover = method.try { |target| build_hover([format_method(target, include_owner: true)], target.doc) }
+        return {hover, hover ? "resolved super" : "no matching ancestor method"}
+      end
+
+      type_token = token.rchop('?')
+      if Resolver.type_name?(type_token.lchop("::"))
+        hover = hover_for_type(type_token, start_index, end_index, line)
+        return {hover, hover ? "resolved" : "unknown lightweight type '#{type_token}'"}
+      end
+
+      if Resolver.instance_var_name?(token)
+        hover = hover_for_instance_var(token)
+        return {hover, hover ? "resolved" : "could not infer instance var '#{token}'"}
+      end
+
+      if Resolver.class_var_name?(token)
+        hover = hover_for_class_var(token)
+        return {hover, hover ? "resolved" : "could not infer class var '#{token}'"}
+      end
+
+      if Resolver.local_name?(token)
+        # A bare name may be a self-call (e.g. a `getter!` used without an
+        # explicit receiver): resolve it as a method on the enclosing type.
+        hover = hover_for_local(token, start_index) || hover_for_method("self", token, start_index - 1) || hover_for_top_level_method(token)
+        return {hover, hover ? "resolved" : "could not infer local or top-level method '#{token}'"}
+      end
+
+      {nil, "unsupported hover token '#{token}'"}
+    end
+
+    # Compiler-intrinsic predicates lexed as token keywords (`nil?`,
+    # `is_a?`, `as?`, `responds_to?`): they exist on every type but are
+    # never real defs in the compiled program, so the index cannot contain
+    # them. Hover with their known signatures instead of a miss.
+    SPECIAL_METHOD_HOVERS = {
+      "nil?"         => "nil? : Bool",
+      "is_a?"        => "is_a?(type : T.class) : Bool",
+      "responds_to?" => "responds_to?(name : String) : Bool",
+      "as"           => "as(type : T.class) : T",
+      "as?"          => "as?(type : T.class) : T | Nil",
+    }
+
+    private def build_method_hover(matches : Array({String, Array({MethodInfo, String?})}), call_result : String? = nil) : LSP::Hover?
+      signatures = [] of String
+      signatures << call_result if call_result
+      doc : String? = nil
+      matches.each do |receiver_type, methods|
+        methods.each do |method, inferred_return|
+          signatures << format_method(method, include_owner: true, receiver_type: receiver_type, inferred_return: inferred_return)
+          doc ||= method.doc
+        end
+      end
+      build_hover(signatures, doc) unless signatures.empty?
+    end
+
+    private def binary_operator_hover(op_call : Resolver::OperatorCall, matches : Array({String, Array(MethodInfo)})) : {LSP::Hover?, String}
+      hover = build_method_hover(matches.map { |receiver_type, methods| {receiver_type, methods.map { |method| {method, nil.as(String?)} }} })
+      {hover, hover ? "resolved" : "no lightweight binary operator hover for '#{op_call.name}'"}
+    end
+
+    private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
+      type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, @query, filename: @filename)
+      block_call = call && call.name == method_name && (call.block || call.block_arg)
+      type_names = ["::"] if block_call && !call.try(&.obj) && type_names.empty?
+      arm_results = [] of Array(String)
+      matches = type_names.map do |type_name|
+        methods = if block_call && call && inference
+                    @query.applicable_block_methods(type_name, call, class_method: class_method) { |arg| inference.infer_types(arg) }
+                  else
+                    found = @query.methods_named(type_name, method_name, class_method: class_method) +
+                            @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
+                    if call && inference && call.name == method_name
+                      inference.applicable_methods(found, type_name, call)
+                    else
+                      found
+                    end
+                  end
+        single_target = !!(call && inference && call.name == method_name && type_names.size > 1 && methods.size == 1 && methods.first.name == method_name)
+        entries = methods.map do |method|
+          inferred_return = nil.as(String?)
+          if call && inference && call.name == method_name
+            specialize = inference.specialize_call_return?(method, call, type_name)
+            if specialize || single_target
+              types = inference.method_return_types(method, call, type_name)
+              arm_results << types if single_target
+              inferred_return = types.join(" | ") if specialize && !types.empty?
+            end
+          end
+          {method, inferred_return}
+        end
+        {type_name, entries}
+      end
+      if arm_results.size > 1 && arm_results.size == type_names.size && arm_results.none?(&.empty?)
+        types = arm_results.flatten.uniq
+        call_result = "#{method_name} : #{types.join(" | ")}" if types.size > 1
+      end
+      build_method_hover(matches, call_result) || SPECIAL_METHOD_HOVERS[method_name]?.try { |signature| build_hover([signature], nil) }
+    end
+
+    private class PathContext < Crystal::Visitor
+      getter? found = false
+      getter value_position : Bool? = nil
+      getter namespace : String? = nil
+      getter fallback_namespace : String? = nil
+
+      def initialize(@line : Int32, @column : Int32)
+        @in_type_args = 0
+        @namespace_stack = [] of String
+      end
+
+      def visit(node : Crystal::ASTNode)
+        return false if @found
+        case node
+        when Crystal::Path
+          if (loc = node.location) && loc.line_number == @line
+            end_col = node.end_location.try(&.column_number) || (loc.column_number + node.to_s.size - 1)
+            if @column >= loc.column_number && @column <= end_col
+              @found = true
+              @value_position = (@in_type_args == 0)
+              @namespace = @namespace_stack.last?
+            end
+          end
+          false
+        when Crystal::ClassDef
+          return false if outside_line?(node)
+          with_type_args do
+            node.name.accept(self)
+            node.superclass.try &.accept(self)
+          end
+          enter_namespace(node.name.to_s) { node.body.accept(self) } unless @found
+          false
+        when Crystal::ModuleDef, Crystal::LibDef
+          return false if outside_line?(node)
+          with_type_args { node.name.accept(self) }
+          enter_namespace(node.name.to_s) { node.body.accept(self) } unless @found
+          false
+        when Crystal::CStructOrUnionDef
+          return false if outside_line?(node)
+          enter_namespace(node.name) { node.body.accept(self) }
+          false
+        when Crystal::EnumDef
+          return false if outside_line?(node)
+          with_type_args do
+            node.name.accept(self)
+            node.base_type.try &.accept(self)
+          end
+          enter_namespace(node.name.to_s) { node.members.each &.accept(self) } unless @found
+          false
+        when Crystal::AnnotationDef
+          return false if outside_line?(node)
+          with_type_args { node.name.accept(self) }
+          false
+        when Crystal::Alias
+          with_type_args do
+            node.name.accept(self)
+            node.value.accept(self)
+          end
+          false
+        when Crystal::Def
+          return false if outside_line?(node)
+          with_type_args do
+            node.receiver.try &.accept(self)
+            node.return_type.try &.accept(self)
+          end
+          node.args.each &.accept(self)
+          node.double_splat.try &.accept(self)
+          node.block_arg.try &.accept(self)
+          node.body.accept(self)
+          false
+        when Crystal::Macro
+          !outside_line?(node)
+        when Crystal::Rescue
+          with_type_args { node.types.try &.each &.accept(self) }
+          node.body.accept(self)
+          false
+        when Crystal::Generic
+          node.name.accept(self)
+          with_type_args do
+            node.type_vars.each &.accept(self)
+            node.named_args.try &.each &.accept(self)
+          end
+          false
+        when Crystal::ArrayLiteral
+          node.name.try &.accept(self)
+          node.elements.each &.accept(self)
+          with_type_args { node.of.try &.accept(self) }
+          false
+        when Crystal::HashLiteral
+          node.name.try &.accept(self)
+          node.entries.each do |entry|
+            entry.key.accept(self)
+            entry.value.accept(self)
+          end
+          if of = node.of
+            with_type_args do
+              of.key.accept(self)
+              of.value.accept(self)
+            end
+          end
+          false
+        when Crystal::Union, Crystal::ProcNotation, Crystal::Metaclass, Crystal::Include,
+             Crystal::Extend, Crystal::TypeDef, Crystal::ExternalVar, Crystal::SizeOf,
+             Crystal::InstanceSizeOf, Crystal::AlignOf, Crystal::InstanceAlignOf
+          with_type_args { node.accept_children(self) }
+          false
+        when Crystal::TypeDeclaration
+          node.var.accept(self)
+          with_type_args { node.declared_type.accept(self) }
+          node.value.try &.accept(self)
+          false
+        when Crystal::UninitializedVar
+          node.var.accept(self)
+          with_type_args { node.declared_type.accept(self) }
+          false
+        when Crystal::Arg
+          node.parsed_annotations.try &.each &.accept(self)
+          node.default_value.try &.accept(self)
+          with_type_args { node.restriction.try &.accept(self) }
+          false
+        when Crystal::IsA
+          node.obj.accept(self)
+          with_type_args { node.const.accept(self) }
+          false
+        when Crystal::Cast, Crystal::NilableCast
+          node.obj.accept(self)
+          with_type_args { node.to.accept(self) }
+          false
+        when Crystal::OffsetOf
+          with_type_args { node.offsetof_type.accept(self) }
+          node.offset.accept(self)
+          false
+        when Crystal::TypeOf
+          saved = @in_type_args
+          @in_type_args = 0
+          node.expressions.each &.accept(self)
+          @in_type_args = saved
+          false
+        when Crystal::FunDef
+          with_type_args do
+            node.args.each &.accept(self)
+            node.return_type.try &.accept(self)
+          end
+          node.body.try &.accept(self)
+          false
+        when Crystal::Annotation
+          with_type_args { node.path.accept(self) }
+          node.args.each &.accept(self)
+          node.named_args.try &.each &.accept(self)
+          false
+        when Crystal::ProcPointer
+          node.obj.try &.accept(self)
+          with_type_args { node.args.each &.accept(self) }
+          false
+        when Crystal::Case
+          node.cond.try &.accept(self)
+          if case_cond = node.cond
+            tuple_case = case_cond.is_a?(Crystal::TupleLiteral)
+            node.whens.each do |when_node|
+              when_node.conds.each { |cond| visit_when_cond(cond, tuple_case) }
+              when_node.body.accept(self)
+            end
+          else
+            node.whens.each &.accept(self)
+          end
+          node.else.try &.accept(self)
+          false
+        when Crystal::Call
+          if node.obj.nil? && node.name == "record" && ((first = node.args.first?).is_a?(Crystal::Path) || first.is_a?(Crystal::Generic))
+            with_type_args { first.accept(self) }
+            node.args[1..].each &.accept(self)
+            node.named_args.try &.each &.accept(self)
+            node.block_arg.try &.accept(self)
+            node.block.try &.accept(self)
+            false
+          else
+            true
+          end
+        else
+          true
+        end
+      end
+
+      private def enter_namespace(name : String, &)
+        qualified = if name.starts_with?("::")
+                      name.lchop("::")
+                    elsif parent = @namespace_stack.last?
+                      "#{parent}::#{name}"
+                    else
+                      name
+                    end
+        @fallback_namespace = qualified
+        @namespace_stack.push(qualified)
+        yield
+        @namespace_stack.pop
+      end
+
+      private def outside_line?(node : Crystal::ASTNode) : Bool
+        start = node.location
+        finish = node.end_location
+        !!((start && start.line_number > @line) || (finish && finish.line_number < @line))
+      end
+
+      private def with_type_args(&)
+        @in_type_args += 1
+        yield
+        @in_type_args -= 1
+      end
+
+      private def visit_when_cond(cond : Crystal::ASTNode, tuple_case : Bool)
+        case cond
+        when Crystal::Path, Crystal::Generic
+          with_type_args { cond.accept(self) }
+        when Crystal::Call
+          if cond.name == "class" && ((obj = cond.obj).is_a?(Crystal::Path) || obj.is_a?(Crystal::Generic))
+            with_type_args { obj.accept(self) }
+          else
+            cond.accept(self)
+          end
+        when Crystal::TupleLiteral
+          if tuple_case
+            cond.elements.each { |el| visit_when_cond(el, false) }
+          else
+            cond.accept(self)
+          end
+        else
+          cond.accept(self)
+        end
+      end
+    end
+
+    private def hover_for_type(type_name : String, start_index : Int32, end_index : Int32, line : String) : LSP::Hover?
+      namespace, ast_value_position = type_path_context(start_index + 1)
+      resolved = @query.resolve_type_name(type_name, namespace: namespace)
+      return unless resolved
+
+      type = @query.find_type(resolved)
+      return unless type
+
+      value_position = if ast_value_position.nil?
+                         tail = line[end_index..]?
+                         !!(tail && tail.starts_with?('.') && !tail.starts_with?(".class"))
+                       else
+                         ast_value_position
+                       end
+
+      label, doc = render_type_hover(type, value_position, type_name)
+      return unless label
+
+      build_hover([label], doc)
+    end
+
+    private def type_path_context(column : Int32) : {String?, Bool?}
+      parser = Crystal::Parser.new(@source)
+      parser.wants_doc = false
+      ast = parser.parse
+      finder = PathContext.new(@line_number + 1, column)
+      ast.accept(finder)
+      {finder.found? ? finder.namespace : finder.fallback_namespace, finder.value_position}
+    rescue Crystal::SyntaxException
+      {nil, nil}
+    end
+
+    private def render_type_hover(
+      type : TypeInfo,
+      value_position : Bool,
+      raw_name : String,
+      visited : Set(String) = Set(String).new,
+    ) : {String?, String?}
+      case type.kind
+      when TypeKind::Constant
+        {constant_hover_type(type, raw_name), type.doc}
+      when TypeKind::Alias
+        if visited.add?(type.name)
+          parents = @query.parent_types_for(type.name)
+          if parents.size == 1 && (target_raw = parents.first) != type.name
+            return render_alias_target(type, target_raw, value_position, visited)
+          end
+        end
+        {value_position ? "#{type.name}.class" : type.name, type.doc}
+      else
+        {format_type_label(type.name, type.kind, value_position), type.doc}
+      end
+    end
+
+    private def format_type_label(name : String, kind : TypeKind, value_position : Bool) : String
+      return name unless value_position
+      case kind
+      when TypeKind::Module
+        "#{name}:Module"
+      when TypeKind::Class, TypeKind::Struct, TypeKind::Enum
+        "#{name}.class"
+      else
+        name
+      end
+    end
+
+    private def render_alias_target(
+      alias_type : TypeInfo,
+      target_raw : String,
+      value_position : Bool,
+      visited : Set(String),
+    ) : {String?, String?}
+      namespace = enclosing_namespace(alias_type.name)
+      parts = TypeUtils.expand_type_names(target_raw)
+      if parts.size > 1
+        resolved_parts = parts.map { |part| resolve_non_constant_type(part, namespace) || part.lchop("::") }.uniq
+        joined = resolved_parts.join(" | ")
+        return {value_position ? "(#{joined}).class" : joined, alias_type.doc}
+      end
+
+      resolved_target = resolve_type_expression(target_raw, namespace)
+      if resolved_target.includes?('(')
+        if target_info = @query.find_type_info(resolved_target)
+          return {format_type_label(resolved_target, target_info.kind, value_position), alias_type.doc || target_info.doc}
+        end
+        return {resolved_target, alias_type.doc}
+      end
+
+      if target_info = @query.find_type(resolved_target)
+        target_label, target_doc = render_type_hover(target_info, value_position, resolved_target, visited)
+        return {target_label, alias_type.doc || target_doc}
+      end
+
+      {resolved_target, alias_type.doc}
+    end
+
+    private def resolve_type_expression(name : String, namespace : String?) : String
+      normalized = name.strip
+      if (open = normalized.index('(')) && normalized.ends_with?(')')
+        base = normalized[0, open]
+        resolved_base = (resolve_non_constant_type(base, namespace) || base.lchop("::")).partition('(').first
+        resolved_args = TypeUtils.split_top_level(normalized[open + 1...-1], ',').map do |arg|
+          resolve_type_expression(arg, namespace)
+        end
+        return "#{resolved_base}(#{resolved_args.join(", ")})"
+      end
+      resolve_non_constant_type(normalized, namespace) || normalized.lchop("::")
+    end
+
+    private def constant_hover_type(type : TypeInfo, raw_name : String) : String?
+      parents = @query.parent_types_for(type.name)
+      if raw_value_type = parents.first?
+        return format_constant_value_type(raw_value_type, enclosing_namespace(type.name))
+      end
+
+      if inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query)
+        types = inference.types_for(raw_name.lchop("::"))
+        return types.uniq.join(" | ") unless types.empty?
+      end
+
+      nil
+    end
+
+    private def format_constant_value_type(raw_value_type : String, namespace : String?) : String
+      return raw_value_type if raw_value_type.ends_with?(".class") || raw_value_type.ends_with?(":Module")
+      parts = TypeUtils.expand_type_names(raw_value_type)
+      if parts.size > 1
+        return parts.map { |part| resolve_type_expression(part, namespace) }.uniq.join(" | ")
+      end
+      resolve_type_expression(raw_value_type, namespace)
+    end
+
+    private def resolve_non_constant_type(name : String, namespace : String?) : String?
+      if resolved = @query.resolve_type_name(name, namespace: namespace)
+        if @query.find_type_info(resolved).try(&.kind) != TypeKind::Constant
+          return resolved
+        end
+      end
+      if namespace && !name.starts_with?("::")
+        if root = @query.resolve_type_name("::#{name}")
+          if @query.find_type_info(root).try(&.kind) != TypeKind::Constant
+            return root
+          end
+        end
+      end
+      nil
+    end
+
+    private def enclosing_namespace(full_name : String) : String?
+      full_name.includes?("::") ? full_name.rpartition("::").first : nil
+    end
+
+    private def hover_for_self : LSP::Hover?
+      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
+      return unless inference
+
+      type_names, class_method = inference.self_types
+      return if type_names.empty?
+
+      label = class_method ? "self : #{type_names.uniq.join(" | ")}.class" : "self : #{type_names.uniq.join(" | ")}"
+      doc = type_names.size == 1 ? @query.find_type(type_names.first).try(&.doc) : nil
+      build_hover([label], doc)
+    end
+
+    private def hover_for_local(name : String, start_index : Int32) : LSP::Hover?
+      inference = Inference.for(@source, @line_number + 1, start_index + 1, @query, filename: @filename)
+      return unless inference
+
+      type_names = inference.types_for(name, at_cursor: true)
+      return if type_names.empty?
+
+      doc = type_names.size == 1 ? @query.find_type(type_names.first).try(&.doc) : nil
+      build_hover(["#{name} : #{type_names.uniq.join(" | ")}"], doc)
+    end
+
+    private def hover_for_instance_var(name : String) : LSP::Hover?
+      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
+      return unless inference
+
+      type_names = inference.types_for_instance_var(name)
+      return if type_names.empty?
+
+      doc = type_names.size == 1 ? @query.find_type(type_names.first).try(&.doc) : nil
+      build_hover(["#{name} : #{type_names.uniq.join(" | ")}"], doc)
+    end
+
+    private def hover_for_class_var(name : String) : LSP::Hover?
+      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
+      return unless inference
+
+      type_names = inference.types_for_class_var(name)
+      return if type_names.empty?
+
+      doc = type_names.size == 1 ? @query.find_type(type_names.first).try(&.doc) : nil
+      build_hover(["#{name} : #{type_names.uniq.join(" | ")}"], doc)
+    end
+
+    private def hover_for_top_level_method(method_name : String) : LSP::Hover?
+      methods = @query.top_level_methods.select { |method| method.name == method_name }
+      return if methods.empty?
+
+      build_hover(
+        methods.map { |method| format_method(method, include_owner: true) },
+        methods.compact_map(&.doc).first?,
+      )
+    end
+
+    private def build_hover(signatures : Array(String), doc : String?) : LSP::Hover
+      contents = [] of String
+      contents << code_markdown(signatures.uniq.join("\n"), language: "crystal")
+
+      if doc
+        contents << "----------"
+        contents << doc
+      end
+
+      LSP::Hover.new(
+        contents: LSP::MarkupContent.new(
+          kind: LSP::MarkupKind::MarkDown,
+          value: contents.join("\n"),
+        ),
+      )
+    end
+
+    private def code_markdown(str : String, *, language = "") : String
+      <<-MARKDOWN
+      ```#{language}
+      #{str}
+      ```
+      MARKDOWN
+    end
+
+    private def format_method(method : MethodInfo, *, include_owner = false, receiver_type : String? = nil, inferred_return : String? = nil) : String
+      args = method.args.map do |arg|
+        prefix = arg.splat ? "*" : ""
+        label = arg.external_name ? "#{arg.external_name} #{arg.name}" : arg.name
+        if restriction = arg.restriction
+          "#{prefix}#{label} : #{restriction}"
+        else
+          "#{prefix}#{label}"
+        end
+      end.join(", ")
+
+      String.build do |str|
+        if include_owner
+          str << (method.original_owner || method.owner)
+          str << (method.class_method ? "." : "#")
+        end
+
+        str << method.name
+        str << "(#{args})"
+        if inferred_return
+          str << " : #{format_return_type(inferred_return)}"
+        elsif return_type = method.return_type
+          rendered_return = if receiver_type && return_type.includes?("self")
+                              parts = TypeUtils.expand_type_names(return_type)
+                              parts.includes?("self") ? parts.map { |t| t == "self" ? receiver_type : t }.join(" | ") : return_type
+                            else
+                              return_type
+                            end
+          namespace = method.original_owner || method.owner
+          qualified_return = TypeUtils.expand_type_names(rendered_return).map do |part|
+            @query.resolve_type_name_deep(part, namespace, method.free_vars, preserve_root: true)
+          end.join(" | ")
+          str << " : #{format_return_type(qualified_return)}"
+        end
+      end
+    end
+
+    private def format_return_type(return_type : String) : String
+      parts = TypeUtils.split_top_level(return_type, '|')
+      return return_type unless parts.includes?("::Nil")
+      parts.map { |part| part == "::Nil" ? "Nil" : part }.join(" | ")
+    end
+  end
+end

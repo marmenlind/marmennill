@@ -1,8 +1,8 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
 
-describe Crystalline::Lightweight::Inference do
+describe Marmennill::Lightweight::Inference do
   it "seeds each call in its own branch and dispatch context" do
     source = <<-CRYSTAL
       abstract class Event
@@ -135,9 +135,9 @@ describe Crystalline::Lightweight::Inference do
       end
       CRYSTAL
     path = "/tmp/call_site_inference.cr"
-    index = Crystalline::Lightweight::Index.from_source(source, path).not_nil!
-    prelude = Crystalline::Lightweight::PreludeIndex.early_source_index_for_test
-    query = Crystalline::Lightweight::Query.new(index, secondary: prelude)
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
     lines = source.lines
     {
       "payload.marker"    => ["Intended"],
@@ -152,12 +152,12 @@ describe Crystalline::Lightweight::Inference do
       "remaining_subject" => ["Intended"],
     }.each do |fragment, types|
       row = lines.index!(&.includes?(fragment))
-      inference = Crystalline::Lightweight::Inference.for(source, row + 1, lines[row].index!("payload") + 1, query).not_nil!
+      inference = Marmennill::Lightweight::Inference.for(source, row + 1, lines[row].index!("payload") + 1, query).not_nil!
       inference.types_for("payload").sort.should eq(types), fragment
     end
 
     row = lines.index!(&.includes?("payload.marker"))
-    locations = Crystalline::Lightweight::Definitions.definitions(source, URI.parse("file://#{path}"), row, lines[row].index!("marker"), query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, URI.parse("file://#{path}"), row, lines[row].index!("marker"), query)
     locations.not_nil!.map(&.range.start.line).should eq([lines.index!(&.includes?("def marker"))])
   end
 
@@ -174,8 +174,8 @@ describe Crystalline::Lightweight::Inference do
         gather(label: value)
       end
       CRYSTAL
-    index = Crystalline::Lightweight::Index.from_source(source, "/tmp/gather.cr").not_nil!
-    query = Crystalline::Lightweight::Query.new(index)
-    Crystalline::Lightweight::Inference.for(source, 2, 4, query).not_nil!.types_for("payload").sort.should eq(["Int32", "String"])
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/gather.cr").not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
+    Marmennill::Lightweight::Inference.for(source, 2, 4, query).not_nil!.types_for("payload").sort.should eq(["Int32", "String"])
   end
 end

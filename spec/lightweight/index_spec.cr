@@ -1,16 +1,16 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/lightweight/query"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/lightweight/query"
 
 private def build_lightweight_index(source : String)
-  path = File.join(Dir.tempdir, "crystalline-lightweight-index-#{Random::Secure.hex(8)}.cr")
+  path = File.join(Dir.tempdir, "marmennill-lightweight-index-#{Random::Secure.hex(8)}.cr")
   File.write(path, source)
 
   begin
-    Crystalline::EnvironmentConfig.run
+    Marmennill::EnvironmentConfig.run
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-    result = Crystalline::Analysis.compile(
+    result = Marmennill::Analysis.compile(
       server,
       URI.parse("file://#{path}"),
       lib_path: File.join(Dir.current, "lib"),
@@ -18,15 +18,15 @@ private def build_lightweight_index(source : String)
       ignore_diagnostics: true,
     )
     raise "expected top-level semantic result" unless result
-    Crystalline::Lightweight::Index.from_program(result.program)
+    Marmennill::Lightweight::Index.from_program(result.program)
   ensure
     File.delete(path) if File.exists?(path)
   end
 end
 
-describe Crystalline::Lightweight::Index do
+describe Marmennill::Lightweight::Index do
   it "indexes lib declarations and C binding members from source" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
       lib NativeSample
         struct Entry
           value : Int32
@@ -36,21 +36,21 @@ describe Crystalline::Lightweight::Index do
       end
     CRYSTAL
 
-    index.types["NativeSample"].kind.should eq(Crystalline::Lightweight::TypeKind::Lib)
+    index.types["NativeSample"].kind.should eq(Marmennill::Lightweight::TypeKind::Lib)
     index.types["NativeSample"].subtypes.should contain("NativeSample::Entry")
     index.types["NativeSample"].subtypes.should contain("NativeSample::Handle")
     index.types["NativeSample"].methods.map(&.name).should contain("open")
-    index.types["NativeSample::Entry"].kind.should eq(Crystalline::Lightweight::TypeKind::Struct)
-    index.types["NativeSample::Handle"].kind.should eq(Crystalline::Lightweight::TypeKind::Alias)
+    index.types["NativeSample::Entry"].kind.should eq(Marmennill::Lightweight::TypeKind::Struct)
+    index.types["NativeSample::Handle"].kind.should eq(Marmennill::Lightweight::TypeKind::Alias)
   end
 
   it "replaces stale same-file type declarations with the dirty overlay" do
-    open_path = "/tmp/crystalline-open-type.cr"
-    other_path = "/tmp/crystalline-other-type.cr"
-    opened = Crystalline::Lightweight::Index.from_source("class Edited\nend\nclass Edited\nend\n", open_path).not_nil!
-    other = Crystalline::Lightweight::Index.from_source("class Edited\nend\n", other_path).not_nil!
-    overlay = Crystalline::Lightweight::Index.from_source("class Edited\nend\n", open_path).not_nil!
-    query = Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.merge([opened, other]), overlay: overlay)
+    open_path = "/tmp/marmennill-open-type.cr"
+    other_path = "/tmp/marmennill-other-type.cr"
+    opened = Marmennill::Lightweight::Index.from_source("class Edited\nend\nclass Edited\nend\n", open_path).not_nil!
+    other = Marmennill::Lightweight::Index.from_source("class Edited\nend\n", other_path).not_nil!
+    overlay = Marmennill::Lightweight::Index.from_source("class Edited\nend\n", open_path).not_nil!
+    query = Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.merge([opened, other]), overlay: overlay)
 
     declarations = query.type_declarations("Edited").not_nil!
     declarations.size.should eq(2)
@@ -76,7 +76,7 @@ describe Crystalline::Lightweight::Index do
       end
     CRYSTAL
 
-    query = Crystalline::Lightweight::Query.new(index)
+    query = Marmennill::Lightweight::Query.new(index)
 
     query.find_type("Foo::Bar").should_not be_nil
     query.subtypes_for("Foo").should contain("Foo::Bar")
@@ -112,13 +112,13 @@ describe Crystalline::Lightweight::Index do
 
     foo = index.types["Foo"]?
     foo.should_not be_nil
-    foo.not_nil!.kind.should eq(Crystalline::Lightweight::TypeKind::Module)
+    foo.not_nil!.kind.should eq(Marmennill::Lightweight::TypeKind::Module)
     foo.not_nil!.subtypes.should contain("Foo::Bar")
 
     bar = index.types["Foo::Bar"]?
     bar.should_not be_nil
     bar = bar.not_nil!
-    bar.kind.should eq(Crystalline::Lightweight::TypeKind::Class)
+    bar.kind.should eq(Marmennill::Lightweight::TypeKind::Class)
 
     baz = bar.methods.find { |method| method.name == "baz" && !method.class_method && !method.macro }
     baz.should_not be_nil
@@ -139,7 +139,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "indexes nested types from single-member source bodies" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       class Foo
         class Inner; end
       end
@@ -161,7 +161,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "indexes accessor macros from source bodies" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       class User
         getter name : String
         property age : Int32
@@ -192,7 +192,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "indexes classes defined in macro bodies" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       module LSP
         macro finished
           class HoverRequest < RequestMessage(Hover?)
@@ -208,7 +208,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "types accessor initializers from their of-clause" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       class Store
         getter entries = {} of String => Int32
         getter items = [] of String
@@ -233,7 +233,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "indexes private and protected defs from source bodies" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       class User
         private def secret : String
           "s"
@@ -257,14 +257,14 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "indexes records as types with field getters from source bodies" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       module Compiler
         record Result, program : Program, node : ASTNode
       end
     CRYSTAL
 
     result = index.types["Compiler::Result"]?.should_not be_nil
-    result.kind.should eq(Crystalline::Lightweight::TypeKind::Struct)
+    result.kind.should eq(Marmennill::Lightweight::TypeKind::Struct)
 
     node = result.methods.find(&.name.==("node"))
     node.should_not be_nil
@@ -277,7 +277,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "indexes aliases inside module and class bodies" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       module Dispatcher
         alias Handler = Proc(String, URI, String)
 
@@ -288,7 +288,7 @@ describe Crystalline::Lightweight::Index do
     CRYSTAL
 
     handler = index.types["Dispatcher::Handler"]?.should_not be_nil
-    handler.kind.should eq(Crystalline::Lightweight::TypeKind::Alias)
+    handler.kind.should eq(Marmennill::Lightweight::TypeKind::Alias)
     handler.parent_types.should contain("Proc(String, URI, String)")
 
     item = index.types["Dispatcher::Registry::Item"]?.should_not be_nil
@@ -296,7 +296,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "merges split definitions into a union of methods, parents and subtypes" do
-    index_a = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index_a = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       module Crystal
         class ASTNode
           def at : Location?
@@ -310,7 +310,7 @@ describe Crystalline::Lightweight::Index do
       end
     CRYSTAL
 
-    index_b = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index_b = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       module Crystal
         class ASTNode
           def accept(visitor)
@@ -322,7 +322,7 @@ describe Crystalline::Lightweight::Index do
       end
     CRYSTAL
 
-    merged = Crystalline::Lightweight::Index.merge([index_a, index_b])
+    merged = Marmennill::Lightweight::Index.merge([index_a, index_b])
     ast_node = merged.types["Crystal::ASTNode"]?.should_not be_nil
 
     ast_node.methods.map(&.name).should contain("at")
@@ -331,7 +331,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "records superclasses and includes as parents from source bodies" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       module Mixin
       end
 
@@ -349,7 +349,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "records the implicit Reference superclass for superclass-less classes" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       class Plain
       end
 
@@ -358,7 +358,7 @@ describe Crystalline::Lightweight::Index do
 
     plain = index.types["Plain"]?.should_not be_nil
     plain.superclass.should be_nil
-    query = Crystalline::Lightweight::Query.new(index)
+    query = Marmennill::Lightweight::Query.new(index)
     query.parent_types_for(plain.name).should eq(["Reference"])
 
     pair = index.types["Pair"]?.should_not be_nil
@@ -366,7 +366,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "synthesizes a class-method new from initialize" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       class WithArgs
         def initialize(name : String, count : Int32)
         end
@@ -388,7 +388,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "records getter-backed ivars with their restrictions" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       class User
         getter root_uri : URI?
         property age : Int32
@@ -402,7 +402,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "infers the return type of untyped defs from the body's last expression" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       class Store
         @cache : Hash(String, {Crystal::Compiler::Result?, Time::Instant?}) = {} of String => {Crystal::Compiler::Result?, Time::Instant?}
 
@@ -447,7 +447,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "restricts source constant value typing to literals and .new constructors" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       module App
         RESULT = Builder.build
         COUNT = "hello".size
@@ -463,7 +463,7 @@ describe Crystalline::Lightweight::Index do
   end
 
   it "does not record bogus subtypes for non-macro record calls" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       class Recorder
         record("boot")
         logger.record(Entry)
@@ -474,21 +474,21 @@ describe Crystalline::Lightweight::Index do
   end
 end
 
-describe "Crystalline::Lightweight::Index merge" do
+describe "Marmennill::Lightweight::Index merge" do
   it "keeps the declared signature when a specialization expanded a splat" do
     # The compiler turns `push(*values)` into `push(value : Int32)` when it
     # specializes a method: the merged index keeps the declaration.
-    compiled = Crystalline::Lightweight::Index.from_source("class MergeBox; def push(value : Int32); end; end", "compiled.cr").not_nil!
-    declared = Crystalline::Lightweight::Index.from_source("class MergeBox; def push(*values : Int32); end; end", "declared.cr").not_nil!
+    compiled = Marmennill::Lightweight::Index.from_source("class MergeBox; def push(value : Int32); end; end", "compiled.cr").not_nil!
+    declared = Marmennill::Lightweight::Index.from_source("class MergeBox; def push(*values : Int32); end; end", "declared.cr").not_nil!
 
-    merged = Crystalline::Lightweight::Index.merge([compiled, declared])
+    merged = Marmennill::Lightweight::Index.merge([compiled, declared])
     method = merged.types["MergeBox"].methods.find { |candidate| candidate.name == "push" }.not_nil!
 
     method.args.map(&.splat).should eq([true])
   end
 
   it "isolates merged type entries when reusing a base index across replacement overlays" do
-    base = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "base.cr").not_nil!
+    base = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "base.cr").not_nil!
       module BaseMixin; end
 
       class BaseWidget
@@ -510,7 +510,7 @@ describe "Crystalline::Lightweight::Index merge" do
       end
     CRYSTAL
 
-    overlay_a = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "overlay_a.cr").not_nil!
+    overlay_a = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "overlay_a.cr").not_nil!
       module AlphaMixin; end
 
       class Widget
@@ -531,7 +531,7 @@ describe "Crystalline::Lightweight::Index merge" do
       end
     CRYSTAL
 
-    overlay_b = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "overlay_b.cr").not_nil!
+    overlay_b = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "overlay_b.cr").not_nil!
       module BetaMixin; end
 
       class Widget
@@ -556,8 +556,8 @@ describe "Crystalline::Lightweight::Index merge" do
     orig_class_vars = base_widget.class_vars.transform_values(&.dup)
     orig_delegates = base_widget.delegates.dup
 
-    first = Crystalline::Lightweight::Index.merge([base, overlay_a])
-    second = Crystalline::Lightweight::Index.merge([base, overlay_b])
+    first = Marmennill::Lightweight::Index.merge([base, overlay_a])
+    second = Marmennill::Lightweight::Index.merge([base, overlay_b])
 
     base_widget.methods.map(&.name).should eq(orig_methods)
     base_widget.parent_types.should eq(orig_parents)
@@ -593,7 +593,7 @@ describe "Crystalline::Lightweight::Index merge" do
   end
 
   it "distinguishes shorthand instance/class fields from lookalikes, later writes, and preserves merged ownership" do
-    base = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "base_fields.cr").not_nil!
+    base = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "base_fields.cr").not_nil!
       class Service
         getter host
         getter kept
@@ -612,7 +612,7 @@ describe "Crystalline::Lightweight::Index merge" do
       end
     CRYSTAL
 
-    extra = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "extra_fields.cr").not_nil!
+    extra = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "extra_fields.cr").not_nil!
       class Service
         class_getter extra_cvar
 
@@ -635,7 +635,7 @@ describe "Crystalline::Lightweight::Index merge" do
     })
     base_service.unverified_ivars.should eq(Set{"@lookalike", "@overwritten", "@conditional"})
 
-    base_query = Crystalline::Lightweight::Query.new(base)
+    base_query = Marmennill::Lightweight::Query.new(base)
     base_methods = base_query.methods_for("Service")
     base_methods.find(&.name.==("host")).not_nil!.return_type.should eq("String")
     base_methods.find(&.name.==("kept")).not_nil!.return_type.should eq("Int32")
@@ -644,7 +644,7 @@ describe "Crystalline::Lightweight::Index merge" do
     base_methods.find(&.name.==("lookalike")).not_nil!.return_type.should be_nil
     base_query.methods_for("Service", class_method: true).find(&.name.==("shared")).not_nil!.return_type.should eq("Bool")
 
-    merged = Crystalline::Lightweight::Index.merge([base, extra])
+    merged = Marmennill::Lightweight::Index.merge([base, extra])
     merged_service = merged.types["Service"]
     merged_service.shorthand_ivars.should eq({
       "@host"        => ["String"],
@@ -659,7 +659,7 @@ describe "Crystalline::Lightweight::Index merge" do
     base_service.shorthand_ivars.try(&.has_key?("@@extra_cvar")).should be_false
     base_service.unverified_ivars.try(&.includes?("@kept")).should be_false
 
-    merged_query = Crystalline::Lightweight::Query.new(merged)
+    merged_query = Marmennill::Lightweight::Query.new(merged)
     merged_query.methods_for("Service").find(&.name.==("kept")).not_nil!.return_type.should be_nil
     merged_query.methods_for("Service").find(&.name.==("host")).not_nil!.return_type.should eq("String")
     merged_query.methods_for("Service", class_method: true).find(&.name.==("extra_cvar")).not_nil!.return_type.should eq("Float64")

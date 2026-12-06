@@ -1,10 +1,10 @@
 require "spec"
 require "file_utils"
-require "../src/crystalline/requires"
-require "../src/crystalline/main"
+require "../src/marmennill/requires"
+require "../src/marmennill/main"
 
 private def with_workspace_document(source : String, &)
-  root = File.join(Dir.tempdir, "crystalline-workspace-interactive-#{Random::Secure.hex(8)}")
+  root = File.join(Dir.tempdir, "marmennill-workspace-interactive-#{Random::Secure.hex(8)}")
   Dir.mkdir_p(root)
   path = File.join(root, "src", "main.cr")
   Dir.mkdir_p(File.dirname(path))
@@ -17,20 +17,20 @@ private def with_workspace_document(source : String, &)
   File.write(path, source)
 
   begin
-    Crystalline::EnvironmentConfig.run
+    Marmennill::EnvironmentConfig.run
     output = IO::Memory.new
     server = LSP::Server.new(IO::Memory.new, output)
-    workspace = Crystalline::Workspace.new(server, "file://#{root}")
+    workspace = Marmennill::Workspace.new(server, "file://#{root}")
     uri = URI.parse("file://#{path}")
-    workspace.opened_documents[uri.to_s] = Crystalline::TextDocument.new(uri, workspace.projects.first?, source)
+    workspace.opened_documents[uri.to_s] = Marmennill::TextDocument.new(uri, workspace.projects.first?, source)
     yield server, workspace, uri, output
   ensure
     FileUtils.rm_rf(root)
   end
 end
 
-class Crystalline::Workspace
-  def send_lightweight_query_for_test(document : Crystalline::TextDocument)
+class Marmennill::Workspace
+  def send_lightweight_query_for_test(document : Marmennill::TextDocument)
     lightweight_query_for(document)
   end
 
@@ -55,13 +55,13 @@ class Crystalline::Workspace
   end
 end
 
-module Crystalline::Analysis
+module Marmennill::Analysis
   def self.stdlib_llvm_error_for_test?(e : Crystal::CodeError)
     stdlib_llvm_error?(e)
   end
 end
 
-private def mark_workspace_document_dirty(document : Crystalline::TextDocument, contents : String, version : Int32 = 1)
+private def mark_workspace_document_dirty(document : Marmennill::TextDocument, contents : String, version : Int32 = 1)
   document.update_contents([{contents, nil}], version: version)
 end
 
@@ -101,9 +101,9 @@ private def wait_for_workspace_notification(& : -> Bool)
   end
 end
 
-describe Crystalline::Workspace do
+describe Marmennill::Workspace do
   it "scopes stdlib reopenings to the entry point, including unsaved shard imports" do
-    root = File.join(Dir.tempdir, "crystalline-scoped-types-#{Random::Secure.hex(8)}")
+    root = File.join(Dir.tempdir, "marmennill-scoped-types-#{Random::Secure.hex(8)}")
     main = File.join(root, "src", "main.cr")
     shard = File.join(root, "lib", "formats", "src", "formats.cr")
     Dir.mkdir_p(File.dirname(main))
@@ -114,9 +114,9 @@ describe Crystalline::Workspace do
     File.write(main, source)
     File.write(shard, "require \"uri\"\n")
     begin
-      Crystalline::EnvironmentConfig.run
+      Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Crystalline::Workspace.new(server, "file://#{root}")
+      workspace = Marmennill::Workspace.new(server, "file://#{root}")
       uri = URI.parse("file://#{main}")
       open_diagnostics_document(server, workspace, uri.to_s, source)
       open_diagnostics_document(server, workspace, "file://#{shard}", File.read(shard))
@@ -231,7 +231,7 @@ describe Crystalline::Workspace do
     {"../src/bridge", "src/indexed.cr", "IndexedWidget"},
   }.each do |required, sibling, type_name|
     it "refreshes cold definition ranges through #{required} before dependencies publish" do
-      parent = File.join(Dir.tempdir, "crystalline-relative-require-#{Random::Secure.hex(8)}")
+      parent = File.join(Dir.tempdir, "marmennill-relative-require-#{Random::Secure.hex(8)}")
       root = File.join(parent, "app")
       main_path = File.join(root, "custom", "main.cr")
       sibling_path = File.expand_path(sibling, root)
@@ -251,9 +251,9 @@ describe Crystalline::Workspace do
         File.write(sibling_path, sibling_source)
         Process.run("crystal", ["build", "--no-codegen", main_path], error: STDERR).success?.should be_true
 
-        Crystalline::EnvironmentConfig.run
+        Marmennill::EnvironmentConfig.run
         server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-        workspace = Crystalline::Workspace.new(server, "file://#{root}")
+        workspace = Marmennill::Workspace.new(server, "file://#{root}")
         project = workspace.projects.first
         project.entry_point?.should_not be_nil
         project.dependencies.size.should eq(1)
@@ -295,7 +295,7 @@ describe Crystalline::Workspace do
   end
 
   it "follows transitive relative requires and shallow wildcards once per file" do
-    parent = File.join(Dir.tempdir, "crystalline-relative-transitive-#{Random::Secure.hex(8)}")
+    parent = File.join(Dir.tempdir, "marmennill-relative-transitive-#{Random::Secure.hex(8)}")
     root = File.join(parent, "app")
     nested_dir = File.join(root, "sub")
     Dir.mkdir_p(nested_dir)
@@ -316,11 +316,11 @@ describe Crystalline::Workspace do
     File.write(outside_path, "class OutsideThing\nend\n")
 
     begin
-      Crystalline::EnvironmentConfig.run
+      Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Crystalline::Workspace.new(server, "file://#{root}")
+      workspace = Marmennill::Workspace.new(server, "file://#{root}")
       main_uri = URI.parse("file://#{main_path}")
-      workspace.opened_documents[main_uri.to_s] = Crystalline::TextDocument.new(main_uri, workspace.projects.first?, main_source)
+      workspace.opened_documents[main_uri.to_s] = Marmennill::TextDocument.new(main_uri, workspace.projects.first?, main_source)
 
       deep_locations = workspace.definitions(server, main_uri, LSP::Position.new(line: 1, character: 3)).as(Array(LSP::Location))
       deep_locations.first.uri.should eq("file://#{b_path}")
@@ -518,7 +518,7 @@ describe Crystalline::Workspace do
 
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first?.not_nil!
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         uri,
         lib_path: project.default_lib_path,
@@ -558,7 +558,7 @@ describe Crystalline::Workspace do
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first?.not_nil!
       workspace.recalculate_dependencies(server, project)
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         uri,
         lib_path: project.default_lib_path,
@@ -567,7 +567,7 @@ describe Crystalline::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Crystalline::Lightweight::Summary.from_result(result.not_nil!)
+      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, source)
 
@@ -616,7 +616,7 @@ describe Crystalline::Workspace do
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first?.not_nil!
       workspace.recalculate_dependencies(server, project)
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         uri,
         lib_path: project.default_lib_path,
@@ -625,7 +625,7 @@ describe Crystalline::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Crystalline::Lightweight::Summary.from_result(result.not_nil!)
+      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, dirty_source)
 
@@ -668,11 +668,11 @@ describe Crystalline::Workspace do
 
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first
-      fixed_source = Crystalline::BrokenSourceFixer.fix(source)
-      base = Crystalline::Lightweight::Index.from_source(fixed_source, uri.decoded_path).not_nil!
+      fixed_source = Marmennill::BrokenSourceFixer.fix(source)
+      base = Marmennill::Lightweight::Index.from_source(fixed_source, uri.decoded_path).not_nil!
       original_method = base.types["LabX_EiBox"].methods.find! { |method| method.name == "val" }
-      summary = Crystalline::Lightweight::Summary.new
-      summary_type = Crystalline::Lightweight::SummaryType.new("LabX_EiBox")
+      summary = Marmennill::Lightweight::Summary.new
+      summary_type = Marmennill::Lightweight::SummaryType.new("LabX_EiBox")
       summary_type.methods << original_method.copy_with(return_type: "Int32")
       summary.types["LabX_EiBox"] = summary_type
       project.lightweight_index = base
@@ -747,12 +747,12 @@ describe Crystalline::Workspace do
       box_uri = URI.parse("file://#{box_path}")
       project = workspace.projects.first
       project.dependencies << main_uri.decoded_path
-      box_index = Crystalline::Lightweight::Index.from_source(box_source, box_path).not_nil!
-      main_index = Crystalline::Lightweight::Index.from_source(main_source, main_uri.decoded_path).not_nil!
-      project.lightweight_index = Crystalline::Lightweight::Index.merge([box_index, main_index])
+      box_index = Marmennill::Lightweight::Index.from_source(box_source, box_path).not_nil!
+      main_index = Marmennill::Lightweight::Index.from_source(main_source, main_uri.decoded_path).not_nil!
+      project.lightweight_index = Marmennill::Lightweight::Index.merge([box_index, main_index])
       original_method = box_index.types["CrossBox"].methods.find! { |method| method.name == "val" }
-      summary = Crystalline::Lightweight::Summary.new
-      summary_type = Crystalline::Lightweight::SummaryType.new("CrossBox")
+      summary = Marmennill::Lightweight::Summary.new
+      summary_type = Marmennill::Lightweight::SummaryType.new("CrossBox")
       summary_type.methods << original_method.copy_with(return_type: "Int32")
       summary.types["CrossBox"] = summary_type
       project.semantic_summary = summary
@@ -793,7 +793,7 @@ describe Crystalline::Workspace do
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first?.not_nil!
       workspace.recalculate_dependencies(server, project)
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         uri,
         lib_path: project.default_lib_path,
@@ -802,7 +802,7 @@ describe Crystalline::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Crystalline::Lightweight::Summary.from_result(result.not_nil!)
+      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, source)
 
@@ -855,7 +855,7 @@ describe Crystalline::Workspace do
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first?.not_nil!
       workspace.recalculate_dependencies(server, project)
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         uri,
         lib_path: project.default_lib_path,
@@ -864,7 +864,7 @@ describe Crystalline::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Crystalline::Lightweight::Summary.from_result(result.not_nil!)
+      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, source)
 
@@ -897,7 +897,7 @@ describe Crystalline::Workspace do
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first?.not_nil!
       workspace.recalculate_dependencies(server, project)
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         uri,
         lib_path: project.default_lib_path,
@@ -906,7 +906,7 @@ describe Crystalline::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Crystalline::Lightweight::Summary.from_result(result.not_nil!)
+      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, source)
 
@@ -935,7 +935,7 @@ describe Crystalline::Workspace do
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first?.not_nil!
       workspace.recalculate_dependencies(server, project)
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         uri,
         lib_path: project.default_lib_path,
@@ -944,7 +944,7 @@ describe Crystalline::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Crystalline::Lightweight::Summary.from_result(result.not_nil!)
+      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, source)
 
@@ -976,7 +976,7 @@ describe Crystalline::Workspace do
       # require: it must still resolve project types in lightweight queries.
       scratch_path = File.join(File.dirname(uri.decoded_path), "scratch.cr")
       scratch_uri = URI.parse("file://#{scratch_path}")
-      scratch_document = Crystalline::TextDocument.new(scratch_uri, nil, "greeter = Greeter.new\ngreeter.shout\n")
+      scratch_document = Marmennill::TextDocument.new(scratch_uri, nil, "greeter = Greeter.new\ngreeter.shout\n")
       workspace.opened_documents[scratch_uri.to_s] = scratch_document
 
       query = workspace.send_lightweight_query_for_test(scratch_document).should_not be_nil
@@ -1016,8 +1016,8 @@ describe Crystalline::Workspace do
     # The prelude (stdlib surface) loads asynchronously once in the
     # process: load it deterministically so this spec behaves the same
     # whether it runs first or after the lightweight suite.
-    Crystalline::Lightweight::PreludeIndex.ensure_loaded
-    until Crystalline::Lightweight::PreludeIndex.get
+    Marmennill::Lightweight::PreludeIndex.ensure_loaded
+    until Marmennill::Lightweight::PreludeIndex.get
       sleep 50.milliseconds
     end
 
@@ -1033,15 +1033,15 @@ describe Crystalline::Workspace do
       lines = fixed_source.lines(chomp: false)
       line_number = lines.index! { |line| line.includes?("items.unknown_method") }
       character = lines[line_number].rindex("unknown_method").not_nil! + 2
-      completion_context = Crystalline::CompletionContext.detect(lines[line_number], character, ".").not_nil!
+      completion_context = Marmennill::CompletionContext.detect(lines[line_number], character, ".").not_nil!
       query = workspace.send_lightweight_query_for_test(workspace.opened_documents[uri.to_s].not_nil!).not_nil!
 
-      Crystalline::Lightweight::Hover.diagnose(fixed_source, line_number, character, query).should contain("no lightweight method hover")
-      Crystalline::Lightweight::Definitions.diagnose(fixed_source, uri, line_number, character, query).should contain("no lightweight method definitions")
+      Marmennill::Lightweight::Hover.diagnose(fixed_source, line_number, character, query).should contain("no lightweight method hover")
+      Marmennill::Lightweight::Definitions.diagnose(fixed_source, uri, line_number, character, query).should contain("no lightweight method definitions")
       # With the prelude layered under the project source, `items` (an
       # `Array(String)`) resolves to the full stdlib method list: the
       # completion itself is not a miss, only the unknown method is.
-      Crystalline::Lightweight::Completion.diagnose(fixed_source, line_number, completion_context, query).should contain("resolved")
+      Marmennill::Lightweight::Completion.diagnose(fixed_source, line_number, completion_context, query).should contain("resolved")
     end
   end
 
@@ -1074,23 +1074,23 @@ describe Crystalline::Workspace do
     source = "def demo(value : PreludeProbe)\nend\n"
 
     with_workspace_document(source) do |_server, workspace, _uri|
-      prelude_index = Crystalline::Lightweight::PreludeIndex.snapshot[0]
-      Crystalline::Lightweight::PreludeIndex.replace_for_test(nil)
+      prelude_index = Marmennill::Lightweight::PreludeIndex.snapshot[0]
+      Marmennill::Lightweight::PreludeIndex.replace_for_test(nil)
       begin
         document = workspace.opened_documents.values.first
         first_query = workspace.send_lightweight_query_for_test(document).not_nil!
         first_query.find_type("PreludeProbe").should be_nil
         workspace.send_lightweight_query_for_test(document).should be(first_query)
 
-        published = Crystalline::Lightweight::Index.new
-        published.types["PreludeProbe"] = Crystalline::Lightweight::TypeInfo.new("PreludeProbe", Crystalline::Lightweight::TypeKind::Class)
-        Crystalline::Lightweight::PreludeIndex.replace_for_test(published)
+        published = Marmennill::Lightweight::Index.new
+        published.types["PreludeProbe"] = Marmennill::Lightweight::TypeInfo.new("PreludeProbe", Marmennill::Lightweight::TypeKind::Class)
+        Marmennill::Lightweight::PreludeIndex.replace_for_test(published)
 
         refreshed_query = workspace.send_lightweight_query_for_test(document).not_nil!
         refreshed_query.should_not be(first_query)
         refreshed_query.find_type("PreludeProbe").should_not be_nil
       ensure
-        Crystalline::Lightweight::PreludeIndex.replace_for_test(prelude_index)
+        Marmennill::Lightweight::PreludeIndex.replace_for_test(prelude_index)
       end
     end
   end
@@ -1128,8 +1128,8 @@ describe Crystalline::Workspace do
       Crystal::Location.new("/home/user/project/src/main.cr", 1, 1),
     )
 
-    Crystalline::Analysis.stdlib_llvm_error_for_test?(llvm_error).should be_true
-    Crystalline::Analysis.stdlib_llvm_error_for_test?(user_error).should be_false
+    Marmennill::Analysis.stdlib_llvm_error_for_test?(llvm_error).should be_true
+    Marmennill::Analysis.stdlib_llvm_error_for_test?(user_error).should be_false
   end
 
   it "invalidates the result cache on save even when dependency lookup no longer matches" do
@@ -1144,7 +1144,7 @@ describe Crystalline::Workspace do
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first?.not_nil!
       entry_point = project.entry_point?.not_nil!
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         entry_point,
         lib_path: project.default_lib_path,
@@ -1184,7 +1184,7 @@ describe Crystalline::Workspace do
 
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first?.not_nil!
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         uri,
         lib_path: project.default_lib_path,
@@ -1236,7 +1236,7 @@ describe Crystalline::Workspace do
 
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first?.not_nil!
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         uri,
         lib_path: project.default_lib_path,
@@ -1264,7 +1264,7 @@ describe Crystalline::Workspace do
   end
 end
 
-describe Crystalline::Workspace do
+describe Marmennill::Workspace do
   it "completes truncated shorthand and cast-name prefixes in a dirty document" do
     source = "require \"json\"\nparsed = JSON.parse(%({\"tags\":[\"one\"]}))\n"
     with_workspace_document(source) do |server, workspace, uri|
@@ -1278,7 +1278,7 @@ describe Crystalline::Workspace do
   end
 end
 
-describe Crystalline::Workspace do
+describe Marmennill::Workspace do
   it "resolves the complete method name at EOF in an unfinished def" do
     path = File.expand_path("fixtures/inherited_dispatch/greet.cr", __DIR__)
     output = IO::Memory.new
@@ -1296,7 +1296,7 @@ describe Crystalline::Workspace do
   end
 
   it "drops stale overlay declarations when editing a reopened sibling across cached source_index merges" do
-    root = File.join(Dir.tempdir, "crystalline-reopen-edit-#{Random::Secure.hex(8)}")
+    root = File.join(Dir.tempdir, "marmennill-reopen-edit-#{Random::Secure.hex(8)}")
     src_dir = File.join(root, "src")
     Dir.mkdir_p(src_dir)
     File.write(File.join(root, "shard.yml"), <<-YAML)
@@ -1328,9 +1328,9 @@ describe Crystalline::Workspace do
     File.write(main_path, main_source)
 
     begin
-      Crystalline::EnvironmentConfig.run
+      Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Crystalline::Workspace.new(server, "file://#{root}")
+      workspace = Marmennill::Workspace.new(server, "file://#{root}")
       main_uri = URI.parse("file://#{main_path}")
       reopen_uri = URI.parse("file://#{reopen_path}")
       project = workspace.projects.first
@@ -1456,7 +1456,7 @@ describe Crystalline::Workspace do
         mark_workspace_document_dirty(document, mutated, version)
 
         cursor_char = edited_line.includes?("beacon_fingerprint") ? edited_line.index!("bea") + 3 : edited_line.ends_with?("}\"") ? edited_line.size - 2 : edited_line.size
-        pos = LSP::Position.new(line: row, character: Crystalline::PositionUtils.char_to_utf16_index(edited_line, cursor_char))
+        pos = LSP::Position.new(line: row, character: Marmennill::PositionUtils.char_to_utf16_index(edited_line, cursor_char))
         result = workspace.completion(server, uri, pos, trigger).as(LSP::CompletionList)
         names = result.items.map(&.insert_text).compact
         names.should contain(expected)
@@ -1475,12 +1475,12 @@ describe Crystalline::Workspace do
       mark_workspace_document_dirty(document, base, version)
 
       orig_label = base.lines[label_row]
-      before_interp = Crystalline::PositionUtils.char_to_utf16_index(orig_label, orig_label.index!("\#{"))
-      after_interp = Crystalline::PositionUtils.char_to_utf16_index(orig_label, orig_label.index!("tail") + 2)
+      before_interp = Marmennill::PositionUtils.char_to_utf16_index(orig_label, orig_label.index!("\#{"))
+      after_interp = Marmennill::PositionUtils.char_to_utf16_index(orig_label, orig_label.index!("tail") + 2)
       workspace.completion(server, uri, LSP::Position.new(line: label_row, character: before_interp), nil).should be_nil
       workspace.completion(server, uri, LSP::Position.new(line: label_row, character: after_interp), nil).should be_nil
 
-      member_col = Crystalline::PositionUtils.char_to_utf16_index(orig_label, orig_label.index!("beacon_fingerprint") + 2)
+      member_col = Marmennill::PositionUtils.char_to_utf16_index(orig_label, orig_label.index!("beacon_fingerprint") + 2)
       hover = workspace.hover(server, uri, LSP::Position.new(line: label_row, character: member_col)).not_nil!
       hover.contents.as(LSP::MarkupContent).value.should contain("BeaconLedger#beacon_fingerprint")
 
@@ -1495,14 +1495,14 @@ describe Crystalline::Workspace do
         lines[label_row] = prose_line
         version += 1
         mark_workspace_document_dirty(document, lines.join("\n") + "\n", version)
-        pos = LSP::Position.new(line: label_row, character: Crystalline::PositionUtils.char_to_utf16_index(prose_line, prose_line.size - 1))
+        pos = LSP::Position.new(line: label_row, character: Marmennill::PositionUtils.char_to_utf16_index(prose_line, prose_line.size - 1))
         workspace.completion(server, uri, pos, "a").should be_nil
       end
     end
   end
 
   it "shares clean project queries across unmodified documents and refreshes after edits" do
-    dir = File.join(Dir.tempdir, "crystalline-shared-query-#{Random::Secure.hex(8)}")
+    dir = File.join(Dir.tempdir, "marmennill-shared-query-#{Random::Secure.hex(8)}")
     src_dir = File.join(dir, "src")
     FileUtils.mkdir_p(src_dir)
     File.write(File.join(dir, "shard.yml"), "name: sample\ntargets:\n  sample:\n    main: src/main.cr\n")
@@ -1529,7 +1529,7 @@ describe Crystalline::Workspace do
 
     begin
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Crystalline::Workspace.new(server, "file://#{dir}")
+      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
       main_uri = URI.parse("file://#{main_path}")
       helper_uri = URI.parse("file://#{helper_path}")
       project = workspace.projects.first

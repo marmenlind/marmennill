@@ -1,22 +1,22 @@
-# Crystalline Architecture Map
+# Marmennill Architecture Map
 
 ## Codebase Overview
-Crystalline pairs the official Crystal 1.22.3 parser and semantic compiler with a fast, index-backed lightweight query engine for interactive LSP requests.
+Marmennill pairs the official Crystal 1.22.3 parser and semantic compiler with a fast, index-backed lightweight query engine for interactive LSP requests.
 
 ### Core Server and Lifecycle
-- `src/crystalline.cr` (9): Entrypoint (`Crystalline.init`).
-- `src/crystalline/main.cr` (112): Server capabilities, `crystal env` setup, logger init.
-- `src/crystalline/controller.cr` (188): LSP request router and startup warm-up (`PreludeIndex`, `recalculate_dependencies`, initial `compile`).
-- `src/crystalline/workspace.cr` (864): Open document tracking, `didChange` and `didSave` cache invalidation, generation-checked query cache (`@query_cache`), cold relative-require indexing, compile/fallback orchestration.
-- `src/crystalline/diagnostics.cr` (74): Diagnostic collection and `publishDiagnostics` formatting.
-- `src/crystalline/project.cr` (155), `text_document.cr` (130), `result_cache.cr` (44), `broken_source_fixer.cr` (898).
+- `src/marmennill.cr` (9): Entrypoint (`Marmennill.init`).
+- `src/marmennill/main.cr` (112): Server capabilities, `crystal env` setup, logger init.
+- `src/marmennill/controller.cr` (188): LSP request router and startup warm-up (`PreludeIndex`, `recalculate_dependencies`, initial `compile`).
+- `src/marmennill/workspace.cr` (864): Open document tracking, `didChange` and `didSave` cache invalidation, generation-checked query cache (`@query_cache`), cold relative-require indexing, compile/fallback orchestration.
+- `src/marmennill/diagnostics.cr` (74): Diagnostic collection and `publishDiagnostics` formatting.
+- `src/marmennill/project.cr` (155), `text_document.cr` (130), `result_cache.cr` (44), `broken_source_fixer.cr` (898).
 
 ### Official Compiler Integration
-- `src/crystalline/analysis/analysis.cr` (289): Dedicated compile context (`@@compile_context`), `top_level_semantic` and `error_tolerant_compile`, AST cursor lookups.
-- `src/crystalline/ext/compiler.cr` (226): In-memory `file_overrides` hook on `Crystal::Compiler`, `Program`, and `SemanticVisitor`.
+- `src/marmennill/analysis/analysis.cr` (289): Dedicated compile context (`@@compile_context`), `top_level_semantic` and `error_tolerant_compile`, AST cursor lookups.
+- `src/marmennill/ext/compiler.cr` (226): In-memory `file_overrides` hook on `Crystal::Compiler`, `Program`, and `SemanticVisitor`.
 - GC initialization and collection policy come from Crystal’s standard `gc/boehm.cr`. The unused local GC wrapper and tuning declarations have been removed.
 
-### Lightweight Query Engine (`src/crystalline/lightweight/`)
+### Lightweight Query Engine (`src/marmennill/lightweight/`)
 - `inference.cr`: Walks the syntax tree to infer variable types and the results of calls and blocks.
 - `argument_seeding.cr`: Infers method parameter types from restrictions, defaults, and calls in the same file. It also handles the fallback to nearby declarations and assignments with the same parameter name.
 - `exact_receiver_tracking.cr`: Tracks when a receiver is known to be a particular concrete type, including after branches join.

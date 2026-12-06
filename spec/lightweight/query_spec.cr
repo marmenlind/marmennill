@@ -1,21 +1,21 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/lightweight/inference"
-require "../../src/crystalline/lightweight/query"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/lightweight/inference"
+require "../../src/marmennill/lightweight/query"
 
-private def index_from_source(source : String) : Crystalline::Lightweight::Index
-  Crystalline::Lightweight::Index.from_source(source).should_not be_nil
+private def index_from_source(source : String) : Marmennill::Lightweight::Index
+  Marmennill::Lightweight::Index.from_source(source).should_not be_nil
 end
 
 private def build_lightweight_index(source : String)
-  path = File.join(Dir.tempdir, "crystalline-lightweight-query-#{Random::Secure.hex(8)}.cr")
+  path = File.join(Dir.tempdir, "marmennill-lightweight-query-#{Random::Secure.hex(8)}.cr")
   File.write(path, source)
 
   begin
-    Crystalline::EnvironmentConfig.run
+    Marmennill::EnvironmentConfig.run
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-    result = Crystalline::Analysis.compile(
+    result = Marmennill::Analysis.compile(
       server,
       URI.parse("file://#{path}"),
       lib_path: File.join(Dir.current, "lib"),
@@ -23,13 +23,13 @@ private def build_lightweight_index(source : String)
       ignore_diagnostics: true,
     )
     raise "expected top-level semantic result" unless result
-    Crystalline::Lightweight::Index.from_program(result.program)
+    Marmennill::Lightweight::Index.from_program(result.program)
   ensure
     File.delete(path) if File.exists?(path)
   end
 end
 
-describe Crystalline::Lightweight::Query do
+describe Marmennill::Lightweight::Query do
   it "overlays a dirty-buffer index on top of the base index" do
     base = index_from_source(<<-CRYSTAL)
       class Greeter
@@ -75,7 +75,7 @@ describe Crystalline::Lightweight::Query do
       end
     CRYSTAL
 
-    query = Crystalline::Lightweight::Query.new(base, overlay: overlay)
+    query = Marmennill::Lightweight::Query.new(base, overlay: overlay)
 
     # A same-signature redefinition at a different location wins.
     hello = query.methods_for("Greeter").find(&.name.==("hello")).should_not be_nil
@@ -97,7 +97,7 @@ describe Crystalline::Lightweight::Query do
   end
 
   it "keeps the editor override across a specialized abstract parent" do
-    base = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/dispatch_base.cr").not_nil!
+    base = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/dispatch_base.cr").not_nil!
       class Parent(T)
         def label(value : T) : Int32
           1
@@ -111,14 +111,14 @@ describe Crystalline::Lightweight::Query do
       class Leaf < Middle
       end
     CRYSTAL
-    overlay = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/dispatch_base.cr").not_nil!
+    overlay = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/dispatch_base.cr").not_nil!
       class Parent(T)
         def label(value : T) : String
           value.to_s
         end
       end
     CRYSTAL
-    secondary = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/dispatch_secondary.cr").not_nil!
+    secondary = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/dispatch_secondary.cr").not_nil!
       class Parent(T)
         def label(value : Bool) : Bool
           value
@@ -126,7 +126,7 @@ describe Crystalline::Lightweight::Query do
       end
     CRYSTAL
 
-    query = Crystalline::Lightweight::Query.new(base, overlay: overlay, secondary: secondary)
+    query = Marmennill::Lightweight::Query.new(base, overlay: overlay, secondary: secondary)
     raw = query.methods_for("Parent(String)").select(&.name.==("label"))
     concrete = query.dispatch_methods("Middle", "label", class_method: false) { |methods, _| methods }
     {raw, concrete}.each do |methods|
@@ -141,7 +141,7 @@ describe Crystalline::Lightweight::Query do
     base = index_from_source("class Base\nend\n")
     secondary = index_from_source("class Side\n  def side_method : Int32\n    1\n  end\nend\n")
 
-    query = Crystalline::Lightweight::Query.new(base, secondary: secondary)
+    query = Marmennill::Lightweight::Query.new(base, secondary: secondary)
     query.find_type("Side").should_not be_nil
     query.methods_for("Side").map(&.name).should contain("side_method")
     query.resolve_type_name("Side").should eq("Side")
@@ -173,7 +173,7 @@ describe Crystalline::Lightweight::Query do
       end
     CRYSTAL
 
-    query = Crystalline::Lightweight::Query.new(base, overlay: overlay)
+    query = Marmennill::Lightweight::Query.new(base, overlay: overlay)
     names = query.methods_for("Child").map(&.name)
     names.should contain("base_method")
     names.should contain("overlay_method")
@@ -182,13 +182,13 @@ end
 
 describe "splat arguments through specialization" do
   it "keeps splat, double splat and block arguments when specializing a generic method" do
-    index = Crystalline::Lightweight::Index.from_source(<<-SRC, "/tmp/specialize_spec.cr").not_nil!
+    index = Marmennill::Lightweight::Index.from_source(<<-SRC, "/tmp/specialize_spec.cr").not_nil!
     class Box(T)
       def fill(*values : T, **options, &block : T -> Nil)
       end
     end
     SRC
-    query = Crystalline::Lightweight::Query.new(index)
+    query = Marmennill::Lightweight::Query.new(index)
 
     method = query.methods_for("Box(Int32)").find { |candidate| candidate.name == "fill" }.not_nil!
 
@@ -202,15 +202,15 @@ describe "query lookup caching and delegation" do
   it "keeps caller-derived argument types separate across sources in a shared query" do
     source = "def unwrap(value)\n  value\nend\nunwrap(1)\n"
     second_source = source.sub("unwrap(1)", %(unwrap("hello")))
-    query = Crystalline::Lightweight::Query.new(index_from_source(source))
+    query = Marmennill::Lightweight::Query.new(index_from_source(source))
 
-    Crystalline::Lightweight::Inference.for(source, 2, 3, query).not_nil!.types_for("value").should eq(["Int32"])
-    Crystalline::Lightweight::Inference.for(second_source, 2, 3, query).not_nil!.types_for("value").should eq(["String"])
+    Marmennill::Lightweight::Inference.for(source, 2, 3, query).not_nil!.types_for("value").should eq(["Int32"])
+    Marmennill::Lightweight::Inference.for(second_source, 2, 3, query).not_nil!.types_for("value").should eq(["String"])
   end
 
   it "reuses parsed yield_body defs per query and ignores invalid yield_body syntax" do
-    index = Crystalline::Lightweight::Index.from_source("class Box\nend\n").not_nil!
-    query = Crystalline::Lightweight::Query.new(index)
+    index = Marmennill::Lightweight::Index.from_source("class Box\nend\n").not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
     body = "def each\n  yield 1\nend"
 
     first = query.parsed_yield_def(body)
@@ -221,7 +221,7 @@ describe "query lookup caching and delegation" do
   end
 
   it "resolves multiple delegates to one target without leaking onto class methods or looping on cycles" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
       class Backing
         def alpha : String
           "a"
@@ -246,7 +246,7 @@ describe "query lookup caching and delegation" do
         end
       end
     CRYSTAL
-    query = Crystalline::Lightweight::Query.new(index)
+    query = Marmennill::Lightweight::Query.new(index)
 
     instance_names = query.methods_for("Store").map(&.name)
     instance_names.should contain("alpha")
@@ -260,7 +260,7 @@ describe "query lookup caching and delegation" do
   end
 
   it "resolves nested generic templates and short-name suffix lookups through TypeLookup" do
-    index = Crystalline::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
+    index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).not_nil!
       module Outer
         class GenericBox(T)
           class Inner(U)
@@ -271,7 +271,7 @@ describe "query lookup caching and delegation" do
         end
       end
     CRYSTAL
-    query = Crystalline::Lightweight::Query.new(index)
+    query = Marmennill::Lightweight::Query.new(index)
 
     query.resolve_type_name("GenericBox", namespace: "Outer").should eq("Outer::GenericBox(T)")
     query.resolve_type_name("GenericBox(T)").should eq("Outer::GenericBox(T)")

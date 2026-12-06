@@ -1,13 +1,13 @@
 require "spec"
-require "../../src/crystalline/lightweight/folding_range"
+require "../../src/marmennill/lightweight/folding_range"
 
 private def fold_tuples(source : String) : Array(Tuple(Int32, Int32, LSP::FoldingRangeKind?))
-  Crystalline::Lightweight::FoldingRange.ranges(source).not_nil!.map do |range|
+  Marmennill::Lightweight::FoldingRange.ranges(source).not_nil!.map do |range|
     {range.start_line, range.end_line, range.kind}
   end
 end
 
-describe Crystalline::Lightweight::FoldingRange do
+describe Marmennill::Lightweight::FoldingRange do
   it "folds classes and modules onto their closing end" do
     source = <<-CRYSTAL
       class Greeter
@@ -39,7 +39,7 @@ describe Crystalline::Lightweight::FoldingRange do
       end
       CRYSTAL
 
-    Crystalline::Lightweight::FoldingRange.ranges(source).not_nil!.each do |range|
+    Marmennill::Lightweight::FoldingRange.ranges(source).not_nil!.each do |range|
       range.start_character.should be_nil
       range.end_character.should be_nil
     end
@@ -235,11 +235,11 @@ describe Crystalline::Lightweight::FoldingRange do
   end
 
   it "does not fold a single line def" do
-    Crystalline::Lightweight::FoldingRange.ranges("def demo; run; end\n").should be_nil
+    Marmennill::Lightweight::FoldingRange.ranges("def demo; run; end\n").should be_nil
   end
 
   it "returns nil when nothing folds" do
-    Crystalline::Lightweight::FoldingRange.ranges("").should be_nil
+    Marmennill::Lightweight::FoldingRange.ranges("").should be_nil
   end
 
   it "keeps the line ranges of a buffer that does not parse" do
@@ -255,6 +255,6 @@ describe Crystalline::Lightweight::FoldingRange do
   end
 
   it "returns nil for a flat buffer that does not parse" do
-    Crystalline::Lightweight::FoldingRange.ranges("def broken(\n").should be_nil
+    Marmennill::Lightweight::FoldingRange.ranges("def broken(\n").should be_nil
   end
 end

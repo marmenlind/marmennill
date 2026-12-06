@@ -1,30 +1,30 @@
 require "spec"
 require "lsp/server"
-require "../src/crystalline/completion_context"
+require "../src/marmennill/completion_context"
 
-describe Crystalline::CompletionContext do
+describe Marmennill::CompletionContext do
   it "returns nil inside comments" do
-    context = Crystalline::CompletionContext.detect("foo # bar.", 10, ".")
+    context = Marmennill::CompletionContext.detect("foo # bar.", 10, ".")
     context.should be_nil
   end
 
   it "returns nil inside quoted strings" do
-    context = Crystalline::CompletionContext.detect("\"foo.bar\"", 7, nil)
+    context = Marmennill::CompletionContext.detect("\"foo.bar\"", 7, nil)
     context.should be_nil
   end
 
   it "returns nil inside regex literals" do
-    context = Crystalline::CompletionContext.detect("/foo./", 5, nil)
+    context = Marmennill::CompletionContext.detect("/foo./", 5, nil)
     context.should be_nil
   end
 
   it "returns nil inside percent string literals" do
-    context = Crystalline::CompletionContext.detect("%(foo.bar)", 8, nil)
+    context = Marmennill::CompletionContext.detect("%(foo.bar)", 8, nil)
     context.should be_nil
   end
 
   it "still completes after a closed string literal" do
-    context = Crystalline::CompletionContext.detect("\"a\".up", 6, nil)
+    context = Marmennill::CompletionContext.detect("\"a\".up", 6, nil)
     context.should_not be_nil
     context = context.not_nil!
 
@@ -35,7 +35,7 @@ describe Crystalline::CompletionContext do
   end
 
   it "still completes after a closed regex literal" do
-    context = Crystalline::CompletionContext.detect("/a/.up", 6, nil)
+    context = Marmennill::CompletionContext.detect("/a/.up", 6, nil)
     context.should_not be_nil
     context = context.not_nil!
 
@@ -46,7 +46,7 @@ describe Crystalline::CompletionContext do
   end
 
   it "still completes after a closed percent string literal" do
-    context = Crystalline::CompletionContext.detect("%(a).up", 7, nil)
+    context = Marmennill::CompletionContext.detect("%(a).up", 7, nil)
     context.should_not be_nil
     context = context.not_nil!
 
@@ -57,7 +57,7 @@ describe Crystalline::CompletionContext do
   end
 
   it "detects dot completion from an identifier fragment" do
-    context = Crystalline::CompletionContext.detect("foo.ba", 6, nil)
+    context = Marmennill::CompletionContext.detect("foo.ba", 6, nil)
     context.should_not be_nil
     context = context.not_nil!
 
@@ -68,7 +68,7 @@ describe Crystalline::CompletionContext do
   end
 
   it "detects namespace completion from a path fragment" do
-    context = Crystalline::CompletionContext.detect("Foo::Ba", 7, nil)
+    context = Marmennill::CompletionContext.detect("Foo::Ba", 7, nil)
     context.should_not be_nil
     context = context.not_nil!
 
@@ -79,7 +79,7 @@ describe Crystalline::CompletionContext do
   end
 
   it "detects ivar completion and includes the sigil in replacement" do
-    context = Crystalline::CompletionContext.detect("@iv", 3, nil)
+    context = Marmennill::CompletionContext.detect("@iv", 3, nil)
     context.should_not be_nil
     context = context.not_nil!
 
@@ -90,7 +90,7 @@ describe Crystalline::CompletionContext do
   end
 
   it "detects a lone @ as ivar completion" do
-    context = Crystalline::CompletionContext.detect("    @", 5, nil)
+    context = Marmennill::CompletionContext.detect("    @", 5, nil)
     context.should_not be_nil
     context = context.not_nil!
 
@@ -101,7 +101,7 @@ describe Crystalline::CompletionContext do
   end
 
   it "does not let a placeholder after the sigil widen the replace range" do
-    context = Crystalline::CompletionContext.detect("    @placeholder", 5, nil)
+    context = Marmennill::CompletionContext.detect("    @placeholder", 5, nil)
     context.should_not be_nil
     context = context.not_nil!
 
@@ -111,7 +111,7 @@ describe Crystalline::CompletionContext do
   end
 
   it "handles explicit dot triggers" do
-    context = Crystalline::CompletionContext.detect("foo.", 4, ".")
+    context = Marmennill::CompletionContext.detect("foo.", 4, ".")
     context.should_not be_nil
     context = context.not_nil!
 
@@ -126,7 +126,7 @@ describe Crystalline::CompletionContext do
     # typing `foo.a` arrives with trigger "a", but the receiver analysis
     # must still end at the dot or the method list is replaced by context
     # items.
-    context = Crystalline::CompletionContext.detect("foo.a", 5, "a")
+    context = Marmennill::CompletionContext.detect("foo.a", 5, "a")
     context.should_not be_nil
     context = context.not_nil!
 
@@ -137,7 +137,7 @@ describe Crystalline::CompletionContext do
   end
 
   it "infers the :: trigger from an identifier-character trigger" do
-    context = Crystalline::CompletionContext.detect("Foo::B", 6, "B")
+    context = Marmennill::CompletionContext.detect("Foo::B", 6, "B")
     context.should_not be_nil
     context = context.not_nil!
 
@@ -148,7 +148,7 @@ describe Crystalline::CompletionContext do
   end
 
   it "infers the sigil trigger from an identifier-character trigger" do
-    context = Crystalline::CompletionContext.detect("@docu", 5, "u")
+    context = Marmennill::CompletionContext.detect("@docu", 5, "u")
     context.should_not be_nil
     context = context.not_nil!
 
@@ -159,7 +159,7 @@ describe Crystalline::CompletionContext do
   end
 
   it "keeps plain-word completions in context mode for identifier triggers" do
-    context = Crystalline::CompletionContext.detect("  greeter", 9, "r")
+    context = Marmennill::CompletionContext.detect("  greeter", 9, "r")
     context.should_not be_nil
     context = context.not_nil!
 
@@ -169,56 +169,56 @@ describe Crystalline::CompletionContext do
 
   it "detects member completions inside unfinished interpolations and rejects literal prose" do
     open_dot = %(    @label = "😀 \#{receiver.)
-    dot_ctx = Crystalline::CompletionContext.detect(open_dot, Crystalline::PositionUtils.char_to_utf16_index(open_dot, open_dot.size), ".").not_nil!
+    dot_ctx = Marmennill::CompletionContext.detect(open_dot, Marmennill::PositionUtils.char_to_utf16_index(open_dot, open_dot.size), ".").not_nil!
     dot_ctx.trigger_character.should eq(".")
     dot_range = dot_ctx.completion_range(0)
     dot_range.start.character.should eq(28)
     dot_range.end.character.should eq(28)
 
     open_prefix = %(    @label = "😀 \#{receiver.pro)
-    prefix_ctx = Crystalline::CompletionContext.detect(open_prefix, Crystalline::PositionUtils.char_to_utf16_index(open_prefix, open_prefix.size), "o").not_nil!
+    prefix_ctx = Marmennill::CompletionContext.detect(open_prefix, Marmennill::PositionUtils.char_to_utf16_index(open_prefix, open_prefix.size), "o").not_nil!
     prefix_ctx.trigger_character.should eq(".")
     prefix_range = prefix_ctx.completion_range(0)
     prefix_range.start.character.should eq(28)
     prefix_range.end.character.should eq(31)
 
     braced = %(    @label = "😀 \#{ {k: 1}.si)
-    braced_ctx = Crystalline::CompletionContext.detect(braced, Crystalline::PositionUtils.char_to_utf16_index(braced, braced.size), "i").not_nil!
+    braced_ctx = Marmennill::CompletionContext.detect(braced, Marmennill::PositionUtils.char_to_utf16_index(braced, braced.size), "i").not_nil!
     braced_ctx.trigger_character.should eq(".")
 
     escaped = %(    @label = "😀 \\\#{receiver.pro")
-    Crystalline::CompletionContext.detect(escaped, Crystalline::PositionUtils.char_to_utf16_index(escaped, escaped.size - 1), "o").should be_nil
+    Marmennill::CompletionContext.detect(escaped, Marmennill::PositionUtils.char_to_utf16_index(escaped, escaped.size - 1), "o").should be_nil
 
     comment = %(# note \#{receiver.pro)
-    Crystalline::CompletionContext.detect(comment, comment.size, "o").should be_nil
+    Marmennill::CompletionContext.detect(comment, comment.size, "o").should be_nil
 
     inner_string = %[    @label = "😀 \#{foo("receiver.pro]
-    Crystalline::CompletionContext.detect(inner_string, Crystalline::PositionUtils.char_to_utf16_index(inner_string, inner_string.size), "o").should be_nil
+    Marmennill::CompletionContext.detect(inner_string, Marmennill::PositionUtils.char_to_utf16_index(inner_string, inner_string.size), "o").should be_nil
 
     trailing_prose = %(    @label = "😀 \#{receiver.ok} prose.pro")
-    Crystalline::CompletionContext.detect(trailing_prose, Crystalline::PositionUtils.char_to_utf16_index(trailing_prose, trailing_prose.size - 1), "o").should be_nil
+    Marmennill::CompletionContext.detect(trailing_prose, Marmennill::PositionUtils.char_to_utf16_index(trailing_prose, trailing_prose.size - 1), "o").should be_nil
   end
 
   it "detects dot and prefix completions after a closed string interpolation" do
     after_dot = %(        Log.info { "Uploaded all \#{requested_files.size} files" } unless requested_files.)
-    dot_ctx = Crystalline::CompletionContext.detect(after_dot, after_dot.size, ".").not_nil!
+    dot_ctx = Marmennill::CompletionContext.detect(after_dot, after_dot.size, ".").not_nil!
     dot_ctx.trigger_character.should eq(".")
     dot_ctx.analysis_column.should eq(after_dot.size - 1)
     dot_ctx.replace_start.should eq(after_dot.size)
 
     after_prefix = %(        Log.info { "Uploaded all \#{requested_files.size} files" } unless requested_files.em)
-    prefix_ctx = Crystalline::CompletionContext.detect(after_prefix, after_prefix.size, "m").not_nil!
+    prefix_ctx = Marmennill::CompletionContext.detect(after_prefix, after_prefix.size, "m").not_nil!
     prefix_ctx.trigger_character.should eq(".")
     prefix_ctx.analysis_column.should eq(after_prefix.size - 3)
     prefix_ctx.replace_start.should eq(after_prefix.size - 2)
     prefix_ctx.replace_end.should eq(after_prefix.size)
 
     after_hash_string = %(puts "a \# b" unless items.)
-    hash_ctx = Crystalline::CompletionContext.detect(after_hash_string, after_hash_string.size, ".").not_nil!
+    hash_ctx = Marmennill::CompletionContext.detect(after_hash_string, after_hash_string.size, ".").not_nil!
     hash_ctx.trigger_character.should eq(".")
 
     after_division = %(x = (a + b)/c; items.)
-    div_ctx = Crystalline::CompletionContext.detect(after_division, after_division.size, ".").not_nil!
+    div_ctx = Marmennill::CompletionContext.detect(after_division, after_division.size, ".").not_nil!
     div_ctx.trigger_character.should eq(".")
   end
 end

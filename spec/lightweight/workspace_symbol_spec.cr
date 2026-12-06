@@ -1,10 +1,10 @@
 require "spec"
 require "file_utils"
 require "lsp/server"
-require "../../src/crystalline/lightweight/workspace_symbol"
+require "../../src/marmennill/lightweight/workspace_symbol"
 
 private def with_project_source(source : String, *, suffix = "", &)
-  root = File.join(Dir.tempdir, "crystalline-workspace-symbol-#{Random::Secure.hex(8)}#{suffix}")
+  root = File.join(Dir.tempdir, "marmennill-workspace-symbol-#{Random::Secure.hex(8)}#{suffix}")
   path = File.join(root, "src", "app.cr")
   Dir.mkdir_p(File.dirname(path))
   File.write(path, source)
@@ -20,11 +20,11 @@ private def spans(range : LSP::Range)
 end
 
 private def symbols_for(root : String, path : String, query : String)
-  index = Crystalline::Lightweight::Index.from_source(File.read(path), path).not_nil!
-  Crystalline::Lightweight::WorkspaceSymbol.symbols(index, root, query)
+  index = Marmennill::Lightweight::Index.from_source(File.read(path), path).not_nil!
+  Marmennill::Lightweight::WorkspaceSymbol.symbols(index, root, query)
 end
 
-describe Crystalline::Lightweight::WorkspaceSymbol do
+describe Marmennill::Lightweight::WorkspaceSymbol do
   it "lists matching types and methods with their kind and name range" do
     source = <<-CR
     module Services
@@ -95,21 +95,21 @@ describe Crystalline::Lightweight::WorkspaceSymbol do
     CR
 
     with_project_source(source) do |root, path|
-      index = Crystalline::Lightweight::Index.from_source(File.read(path), path).not_nil!
-      index.types["DependencyWorker"] = Crystalline::Lightweight::TypeInfo.new(
-        "DependencyWorker", Crystalline::Lightweight::TypeKind::Class,
+      index = Marmennill::Lightweight::Index.from_source(File.read(path), path).not_nil!
+      index.types["DependencyWorker"] = Marmennill::Lightweight::TypeInfo.new(
+        "DependencyWorker", Marmennill::Lightweight::TypeKind::Class,
         nil,
         Crystal::Location.new(File.join(root, "lib", "shard", "src", "dep.cr"), line_number: 1, column_number: 7),
         Crystal::Location.new(File.join(root, "lib", "shard", "src", "dep.cr"), line_number: 1, column_number: 7),
       )
-      index.types["StandardWorker"] = Crystalline::Lightweight::TypeInfo.new(
-        "StandardWorker", Crystalline::Lightweight::TypeKind::Class,
+      index.types["StandardWorker"] = Marmennill::Lightweight::TypeInfo.new(
+        "StandardWorker", Marmennill::Lightweight::TypeKind::Class,
         nil,
         Crystal::Location.new("/usr/lib/crystal/worker.cr", line_number: 1, column_number: 7),
         Crystal::Location.new("/usr/lib/crystal/worker.cr", line_number: 1, column_number: 7),
       )
 
-      symbols = Crystalline::Lightweight::WorkspaceSymbol.symbols(index, root, "worker")
+      symbols = Marmennill::Lightweight::WorkspaceSymbol.symbols(index, root, "worker")
 
       symbols.map(&.name).should eq(["ProjectWorker"])
     end
@@ -126,10 +126,10 @@ describe Crystalline::Lightweight::WorkspaceSymbol do
 
   it "leaves out files of a sibling directory sharing the root prefix" do
     with_project_source("class RootWorker\nend\n") do |root, path|
-      index = Crystalline::Lightweight::Index.from_source("class SiblingWorker\nend\n", "#{root}-sibling/src/app.cr").not_nil!
-      index.types["RootWorker"] = Crystalline::Lightweight::Index.from_source(File.read(path), path).not_nil!.types["RootWorker"]
+      index = Marmennill::Lightweight::Index.from_source("class SiblingWorker\nend\n", "#{root}-sibling/src/app.cr").not_nil!
+      index.types["RootWorker"] = Marmennill::Lightweight::Index.from_source(File.read(path), path).not_nil!.types["RootWorker"]
 
-      Crystalline::Lightweight::WorkspaceSymbol.symbols(index, root, "worker").map(&.name).should eq(["RootWorker"])
+      Marmennill::Lightweight::WorkspaceSymbol.symbols(index, root, "worker").map(&.name).should eq(["RootWorker"])
     end
   end
 

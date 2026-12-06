@@ -44,7 +44,7 @@
   "verification": {
     "targeted_command": "CRYSTAL_PATH=lib:/usr/share/crystal/src crystal spec spec/lightweight/query_spec.cr spec/lightweight/query_resources_spec.cr",
     "targeted_result": "9 examples, 0 failures, 0 errors",
-    "build_command": "CRYSTAL_PATH=lib:/usr/share/crystal/src crystal build ./src/crystalline.cr -o /worktrees/crystalline/bin/crystalline -O2 --no-debug",
+    "build_command": "CRYSTAL_PATH=lib:/usr/share/crystal/src crystal build ./src/marmennill.cr -o /worktrees/marmennill/bin/marmennill -O2 --no-debug",
     "build_result": "Passed after correcting a conditional-assignment type-check error before code generation."
   },
   "existing_binary_lsp_phase": {
@@ -82,7 +82,7 @@
     "limitations": "The slow fallback request persists after candidate reuse. A single fallback position is not a full workload RSS or accuracy result. No RSS improvement established."
   },
   "smoke": {
-    "command": "python3 /harness/bench.py --server-cmd /worktrees/crystalline/bin/crystalline --workspace /corpora-dev/lavinmq --oracle /corpora-dev/ground-truth/lavinmq-dev-sample.jsonl --out /tmp/generic-smoke.json --max-cases 20",
+    "command": "python3 /harness/bench.py --server-cmd /worktrees/marmennill/bin/marmennill --workspace /corpora-dev/lavinmq --oracle /corpora-dev/ground-truth/lavinmq-dev-sample.jsonl --out /tmp/generic-smoke.json --max-cases 20",
     "definition": {
       "total": 20,
       "exact_match": 9,
@@ -141,10 +141,10 @@
   },
   "inspected_paths": [
     ".lab-notes/ARCHITECTURE_MAP.md",
-    "src/crystalline/lightweight/query.cr",
-    "src/crystalline/lightweight/completion.cr",
-    "src/crystalline/workspace.cr",
-    "src/crystalline/completion_context.cr",
+    "src/marmennill/lightweight/query.cr",
+    "src/marmennill/lightweight/completion.cr",
+    "src/marmennill/workspace.cr",
+    "src/marmennill/completion_context.cr",
     "spec/lightweight/query_spec.cr",
     "spec/lightweight/query_resources_spec.cr",
     ".lab-notes/phase_probe.py",
@@ -156,8 +156,8 @@
     "/harness/bench.py"
   ],
   "prior_evidence": [
-    "git show 4b2460f -- src/crystalline/lightweight/query.cr",
-    "python3 /harness/mem.py show 20261203-232744-crystalline-crystalline-stage1-completion-item-allocation --probes --judge",
-    "python3 /harness/mem.py show 20261203-233429-crystalline-crystalline-stage1-incremental-source-index --probes --judge"
+    "git show 4b2460f -- src/marmennill/lightweight/query.cr",
+    "python3 /harness/mem.py show 20261203-232744-marmennill-marmennill-stage1-completion-item-allocation --probes --judge",
+    "python3 /harness/mem.py show 20261203-233429-marmennill-marmennill-stage1-incremental-source-index --probes --judge"
   ]
 }

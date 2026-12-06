@@ -1,31 +1,31 @@
 require "spec"
-require "../src/crystalline/main"
+require "../src/marmennill/main"
 
-describe Crystalline::EnvironmentConfig do
+describe Marmennill::EnvironmentConfig do
   describe ".unquote_env_value" do
     it "passes unquoted values through" do
-      Crystalline::EnvironmentConfig.unquote_env_value("/usr/lib/crystal").should eq("/usr/lib/crystal")
+      Marmennill::EnvironmentConfig.unquote_env_value("/usr/lib/crystal").should eq("/usr/lib/crystal")
     end
 
     it "strips simple single-quoted values" do
-      Crystalline::EnvironmentConfig.unquote_env_value("'-Dfoo'").should eq("-Dfoo")
+      Marmennill::EnvironmentConfig.unquote_env_value("'-Dfoo'").should eq("-Dfoo")
     end
 
     it "decodes empty quoted values" do
-      Crystalline::EnvironmentConfig.unquote_env_value("''").should eq("")
+      Marmennill::EnvironmentConfig.unquote_env_value("''").should eq("")
     end
 
     it "decodes single quotes escaped as \"'\"" do
-      Crystalline::EnvironmentConfig.unquote_env_value(%q{'a'"'"'b'}).should eq("a'b")
+      Marmennill::EnvironmentConfig.unquote_env_value(%q{'a'"'"'b'}).should eq("a'b")
     end
 
     it "keeps double quotes inside single-quoted values" do
-      Crystalline::EnvironmentConfig.unquote_env_value(%q{'a"b'}).should eq("a\"b")
+      Marmennill::EnvironmentConfig.unquote_env_value(%q{'a"b'}).should eq("a\"b")
     end
 
     it "leaves malformed quoting untouched" do
-      Crystalline::EnvironmentConfig.unquote_env_value("'unterminated").should eq("'unterminated")
-      Crystalline::EnvironmentConfig.unquote_env_value("unopened'").should eq("unopened'")
+      Marmennill::EnvironmentConfig.unquote_env_value("'unterminated").should eq("'unterminated")
+      Marmennill::EnvironmentConfig.unquote_env_value("unopened'").should eq("unopened'")
     end
   end
 
@@ -35,7 +35,7 @@ describe Crystalline::EnvironmentConfig do
       # truncated at the second '=': a truncated value would keep its
       # opening quote, and the next `crystal env` run would re-escape it,
       # growing the variable until subprocess spawning fails with E2BIG.
-      result = Crystalline::EnvironmentConfig.parse_crystal_env_output(
+      result = Marmennill::EnvironmentConfig.parse_crystal_env_output(
         "CRYSTAL_PATH='/usr/lib/crystal'\nCRYSTAL_OPTS='-Dfoo=1'\n"
       )
       result["CRYSTAL_OPTS"].should eq("-Dfoo=1")

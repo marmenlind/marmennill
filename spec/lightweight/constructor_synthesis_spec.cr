@@ -1,40 +1,40 @@
 require "spec"
-require "../../src/crystalline/requires"
-require "../../src/crystalline/main"
-require "../../src/crystalline/lightweight/definitions"
-require "../../src/crystalline/lightweight/hover"
-require "../../src/crystalline/lightweight/completion"
-require "../../src/crystalline/lightweight/signature_help"
-require "../../src/crystalline/lightweight/prelude_index"
+require "../../src/marmennill/requires"
+require "../../src/marmennill/main"
+require "../../src/marmennill/lightweight/definitions"
+require "../../src/marmennill/lightweight/hover"
+require "../../src/marmennill/lightweight/completion"
+require "../../src/marmennill/lightweight/signature_help"
+require "../../src/marmennill/lightweight/prelude_index"
 
-private def build_constructor_queries(source : String, path : String, *, secondary : Crystalline::Lightweight::Index? = nil)
-  source_index = Crystalline::Lightweight::Index.from_source(source, path).not_nil!
-  cold_query = Crystalline::Lightweight::Query.new(source_index, secondary: secondary)
+private def build_constructor_queries(source : String, path : String, *, secondary : Marmennill::Lightweight::Index? = nil)
+  source_index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+  cold_query = Marmennill::Lightweight::Query.new(source_index, secondary: secondary)
 
-  Crystalline::EnvironmentConfig.run
+  Marmennill::EnvironmentConfig.run
   server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
   File.write(path, source)
   begin
-    result = Crystalline::Analysis.compile(
+    result = Marmennill::Analysis.compile(
       server,
       URI.parse("file://#{path}"),
       lib_path: File.join(Dir.current, "lib"),
       top_level: true,
       ignore_diagnostics: true,
     ).not_nil!
-    compiled_index = Crystalline::Lightweight::Index.from_program(result.program)
-    summary = Crystalline::Lightweight::Summary.from_result(result)
-    compiled_query = Crystalline::Lightweight::Query.new(compiled_index, summary: summary, secondary: secondary)
+    compiled_index = Marmennill::Lightweight::Index.from_program(result.program)
+    summary = Marmennill::Lightweight::Summary.from_result(result)
+    compiled_query = Marmennill::Lightweight::Query.new(compiled_index, summary: summary, secondary: secondary)
     {cold_query, compiled_query}
   ensure
     File.delete(path) if File.exists?(path)
   end
 end
 
-private def dot_completion_items(source : String, line_number : Int32, col : Int32, query : Crystalline::Lightweight::Query)
+private def dot_completion_items(source : String, line_number : Int32, col : Int32, query : Marmennill::Lightweight::Query)
   line = source.lines(chomp: false)[line_number]
-  context = Crystalline::CompletionContext.detect(line, col, ".").not_nil!
-  Crystalline::Lightweight::Completion.complete(source, line_number, context, query) || [] of LSP::CompletionItem
+  context = Marmennill::CompletionContext.detect(line, col, ".").not_nil!
+  Marmennill::Lightweight::Completion.complete(source, line_number, context, query) || [] of LSP::CompletionItem
 end
 
 describe "Crystal constructor synthesis, inheritance, and generic new typing" do
@@ -89,37 +89,37 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
 
     cold_query, compiled_query = build_constructor_queries(source, path)
     {cold_query, compiled_query}.each do |query|
-      prod_int_defs = Crystalline::Lightweight::Definitions.definitions(source, uri, prod_int_line, lines[prod_int_line].index("new").not_nil!, query).not_nil!
+      prod_int_defs = Marmennill::Lightweight::Definitions.definitions(source, uri, prod_int_line, lines[prod_int_line].index("new").not_nil!, query).not_nil!
       prod_int_defs.map(&.range.start.line).should eq([prod_self_new_line])
 
-      prod_str_defs = Crystalline::Lightweight::Definitions.definitions(source, uri, prod_str_line, lines[prod_str_line].index("new").not_nil!, query).not_nil!
+      prod_str_defs = Marmennill::Lightweight::Definitions.definitions(source, uri, prod_str_line, lines[prod_str_line].index("new").not_nil!, query).not_nil!
       prod_str_defs.map(&.range.start.line).should eq([prod_init_line])
 
-      prod_int_hover = Crystalline::Lightweight::Hover.hover(source, prod_int_line, lines[prod_int_line].index("new").not_nil!, query).not_nil!
+      prod_int_hover = Marmennill::Lightweight::Hover.hover(source, prod_int_line, lines[prod_int_line].index("new").not_nil!, query).not_nil!
       prod_int_hover.contents.as(LSP::MarkupContent).value.should contain("Product.new(value : Int32) : Symbol")
 
-      prod_str_hover = Crystalline::Lightweight::Hover.hover(source, prod_str_line, lines[prod_str_line].index("new").not_nil!, query).not_nil!
+      prod_str_hover = Marmennill::Lightweight::Hover.hover(source, prod_str_line, lines[prod_str_line].index("new").not_nil!, query).not_nil!
       prod_str_hover.contents.as(LSP::MarkupContent).value.should contain("Product.new(text : String) : Product")
 
-      sym_hover = Crystalline::Lightweight::Hover.hover(source, sym_var_line, lines[sym_var_line].index("sym").not_nil!, query).not_nil!
+      sym_hover = Marmennill::Lightweight::Hover.hover(source, sym_var_line, lines[sym_var_line].index("sym").not_nil!, query).not_nil!
       sym_hover.contents.as(LSP::MarkupContent).value.should contain("sym : Symbol")
 
-      prod_hover = Crystalline::Lightweight::Hover.hover(source, prod_var_line, lines[prod_var_line].index("prod").not_nil!, query).not_nil!
+      prod_hover = Marmennill::Lightweight::Hover.hover(source, prod_var_line, lines[prod_var_line].index("prod").not_nil!, query).not_nil!
       prod_hover.contents.as(LSP::MarkupContent).value.should contain("prod : Product")
 
-      choice_num_defs = Crystalline::Lightweight::Definitions.definitions(source, uri, choice_num_line, lines[choice_num_line].index("new").not_nil!, query).not_nil!
+      choice_num_defs = Marmennill::Lightweight::Definitions.definitions(source, uri, choice_num_line, lines[choice_num_line].index("new").not_nil!, query).not_nil!
       choice_num_defs.map(&.range.start.line).should eq([choice_self_new_line])
 
-      choice_cnt_defs = Crystalline::Lightweight::Definitions.definitions(source, uri, choice_cnt_line, lines[choice_cnt_line].index("new").not_nil!, query).not_nil!
+      choice_cnt_defs = Marmennill::Lightweight::Definitions.definitions(source, uri, choice_cnt_line, lines[choice_cnt_line].index("new").not_nil!, query).not_nil!
       choice_cnt_defs.map(&.range.start.line).should eq([choice_init_line])
 
-      choice_num_hover = Crystalline::Lightweight::Hover.hover(source, choice_num_line, lines[choice_num_line].index("new").not_nil!, query).not_nil!
+      choice_num_hover = Marmennill::Lightweight::Hover.hover(source, choice_num_line, lines[choice_num_line].index("new").not_nil!, query).not_nil!
       choice_num_hover.contents.as(LSP::MarkupContent).value.should contain(" : Symbol")
 
-      choice_cnt_hover = Crystalline::Lightweight::Hover.hover(source, choice_cnt_line, lines[choice_cnt_line].index("new").not_nil!, query).not_nil!
+      choice_cnt_hover = Marmennill::Lightweight::Hover.hover(source, choice_cnt_line, lines[choice_cnt_line].index("new").not_nil!, query).not_nil!
       choice_cnt_hover.contents.as(LSP::MarkupContent).value.should contain(" : Choice")
 
-      sig_num = Crystalline::Lightweight::SignatureHelp.help(source, choice_num_line, lines[choice_num_line].index("number:").not_nil!, query).not_nil!
+      sig_num = Marmennill::Lightweight::SignatureHelp.help(source, choice_num_line, lines[choice_num_line].index("number:").not_nil!, query).not_nil!
       sig_labels = sig_num.signatures.map(&.label)
       sig_labels.should contain("new(*, number : Int32) : Symbol")
       sig_labels.should contain("new(*, count : Int32) : Choice")
@@ -181,10 +181,10 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
 
     cold_query, compiled_query = build_constructor_queries(source, path)
     {cold_query, compiled_query}.each do |query|
-      Crystalline::Lightweight::Definitions.definitions(source, uri, call0, lines[call0].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([init0])
-      Crystalline::Lightweight::Definitions.definitions(source, uri, call1, lines[call1].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([init1])
-      Crystalline::Lightweight::Definitions.definitions(source, uri, call2, lines[call2].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([init2])
-      Crystalline::Lightweight::Definitions.definitions(source, uri, call3, lines[call3].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([self_new])
+      Marmennill::Lightweight::Definitions.definitions(source, uri, call0, lines[call0].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([init0])
+      Marmennill::Lightweight::Definitions.definitions(source, uri, call1, lines[call1].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([init1])
+      Marmennill::Lightweight::Definitions.definitions(source, uri, call2, lines[call2].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([init2])
+      Marmennill::Lightweight::Definitions.definitions(source, uri, call3, lines[call3].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([self_new])
     end
   end
 
@@ -316,49 +316,49 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
       parent_init_line = mods_lines.index! { |l| l.includes?("def initialize(n : Int32)") }
       own_init_line = main_lines.index! { |l| l.includes?("def initialize(flag : Bool)") }
 
-      mods_idx = Crystalline::Lightweight::Index.from_source(mods_source, mods_path).not_nil!
-      main_idx = Crystalline::Lightweight::Index.from_source(main_source, main_path).not_nil!
-      cold_query = Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.merge([mods_idx, main_idx]))
+      mods_idx = Marmennill::Lightweight::Index.from_source(mods_source, mods_path).not_nil!
+      main_idx = Marmennill::Lightweight::Index.from_source(main_source, main_path).not_nil!
+      cold_query = Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.merge([mods_idx, main_idx]))
 
-      Crystalline::EnvironmentConfig.run
+      Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      result = Crystalline::Analysis.compile(
+      result = Marmennill::Analysis.compile(
         server,
         main_uri,
         lib_path: File.join(Dir.current, "lib"),
         top_level: true,
         ignore_diagnostics: true,
       ).not_nil!
-      compiled_query = Crystalline::Lightweight::Query.new(
-        Crystalline::Lightweight::Index.from_program(result.program),
-        summary: Crystalline::Lightweight::Summary.from_result(result),
+      compiled_query = Marmennill::Lightweight::Query.new(
+        Marmennill::Lightweight::Index.from_program(result.program),
+        summary: Marmennill::Lightweight::Summary.from_result(result),
       )
 
       {cold_query, compiled_query}.each do |query|
         comb_line = main_lines.index! { |l| l.includes?("Combined.new(\"text\")") }
-        comb_defs = Crystalline::Lightweight::Definitions.definitions(main_source, main_uri, comb_line, main_lines[comb_line].index("new").not_nil!, query).not_nil!
+        comb_defs = Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, comb_line, main_lines[comb_line].index("new").not_nil!, query).not_nil!
         comb_defs.map { |d| {File.basename(URI.parse(d.uri).decoded_path), d.range.start.line} }.should eq([{"mods.cr", with_txt_line}])
-        comb_hover = Crystalline::Lightweight::Hover.hover(main_source, comb_line, main_lines[comb_line].index("new").not_nil!, query).not_nil!
+        comb_hover = Marmennill::Lightweight::Hover.hover(main_source, comb_line, main_lines[comb_line].index("new").not_nil!, query).not_nil!
         comb_hover.contents.as(LSP::MarkupContent).value.should contain("Combined.new(text : String) : Combined")
         query.methods_named("Combined", "new", class_method: true).size.should eq(1)
 
         rev_line = main_lines.index! { |l| l.includes?("Reversed.new(1)") }
-        rev_defs = Crystalline::Lightweight::Definitions.definitions(main_source, main_uri, rev_line, main_lines[rev_line].index("new").not_nil!, query).not_nil!
+        rev_defs = Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, rev_line, main_lines[rev_line].index("new").not_nil!, query).not_nil!
         rev_defs.map { |d| {File.basename(URI.parse(d.uri).decoded_path), d.range.start.line} }.should eq([{"mods.cr", with_num_line}])
 
         own_line = main_lines.index! { |l| l.includes?("Own.new(true)") }
-        own_defs = Crystalline::Lightweight::Definitions.definitions(main_source, main_uri, own_line, main_lines[own_line].index("new").not_nil!, query).not_nil!
+        own_defs = Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, own_line, main_lines[own_line].index("new").not_nil!, query).not_nil!
         own_defs.map(&.range.start.line).should eq([own_init_line])
         query.methods_named("Own", "new", class_method: true).size.should eq(1)
 
         rcpt_line = main_lines.index! { |l| l.includes?("Receipt.new(9)") }
-        rcpt_defs = Crystalline::Lightweight::Definitions.definitions(main_source, main_uri, rcpt_line, main_lines[rcpt_line].index("new").not_nil!, query).not_nil!
+        rcpt_defs = Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, rcpt_line, main_lines[rcpt_line].index("new").not_nil!, query).not_nil!
         rcpt_defs.map { |d| {File.basename(URI.parse(d.uri).decoded_path), d.range.start.line} }.should eq([{"mods.cr", catalog_init_line}])
-        rcpt_hover = Crystalline::Lightweight::Hover.hover(main_source, rcpt_line, main_lines[rcpt_line].index("new").not_nil!, query).not_nil!
+        rcpt_hover = Marmennill::Lightweight::Hover.hover(main_source, rcpt_line, main_lines[rcpt_line].index("new").not_nil!, query).not_nil!
         rcpt_hover.contents.as(LSP::MarkupContent).value.should contain("Receipt.new(code : Int32) : Receipt")
 
         shelf_line = main_lines.index! { |l| l.includes?("Shelf::Item.new.second_only") }
-        shelf_defs = Crystalline::Lightweight::Definitions.definitions(main_source, main_uri, shelf_line, main_lines[shelf_line].index("Item").not_nil!, query).not_nil!
+        shelf_defs = Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, shelf_line, main_lines[shelf_line].index("Item").not_nil!, query).not_nil!
         shelf_defs.map { |d| {File.basename(URI.parse(d.uri).decoded_path), d.range.start.line} }.should eq([{"mods.cr", second_item_line}])
 
         query.methods_named("ChildWithInit", "new", class_method: true).map(&.return_type).should eq(["ChildWithInit"])
@@ -366,11 +366,11 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
         ce_int_line = main_lines.index! { |l| l.includes?("ChildWithExplicit.new(1)") }
         ce_str_line = main_lines.index! { |l| l.includes?("ChildWithExplicit.new(\"a\")") }
         ce_flt_line = main_lines.index! { |l| l.includes?("ChildWithExplicit.new(1.5)") }
-        Crystalline::Lightweight::Definitions.definitions(main_source, main_uri, ce_int_line, main_lines[ce_int_line].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([parent_init_line])
-        Crystalline::Lightweight::Definitions.definitions(main_source, main_uri, ce_str_line, main_lines[ce_str_line].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([parent_self_new_line])
-        Crystalline::Lightweight::Hover.hover(main_source, ce_int_line, main_lines[ce_int_line].index("new").not_nil!, query).not_nil!.contents.as(LSP::MarkupContent).value.should contain(" : ChildWithExplicit")
-        Crystalline::Lightweight::Hover.hover(main_source, ce_str_line, main_lines[ce_str_line].index("new").not_nil!, query).not_nil!.contents.as(LSP::MarkupContent).value.should contain(" : Symbol")
-        Crystalline::Lightweight::Hover.hover(main_source, ce_flt_line, main_lines[ce_flt_line].index("new").not_nil!, query).not_nil!.contents.as(LSP::MarkupContent).value.should contain(" : Char")
+        Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, ce_int_line, main_lines[ce_int_line].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([parent_init_line])
+        Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, ce_str_line, main_lines[ce_str_line].index("new").not_nil!, query).not_nil!.map(&.range.start.line).should eq([parent_self_new_line])
+        Marmennill::Lightweight::Hover.hover(main_source, ce_int_line, main_lines[ce_int_line].index("new").not_nil!, query).not_nil!.contents.as(LSP::MarkupContent).value.should contain(" : ChildWithExplicit")
+        Marmennill::Lightweight::Hover.hover(main_source, ce_str_line, main_lines[ce_str_line].index("new").not_nil!, query).not_nil!.contents.as(LSP::MarkupContent).value.should contain(" : Symbol")
+        Marmennill::Lightweight::Hover.hover(main_source, ce_flt_line, main_lines[ce_flt_line].index("new").not_nil!, query).not_nil!.contents.as(LSP::MarkupContent).value.should contain(" : Char")
       end
     ensure
       File.delete(mods_path) if File.exists?(mods_path)
@@ -430,30 +430,30 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
       child_ctors = query.methods_named("Child", "new", class_method: true)
       child_ctors.size.should eq(2)
 
-      sig = Crystalline::Lightweight::SignatureHelp.help(source, child_call_line, lines[child_call_line].index("7").not_nil!, query).not_nil!
+      sig = Marmennill::Lightweight::SignatureHelp.help(source, child_call_line, lines[child_call_line].index("7").not_nil!, query).not_nil!
       sig.signatures.map(&.label).should contain("new(value : Int32) : Child")
       sig.signatures.map(&.label).should contain("new(a : Int32, b : String) : Symbol")
 
-      child_defs = Crystalline::Lightweight::Definitions.definitions(source, uri, child_call_line, lines[child_call_line].index("new").not_nil!, query).not_nil!
+      child_defs = Marmennill::Lightweight::Definitions.definitions(source, uri, child_call_line, lines[child_call_line].index("new").not_nil!, query).not_nil!
       child_defs.map(&.range.start.line).should eq([parent_init_line])
 
-      child_hover = Crystalline::Lightweight::Hover.hover(source, child_call_line, lines[child_call_line].index("new").not_nil!, query).not_nil!
+      child_hover = Marmennill::Lightweight::Hover.hover(source, child_call_line, lines[child_call_line].index("new").not_nil!, query).not_nil!
       child_hover.contents.as(LSP::MarkupContent).value.should contain("Child.new(value : Int32) : Child")
 
-      store_defs = Crystalline::Lightweight::Definitions.definitions(source, uri, store_call_line, lines[store_call_line].index("new").not_nil!, query).not_nil!
+      store_defs = Marmennill::Lightweight::Definitions.definitions(source, uri, store_call_line, lines[store_call_line].index("new").not_nil!, query).not_nil!
       store_defs.map(&.range.start.line).should eq([store_init_line])
 
-      store_hover = Crystalline::Lightweight::Hover.hover(source, store_call_line, lines[store_call_line].index("new").not_nil!, query).not_nil!
+      store_hover = Marmennill::Lightweight::Hover.hover(source, store_call_line, lines[store_call_line].index("new").not_nil!, query).not_nil!
       store_hover.contents.as(LSP::MarkupContent).value.should contain("App::ParameterStore(App::OperatorPolicy).new(dir : String) : App::ParameterStore(App::OperatorPolicy)")
 
-      store_var_hover = Crystalline::Lightweight::Hover.hover(source, store_var_line, lines[store_var_line].index("store").not_nil!, query).not_nil!
+      store_var_hover = Marmennill::Lightweight::Hover.hover(source, store_var_line, lines[store_var_line].index("store").not_nil!, query).not_nil!
       store_var_hover.contents.as(LSP::MarkupContent).value.should contain("store : App::ParameterStore(App::OperatorPolicy)")
     end
   end
 
   it "resolves global :: paths, aliases, case/when branches, external labels, and stdlib generic constructors" do
-    Crystalline::EnvironmentConfig.run
-    early = Crystalline::Lightweight::PreludeIndex.available[0].not_nil!
+    Marmennill::EnvironmentConfig.run
+    early = Marmennill::Lightweight::PreludeIndex.available[0].not_nil!
     path = File.join(Dir.tempdir, "ctor-misc-#{Random::Secure.hex(8)}.cr")
     uri = URI.parse("file://#{path}")
     source = <<-CRYSTAL
@@ -506,25 +506,25 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
 
     cold_query, compiled_query = build_constructor_queries(source, path, secondary: early)
     {cold_query, compiled_query}.each do |query|
-      global_defs = Crystalline::Lightweight::Definitions.definitions(source, uri, global_call_line, lines[global_call_line].index("new").not_nil!, query).not_nil!
+      global_defs = Marmennill::Lightweight::Definitions.definitions(source, uri, global_call_line, lines[global_call_line].index("new").not_nil!, query).not_nil!
       global_defs.map(&.range.start.line).should eq([table_init_line])
 
-      global_hover = Crystalline::Lightweight::Hover.hover(source, global_call_line, lines[global_call_line].index("new").not_nil!, query).not_nil!
+      global_hover = Marmennill::Lightweight::Hover.hover(source, global_call_line, lines[global_call_line].index("new").not_nil!, query).not_nil!
       global_hover.contents.as(LSP::MarkupContent).value.should contain("GlobalPkg::Table.new(val : Int32) : GlobalPkg::Table")
 
-      parcel_defs = Crystalline::Lightweight::Definitions.definitions(source, uri, parcel_call_line, lines[parcel_call_line].index("new").not_nil!, query).not_nil!
+      parcel_defs = Marmennill::Lightweight::Definitions.definitions(source, uri, parcel_call_line, lines[parcel_call_line].index("new").not_nil!, query).not_nil!
       parcel_defs.map(&.range.start.line).should eq([parcel_ext_line])
 
-      arr_str_hover = Crystalline::Lightweight::Hover.hover(source, arr_str_line, lines[arr_str_line].index("new").not_nil!, query).not_nil!
+      arr_str_hover = Marmennill::Lightweight::Hover.hover(source, arr_str_line, lines[arr_str_line].index("new").not_nil!, query).not_nil!
       arr_str_hover.contents.as(LSP::MarkupContent).value.should contain("Array(String).new(initial_capacity : Int) : Array(String)")
 
-      arr_uri_hover = Crystalline::Lightweight::Hover.hover(source, arr_uri_line, lines[arr_uri_line].index("new").not_nil!, query).not_nil!
+      arr_uri_hover = Marmennill::Lightweight::Hover.hover(source, arr_uri_line, lines[arr_uri_line].index("new").not_nil!, query).not_nil!
       arr_uri_hover.contents.as(LSP::MarkupContent).value.should contain("Array(URI).new() : Array(URI)")
 
-      atomic_hover = Crystalline::Lightweight::Hover.hover(source, atomic_line, lines[atomic_line].index("new").not_nil!, query).not_nil!
+      atomic_hover = Marmennill::Lightweight::Hover.hover(source, atomic_line, lines[atomic_line].index("new").not_nil!, query).not_nil!
       atomic_hover.contents.as(LSP::MarkupContent).value.should contain("Atomic(UInt64).new(value : UInt64) : Atomic(UInt64)")
 
-      bytes_defs = Crystalline::Lightweight::Definitions.definitions(source, uri, bytes_line, lines[bytes_line].index("new").not_nil!, query).not_nil!
+      bytes_defs = Marmennill::Lightweight::Definitions.definitions(source, uri, bytes_line, lines[bytes_line].index("new").not_nil!, query).not_nil!
       bytes_defs.map { |d| {File.basename(URI.parse(d.uri).decoded_path), d.range.start.line + 1} }.should eq([{"slice.cr", 86}])
     end
   end
@@ -544,7 +544,7 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
       end
     CRYSTAL
 
-    query = Crystalline::Lightweight::Query.new(Crystalline::Lightweight::Index.from_source(source).not_nil!)
+    query = Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.from_source(source).not_nil!)
     bare_ctors = query.methods_named("Bare", "new", class_method: true)
     bare_ctors.size.should eq(1)
     bare_ctors.first.args.should be_empty
