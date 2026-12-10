@@ -36,7 +36,7 @@ module Marmennill::Lightweight
 
       locate_context(ast)
       if current_def = @current_def
-        @method_body = body = @query.method_body(current_def, @filename)
+        @method_body = body = @query.method_body(current_def, @filename, @current_type_name)
         seed_arg_types(current_def, ast, body)
         @method_body = nil
         seed_type_vars_from_summary
@@ -49,6 +49,9 @@ module Marmennill::Lightweight
           process_node(type_body, apply_cursor_bounds: true)
         end
         @method_body = body
+        if body && !body.bindings.empty? && body.fields.empty?
+          @instance_var_types.transform_values! { |types| types.flat_map { |type| specialized_body_types(type) || [type] }.uniq }
+        end
         if fields = body.try(&.instance_vars)
           @instance_var_types.merge!(fields)
         end

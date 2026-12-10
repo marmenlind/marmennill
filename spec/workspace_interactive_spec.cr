@@ -547,6 +547,133 @@ describe Marmennill::Workspace do
     end
   end
 
+  it "startup generic receiver evidence" do
+    source = <<-CRYSTAL
+      class Key
+        def outer_member
+        end
+      end
+
+      module Shelf
+        class Key
+          def inner_member
+          end
+        end
+
+        class Ledger(K)
+          @entries : Hash(K, UInt8) = Hash(K, UInt8).new
+
+          def entries : Hash(K, UInt8)
+            @entries
+          end
+
+          def visit
+            @entries.each { |shared, value| puts shared.to_s, value }
+          end
+        end
+      end
+
+      class Catalog
+        getter ledger : Shelf::Ledger(Key) = Shelf::Ledger(Key).new
+      end
+
+      require "./callers"
+      CRYSTAL
+    calls = <<-CRYSTAL
+      macro visit_ledger(receiver)
+        {{ receiver }}.{{ ("vi" + "sit").id }}
+      end
+
+      def visit_second(receiver)
+        visit_ledger(receiver)
+      end
+
+      outer = Catalog.new.ledger
+      inner = Shelf::Ledger(Shelf::Key).new
+      outer.entries.each { |outer_key, value| puts outer_key.to_s, value }
+      inner.entries.each { |inner_key, value| puts inner_key.to_s, value }
+      outer.visit
+      CRYSTAL
+
+    {false, true}.each do |second_visit|
+      with_workspace_document(source) do |server, workspace, uri|
+        caller_path = File.join(File.dirname(uri.decoded_path), "callers.cr")
+        caller_uri = URI.parse("file://#{caller_path}")
+        caller_source = second_visit ? calls + "\nvisit_second(inner)\n" : calls
+        File.write(caller_path, caller_source)
+        open_diagnostics_document(server, workspace, caller_uri.to_s, caller_source)
+
+        hover_type = ->(file : URI, line : String, name : String) do
+          contents = workspace.opened_documents[file.to_s].contents.lines
+          row = contents.index!(&.includes?(line))
+          col = contents[row].index!(name)
+          hover = workspace.hover(server, file, LSP::Position.new(line: row, character: col))
+          hover.should_not(be_nil).contents.as(LSP::MarkupContent).value.lines[1].split(" : ").last.split(" | ").sort
+        end
+        shared = -> { hover_type.call(uri, "|shared,", "shared") }
+        expected = second_visit ? ["Key", "Shelf::Key"] : ["Key"]
+        order = second_visit ? {"inner_key", "outer_key"} : {"outer_key", "inner_key"}
+        check_receivers = ->(inner_type : String) do
+          order.each do |name|
+            hover_type.call(caller_uri, "|#{name},", name).should eq([name == "outer_key" ? "Key" : inner_type])
+          end
+        end
+
+        complete = ->(file : URI, name : String) do
+          lines = workspace.opened_documents[file.to_s].contents.lines
+          row = lines.index!(&.includes?("#{name}.to_s"))
+          col = lines[row].index!("#{name}.to_s") + name.size + 1
+          result = workspace.completion(server, file, LSP::Position.new(line: row, character: col), ".")
+          result.as(LSP::CompletionList).items.compact_map(&.insert_text)
+        end
+        check_members = ->(inner : String) do
+          outer_methods = complete.call(caller_uri, "outer_key")
+          outer_methods.should contain("outer_member")
+          outer_methods.should_not contain("inner_member")
+          inner_methods = complete.call(caller_uri, "inner_key")
+          inner_methods.should contain(inner)
+          inner_methods.should_not contain("outer_member")
+          shared_methods = complete.call(uri, "shared")
+          shared_methods.should contain("outer_member")
+          shared_methods.includes?(inner).should eq(second_visit)
+        end
+
+        workspace.recalculate_dependencies(server, workspace.projects.first)
+        2.times { shared.call.should eq(expected) }
+        check_members.call("inner_member")
+        hover_type.call(uri, "|shared,", "value").should eq(["UInt8"])
+        check_receivers.call("Shelf::Key")
+
+        compiled = Channel(Nil).new
+        spawn do
+          workspace.compile(server, uri, ignore_diagnostics: true)
+        ensure
+          compiled.send(nil)
+        end
+        wait_for_workspace_notification { !server.requests_sent.empty? }
+        server.requests_sent.values.first.as(LSP::WorkDoneProgressCreateRequest).on_response(nil, nil)
+        compiled.receive
+        2.times { shared.call.should eq(expected) }
+        check_receivers.call("Shelf::Key")
+
+        changed = caller_source.sub("Shelf::Ledger(Shelf::Key).new", "Shelf::Ledger(Symbol).new")
+        change_diagnostics_document(server, workspace, caller_uri.to_s, changed, 2)
+        updated = second_visit ? ["Key", "Symbol"] : ["Key"]
+        shared.call.should eq(updated)
+        check_members.call("to_i")
+        check_receivers.call("Symbol")
+
+        buffer = source.sub("@entries.each { |shared, value| puts shared.to_s, value }", "@entries.each do |shared, value|\n          shared.\n        end")
+        change_diagnostics_document(server, workspace, uri.to_s, buffer, 2)
+        row = buffer.lines.index!(&.strip.==("shared."))
+        position = LSP::Position.new(line: row, character: buffer.lines[row].size)
+        items = workspace.completion(server, uri, position, ".").as(LSP::CompletionList).items
+        items.any?(&.insert_text.==("outer_member")).should be_true
+        items.any?(&.insert_text.==("to_i")).should eq(second_visit)
+      end
+    end
+  end
+
   it "uses summary-backed lightweight hover on dirty generic receiver chains" do
     source = <<-CRYSTAL
       def demo

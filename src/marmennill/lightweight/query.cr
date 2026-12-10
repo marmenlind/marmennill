@@ -42,6 +42,8 @@ module Marmennill::Lightweight
     alias UntypedArgEntry = {Hash(String, Array(String)), Hash(String, Set(String))}
     @untyped_arg_types : Hash(UntypedArgKey, UntypedArgEntry)? = nil
 
+    property source_member_body : Proc(Crystal::Def, String, String, Summary::MethodBody?)?
+
     def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil)
     end
 
@@ -1013,10 +1015,15 @@ module Marmennill::Lightweight
       [] of String
     end
 
-    def method_body(definition : Crystal::Def, filename : String?) : Summary::MethodBody?
-      return if @overlay
-      if (summary = @summary) && filename && (site = MethodSite.for(definition, filename))
-        summary.method_bodies[site]?
+    def method_body(definition : Crystal::Def, filename : String?, owner : String? = nil) : Summary::MethodBody?
+      return unless filename
+      if !@overlay && (summary = @summary) && (site = MethodSite.for(definition, filename))
+        if body = summary.method_bodies[site]?
+          return body
+        end
+      end
+      if owner && (lookup = @source_member_body) && generic_template_name(owner)
+        lookup.call(definition, filename, owner)
       end
     end
 

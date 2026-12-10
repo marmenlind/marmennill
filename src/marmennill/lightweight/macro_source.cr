@@ -47,21 +47,7 @@ module Marmennill::Lightweight
     end
 
     def self.expand_members(definition : Crystal::Macro, bindings : Bindings, origin : Crystal::Location?) : Array(Crystal::Def)?
-      body = definition.body
-      parts = body.is_a?(Crystal::Expressions) ? body.expressions : {body}
-      text = String.build do |io|
-        parts.each do |part|
-          case part
-          when Crystal::MacroLiteral
-            io << part.value
-          when Crystal::MacroExpression
-            return unless value = value_of(part.exp, bindings)
-            io << value if part.output?
-          else
-            return
-          end
-        end
-      end
+      return unless text = expansion_text(definition, bindings)
       parser = Crystal::Parser.new(text)
       parser.wants_doc = true
       parser.type_nest = 1
@@ -79,7 +65,35 @@ module Marmennill::Lightweight
       nil
     end
 
+    def self.expand_call(definition : Crystal::Macro, call : Crystal::Call, locals : Array(String)) : Crystal::ASTNode?
+      return unless definition.args.size == call.args.size && !call.named_args && !call.block && !call.block_arg
+      bindings = definition.args.map(&.name).zip(call.args).to_h
+      return unless text = expansion_text(definition, bindings)
+      Crystal::Parser.parse(text, var_scopes: [locals.to_set])
+    rescue Crystal::SyntaxException
+      nil
+    end
+
+    private def self.expansion_text(definition, bindings) : String?
+      body = definition.body
+      parts = body.is_a?(Crystal::Expressions) ? body.expressions : {body}
+      String.build do |io|
+        parts.each do |part|
+          case part
+          when Crystal::MacroLiteral
+            io << part.value
+          when Crystal::MacroExpression
+            return unless value = value_of(part.exp, bindings)
+            io << value if part.output?
+          else
+            return
+          end
+        end
+      end
+    end
+
     private def self.value_of(node : Crystal::ASTNode, bindings : Bindings) : Crystal::ASTNode?
+      node = node.single_expression
       case node
       when Crystal::Var
         bindings[node.name]?
@@ -90,6 +104,9 @@ module Marmennill::Lightweight
       when Crystal::StringLiteral, Crystal::SymbolLiteral, Crystal::NumberLiteral, Crystal::BoolLiteral, Crystal::NilLiteral
         node
       when Crystal::Call
+        if node.name == "+" && node.args.size == 1 && (left = node.obj.as?(Crystal::StringLiteral)) && (right = node.args.first.as?(Crystal::StringLiteral))
+          return Crystal::StringLiteral.new(left.value + right.value)
+        end
         return unless (obj = node.obj) && node.args.empty? && !node.named_args && !node.block && !node.block_arg
         return unless receiver = value_of(obj, bindings)
         return Crystal::MacroId.new(receiver.to_macro_id) if node.name == "id"

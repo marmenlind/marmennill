@@ -3,6 +3,7 @@ require "uri"
 require "./ext/uri"
 require "./lightweight/index"
 require "./lightweight/summary"
+require "./lightweight/member_bindings"
 
 class Marmennill::Project
   # The project root filesystem uri.
@@ -14,7 +15,7 @@ class Marmennill::Project
   # The dependencies of the project, meaning the list of files required by the compilation target (entry point).
   property dependencies : Set(String) = Set(String).new
 
-  record SourceIndex, index : Lightweight::Index, requires : Hash(String, Array(String))
+  record SourceIndex, index : Lightweight::Index, requires : Hash(String, Array(String)), members : Lightweight::MemberSources
 
   # Parse-only index of the project's own source files (src/ + lib/), built
   # lazily before the first compile so receivers of project types resolve
@@ -33,6 +34,9 @@ class Marmennill::Project
 
   def clear_source_index
     @source_index_lock.synchronize do
+      @startup_members = nil
+      @startup_files = nil
+      @member_cache = nil
       @source_index = nil
       @require_graph = nil
     end
@@ -44,6 +48,13 @@ class Marmennill::Project
     @source_index_lock.synchronize do
       @dependencies = program.requires.dup
       entry_point?.try { |entry| @dependencies << entry.decoded_path }
+      if previous = @startup_files
+        root = root_uri.decoded_path + "/"
+        if previous != @dependencies.select(&.starts_with?(root)).to_set
+          @startup_members = nil
+          @startup_files = nil
+        end
+      end
       require_graph.compiled(program)
     end
   end
@@ -85,6 +96,59 @@ class Marmennill::Project
     shards_yaml = File.open(path) do |file|
       YAML.parse(file)
     end
+  end
+
+  @startup_files : Set(String)?
+  @startup_members : Lightweight::MemberBindings::Bodies?
+  @member_cache : {Hash(String, String), Lightweight::Index?, Lightweight::MemberBindings?, Lightweight::Index}?
+
+  def prepare_member_bindings
+    return if @source_index_lock.synchronize { @startup_members }
+    return unless snapshot = source_snapshot
+    prelude = Lightweight::PreludeIndex.available[0]
+    changes = {} of String => String
+    if bindings = member_context(snapshot, changes, prelude)
+      snapshot.index.types.each_value do |template|
+        next unless template.name.includes?('(') && !template.ivars.empty?
+        next if prelude.try(&.types.has_key?(template.name))
+        bindings.prepare(template)
+      end
+      @source_index_lock.synchronize do
+        if @source_index == snapshot
+          @startup_members = bindings.bodies
+          @startup_files = bindings.required.select(&.starts_with?(root_uri.decoded_path + "/")).to_set
+        end
+      end
+    end
+  rescue error
+    LSP::Log.debug(exception: error) { "Could not index generic member bindings" }
+  end
+
+  def member_body(definition, file, owner, changes, prelude)
+    return unless site = Lightweight::MethodSite.for(definition, file)
+    return @source_index_lock.synchronize { @startup_members.try(&.[site]?) } if changes.empty?
+    return unless snapshot = source_snapshot
+    return unless snapshot.members.files.has_key?(file) || changes.has_key?(file)
+    cached = @member_cache
+    unless cached && cached[0] == changes && cached[1].same?(prelude) && cached[3].same?(snapshot.index)
+      cached = @member_cache = {changes, prelude, member_context(snapshot, changes, prelude), snapshot.index}
+    end
+    cached[2].try(&.for(definition, file, owner))
+  end
+
+  private def member_context(snapshot, changes, prelude)
+    return unless entry = entry_point?
+    required = required_files(entry.decoded_path, changes, prelude.try(&.imports))
+    changes = changes.select { |file, _| required.includes?(file) } unless changes.empty?
+    members = changes.empty? ? snapshot.members : Lightweight::MemberSources.new(snapshot.members.files.dup)
+    indexes = changes.map do |file, source|
+      Lightweight::Index.from_source(source, file, members: members) || return
+    end
+    root = root_uri.decoded_path + "/"
+    return if required.any? { |file| file.starts_with?(root) && !members.files.has_key?(file) }
+    overlay = Lightweight::Index.merge(indexes) unless indexes.empty?
+    query = Lightweight::Query.new(snapshot.index, overlay: overlay, secondary: prelude)
+    Lightweight::MemberBindings.new(members, required, query)
   end
 
   def initialize(@root_uri)
@@ -156,11 +220,12 @@ class Marmennill::Project
     files.concat(Dir.glob(Path[lib_dir, "*", "src", "**", "*.cr"]).sort) if Dir.exists?(lib_dir)
 
     indexes = [] of Marmennill::Lightweight::Index
+    members = Lightweight::MemberSources.new
     imports = {} of String => Array(String)
     files.each do |file|
       next unless File.file?(file)
       requires = [] of String
-      if index = Lightweight::Index.from_source(File.read(file), file, requires, require_graph.flags)
+      if index = Lightweight::Index.from_source(File.read(file), file, requires, require_graph.flags, members)
         indexes << index
         imports[file] = requires
       end
@@ -169,7 +234,7 @@ class Marmennill::Project
     return if indexes.empty?
 
     LSP::Log.info { "[project] source index: #{indexes.size} files for #{root}" }
-    SourceIndex.new(Lightweight::Index.merge(indexes), imports)
+    SourceIndex.new(Lightweight::Index.merge(indexes), imports, members)
   end
 
   # Finds the best-fitting project to use for the given file. By default only

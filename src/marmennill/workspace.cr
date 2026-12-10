@@ -127,10 +127,12 @@ class Marmennill::Workspace
   def recalculate_dependencies(server, project)
     return unless (target = project.entry_point?)
 
+    Analysis.run_dedicated { project.prepare_member_bindings }
     LSP::Log.info { "[compile] dependency recalculation: #{target.decoded_path}" }
     lib_path = project.default_lib_path
     Analysis.compile(server, target, lib_path: lib_path, ignore_diagnostics: true, wants_doc: true, top_level: true, compiler_flags: project.flags).try { |result|
       project.record_dependencies(result.program)
+      Analysis.run_dedicated { project.prepare_member_bindings }
       summary, index = build_lightweight_snapshot(result)
       publish_project_snapshot(project, summary, index)
     }
@@ -397,6 +399,15 @@ class Marmennill::Workspace
               end
             end
 
+    if query && project && !query.source_member_body && (query.overlay? || !@semantic_cache.has_key?(project.entry_point?.to_s))
+      query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
+        changes = changed_dependencies(project, include_uncompiled: true).to_h do |doc|
+          source = doc.same?(document) ? completion_source || doc.contents : doc.contents
+          {doc.uri.decoded_path, source}
+        end
+        project.member_body(definition, filename, owner, changes, prelude)
+      end
+    end
     return query if completion_source
     @query_cache_lock.synchronize do
       if @project_generation == project_generation && document.version_number == version
@@ -475,9 +486,9 @@ class Marmennill::Workspace
     end
   end
 
-  private def changed_dependencies(project : Project)
+  private def changed_dependencies(project : Project, *, include_uncompiled = false)
     root = project.root_uri.decoded_path
-    dependencies_incomplete = project.dependencies.size <= 1
+    dependencies_incomplete = include_uncompiled || project.dependencies.size <= 1
     @documents_mutex.synchronize do
       @opened_documents.values.select do |opened|
         path = opened.uri.decoded_path
@@ -586,11 +597,15 @@ class Marmennill::Workspace
     end
   end
 
+  private def body_filename(uri, query)
+    uri.decoded_path if !query.summary? || query.overlay? || semantic_cache_allowed?(uri)
+  end
+
   def hover(server : LSP::Server, file_uri : URI, position : LSP::Position)
     if text_document = @opened_documents[file_uri.to_s]?
       source = fix_source(text_document.contents)
       if query = lightweight_query_for(text_document)
-        filename = file_uri.decoded_path if query.summary? && !query.overlay? && semantic_cache_allowed?(file_uri)
+        filename = body_filename(file_uri, query)
         hover, reason = Marmennill::Lightweight::Hover.hover_and_reason(source, position.line, position.character, query, filename: filename)
         if hover
           LSP::Log.info { "[hover] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
@@ -757,7 +772,7 @@ class Marmennill::Workspace
     trigger_character = completion_context.trigger_character
 
     if query = lightweight_query_for(text_document, source != text_document.contents ? source : nil)
-      completion_items, reason = Marmennill::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query)
+      completion_items, reason = Marmennill::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query, filename: body_filename(file_uri, query))
       if completion_items
         # A resolved completion may legitimately be empty (e.g. no ivars
         # match a fragment): only a miss (nil) falls through to the

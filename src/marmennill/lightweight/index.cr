@@ -2,6 +2,7 @@ require "compiler/crystal/syntax"
 require "./type_utils"
 require "./yield_body"
 require "./macro_source"
+require "./member_sources"
 require "../require_graph"
 require "../utils"
 
@@ -369,13 +370,14 @@ module Marmennill::Lightweight
       end
     end
 
-    def self.from_source(source : String, filename : String? = nil, requires : Array(String)? = nil, flags : Set(String)? = nil) : self?
+    def self.from_source(source : String, filename : String? = nil, requires : Array(String)? = nil, flags : Set(String)? = nil, members : MemberSources? = nil) : self?
       parser = Crystal::Parser.new(source)
       parser.wants_doc = true
       # The parser defaults locations to an empty filename: leave it alone
       # unless a real one is given, so same-source locations stay comparable.
       parser.filename = filename if filename
       ast = parser.parse
+      members.try(&.add(filename, source, ast)) if filename
 
       new.tap do |index|
         index.source_files << filename if filename
