@@ -635,12 +635,10 @@ module Marmennill::Lightweight
       return if @macro_source || call.obj || call.block || call.block_arg
       return unless definition = select_member_macro(call, type, owners)
       return if definition.splat_index || definition.double_splat || definition.block_arg
-      return if call.args.any? { |arg| arg.is_a?(Crystal::Splat | Crystal::DoubleSplat) }
-
       bindings = MacroSource::Bindings.new
       definition.args.each_with_index do |arg, i|
         value = call.args[i]? || call.named_args.try(&.find { |named| named.name == arg.external_name }).try(&.value) || arg.default_value
-        return unless value && member_macro_argument?(value)
+        return unless value && (value.is_a?(Crystal::Path | Crystal::Generic | Crystal::CharLiteral | Crystal::StringLiteral | Crystal::SymbolLiteral | Crystal::NumberLiteral | Crystal::BoolLiteral | Crystal::NilLiteral) || value.is_a?(Crystal::Call) && value.obj.nil? && value.args.empty? && !value.named_args && !value.block && !value.block_arg)
         bindings[arg.name] = value
       end
       MacroSource.expand_members(definition, bindings, call.location).try &.each do |member|
@@ -682,17 +680,6 @@ module Marmennill::Lightweight
         parent = TypeInfo.default_superclass(parent)
       end
       nil
-    end
-
-    private def member_macro_argument?(node)
-      case node
-      when Crystal::Path, Crystal::Generic, Crystal::CharLiteral, Crystal::StringLiteral, Crystal::SymbolLiteral, Crystal::NumberLiteral, Crystal::BoolLiteral, Crystal::NilLiteral
-        true
-      when Crystal::Call
-        node.obj.nil? && node.args.empty? && !node.named_args && !node.block && !node.block_arg
-      else
-        false
-      end
     end
 
     # `{% for name in %w(...) %}` loops over literal word lists generate

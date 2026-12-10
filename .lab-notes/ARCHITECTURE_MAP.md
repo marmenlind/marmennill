@@ -61,6 +61,8 @@ Each `Query` instance is immutable after construction and owns its per-query loo
 
 Lightweight indexes and summaries store source locations without compiler macro objects. A compiler `Location` can reference a `VirtualFile`, whose macro owner leads back to the compiler program. `Lightweight.source_location` replaces that link with the original filename while preserving line and column values, matching the existing disk cache format. Compiler AST locations remain intact for semantic fallback.
 
+Source indexing keeps member macros in a temporary owner-aware table while walking a file. Calls expand only when their arguments can be resolved as simple literal syntax, and the lookup stops when a same-name method blocks an inherited macro. Macro loops use the same member expansion for supported generated methods and keep the source-mapped parser path for other loop bodies. The table is cleared after the file walk so the index does not retain macro ASTs.
+
 ## Receiver Tracking and Method Lookup
 
 `ExactReceiverTracking` is part of `Inference`. It records the concrete types known for a local or expression. A type stays exact after a branch join only if every branch that contributes that type supplies an exact receiver. When a branch can supply a descendant as well as an ancestor, the ancestor can require virtual dispatch. Definition lookup uses this evidence to limit a call on an exact parent to its own implementation and to follow reachable overrides for a virtual receiver.
