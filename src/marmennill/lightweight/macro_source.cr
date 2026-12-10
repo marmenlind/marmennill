@@ -3,6 +3,7 @@ require "compiler/crystal/syntax"
 module Marmennill::Lightweight
   private class MacroSource < Crystal::Visitor
     private record Piece, line : Int32, column : Int32, node : Crystal::ASTNode
+    alias Bindings = Hash(String, Crystal::ASTNode)
 
     getter name_ends = Hash(Crystal::Location, Crystal::Location).new.compare_by_identity
 
@@ -43,6 +44,64 @@ module Marmennill::Lightweight
 
     def parse
       Crystal::Parser.parse(text).tap(&.accept(self))
+    end
+
+    def self.expand_members(definition : Crystal::Macro, bindings : Bindings, origin : Crystal::Location?) : Array(Crystal::Def)?
+      body = definition.body
+      parts = body.is_a?(Crystal::Expressions) ? body.expressions : {body}
+      text = String.build do |io|
+        parts.each do |part|
+          case part
+          when Crystal::MacroLiteral
+            io << part.value
+          when Crystal::MacroExpression
+            return unless value = value_of(part.exp, bindings)
+            io << value if part.output?
+          else
+            return
+          end
+        end
+      end
+      parser = Crystal::Parser.new(text)
+      parser.wants_doc = true
+      parser.type_nest = 1
+      parser.filename = Crystal::VirtualFile.new(definition, text, origin)
+      ast = parser.parse
+      nodes = ast.is_a?(Crystal::Expressions) ? ast.expressions : {ast}
+      nodes.map do |node|
+        member = node.is_a?(Crystal::VisibilityModifier) ? node.exp : node
+        return unless member.is_a?(Crystal::Def)
+        receiver = member.receiver
+        return if receiver && !(receiver.is_a?(Crystal::Var) && receiver.name == "self")
+        member
+      end.to_a
+    rescue Crystal::SyntaxException
+      nil
+    end
+
+    private def self.value_of(node : Crystal::ASTNode, bindings : Bindings) : Crystal::ASTNode?
+      case node
+      when Crystal::Var
+        bindings[node.name]?
+      when Crystal::Assign
+        if (target = node.target.as?(Crystal::Var)) && (value = value_of(node.value, bindings))
+          bindings[target.name] = value
+        end
+      when Crystal::StringLiteral, Crystal::SymbolLiteral, Crystal::NumberLiteral, Crystal::BoolLiteral, Crystal::NilLiteral
+        node
+      when Crystal::Call
+        return unless (obj = node.obj) && node.args.empty? && !node.named_args && !node.block && !node.block_arg
+        return unless receiver = value_of(obj, bindings)
+        return Crystal::MacroId.new(receiver.to_macro_id) if node.name == "id"
+        if receiver.is_a?(Crystal::StringLiteral | Crystal::MacroId)
+          value = case node.name
+                  when "camelcase"  then receiver.value.camelcase
+                  when "underscore" then receiver.value.underscore
+                  else                   return
+                  end
+          receiver.is_a?(Crystal::MacroId) ? Crystal::MacroId.new(value) : Crystal::StringLiteral.new(value)
+        end
+      end
     end
 
     def visit(node : Crystal::ASTNode)

@@ -18,7 +18,7 @@ module Marmennill::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 22_u8
+    FORMAT_VERSION = 23_u8
 
     EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr dir.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr http/headers.cr http/request.cr http/server/context.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
 

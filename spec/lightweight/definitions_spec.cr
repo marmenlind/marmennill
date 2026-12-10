@@ -30,7 +30,225 @@ private def build_program_definition_query(source : String)
   end
 end
 
+private def each_definition_query(source : String, uri : URI, &)
+  yield build_definition_query(source, uri)
+  Marmennill::EnvironmentConfig.run
+  server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+  input = Crystal::Compiler::Source.new(uri.decoded_path, source)
+  result = Marmennill::Analysis.compile(server, [input], top_level: true, ignore_diagnostics: true).not_nil!
+  yield Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.from_program(result.program))
+end
+
+private def definition_ranges(source, uri, row, name, query)
+  column = source.lines[row].index!(name)
+  targets = Marmennill::Lightweight::Definitions.definitions(source, uri, row, column, query).not_nil!
+  targets.map do |target|
+    range = target.range
+    {target.uri, range.start.line, range.start.character, range.end.line, range.end.character}
+  end.sort
+end
+
 describe Marmennill::Lightweight::Definitions do
+  it "looks up module-body macros on Object before the global scope" do
+    source = <<-CRYSTAL
+      macro install_feature
+        def self.status
+          :global
+        end
+      end
+
+      class Object
+        macro install_feature
+          def self.tracking
+            :object
+          end
+        end
+      end
+
+      module Shipping
+        def self.status
+          :handwritten
+        end
+
+        install_feature
+      end
+      Shipping.status
+      Shipping.tracking
+      module GlobalShipping
+        ::install_feature
+      end
+      class Package
+        install_feature
+      end
+      GlobalShipping.status
+      Package.tracking
+      CRYSTAL
+    uri = URI.parse("file:///tmp/shipping.cr")
+    each_definition_query(source, uri) do |query|
+      definition_ranges(source, uri, 21, "status", query).should eq([{uri.to_s, 15, 11, 15, 17}])
+      definition_ranges(source, uri, 22, "tracking", query).should eq([{uri.to_s, 19, 2, 19, 10}])
+      definition_ranges(source, uri, 29, "status", query).should eq([{uri.to_s, 24, 2, 24, 8}])
+      definition_ranges(source, uri, 30, "tracking", query).should eq([{uri.to_s, 27, 2, 27, 10}])
+    end
+  end
+
+  it "selects a matching macro from the later include" do
+    source = <<-CRYSTAL
+      module Legacy
+        macro install_feature
+          def status
+            :legacy
+          end
+        end
+      end
+
+      module Current
+        macro install_feature
+          def tracking
+            :current
+          end
+        end
+      end
+
+      class Shipment
+        include Legacy
+        include Current
+
+        def status
+          :handwritten
+        end
+
+        install_feature
+      end
+      Shipment.new.status
+      Shipment.new.tracking
+      CRYSTAL
+    uri = URI.parse("file:///tmp/shipment.cr")
+    each_definition_query(source, uri) do |query|
+      definition_ranges(source, uri, 26, "status", query).should eq([{uri.to_s, 20, 6, 20, 12}])
+      definition_ranges(source, uri, 27, "tracking", query).should eq([{uri.to_s, 24, 2, 24, 10}])
+    end
+  end
+
+  it "resolves each generated member to its receiver's macro invocation before and after compilation" do
+    models = <<-CRYSTAL
+      macro emit_label(key, text)
+        def badge_{{ key.id }} : String
+          {{ text }}
+        end
+        def self.badge_{{ key.id }}
+        end
+      end
+      class Courier
+        emit_label mode, "air"
+      end
+      class Dispatcher
+          emit_label mode, "ground"
+        def Courier.badge_mode
+        end
+      end
+      CRYSTAL
+    source = <<-CRYSTAL
+      courier = Courier.new
+      courier.badge_mode
+      dispatcher = Dispatcher.new
+      dispatcher.badge_mode
+      def read_badge(model : Courier | Dispatcher)
+        model.badge_mode
+      end
+      Courier.badge_mode
+      Dispatcher.badge_mode
+      CRYSTAL
+    uri = URI.parse("file:///tmp/dispatch.cr")
+    models_uri = URI.parse("file:///tmp/dispatch%20models.cr")
+    each_definition_query(models, models_uri) do |query|
+      left = {models_uri.to_s, 8, 2, 8, 12}
+      right = {models_uri.to_s, 11, 4, 11, 14}
+      replacement = {models_uri.to_s, 12, 14, 12, 24}
+      [{1, [left]}, {3, [right]}, {5, [left, right]}, {7, [replacement]}, {8, [right]}].each do |call_row, expected|
+        definition_ranges(source, uri, call_row, "badge_mode", query).should eq(expected)
+      end
+    end
+  end
+
+  it "replaces only the matching generated declaration when a handwritten method follows it" do
+    source = <<-CRYSTAL
+      macro label(key)
+        def {{ key.id }}_label(value : Int32)
+        end
+        def {{ key.id }}_label
+        end
+      end
+      class Parcel
+        label old
+
+        def old_label
+        end
+      end
+      parcel = Parcel.new
+      parcel.old_label
+      parcel.old_label(1)
+      CRYSTAL
+    uri = URI.parse("file:///tmp/parcel.cr")
+    each_definition_query(source, uri) do |query|
+      definition_ranges(source, uri, 13, "old_label", query).should eq([{uri.to_s, 9, 6, 9, 15}])
+      definition_ranges(source, uri, 14, "old_label", query).should eq([{uri.to_s, 7, 2, 7, 11}])
+    end
+  end
+
+  it "keeps distinct restrictions when a replacement renames a positional parameter" do
+    source = <<-CRYSTAL
+      class Scanner
+        macro parser(type)
+          def parse(value : {{ type }})
+          end
+        end
+        parser String
+        parser Int32
+        def parse(text : String)
+        end
+      end
+      scanner = Scanner.new
+      scanner.parse("one")
+      scanner.parse(1)
+      CRYSTAL
+    uri = URI.parse("file:///tmp/scanner.cr")
+    each_definition_query(source, uri) do |query|
+      definition_ranges(source, uri, 11, "parse", query).should eq([{uri.to_s, 7, 6, 7, 11}])
+      definition_ranges(source, uri, 12, "parse", query).should eq([{uri.to_s, 6, 2, 6, 7}])
+    end
+  end
+
+  it "resolves overloads that use a local value from a macro loop" do
+    source = <<-CRYSTAL
+      class Recorder
+        enum Channel
+          Fast
+          Slow
+        end
+        {% for name in %w(fast slow) %}
+          {% channel = name.id.camelcase %}
+          def {{ name.id }}(*, code : Int32) : Nil
+            Channel::{{ channel }}
+            nil
+          end
+
+          def {{ name.id }}(*, code : Int32 = 0)
+            yield Channel::{{ channel }}
+          end
+        {% end %}
+      end
+      recorder = Recorder.new
+      recorder.fast(code: 1)
+      recorder.slow(code: 2) { |channel| channel }
+      CRYSTAL
+    uri = URI.parse("file:///tmp/recorder.cr")
+    each_definition_query(source, uri) do |query|
+      definition_ranges(source, uri, 18, "fast", query).should eq([{uri.to_s, 5, 2, 5, 6}])
+      definition_ranges(source, uri, 19, "slow", query).should eq([{uri.to_s, 5, 2, 5, 6}])
+    end
+  end
+
   it "returns the macro template and a source sibling when another definition has no origin" do
     generated = <<-CRYSTAL
       class Generated
