@@ -49,6 +49,43 @@ private def definition_ranges(source, uri, row, name, query)
 end
 
 describe Marmennill::Lightweight::Definitions do
+  it "selects the handwritten initializer at its name and resolves constructor calls by overload" do
+    source = <<-CRYSTAL
+      class Entry
+        def initialize(@id : Int32)
+        end
+
+        def initialize(id : String)
+          initialize(1)
+        end
+      end
+
+      class LabeledEntry < Entry
+        def initialize(id : Int32, @label : String)
+          super(id)
+        end
+      end
+
+      Entry.new(1)
+      Entry.new("1")
+      LabeledEntry.new(1, "a")
+      CRYSTAL
+    uri = URI.parse("file:///tmp/entries.cr")
+    each_definition_query(source, uri) do |query|
+      numeric = [{uri.to_s, 1, 6, 1, 16}]
+      text = [{uri.to_s, 4, 6, 4, 16}]
+      labeled = [{uri.to_s, 10, 6, 10, 16}]
+      definition_ranges(source, uri, 1, "initialize", query).should eq(numeric)
+      definition_ranges(source, uri, 4, "initialize", query).should eq(text)
+      definition_ranges(source, uri, 5, "initialize", query).should eq(numeric)
+      definition_ranges(source, uri, 10, "initialize", query).should eq(labeled)
+      definition_ranges(source, uri, 11, "super", query).should eq(numeric)
+      definition_ranges(source, uri, 15, "new", query).should eq(numeric)
+      definition_ranges(source, uri, 16, "new", query).should eq(text)
+      definition_ranges(source, uri, 17, "new", query).should eq(labeled)
+    end
+  end
+
   it "looks up module-body macros on Object before the global scope" do
     source = <<-CRYSTAL
       macro install_feature

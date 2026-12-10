@@ -102,8 +102,12 @@ module Marmennill::Lightweight
 
       if Resolver.local_name?(token)
         cursor = Crystal::Location.new(@file_uri.decoded_path, @line_number + 1, start_index + 1)
-        finder = LocalDeclaration.new(token, cursor, lines)
+        finder = DeclarationAtCursor.new(token, cursor, lines)
         parsed_ast.accept(finder)
+        if declaration = finder.method_declaration
+          range = Utils.lsp_range(lines, cursor, declaration.name_size)
+          return {[LSP::Location.new(uri: @file_uri.to_s, range: range)], "resolved method declaration"}
+        end
         if location = finder.location
           range = Utils.lsp_range(lines, location, token.size)
           return {[LSP::Location.new(uri: @file_uri.to_s, range: range)], "resolved local"}
@@ -381,8 +385,9 @@ module Marmennill::Lightweight
       nil
     end
 
-    private class LocalDeclaration < Crystal::Visitor
+    private class DeclarationAtCursor < Crystal::Visitor
       getter location : Crystal::Location?
+      getter method_declaration : Crystal::Def?
       @declaration : Crystal::Location?
 
       @in_method = false
@@ -391,7 +396,7 @@ module Marmennill::Lightweight
       end
 
       def visit_any(node)
-        !@location && !((start = node.location) && start > @cursor)
+        !@location && !@method_declaration && !((start = node.location) && start > @cursor)
       end
 
       def visit(node : Crystal::ASTNode)
@@ -399,6 +404,10 @@ module Marmennill::Lightweight
       end
 
       def visit(node : Crystal::Def | Crystal::ClassDef | Crystal::ModuleDef | Crystal::EnumDef | Crystal::LibDef | Crystal::FunDef)
+        if node.is_a?(Crystal::Def) && node.name_location == @cursor
+          @method_declaration = node
+          return false
+        end
         return false unless @cursor.between?(node.location, node.end_location)
         @declaration = nil
         @in_method = node.is_a?(Crystal::Def | Crystal::FunDef)
