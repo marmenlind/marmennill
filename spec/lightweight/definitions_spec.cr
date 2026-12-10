@@ -3,8 +3,8 @@ require "../../src/marmennill/requires"
 require "../../src/marmennill/main"
 require "../../src/marmennill/lightweight/definitions"
 
-private def build_definition_query(source : String)
-  index = Marmennill::Lightweight::Index.from_source(source)
+private def build_definition_query(source : String, file_uri : URI)
+  index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path)
   raise "expected syntax index" unless index
   Marmennill::Lightweight::Query.new(index)
 end
@@ -31,6 +31,41 @@ private def build_program_definition_query(source : String)
 end
 
 describe Marmennill::Lightweight::Definitions do
+  it "returns the macro template and a source sibling when another definition has no origin" do
+    generated = <<-CRYSTAL
+      class Generated
+        {% for word in %w(
+          hit
+        ) %}
+          def get_{{ word.id }}!
+          end
+        {% end %}
+      end
+    CRYSTAL
+    regular = "class Regular\n  def get_hit!\n  end\nend"
+    anonymous = regular.sub("Regular", "Anonymous")
+    source = "def read(item : Generated | Anonymous | Regular)\n  item.get_hit!\nend"
+    index = Marmennill::Lightweight::Index.merge([
+      Marmennill::Lightweight::Index.from_source(generated, "/tmp/macro template.cr").not_nil!,
+      Marmennill::Lightweight::Index.from_source(anonymous).not_nil!,
+      Marmennill::Lightweight::Index.from_source(regular, "/tmp/regular.cr").not_nil!,
+    ])
+    File.tempfile("macro-index") do |file|
+      Marmennill::Lightweight::PreludeIndex.save_to_cache_for_test(index, file.path)
+      cached = Marmennill::Lightweight::PreludeIndex.load_from_cache_for_test(file.path).not_nil!
+      {index, cached}.each do |snapshot|
+        query = Marmennill::Lightweight::Query.new(snapshot)
+        hits = Marmennill::Lightweight::Definitions.definitions(source, URI.parse("file:///tmp/read.cr"), 1, 7, query)
+        hits.try(&.map { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} }.sort).should eq([
+          {"file:///tmp/macro%20template.cr", 4, 10, 4, 28},
+          {"file:///tmp/regular.cr", 1, 6, 1, 14},
+        ])
+      end
+    ensure
+      file.delete
+    end
+  end
+
   it "resolves stdlib receivers and dispatches overrides to the project" do
     Marmennill::EnvironmentConfig.run
     prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
@@ -123,7 +158,7 @@ describe Marmennill::Lightweight::Definitions do
     CRYSTAL
     uri = URI.parse("file:///tmp/locals.cr")
     lines = source.lines
-    query = build_definition_query(source)
+    query = build_definition_query(source, uri)
     {
       {2, lines[2].index!("arg"), 1, lines[1].index!("arg"), "arg"},
       {3, lines[3].index!("arg"), 1, lines[1].index!("arg"), "arg"},
@@ -237,7 +272,7 @@ describe Marmennill::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/standalone.cr")
-    query = build_definition_query(source)
+    query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.includes?("puts Clazz") }
     character = lines[line_number].rindex("Clazz").not_nil! + 2
@@ -285,7 +320,7 @@ describe Marmennill::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/standalone.cr")
-    query = build_definition_query(source)
+    query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.includes?("Clazz.new.method1") }
     character = lines[line_number].rindex("method1").not_nil! + 2
@@ -305,7 +340,7 @@ describe Marmennill::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/standalone.cr")
-    query = build_definition_query(source)
+    query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.strip == "helper" }
     character = lines[line_number].index("helper").not_nil! + 2
@@ -422,7 +457,7 @@ describe Marmennill::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/standalone.cr")
-    query = build_definition_query(source)
+    query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.strip == "Inner.new" }
     character = lines[line_number].rindex("Inner").not_nil! + 2
@@ -447,7 +482,7 @@ describe Marmennill::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/standalone.cr")
-    query = build_definition_query(source)
+    query = build_definition_query(source, file_uri)
 
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.strip == "@server" }
@@ -470,7 +505,7 @@ describe Marmennill::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/standalone.cr")
-    query = build_definition_query(source)
+    query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.strip == "workspace" }
     character = lines[line_number].index("workspace").not_nil! + 2
@@ -494,7 +529,7 @@ describe Marmennill::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/standalone.cr")
-    query = build_definition_query(source)
+    query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.strip == "@service" }
     character = lines[line_number].index("@service").not_nil! + 2
@@ -513,7 +548,7 @@ describe Marmennill::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/standalone.cr")
-    query = build_definition_query(source)
+    query = build_definition_query(source, file_uri)
 
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.includes?("initialize") }
@@ -584,7 +619,7 @@ describe Marmennill::Lightweight::Definitions do
     CRYSTAL
 
     file_uri = URI.parse("file:///tmp/operators.cr")
-    query = build_definition_query(source)
+    query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
 
     parent_plus = lines.index! { |line| line.includes?("def +(other : Int32)") }

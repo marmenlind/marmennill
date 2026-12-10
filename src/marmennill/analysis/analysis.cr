@@ -177,14 +177,11 @@ module Marmennill::Analysis
         if node.is_a? Crystal::Call
           if (defs = node.target_defs)
             defs.compact_map { |d|
-              start_location = d.location.try { |loc| loc.expanded_location || loc }.not_nil!
-              end_location = d.end_location.try { |loc| loc.expanded_location || loc }.not_nil!
-              {start_location, end_location}
+              next unless start_location = Utils.definition_origin(d.location) || d.name_location || d.end_location
+              {start_location, d.end_location || start_location}
             }
-          elsif (expanded_macro = node.expanded_macro)
-            start_location = expanded_macro.location.try { |loc| loc.expanded_location || loc }.not_nil!
-            end_location = expanded_macro.end_location.try { |loc| loc.expanded_location || loc } || start_location
-            [{start_location, end_location}]
+          elsif (expanded_macro = node.expanded_macro) && (start_location = expanded_macro.location)
+            [{start_location, expanded_macro.end_location || start_location}]
           end
         elsif node.is_a? Crystal::Require
           location = node.location

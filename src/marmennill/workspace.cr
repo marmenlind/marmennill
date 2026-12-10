@@ -707,9 +707,9 @@ class Marmennill::Workspace
       Analysis.definitions_at_cursor(r, location)
     }.try do |definitions|
       node = definitions.node
-      definitions.locations.try &.map { |start_loc, end_loc|
+      definitions.locations.try &.compact_map { |start_loc, end_loc|
+        next unless target = Utils.definition_location(start_loc, end_loc)
         if node.is_a? Crystal::Path || node.is_a? Crystal::Require
-          target_uri = "file://#{start_loc.original_filename}"
           origin_location = node.location.not_nil!
           origin_end_location = definitions.node.end_location || Crystal::Location.new(
             file_uri.decoded_path,
@@ -721,25 +721,14 @@ class Marmennill::Workspace
             start: LSP::Position.new(line: origin_location.line_number - 1, character: origin_location.column_number - 1),
             end: LSP::Position.new(line: origin_end_location.line_number - 1, character: origin_end_location.column_number),
           )
-          target_range = LSP::Range.new(
-            start: LSP::Position.new(line: start_loc.line_number - 1, character: start_loc.column_number - 1),
-            end: LSP::Position.new(line: end_loc.line_number - 1, character: end_loc.column_number),
-          )
-
           LSP::LocationLink.new(
-            target_uri: target_uri,
+            target_uri: target.uri,
             origin_selection_range: origin_selection_range,
-            target_range: target_range,
-            target_selection_range: target_range,
+            target_range: target.range,
+            target_selection_range: target.range,
           )
         else
-          LSP::Location.new(
-            uri: "file://#{start_loc.original_filename}",
-            range: LSP::Range.new(
-              start: LSP::Position.new(line: start_loc.line_number - 1, character: start_loc.column_number - 1),
-              end: LSP::Position.new(line: end_loc.line_number - 1, character: end_loc.column_number),
-            ),
-          )
+          target
         end
       }
     end

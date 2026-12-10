@@ -68,6 +68,28 @@ module Marmennill::Utils
     end
   end
 
+  def self.definition_location(start_location : Crystal::Location, end_location : Crystal::Location) : LSP::Location?
+    finish = definition_origin(end_location)
+    return unless start = definition_origin(start_location) || finish
+    finish = start unless finish && finish.filename == start.filename && finish >= start
+    LSP::Location.new(
+      uri: "file://#{URI.encode_path(File.expand_path(start.filename.as(String)))}",
+      range: LSP::Range.new(
+        start: LSP::Position.new(line: start.line_number - 1, character: start.column_number - 1),
+        end: LSP::Position.new(line: finish.line_number - 1, character: finish.column_number),
+      ),
+    )
+  end
+
+  def self.definition_origin(location : Crystal::Location?) : Crystal::Location?
+    case filename = location.try(&.filename)
+    when String
+      location unless filename.empty?
+    when Crystal::VirtualFile
+      definition_origin(filename.expanded_location) || definition_origin(filename.macro.location)
+    end
+  end
+
   def self.lsp_range_from_node(node : Crystal::ASTNode)
     start_location = node.location
     end_location = node.end_location || start_location
