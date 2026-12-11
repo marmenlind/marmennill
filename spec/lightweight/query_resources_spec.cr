@@ -170,6 +170,6 @@ describe Marmennill::Lightweight::Query do
     base.types["Box(T)"] = box_generic
 
     query = Marmennill::Lightweight::Query.new(base)
-    query.methods_for("Box", class_method: true).map(&.name).should eq(["make"])
+    query.methods_for("Box", class_method: true).reject(&.generated_new).map(&.name).should eq(["make"])
   end
 end

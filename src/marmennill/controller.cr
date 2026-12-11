@@ -34,7 +34,7 @@ class Marmennill::Controller
       workspace.projects.each do |p|
         if (entry_point = p.entry_point?)
           LSP::Log.info { "[compile] startup: #{entry_point.decoded_path}" }
-          workspace.compile(@server, entry_point, wants_doc: true)
+          workspace.compile(@server, entry_point, wants_doc: true, priority: CompilerQueue::Priority::Startup)
         end
       end
     end
@@ -167,6 +167,7 @@ class Marmennill::Controller
           parsed_uri,
           discard_nil_cached_result: true,
           wants_doc: true,
+          priority: CompilerQueue::Priority::Save,
         )
       end
     when LSP::CancelNotification

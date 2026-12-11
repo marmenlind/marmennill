@@ -5,6 +5,7 @@ class Marmennill::Diagnostics
 
   @diagnostics : DiagnosticsHash = {} of String => Array(LSP::Diagnostic)
   @syntax_diagnostics = Set(LSP::Diagnostic).new
+  property? completed = false
   forward_missing_to(@diagnostics)
 
   def append(diagnostic : LSP::Diagnostic)

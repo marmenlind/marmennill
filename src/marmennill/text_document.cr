@@ -17,7 +17,10 @@ class Marmennill::TextDocument
   # version, in arrival order.
   @pending_changes = [] of {Int32, String, LSP::Range}
   getter? project : Project?
+  @@next_open_token = Atomic(UInt64).new(0_u64)
+
   getter? dirty = false
+  getter open_token : UInt64 = @@next_open_token.add(1_u64) + 1_u64
   getter saved_mtime : Time?
   getter saved_contents : String?
 
