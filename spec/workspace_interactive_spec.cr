@@ -1303,6 +1303,61 @@ describe Marmennill::Workspace do
     end
   end
 
+  it "keeps inherited methods specialized for sibling buffers after an unsaved edit" do
+    main = <<-CRYSTAL
+      require "./sibling"
+
+      class StoredValue(T)
+        def echo(value : T) : T
+          value
+        end
+      end
+
+      class WrappedValue(T) < StoredValue(T)
+      end
+
+      value = WrappedValue(String).new.echo("text")
+      value.upcase
+      CRYSTAL
+    sibling = <<-CRYSTAL
+      value = WrappedValue(Int32).new.echo(42)
+      value.abs
+      CRYSTAL
+
+    with_workspace_document(main) do |server, workspace, uri|
+      path = File.join(File.dirname(uri.decoded_path), "sibling.cr")
+      File.write(path, sibling)
+      sibling_uri = URI.parse("file://#{path}")
+      open_diagnostics_document(server, workspace, sibling_uri.to_s, sibling)
+      project = workspace.projects.first
+      workspace.recalculate_dependencies(server, project)
+      project.lightweight_index.should_not be_nil
+
+      sibling_call = LSP::Position.new(line: 0, character: sibling.lines.first.index!("echo"))
+      main_dot = LSP::Position.new(line: main.lines.size - 1, character: "value.".size)
+      sibling_dot = LSP::Position.new(line: 1, character: "value.".size)
+      labels = ->(file : URI, position : LSP::Position) {
+        workspace.completion(server, file, position, ".").not_nil!.items.compact_map(&.insert_text)
+      }
+
+      labels.call(sibling_uri, sibling_dot).should contain("abs")
+      original = labels.call(uri, main_dot)
+      original.should contain("upcase")
+
+      edited = sibling.sub("Int32", "Bool").sub("42", "true").sub("value.abs", "value.to_s")
+      change_diagnostics_document(server, workspace, sibling_uri.to_s, edited, 2)
+      updated_call = LSP::Position.new(line: 0, character: edited.lines.first.index!("echo"))
+      hover = workspace.hover(server, sibling_uri, updated_call).not_nil!.contents.as(LSP::MarkupContent)
+      hover.value.should contain("Bool")
+      labels.call(sibling_uri, sibling_dot).should_not contain("abs")
+      labels.call(uri, main_dot).should eq(original)
+
+      change_diagnostics_document(server, workspace, sibling_uri.to_s, sibling, 3)
+      hover = workspace.hover(server, sibling_uri, sibling_call).not_nil!.contents.as(LSP::MarkupContent)
+      hover.value.should contain("Int32")
+    end
+  end
+
   it "uses dirty-buffer hover for relative namespace tuple and try chains" do
     source = <<-CRYSTAL
       module Outer

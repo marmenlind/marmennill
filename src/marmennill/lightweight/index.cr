@@ -111,33 +111,86 @@ module Marmennill::Lightweight
     end
   end
 
-  record MethodInfo,
-    name : String,
-    owner : String,
-    args : Array(ArgInfo),
-    return_type : String?,
-    class_method : Bool = false,
-    macro : Bool = false,
-    doc : String? = nil,
-    location : Crystal::Location? = nil,
-    name_location : Crystal::Location? = nil,
-    name_size : Int32 = 0,
-    free_vars : Array(String) = [] of String,
-    block_restriction : String? = nil,
+  class MethodInfo
+    getter name : String
+    getter owner : String
+    getter args : Array(ArgInfo)
+    getter return_type : String?
+    getter class_method : Bool
+    getter macro : Bool
+    getter doc : String?
+    getter location : Crystal::Location?
+    getter name_location : Crystal::Location?
+    getter name_size : Int32
+    getter free_vars : Array(String)
+    getter block_restriction : String?
     # `**args` and `&block` arguments, which `Def#args` does not include.
-    double_splat : ArgInfo? = nil,
-    block_arg : ArgInfo? = nil,
-    yields : Bool = false,
-    returns_block : Bool = false,
-    generated_new : Bool = false,
-    yield_body : String? = nil,
-    original_owner : String? = nil,
-    returned_arg : String? = nil,
-    abstract_def : Bool = false,
-    backing_ivar : String? = nil,
-    backing_non_nil : Bool = false,
-    expanded_source : String? = nil,
-    name_end_location : Crystal::Location? = nil do
+    getter double_splat : ArgInfo?
+    getter block_arg : ArgInfo?
+    getter yields : Bool
+    getter returns_block : Bool
+    getter generated_new : Bool
+    getter yield_body : String?
+    getter original_owner : String?
+    getter returned_arg : String?
+    getter abstract_def : Bool
+    getter backing_ivar : String?
+    getter backing_non_nil : Bool
+    getter expanded_source : String?
+    getter name_end_location : Crystal::Location?
+
+    def initialize(
+      @name : String,
+      @owner : String,
+      @args : Array(ArgInfo),
+      @return_type : String?,
+      @class_method : Bool = false,
+      @macro : Bool = false,
+      @doc : String? = nil,
+      @location : Crystal::Location? = nil,
+      @name_location : Crystal::Location? = nil,
+      @name_size : Int32 = 0,
+      @free_vars : Array(String) = [] of String,
+      @block_restriction : String? = nil,
+      @double_splat : ArgInfo? = nil,
+      @block_arg : ArgInfo? = nil,
+      @yields : Bool = false,
+      @returns_block : Bool = false,
+      @generated_new : Bool = false,
+      @yield_body : String? = nil,
+      @original_owner : String? = nil,
+      @returned_arg : String? = nil,
+      @abstract_def : Bool = false,
+      @backing_ivar : String? = nil,
+      @backing_non_nil : Bool = false,
+      @expanded_source : String? = nil,
+      @name_end_location : Crystal::Location? = nil,
+    )
+    end
+
+    def_clone
+
+    def ==(other : self) : Bool
+      return true if same?(other)
+
+      {% for field in @type.instance_vars %}
+        return false unless @{{field.name}} == other.@{{field.name}}
+      {% end %}
+      true
+    end
+
+    def hash(hasher)
+      {% for field in @type.instance_vars %}
+        hasher = @{{field.name}}.hash(hasher)
+      {% end %}
+      hasher
+    end
+
+    def copy_with(**overrides) : self
+      values = {{ ("{" + @type.instance_vars.map { |field| "#{field.name}: @#{field.name}" }.join(", ") + "}").id }}
+      self.class.new(**values.merge(overrides))
+    end
+
     alias Signature = Tuple(String, Bool, Bool, Array(ArgInfo), ArgInfo?)
 
     def signature_key : Signature
