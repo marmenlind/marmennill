@@ -8,8 +8,12 @@ module Marmennill::Lightweight::YieldBody
     if splat = definition.splat_index
       return unless definition.args[splat].name.empty?
     end
-    body = extract_body(definition.body)
-    return unless body
+    body = definition.body
+    if body.is_a?(Crystal::ExceptionHandler)
+      return if body.rescues || body.else || body.ensure.try { |cleanup| contains_yield?(cleanup) }
+      body = body.body
+    end
+    return unless body = extract_body(body)
     Crystal::Def.new(definition.name, definition.args, body, splat_index: definition.splat_index).to_s
   end
 

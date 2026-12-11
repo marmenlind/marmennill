@@ -1,12 +1,15 @@
 require "compiler/crystal/syntax"
 require "./type_utils"
 require "./yield_body"
+require "./macro_source"
+require "./member_sources"
 require "../require_graph"
+require "../utils"
 
 module Marmennill::Lightweight
   def self.source_location(location : Crystal::Location?) : Crystal::Location?
     if location && location.filename.is_a?(Crystal::VirtualFile)
-      Crystal::Location.new(location.original_filename, location.line_number, location.column_number)
+      Utils.definition_origin(location)
     else
       location
     end
@@ -71,6 +74,19 @@ module Marmennill::Lightweight
     stdlib_source?(filename, "raise.cr")
   end
 
+  def self.method_name_origin(definition : Crystal::Def | Crystal::Macro) : {Crystal::Location?, Int32}
+    location = definition.location
+    name = definition.name
+    if location && (file = location.filename.as?(Crystal::VirtualFile)) && (origin = location.expanded_location)
+      macro_def = file.macro
+      if origin.same?(file.expanded_location) && stdlib_source?(macro_def.location.try(&.original_filename), "object/properties.cr")
+        name = macro_def.name
+      end
+      return {origin, name.size}
+    end
+    {source_location(definition.name_location), name.size}
+  end
+
   enum TypeKind
     Class
     Module
@@ -95,39 +111,112 @@ module Marmennill::Lightweight
     end
   end
 
-  record MethodInfo,
-    name : String,
-    owner : String,
-    args : Array(ArgInfo),
-    return_type : String?,
-    class_method : Bool = false,
-    macro : Bool = false,
-    doc : String? = nil,
-    location : Crystal::Location? = nil,
-    name_location : Crystal::Location? = nil,
-    name_size : Int32 = 0,
-    free_vars : Array(String) = [] of String,
-    block_restriction : String? = nil,
+  class MethodInfo
+    getter name : String
+    getter owner : String
+    getter args : Array(ArgInfo)
+    getter return_type : String?
+    getter class_method : Bool
+    getter macro : Bool
+    getter doc : String?
+    getter location : Crystal::Location?
+    getter name_location : Crystal::Location?
+    getter name_size : Int32
+    getter free_vars : Array(String)
+    getter block_restriction : String?
     # `**args` and `&block` arguments, which `Def#args` does not include.
-    double_splat : ArgInfo? = nil,
-    block_arg : ArgInfo? = nil,
-    yields : Bool = false,
-    returns_block : Bool = false,
-    generated_new : Bool = false,
-    yield_body : String? = nil,
-    original_owner : String? = nil,
-    returned_arg : String? = nil,
-    abstract_def : Bool = false,
-    backing_ivar : String? = nil,
-    backing_non_nil : Bool = false do
+    getter double_splat : ArgInfo?
+    getter block_arg : ArgInfo?
+    getter yields : Bool
+    getter returns_block : Bool
+    getter generated_new : Bool
+    getter yield_body : String?
+    getter original_owner : String?
+    getter returned_arg : String?
+    getter abstract_def : Bool
+    getter backing_ivar : String?
+    getter backing_non_nil : Bool
+    getter expanded_source : String?
+    getter name_end_location : Crystal::Location?
+
+    def initialize(
+      @name : String,
+      @owner : String,
+      @args : Array(ArgInfo),
+      @return_type : String?,
+      @class_method : Bool = false,
+      @macro : Bool = false,
+      @doc : String? = nil,
+      @location : Crystal::Location? = nil,
+      @name_location : Crystal::Location? = nil,
+      @name_size : Int32 = 0,
+      @free_vars : Array(String) = [] of String,
+      @block_restriction : String? = nil,
+      @double_splat : ArgInfo? = nil,
+      @block_arg : ArgInfo? = nil,
+      @yields : Bool = false,
+      @returns_block : Bool = false,
+      @generated_new : Bool = false,
+      @yield_body : String? = nil,
+      @original_owner : String? = nil,
+      @returned_arg : String? = nil,
+      @abstract_def : Bool = false,
+      @backing_ivar : String? = nil,
+      @backing_non_nil : Bool = false,
+      @expanded_source : String? = nil,
+      @name_end_location : Crystal::Location? = nil,
+    )
+    end
+
+    def_clone
+
+    def ==(other : self) : Bool
+      return true if same?(other)
+
+      {% for field in @type.instance_vars %}
+        return false unless @{{field.name}} == other.@{{field.name}}
+      {% end %}
+      true
+    end
+
+    def hash(hasher)
+      {% for field in @type.instance_vars %}
+        hasher = @{{field.name}}.hash(hasher)
+      {% end %}
+      hasher
+    end
+
+    def copy_with(**overrides) : self
+      values = {{ ("{" + @type.instance_vars.map { |field| "#{field.name}: @#{field.name}" }.join(", ") + "}").id }}
+      self.class.new(**values.merge(overrides))
+    end
+
     alias Signature = Tuple(String, Bool, Bool, Array(ArgInfo), ArgInfo?)
 
     def signature_key : Signature
       {name, class_method, yields, args, double_splat}
     end
+
+    def same_source_signature?(other : MethodInfo) : Bool
+      return false unless name == other.name && owner == other.owner && class_method == other.class_method && self.macro == other.macro
+      return false unless yields == other.yields && free_vars == other.free_vars && args.size == other.args.size
+      return false unless !!double_splat == !!other.double_splat && double_splat.try(&.restriction) == other.double_splat.try(&.restriction)
+
+      named_start = args.size
+      args.each_with_index.all? do |arg, i|
+        previous = other.args[i]
+        if i >= named_start && arg.keyword != previous.keyword
+          index = other.args.index(named_start) { |param| param.keyword == arg.keyword }
+          return false unless index
+          previous = other.args[index]
+        end
+        named_start = i + 1 if arg.splat
+        {arg.restriction, arg.optional, arg.splat, arg.name.empty?} == {previous.restriction, previous.optional, previous.splat, previous.name.empty?}
+      end
+    end
   end
 
-  record TypeLocation, location : Crystal::Location, name_location : Crystal::Location
+  record TypeLocation, location : Crystal::Location, name_location : Crystal::Location, name_end_location : Crystal::Location? = nil
 
   module NamedMethods
     getter methods = [] of MethodInfo
@@ -216,17 +305,20 @@ module Marmennill::Lightweight
       (@unverified_ivars ||= Set(String).new) << name
     end
 
-    def add_declaration(location : Crystal::Location?, name_location : Crystal::Location?)
-      return unless location && name_location
-      location = Lightweight.source_location(location).not_nil!
-      name_location = Lightweight.source_location(name_location).not_nil!
+    def add_declaration(location : Crystal::Location?, name_location : Crystal::Location?, name_end_location : Crystal::Location? = nil)
+      return unless location = Lightweight.source_location(location)
+      return unless name_location = Lightweight.source_location(name_location)
       @location ||= location
       @name_location ||= name_location
       return if @declaration_locations.any? { |entry| entry.location.filename == location.filename && entry.location.line_number == location.line_number }
-      @declaration_locations << TypeLocation.new(location, name_location)
+      @declaration_locations << TypeLocation.new(location, name_location, name_end_location)
     end
 
     def default_superclass : String?
+      TypeInfo.default_superclass(name, kind)
+    end
+
+    def self.default_superclass(name : String, kind = TypeKind::Unknown) : String?
       case name
       when "Object"             then nil
       when "Reference", "Value" then "Object"
@@ -288,7 +380,7 @@ module Marmennill::Lightweight
             existing.superclass ||= type.superclass
             existing.abstract_type ||= type.abstract_type
             existing.constant_factory ||= type.constant_factory
-            type.declaration_locations.each { |entry| existing.add_declaration(entry.location, entry.name_location) }
+            type.declaration_locations.each { |entry| existing.add_declaration(entry.location, entry.name_location, entry.name_end_location) }
             unless type.parent_types.empty?
               existing.parent_types.replace((type.parent_types - existing.parent_types) + existing.parent_types)
             end
@@ -345,18 +437,19 @@ module Marmennill::Lightweight
       end
     end
 
-    def self.from_source(source : String, filename : String? = nil, requires : Array(String)? = nil, flags : Set(String)? = nil) : self?
+    def self.from_source(source : String, filename : String? = nil, requires : Array(String)? = nil, flags : Set(String)? = nil, members : MemberSources? = nil) : self?
       parser = Crystal::Parser.new(source)
       parser.wants_doc = true
       # The parser defaults locations to an empty filename: leave it alone
       # unless a real one is given, so same-source locations stay comparable.
       parser.filename = filename if filename
       ast = parser.parse
+      members.try(&.add(filename, source, ast)) if filename
 
       new.tap do |index|
         index.source_files << filename if filename
         SourceImports.collect(ast, requires, flags) if requires
-        index.index_syntax_node(ast)
+        index.index_source(ast)
         index.index_stdlib_raise(ast) if Lightweight.stdlib_raise_source?(filename)
         index.index_stdlib_primitives(ast) if Lightweight.stdlib_source?(filename, "primitives.cr")
         index.prepare_method_lookup
@@ -365,11 +458,17 @@ module Marmennill::Lightweight
       nil
     end
 
+    protected def index_source(ast : Crystal::ASTNode)
+      index_syntax_node(ast)
+    ensure
+      @member_macros = nil
+    end
+
     protected def index_stdlib_raise(ast : Crystal::ASTNode)
       return unless ast.is_a?(Crystal::Expressions)
       ast.expressions.each do |node|
         next unless node.is_a?(Crystal::MacroIf) && node.cond.to_s == "flag?(:wasm32)"
-        definition = Crystal::Parser.parse(macro_literal_source(node.then))
+        definition = Crystal::Parser.parse(MacroSource.new(node.then).text)
         next unless definition.is_a?(Crystal::Def) && definition.name == "raise"
         definition.location = definition.name_location = node.location
         index_syntax_node(definition)
@@ -501,13 +600,12 @@ module Marmennill::Lightweight
         index_lib_body(node.body, type_info, type_name)
       when Crystal::Def
         if receiver = node.receiver.as?(Crystal::Path)
-          owner = qualify_type_name(receiver.to_s.lchop("::"), namespace)
-          type = @types[owner] ||= TypeInfo.new(owner, TypeKind::Unknown)
-          type.methods << method_info_for(node, owner: owner, class_method: true)
+          index_source_method(source_def_owner(receiver, namespace), node)
         elsif node.receiver.nil?
           @top_level_methods << method_info_for(node, owner: "::")
         end
       when Crystal::Macro
+        register_member_macro(node, namespace)
         # `macro finished` bodies (the LSP shard's request classes)
         # expand at compile time into real classes under the current
         # namespace. The body is raw macro text (MacroLiterals):
@@ -524,7 +622,8 @@ module Marmennill::Lightweight
     private def source_type(name, kind, node)
       type = @types[name] ||= TypeInfo.new(name, kind, node.doc)
       type.kind = kind if type.kind.unknown?
-      type.add_declaration(node.location, node.name_location)
+      name_loc = node.name_location || (node.name.is_a?(Crystal::Path) ? node.name.location : nil) || node.location
+      type.add_declaration(node.location, name_loc, macro_name_end(name_loc))
       type
     end
 
@@ -547,8 +646,9 @@ module Marmennill::Lightweight
         parent.subtypes << type_name unless parent.subtypes.includes?(type_name)
       when Crystal::Alias
         type_name = qualify_type_name(node.name.to_s, namespace)
-        type_info = (@types[type_name] ||= TypeInfo.new(type_name, TypeKind::Alias, node.doc, node.location, node.name_location))
-        type_info.add_declaration(node.location, node.name_location)
+        name_loc = node.name_location || node.name.location || node.location
+        type_info = (@types[type_name] ||= TypeInfo.new(type_name, TypeKind::Alias, node.doc, node.location, name_loc))
+        type_info.add_declaration(node.location, name_loc)
         parent.subtypes << type_name unless parent.subtypes.includes?(type_name)
       when Crystal::FunDef
         args = node.args.map { |arg| ArgInfo.new(arg.name, arg.restriction.try(&.to_s)) }
@@ -558,14 +658,7 @@ module Marmennill::Lightweight
 
     protected def index_macro_body(node : Crystal::ASTNode, namespace : String?)
       return unless node.is_a?(Crystal::Expressions)
-      # The macro body parses as a sequence of MacroLiterals whose
-      # boundaries do not align with the code's own structure (a
-      # `class ... end` may span several literals): concatenate the raw
-      # text and parse it as one unit.
-      text = macro_literal_source(node)
-      return if text.strip.empty?
-      reparsed = Crystal::Parser.new(text).parse
-      index_syntax_node(reparsed, namespace)
+      index_macro_source(node) { |ast| index_syntax_node(ast, namespace) }
     rescue Crystal::SyntaxException
       # Spliced interpolations (`{{ ... }}`) may not parse on their
       # own: skip macros that do not parse cleanly.
@@ -576,24 +669,88 @@ module Marmennill::Lightweight
     # type-body code, so class vars, ivars and defs inside the branch
     # resolve before the first compile.
     protected def index_macro_branch(node : Crystal::ASTNode, type_info : TypeInfo, type_name : String)
-      text = macro_literal_source(node)
-      return if text.strip.empty?
-      reparsed = Crystal::Parser.new(text).parse
-      index_syntax_type_body(type_info, reparsed, type_name)
+      index_macro_source(node) { |ast| index_syntax_type_body(type_info, ast, type_name) }
     rescue Crystal::SyntaxException
     end
 
-    private def macro_literal_source(node : Crystal::ASTNode) : String
-      String.build do |io|
-        case node
-        when Crystal::Expressions
-          node.expressions.each do |expression|
-            io << expression.value if expression.is_a?(Crystal::MacroLiteral)
-          end
-        when Crystal::MacroLiteral
-          io << node.value
-        end
+    @macro_source : MacroSource?
+    @member_macros : Hash(String, Hash(String?, Array(Crystal::Macro)))?
+
+    private def index_macro_source(body, variable = nil, word = nil, &)
+      previous = @macro_source
+      source = MacroSource.new(body, variable, word)
+      @macro_source = source
+      yield source.parse unless source.text.blank?
+    ensure
+      @macro_source = previous
+    end
+
+    private def macro_name_end(location)
+      @macro_source.try(&.name_ends[location]?) if location
+    end
+
+    private def register_member_macro(definition : Crystal::Macro, owner : String?)
+      return if @macro_source || %w(finished included extended inherited method_added).includes?(definition.name)
+      macros = @member_macros ||= {} of String => Hash(String?, Array(Crystal::Macro))
+      owners = macros[definition.name] ||= {} of String? => Array(Crystal::Macro)
+      overloads = owners[owner] ||= [] of Crystal::Macro
+      if previous = overloads.index { |macro_def| definition.overrides?(macro_def) }
+        overloads[previous] = definition
+      else
+        overloads << definition
       end
+    end
+
+    private def index_member_macro_call(call : Crystal::Call, type : TypeInfo)
+      return unless owners = @member_macros.try(&.[call.name]?)
+      return if @macro_source || call.obj || call.block || call.block_arg
+      return unless definition = select_member_macro(call, type, owners)
+      return if definition.splat_index || definition.double_splat || definition.block_arg
+      bindings = MacroSource::Bindings.new
+      definition.args.each_with_index do |arg, i|
+        value = call.args[i]? || call.named_args.try(&.find { |named| named.name == arg.external_name }).try(&.value) || arg.default_value
+        return unless value && (value.is_a?(Crystal::Path | Crystal::Generic | Crystal::CharLiteral | Crystal::StringLiteral | Crystal::SymbolLiteral | Crystal::NumberLiteral | Crystal::BoolLiteral | Crystal::NilLiteral) || value.is_a?(Crystal::Call) && value.obj.nil? && value.args.empty? && !value.named_args && !value.block && !value.block_arg)
+        bindings[arg.name] = value
+      end
+      MacroSource.expand_members(definition, bindings, call.location).try &.each do |member|
+        index_syntax_type_body(type, member, type.name)
+      end
+    end
+
+    private def select_member_macro(call, type, owners) : Crystal::Macro?
+      unless call.global?
+        candidate = find_member_macro(call, type, owners)
+        if candidate.nil? && type.kind.module? && (object = @types["Object"]?)
+          candidate = find_member_macro(call, object, owners, class_method: false)
+        end
+        return candidate.as?(Crystal::Macro) unless candidate.nil?
+      end
+      owners[nil]?.try &.find { |macro_def| macro_def.matches?(call.args, call.named_args) }
+    end
+
+    private def find_member_macro(call, type, owners, visited = Set(String).new, *, class_method = true) : Crystal::Macro | Bool | Nil
+      return unless visited.add?(type.name)
+      if definition = owners[type.name]?.try(&.find { |macro_def| macro_def.matches?(call.args, call.named_args) })
+        return definition
+      end
+      return false if type.methods.any? { |method| method.class_method == class_method && method.name == call.name }
+      type.parent_types.each do |parent|
+        return false unless info = find_source_type(parent, type.name)
+        found = find_member_macro(call, info, owners, visited, class_method: class_method)
+        return found unless found.nil?
+      end
+      if superclass = type.superclass
+        return false unless info = find_source_type(superclass, type.name.rpartition("::").first)
+        return find_member_macro(call, info, owners, visited, class_method: class_method)
+      end
+      parent = type.default_superclass
+      while parent
+        if info = @types[parent]?
+          return find_member_macro(call, info, owners, visited, class_method: class_method)
+        end
+        parent = TypeInfo.default_superclass(parent)
+      end
+      nil
     end
 
     # `{% for name in %w(...) %}` loops over literal word lists generate
@@ -603,54 +760,29 @@ module Marmennill::Lightweight
     # cannot re-parse with the interpolation intact).
     protected def index_macro_for(node : Crystal::MacroFor, type_info : TypeInfo, type_name : String)
       words = macro_for_words(node.exp)
-      if words.empty?
-        index_macro_branch(node.body, type_info, type_name)
-        return
-      end
-
-      text = String.build do |io|
-        node.body.try do |body|
-          case body
-          when Crystal::Expressions
-            body.expressions.each do |expression|
-              case expression
-              when Crystal::MacroLiteral
-                io << expression.value
-              when Crystal::MacroExpression
-                # `{{ name.id }}` interpolates the loop variable: keep the
-                # marker text so the per-word expansion below can replace it.
-                io << expression.to_s
-              end
+      if !words.empty? && node.vars.size == 1
+        body = node.body
+        parts = body.is_a?(Crystal::Expressions) ? body.expressions : {body}
+        if parts.any? { |part| part.is_a?(Crystal::MacroExpression) && !part.output? && part.exp.is_a?(Crystal::Assign) }
+          definition = Crystal::Macro.new("for", body: body).at(node)
+        end
+        variable = node.vars.first.name
+        words.each do |word|
+          if definition
+            bindings = MacroSource::Bindings{variable => Crystal::StringLiteral.new(word)}
+            members = MacroSource.expand_members(definition, bindings, node.location)
+          end
+          if members
+            members.each { |member| index_syntax_type_body(type_info, member, type_name) }
+          else
+            index_macro_source(body, variable, word) do |template|
+              index_syntax_type_body(type_info, template, type_name)
             end
-          when Crystal::MacroLiteral
-            io << body.value
           end
         end
+      else
+        index_macro_branch(node.body, type_info, type_name)
       end
-      return if text.strip.empty?
-
-      # Single-variable loops (`{% for name in %w(...) %}`) interpolate
-      # `{{name.id}}`; multi-variable loops (a `%w` of pairs) fall back to
-      # the raw reparse below.
-      if (loop_var = node.vars.first?) && node.vars.size == 1
-        interpolation = /\{\{\s*#{Regex.escape(loop_var.name)}\.id\s*\}\}/
-        # `{{name.camelcase.id}}` (e.g. `ColorANSI::{{name.camelcase.id}}`)
-        # and `{{mode.underscore.id}}` (enum member loops): the reparse
-        # would otherwise throw on the macro expression and skip the loop.
-        camelcase_interpolation = /\{\{\s*#{Regex.escape(loop_var.name)}\.camelcase\.id\s*\}\}/
-        underscore_interpolation = /\{\{\s*#{Regex.escape(loop_var.name)}\.underscore\.id\s*\}\}/
-        words.each do |word|
-          expanded = text
-            .gsub(interpolation, word)
-            .gsub(camelcase_interpolation, word.camelcase)
-            .gsub(underscore_interpolation, word.underscore)
-          reparsed = Crystal::Parser.new(expanded).parse
-          index_syntax_type_body(type_info, reparsed, type_name)
-        end
-        return
-      end
-
-      index_macro_branch(node.body, type_info, type_name)
     rescue Crystal::SyntaxException
       # An iteration may not parse on its own: skip the loop.
     end
@@ -710,18 +842,40 @@ module Marmennill::Lightweight
       @constant_word_lists[node.target.to_s] = words unless words.empty?
     end
 
+    private def find_source_type(name : String, namespace : String?) : TypeInfo?
+      return @types[name.lchop("::")]? if name.starts_with?("::")
+      while namespace && !namespace.empty?
+        type = @types["#{namespace}::#{name}"]?
+        return type if type
+        namespace = namespace.rpartition("::").first
+      end
+      @types[name]?
+    end
+
+    private def source_def_owner(receiver : Crystal::Path, namespace : String?) : TypeInfo
+      name = receiver.to_s
+      type = find_source_type(name, namespace)
+      return type if type
+      owner = receiver.global? ? name.lchop("::") : qualify_type_name(name, namespace)
+      @types[owner] ||= TypeInfo.new(owner, TypeKind::Unknown)
+    end
+
+    private def index_source_method(type : TypeInfo, node : Crystal::Def)
+      method = method_info_for(node, owner: type.name, class_method: !node.receiver.nil?)
+      type.methods.reject! do |previous|
+        (!@macro_source || previous.backing_ivar) && method.same_source_signature?(previous)
+      end
+      type.methods << method
+    end
+
     protected def index_syntax_type_body(type_info : TypeInfo, node : Crystal::ASTNode, type_name : String)
       case node
       when Crystal::Expressions
         node.expressions.each { |expression| index_syntax_type_body(type_info, expression, type_name) }
       when Crystal::Def
-        method = method_info_for(node, owner: type_name, class_method: !node.receiver.nil?)
-        if existing_index = type_info.methods.index { |m| Index.same_method?(m, method) && m.backing_ivar }
-          type_info.methods[existing_index] = method
-        else
-          type_info.methods << method
-        end
-        index_def_ivar_assignments(node, type_info)
+        owner = node.receiver.as?(Crystal::Path).try { |path| source_def_owner(path, type_name) } || type_info
+        index_source_method(owner, node)
+        index_def_ivar_assignments(node, owner)
       when Crystal::VisibilityModifier
         if assign = node.exp.as?(Crystal::Assign)
           index_constant_word_list(assign)
@@ -730,12 +884,14 @@ module Marmennill::Lightweight
       when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::AnnotationDef, Crystal::Alias, Crystal::LibDef
         index_nested_type(node, type_info, type_name)
       when Crystal::Call
-        index_accessor_call(node, type_info, type_name)
+        index_accessor_call(node, type_info)
         index_record_call(node, type_name)
         index_delegate_call(node, type_info)
+        index_member_macro_call(node, type_info)
       when Crystal::Include, Crystal::Extend
         index_include(node, type_info)
       when Crystal::Macro
+        register_member_macro(node, type_name)
         index_macro_body(node.body, type_name)
       when Crystal::MacroIf
         index_macro_branch(node.then, type_info, type_name)
@@ -911,6 +1067,7 @@ module Marmennill::Lightweight
           location: init.location,
           name_location: init.name_location,
           name_size: init.name_size,
+          name_end_location: init.name_end_location,
           free_vars: init.free_vars,
           block_restriction: init.block_restriction,
           double_splat: init.double_splat,
@@ -1021,15 +1178,16 @@ module Marmennill::Lightweight
 
     # Synthesize method entries for `getter`/`setter`/`property` macro calls,
     # which the source index cannot expand without compiling.
-    protected def index_accessor_call(call : Crystal::Call, type_info : TypeInfo, type_name : String)
-      macro_name = call.name.to_s
+    protected def index_accessor_call(call : Crystal::Call, type_info : TypeInfo)
       return if call.obj
+      macro_name = call.name
       return unless ACCESSOR_MACROS.includes?(macro_name)
 
       class_method = macro_name.starts_with?("class_")
       base_name = macro_name.lchop("class_")
       predicate = base_name.ends_with?("?")
       kind = base_name.rchop("?").rchop("!")
+      name_end = macro_name_end(call.name_location)
 
       call.args.each do |arg|
         name, restriction = accessor_arg_info(arg, type_info)
@@ -1042,14 +1200,15 @@ module Marmennill::Lightweight
           backing_non_nil = !backing_ivar.nil? && base_name.ends_with?('!')
           method = MethodInfo.new(
             name: method_name,
-            owner: type_name,
+            owner: type_info.name,
             args: [] of ArgInfo,
             return_type: restriction,
             class_method: class_method,
             doc: call.doc,
             location: call.location,
-            name_location: call.location,
-            name_size: method_name.size,
+            name_location: call.name_location,
+            name_end_location: name_end,
+            name_size: macro_name.size,
             backing_ivar: backing_ivar,
             backing_non_nil: backing_non_nil,
           )
@@ -1069,17 +1228,17 @@ module Marmennill::Lightweight
         end
 
         if kind == "setter" || kind == "property"
-          method_name = "#{name}="
           type_info.methods << MethodInfo.new(
-            name: method_name,
-            owner: type_name,
+            name: "#{name}=",
+            owner: type_info.name,
             args: [ArgInfo.new(name: "value", restriction: restriction)],
             return_type: restriction,
             class_method: class_method,
             doc: call.doc,
             location: call.location,
-            name_location: call.location,
-            name_size: method_name.size,
+            name_location: call.name_location,
+            name_end_location: name_end,
+            name_size: macro_name.size,
           )
         end
       end
@@ -1228,7 +1387,7 @@ module Marmennill::Lightweight
       type_name = type.to_s
       type_info = (@types[type_name] ||= TypeInfo.new(type_name, kind_for(type), type.doc))
       type.locations.try &.each do |location|
-        source = location.expanded_location || Lightweight.source_location(location)
+        source = Lightweight.source_location(location)
         type_info.add_declaration(source, declared_name_location(source, type_name))
       end
 
@@ -1285,7 +1444,7 @@ module Marmennill::Lightweight
       # single parent for the hierarchy walk.
       if type.is_a?(Crystal::AliasType)
         if aliased = type.remove_alias
-          aliased_name = aliased.to_s
+          aliased_name = TypeUtils.semantic_type_name(aliased)
           type_info.parent_types << aliased_name unless type_info.parent_types.includes?(aliased_name)
         end
       end
@@ -1368,24 +1527,17 @@ module Marmennill::Lightweight
       free_vars = definition.responds_to?(:free_vars) ? (definition.free_vars || [] of String).map(&.to_s) : [] of String
       block_restriction = definition.responds_to?(:block_arg) ? definition.block_arg.try(&.restriction.try(&.to_s)) : nil
 
-      location = definition.location
-      name_location = definition.name_location
-      if location && location.filename.is_a?(Crystal::VirtualFile)
-        if expanded = location.expanded_location
-          if Lightweight.binary_operator?(definition.name.to_s) ||
-             (owner == "::" && definition.name == "raise" && Lightweight.stdlib_raise_source?(location.original_filename))
-            location = name_location = expanded
-          else
-            name_location = expanded
-          end
-        end
-      end
+      name_location, name_size = Lightweight.method_name_origin(definition)
 
       yields = definition.is_a?(Crystal::Def) && !!definition.block_arity
       backing_ivar = nil.as(String?)
       backing_non_nil = false
       if return_type.nil? && definition.is_a?(Crystal::Def) && args.empty? && !yields && !definition.abstract?
         backing_ivar, backing_non_nil = simple_backing_ivar_body(definition.body)
+      end
+      if return_type.nil? && definition.is_a?(Crystal::Def) && definition.location.try(&.filename).is_a?(Crystal::VirtualFile)
+        source = definition.to_s
+        expanded_source = source if source.bytesize <= 4096
       end
       MethodInfo.new(
         name: definition.name.to_s,
@@ -1395,9 +1547,10 @@ module Marmennill::Lightweight
         class_method: class_method,
         macro: is_macro,
         doc: definition.doc,
-        location: Lightweight.source_location(location),
-        name_location: Lightweight.source_location(name_location),
-        name_size: definition.name.to_s.size,
+        location: Lightweight.source_location(definition.location),
+        name_location: name_location,
+        name_size: name_size,
+        name_end_location: macro_name_end(name_location),
         free_vars: free_vars,
         block_restriction: block_restriction,
         double_splat: double_splat,
@@ -1410,6 +1563,7 @@ module Marmennill::Lightweight
         abstract_def: definition.is_a?(Crystal::Def) && definition.abstract?,
         backing_ivar: backing_ivar,
         backing_non_nil: backing_non_nil,
+        expanded_source: expanded_source,
       )
     end
 

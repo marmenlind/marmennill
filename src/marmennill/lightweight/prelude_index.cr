@@ -18,9 +18,9 @@ module Marmennill::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 21_u8
+    FORMAT_VERSION = 24_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr dir.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr http/headers.cr http/request.cr http/server/context.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
+    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr dir.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
 
     def self.get : Index?
       snapshot[0]
@@ -118,9 +118,9 @@ module Marmennill::Lightweight
         location = read_optional_location(io)
         name_location = read_optional_location(io)
         type = TypeInfo.new(name, kind, nil, location, name_location)
+        type.declaration_locations.clear
         io.read_bytes(UInt32).times do
-          declaration = TypeLocation.new(read_optional_location(io).not_nil!, read_optional_location(io).not_nil!)
-          type.add_declaration(declaration.location, declaration.name_location)
+          type.add_declaration(read_optional_location(io), read_optional_location(io), read_optional_location(io))
         end
         io.read_bytes(UInt32).times do
           type.methods << read_method(io, name, has_macro: true)
@@ -175,6 +175,7 @@ module Marmennill::Lightweight
         type.declaration_locations.each do |declaration|
           write_optional_location(io, declaration.location)
           write_optional_location(io, declaration.name_location)
+          write_optional_location(io, declaration.name_end_location)
         end
         io.write_bytes(type.methods.size.to_u32)
         type.methods.each { |method| write_method(io, method, include_macro: true) }
@@ -237,6 +238,7 @@ module Marmennill::Lightweight
         free_vars: read_string_list(io),
         block_restriction: read_optional_string(io),
         location: read_optional_location(io),
+        name_end_location: read_optional_location(io),
         double_splat: read_optional_arg(io),
         block_arg: read_optional_arg(io),
         yields: io.read_bytes(UInt8) == 1,
@@ -264,6 +266,7 @@ module Marmennill::Lightweight
       write_string_list(io, method.free_vars)
       write_optional_string(io, method.block_restriction)
       write_optional_location(io, method.name_location || method.location)
+      write_optional_location(io, method.name_end_location)
       write_optional_arg(io, method.double_splat)
       write_optional_arg(io, method.block_arg)
       io.write_bytes(method.yields ? 1_u8 : 0_u8)

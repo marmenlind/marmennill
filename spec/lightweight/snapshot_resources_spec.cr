@@ -25,10 +25,13 @@ describe "Lightweight compiler snapshots" do
     index = Marmennill::Lightweight::Index.from_program(result.program)
     summary = Marmennill::Lightweight::Summary.from_result(result)
     method = index.types["Snapshot"].methods.find { |item| item.name == "value" }.not_nil!
-    method.location.not_nil!.original_filename.should eq(original.original_filename)
-    method.location.not_nil!.line_number.should eq(original.line_number)
-    method.location.not_nil!.column_number.should eq(original.column_number)
-    summary.types["Snapshot"].methods.find { |item| item.name == "value" }.not_nil!.return_type.should eq("String")
+    method.location.should be(original.expanded_location)
+    typed_method = summary.types["Snapshot"].methods.find { |item| item.name == "value" }.not_nil!
+    typed_method.return_type.should eq("String")
+    {method, typed_method}.each do |accessor|
+      accessor.name_location.should be(original.expanded_location)
+      accessor.name_size.should eq("getter".size)
+    end
 
     locations = snapshot_locations(index) + summary.types.values.flat_map do |type|
       type.methods.flat_map { |item| [item.location, item.name_location] }
@@ -45,10 +48,11 @@ describe "Lightweight compiler snapshots" do
     nested = Crystal::Location.new(Crystal::VirtualFile.new(macro_def, "inner", outer), 2, 8)
     type = Marmennill::Lightweight::TypeInfo.new("Generated", Marmennill::Lightweight::TypeKind::Class, location: nested, name_location: nested)
     [type.location, type.name_location].each do |location|
-      location.not_nil!.filename.should eq("/tmp/source.cr")
-      location.not_nil!.line_number.should eq(2)
-      location.not_nil!.column_number.should eq(8)
+      location.should be(original)
     end
+    macro_def.location = original
+    without_call = Crystal::Location.new(Crystal::VirtualFile.new(macro_def, "generated", nil), 6, 9)
+    Marmennill::Lightweight.source_location(without_call).should be(original)
     Marmennill::Lightweight.source_location(original).should be(original)
     Marmennill::Lightweight.source_location(nil).should be_nil
   end

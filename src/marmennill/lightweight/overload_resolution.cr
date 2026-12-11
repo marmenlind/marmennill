@@ -1,5 +1,5 @@
 module Marmennill::Lightweight
-  struct MethodInfo
+  class MethodInfo
     def accepts?(call : Crystal::Call) : Bool
       return false unless yields == !!(call.block || call.block_arg)
       return true if call.args.any? { |arg| arg.is_a?(Crystal::Splat) || arg.is_a?(Crystal::DoubleSplat) }

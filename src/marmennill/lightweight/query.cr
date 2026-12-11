@@ -42,6 +42,9 @@ module Marmennill::Lightweight
     alias UntypedArgEntry = {Hash(String, Array(String)), Hash(String, Set(String))}
     @untyped_arg_types : Hash(UntypedArgKey, UntypedArgEntry)? = nil
 
+    property source_member_body : Proc(Crystal::Def, String, String, Summary::MethodBody?)?
+    property source_callers : Proc(String, String, Hash(String, String))?
+
     def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil)
     end
 
@@ -77,6 +80,7 @@ module Marmennill::Lightweight
     end
 
     def find_type(name : String) : TypeInfo?
+      name = TypeUtils.lookup_name(name)
       overlay_type(name) || preferred_type(name) || generic_specialization_for(name).try(&.[0])
     end
 
@@ -128,6 +132,7 @@ module Marmennill::Lightweight
       if type = find_type(name)
         return type
       end
+      name = TypeUtils.lookup_name(name)
       if name.starts_with?("Proc(") && (proc_type = find_type("Proc"))
         return proc_type
       end
@@ -153,6 +158,9 @@ module Marmennill::Lightweight
 
     private def resolve_type_name_uncached(name : String, namespace : String?, free_vars : Array(String)? = nil, bindings : Hash(String, String)? = nil) : String?
       normalized = name.strip
+      if normalized.ends_with?('+')
+        return resolve_type_name(TypeUtils.lookup_name(normalized), namespace, free_vars: free_vars, bindings: bindings).try { |base| "#{base}+" }
+      end
       global = normalized.starts_with?("::")
       normalized = normalized.lchop("::")
       if (open = normalized.byte_index('(')) && TypeUtils.simple_generic_suffix?(normalized, open)
@@ -364,10 +372,12 @@ module Marmennill::Lightweight
 
         parents = specialize_parents(parent_types_for(owner), mapping)
         target = parents.first?
-        break unless target && !target.includes?(" | ")
+        break unless target
+        parts = TypeUtils.expand_type_names(target)
+        break unless parts.size == 1
 
         owner_ns = owner.partition('(').first.rpartition("::").first
-        current = target
+        current = parts.first
         current_ns = owner_ns.empty? ? nil : owner_ns
         resolved_any = true
       end
@@ -425,6 +435,7 @@ module Marmennill::Lightweight
     end
 
     def methods_for(type_name : String, *, class_method = false, include_macros = false) : Array(MethodInfo)
+      type_name = TypeUtils.lookup_name(type_name)
       # Queries are immutable after construction: memoize the hierarchy walk
       # so repeated lookups for the same type in one request are free.
       cache_key = "#{type_name}:#{class_method}:#{include_macros}"
@@ -557,7 +568,7 @@ module Marmennill::Lightweight
         methods.concat(type.methods)
       end
       if secondary = @secondary.try(&.types[owner_name]?)
-        methods = merge_methods(methods, secondary.methods)
+        merge_methods!(methods, secondary.methods)
       end
       if replace_overlaid && (overlay = @overlay)
         methods.reject! { |method| overlay.source_files.includes?(method.location.try(&.original_filename)) }
@@ -621,6 +632,7 @@ module Marmennill::Lightweight
         location: init.location,
         name_location: init.name_location,
         name_size: init.name_size,
+        name_end_location: init.name_end_location,
         free_vars: init.free_vars,
         block_restriction: block_restriction,
         double_splat: double_splat,
@@ -769,6 +781,7 @@ module Marmennill::Lightweight
     # once per method (per-method BFSes with a find_type_info miss scan
     # made completion O(methods × type-key scan)).
     def type_hierarchy_depths(from : String) : Hash(String, Int32)
+      from = TypeUtils.lookup_name(from)
       cache = (@hierarchy_depths_cache ||= {} of String => Hash(String, Int32))
       return cache[from] if cache.has_key?(from)
 
@@ -859,9 +872,10 @@ module Marmennill::Lightweight
       return 1 if normalized == "_"
 
       target = normalized == "self" ? receiver_type : (resolve_type_name(normalized, namespace: method.owner) || normalized)
+      target = TypeUtils.lookup_name(target)
       return unless visited.add?(target)
 
-      return single_part ? 100 : 80 if arg_type.lchop("::") == target.lchop("::")
+      return single_part ? 100 : 80 if TypeUtils.lookup_name(arg_type.lchop("::")) == target.lchop("::")
       if distance = arg_depths[target]?
         return Math.max(10, 70 - distance)
       end
@@ -1012,11 +1026,20 @@ module Marmennill::Lightweight
       [] of String
     end
 
-    def method_body(definition : Crystal::Def, filename : String?) : Summary::MethodBody?
-      return if @overlay
-      if (summary = @summary) && filename && (site = MethodSite.for(definition, filename))
-        summary.method_bodies[site]?
+    def method_body(definition : Crystal::Def, filename : String?, owner : String? = nil) : Summary::MethodBody?
+      return unless filename
+      if !@overlay && (summary = @summary) && (site = MethodSite.for(definition, filename))
+        if body = summary.method_bodies[site]?
+          return body
+        end
       end
+      if owner && (lookup = @source_member_body) && generic_template_name(owner)
+        lookup.call(definition, filename, owner)
+      end
+    end
+
+    def generic_bindings_for(owner : String) : Hash(String, String)
+      generic_template_for(owner).try(&.[1]) || {} of String => String
     end
 
     def instance_vars_for(type_name : String) : Hash(String, Array(String))
@@ -1028,9 +1051,11 @@ module Marmennill::Lightweight
     end
 
     private def vars_for(type_name : String, *, class_var : Bool) : Hash(String, Array(String))
-      summary_types_for(type_name).each do |summary_type|
-        vars = class_var ? summary_type.class_vars : summary_type.instance_vars
-        return normalize_ivar_keys(vars, class_var: class_var) if vars.any?
+      if @summary && !type_overlaid?(type_name)
+        summary_types_for(type_name).each do |summary_type|
+          vars = class_var ? summary_type.class_vars : summary_type.instance_vars
+          return normalize_ivar_keys(vars, class_var: class_var) if vars.any?
+        end
       end
 
       type = overlay_type(type_name) || @index.types[type_name]? || @secondary.try(&.types[type_name]?)
@@ -1081,6 +1106,7 @@ module Marmennill::Lightweight
     end
 
     private def raw_methods_for(type_name : String, *, class_method : Bool, include_macros : Bool, visiting : Set(String)) : {Array(MethodInfo), Bool}
+      type_name = TypeUtils.lookup_name(type_name)
       visit_key = "#{type_name}:#{class_method}:#{include_macros}"
       if cached = (@raw_methods_cache ||= {} of String => Array(MethodInfo))[visit_key]?
         return {cached, false}
@@ -1133,7 +1159,7 @@ module Marmennill::Lightweight
       end
 
       if secondary_type = @secondary.try(&.types[owner]?)
-        methods = merge_methods(methods, specialize_methods(select_methods(secondary_type, class_method, include_macros, method_name), type_name, mapping))
+        merge_methods!(methods, specialize_methods(select_methods(secondary_type, class_method, include_macros, method_name), type_name, mapping))
       end
 
       methods.reject! { |method| overlaid_block_method?(method) } if @overlay
@@ -1153,27 +1179,19 @@ module Marmennill::Lightweight
       end
       methods.reject!(&.abstract_def) if method_name
 
+      inherited_signatures = nil
       if class_method
         specialize_parents(type_parents(owner, true)[0], mapping).each do |extension|
           parent = extension == "self" ? type_name : resolve_parent_name(extension, type_name)
           inherited = yield parent, false
-          methods = merge_methods(methods, inherited) unless inherited.empty?
+          inherited_signatures = merge_methods!(methods, inherited, inherited_signatures)
         end
       end
-      specialize_parents(parent_types_for(owner), mapping).each do |parent_type|
-        parent = resolve_parent_name(parent_type, type_name)
-        if parent.includes?(" | ")
-          parts = TypeUtils.split_top_level(parent, '|')
-          if parts.size > 1
-            parts.each do |part|
-              inherited = yield part.strip, class_method
-              methods = merge_methods(methods, inherited) unless inherited.empty?
-            end
-            next
-          end
-        end
-        inherited = yield parent, class_method
-        methods = merge_methods(methods, inherited) unless inherited.empty?
+      parents = specialize_parents(parent_types_for(owner), mapping)
+      parents = parents.flat_map { |parent| TypeUtils.expand_type_names(parent) } if delegating_type.try(&.kind.alias?)
+      parents.each do |parent|
+        inherited = yield resolve_parent_name(parent, type_name), class_method
+        inherited_signatures = merge_methods!(methods, inherited, inherited_signatures)
       end
 
       summary_types_for(type_name).each do |summary_type|
@@ -1189,7 +1207,7 @@ module Marmennill::Lightweight
             instances.reject! { |method| generic_sites.includes?(MethodSite.for(method)) }
           end
         end
-        methods = merge_methods(methods, instances)
+        inherited_signatures = merge_methods!(methods, instances, inherited_signatures)
       end
 
       if methods.empty?
@@ -1282,12 +1300,15 @@ module Marmennill::Lightweight
     def methods_named(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool = false) : Array(MethodInfo)
       found = methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
       return found unless found.empty?
+      type_name = TypeUtils.lookup_name(type_name)
       return found unless Query.subtype_fallback_type?(type_name)
 
       subtype_methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
     end
 
     def subtype_of?(candidate : String, ancestor : String) : Bool
+      candidate = TypeUtils.lookup_name(candidate)
+      ancestor = TypeUtils.lookup_name(ancestor)
       return false if candidate == ancestor
       return false if NON_VIRTUAL_ROOT_TYPES.includes?(ancestor.partition('(').first)
       type_hierarchy_depths(candidate).has_key?(ancestor)
@@ -1399,8 +1420,9 @@ module Marmennill::Lightweight
     end
 
     private def canonical_dispatch_type(type_name : String) : String
+      type_name = TypeUtils.lookup_name(type_name)
       if alias_target = resolve_alias_target(type_name)
-        resolve_type_name(alias_target[0], namespace: alias_target[1]) || alias_target[0]
+        TypeUtils.lookup_name(resolve_type_name(alias_target[0], namespace: alias_target[1]) || alias_target[0])
       else
         type_name
       end
@@ -1679,7 +1701,7 @@ module Marmennill::Lightweight
 
     private def specialize_methods(methods : Array(MethodInfo), type_name : String, mapping : Hash(String, String)?) : Array(MethodInfo)
       return methods unless mapping
-      methods.map { |method| specialize_method(method, owner_name: type_name, mapping: mapping) }
+      methods.map! { |method| specialize_method(method, owner_name: type_name, mapping: mapping) }
     end
 
     private def specialize_parents(parents : Array(String), mapping : Hash(String, String)?) : Array(String)
@@ -1834,42 +1856,39 @@ module Marmennill::Lightweight
       resolve_type_name(parent_type, namespace: namespace) || parent_type
     end
 
-    private def merge_methods(base_methods : Array(MethodInfo), summary_methods : Array(MethodInfo)) : Array(MethodInfo)
-      merged = base_methods.dup
-      return merged if summary_methods.empty?
+    private def merge_methods!(methods : Array(MethodInfo), additions : Array(MethodInfo), signatures : Hash(MethodInfo::Signature, Int32)? = nil)
+      return signatures if additions.empty?
 
-      # Index the base by identity so the merge is O(n + m) instead of a
-      # linear scan per method (the subtype fallback merges thousands).
-      existing_index = {} of MethodInfo::Signature => Int32
-      merged.each_with_index do |method, index|
-        existing_index[method.signature_key] = index
+      signatures ||= Hash(MethodInfo::Signature, Int32).new(initial_capacity: methods.size).tap do |index|
+        methods.each_with_index { |method, i| index[method.signature_key] = i }
       end
 
-      summary_methods.each do |summary_method|
-        key = summary_method.signature_key
-        if index = existing_index[key]?
-          existing = merged[index]
-          next if existing.owner != summary_method.owner
-          merged[index] = existing.copy_with(
-            return_type: existing.return_type || summary_method.return_type,
-            doc: existing.doc || summary_method.doc,
-            location: existing.location || summary_method.location,
-            name_location: existing.name_location || summary_method.name_location,
-            name_size: existing.name_size.zero? ? summary_method.name_size : existing.name_size,
-            free_vars: existing.free_vars.empty? ? summary_method.free_vars : existing.free_vars,
-            block_restriction: existing.block_restriction || summary_method.block_restriction,
-            double_splat: existing.double_splat || summary_method.double_splat,
-            block_arg: existing.block_arg || summary_method.block_arg,
-            returns_block: existing.returns_block || summary_method.returns_block,
-            yield_body: existing.yield_body || summary_method.yield_body,
+      additions.each do |addition|
+        key = addition.signature_key
+        if index = signatures[key]?
+          existing = methods[index]
+          next if existing.owner != addition.owner
+          methods[index] = existing.copy_with(
+            return_type: existing.return_type || addition.return_type,
+            doc: existing.doc || addition.doc,
+            location: existing.location || addition.location,
+            name_location: existing.name_location || addition.name_location,
+            name_end_location: existing.name_location ? existing.name_end_location : addition.name_end_location,
+            name_size: existing.name_size.zero? ? addition.name_size : existing.name_size,
+            free_vars: existing.free_vars.empty? ? addition.free_vars : existing.free_vars,
+            block_restriction: existing.block_restriction || addition.block_restriction,
+            double_splat: existing.double_splat || addition.double_splat,
+            block_arg: existing.block_arg || addition.block_arg,
+            returns_block: existing.returns_block || addition.returns_block,
+            yield_body: existing.yield_body || addition.yield_body,
           )
         else
-          existing_index[key] = merged.size
-          merged << summary_method
+          signatures[key] = methods.size
+          methods << addition
         end
       end
 
-      merged
+      signatures
     end
   end
 end

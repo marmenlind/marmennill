@@ -59,7 +59,11 @@ Each `Query` instance is immutable after construction and owns its per-query loo
 
 `Query#resolve_type_name_deep` owns relative type-name resolution for nested return and container types. Inference and hover share this API. Hover resolves declared return names against the method's original declaring type and keeps root-qualified names and unbound method type variables intact, so a same-named type in a caller cannot change the signature shown for the selected method.
 
-Lightweight indexes and summaries store source locations without compiler macro objects. A compiler `Location` can reference a `VirtualFile`, whose macro owner leads back to the compiler program. `Lightweight.source_location` replaces that link with the original filename while preserving line and column values, matching the existing disk cache format. Compiler AST locations remain intact for semantic fallback.
+Compiler aliases and summaries record virtual types with their `+` marker, including inside unions and containers. Crystal's default type printer omits the marker in those positions, so `TypeUtils.semantic_type_name` reads the members from the compiler types. Splitting a union or projecting a tuple field keeps the marker. `Query` uses the base name for member lookup. Inside a method, a compiler field type with a virtual member takes precedence over a type guessed from an initializer.
+
+Lightweight indexes and summaries store source locations without compiler macro objects. A compiler `Location` can reference a `VirtualFile`, whose macro owner leads back to the compiler program. `Lightweight.source_location` follows that location to the source file. The compiler index and summary share `Lightweight.method_name_origin` for a method name's start and width. A direct standard library accessor expansion uses the macro token at the call site. The syntax index records the same token from the parsed call. Compiler AST locations remain intact for semantic fallback.
+
+Source indexing keeps member macros in a temporary owner-aware table while walking a file. Calls expand only when their arguments can be resolved as simple literal syntax, and the lookup stops when a same-name method blocks an inherited macro. Macro loops use the same member expansion for supported generated methods and keep the source-mapped parser path for other loop bodies. The table is cleared after the file walk so the index does not retain macro ASTs.
 
 ## Receiver Tracking and Method Lookup
 
@@ -68,6 +72,8 @@ Lightweight indexes and summaries store source locations without compiler macro 
 `ArgumentSeeding` groups calls by the identity of their enclosing syntax node. Each caller gets its own local types, namespace, and class or instance context. The walk follows branches and nested expressions in source order. Two calls with the same text on the same line keep separate identities, so a reassignment between them can contribute two different argument types.
 
 A call with an explicit receiver cannot supply arguments to a top-level method. For an owned method, inference checks the receiver at the call site. When inheritance, module inclusion, or extension affects the result, `Query#match_receiver_methods` follows the same parent order and overload rules used for `super`. A global call can reach the top level even inside a type that defines the same method. If all calls with that name belong elsewhere, the same-name fallback stays off.
+
+When a required, untyped instance method parameter still has no type and the file has no matching call shape, argument seeding can use a single inherited abstract signature. The implementation and declaration must agree on their positional parameter names and have no competing overload. An implementation with a default or a restriction keeps its existing inference. The early standard library index includes `HTTP::Handler` so this lookup is available before compilation.
 
 `Query#collect_methods` combines project declarations, secondary declarations, and editor replacements in that order. Both full and named lookup specialize methods and follow parents through this routine. Indexes and compiler summaries prepare method groups by name while keeping the original method order for full lookup. Concrete lookup applies editor replacements first, then removes abstract declarations at each level before merging inherited methods. Delegates keep using the raw target lookup and its cycle checks.
 
@@ -114,3 +120,24 @@ The optimized build passed and the snapshot resources, result cache, and workspa
 2. Stage 2 (Consolidate): Simplify Stage 1 diffs, delete dead code, keep every file under 2,500 lines, and refresh this map.
 3. Stage 3 (Diagnostics and Accuracy): Wire fast `didChange` diagnostics (target 80%+ broken detection with 0 false positives) and fix high-frequency semantic clusters (`new`, `raise`, `<<`, `==`, stdlib/shard lookup).
 4. Stage 4 (Consolidate): Simplify touched modules, verify idiomatic Crystal API boundaries, and update this map.
+
+
+## Gate 2 & Gate 3 Architectural Seams (`v6.3.0`)
+
+### Reentrant Compiler Queue & 4-Lane Diagnostic Ownership (Gate 2)
+- `src/marmennill/compiler_queue.cr` (`Marmennill::CompilerQueue`): Single exclusive admission slot protecting `Compiler#new_program` from concurrent execution while allowing nested prelude/macro work on the owning fiber to reenter safely (`owned_by_current?`), with priority scheduling (`Interactive`, `Save`, `Dependency`, `Startup`), coalesce keys, and starvation aging (`MAX_INTERACTIVE_STREAK = 3`).
+- `src/marmennill/diagnostic_store.cr` (`Marmennill::DiagnosticStore`): Separates per-URI diagnostics into four explicit lanes (`saved_compiler`, `syntax`, `local_proved` + `tracking_local`, `overlay_compiler`) gated against `DispatchSnapshot` open tokens and dirty version vectors before publication.
+- `src/marmennill/project_call_diagnostics.cr`: Adds `from_indexes` lightweight verification plus `LiteralCallCollector` for uncompiled/non-entry files while skipping metaprogrammed `method_missing` / `forward_missing_to` types.
+
+### Shared Semantic Seams, Detached Snapshot & Library Mode (Gate 3)
+- `src/marmennill/lightweight/document_facts.cr` (`DocumentFacts`, `TextSpan`, `PathPrefix`, `CursorToken`): Canonical half-open `[start, end)` token spans with UTF-16 <-> character boundary conversion, leading-`!` operand splitting (`!@name`, `!@@name`, `!local`), and qualified path prefix segmentation (`::A::B::C`), shared with `Resolver`, `Definitions`, `Hover`, `Utils.path_prefix_at`, `Analysis.definitions_at_cursor`, and `Workspace` compiler fallbacks.
+- `src/marmennill/lightweight/type_evidence.cr` & `resolution.cr`: Value-typed `DetachedSpan`, `DetachedSymbolId`, `TypeEvidence`, `EvidenceProvenance`, and `ResolvedSymbol` separating `selected_declaration` from unknown return types.
+- `src/marmennill/lightweight/detached_snapshot.cr`: Pointer-free `DetachedSnapshot` (`AnalysisGeneration`, `FileLexicalFacts`, `ResolvedEdge`, binary `MSNP\x01` serialization/deserialization) stored on `Project#detached_snapshot` and updated per edit/close/compile.
+- `src/marmennill/project.cr` & `lightweight/argument_seeding.cr`: Strict 3-tier `entry_point?` precedence (`:target` -> `:library_root` conventional `src/<shard>.cr` -> `:none`), deterministic `MAX_WITNESS_FILES = 12` caller bound, depth/site-bounded caller replay (`MAX_WITNESS_DEPTH = 2`, `MAX_WITNESS_SITES = 24`), and owner-scoped `collect_same_name_arg_types`.
+
+
+### Phase 2 Navigation (`textDocument/typeDefinition`, `textDocument/references`) & Cancellation (Gate 4)
+- `src/marmennill/ext/lsp_protocol.cr`: Extends `LSP::RequestMessage` via raw-JSON `"method"` peek (`ReferencesRequest`, `TypeDefinitionRequest`) without modifying `lib/lsp/`, reusing `LSP::ServerCapabilities#references_provider` and `#type_definition_provider`.
+- `src/marmennill/controller.cr`: Atomic `@requests_lock` guarding `@pending_requests` and bounded `@cancelled_requests`, honoring pre-spawn and in-flight `$/cancelRequest` cancellations with `-32800` (`RequestCancelled`).
+- `src/marmennill/lightweight/type_definition.cr` & `Workspace#type_definitions`: Implements the 7-row `typeDefinition` contract (written alias declaration vs value-expanded union arms, `Array(Foo)` head vs arg, virtual/metaclass unwrapping, non-`Nil` union filtering, numeric/bool stdlib targets, comment/string empty `[]`) plus compiler fallback.
+- `src/marmennill/lightweight/reference_index.cr` & `references.cr`: Extracts pointer-free compiled `ResolvedEdge`s into `DetachedSnapshot` (`Project#reference_index`) for O(1) clean cross-file lookups while seamlessly falling back to cancelled-checked live AST verification on edited or uncompiled library files across lexical locals (including unpacked block args), ivars/cvars (deduped shorthand `initialize(@ivar)`), types/constants/aliases, and methods/constructors/`super`/setters.

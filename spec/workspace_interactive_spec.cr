@@ -46,6 +46,15 @@ class Marmennill::Workspace
     @compiled_source_mtimes[path] = time
   end
 
+  def publish_compiler_result_for_test(server, project, result)
+    summary, index, calls = build_lightweight_snapshot(result)
+    publish_project_snapshot(server, project, summary, index, calls)
+  end
+
+  def publish_compiler_diagnostics_for_test(server, diagnostics, project_compile : Bool)
+    publish_compiler_diagnostics(server, diagnostics, project_compile: project_compile)
+  end
+
   def seed_result_cache(key : String, result : Crystal::Compiler::Result?)
     @result_cache.set(key, result)
   end
@@ -78,9 +87,9 @@ private def change_diagnostics_document(server, workspace, uri : String, text : 
   ))
 end
 
-private def diagnostic_reports(output : IO::Memory, uri : String)
+private def diagnostic_notifications(output : IO::Memory, uri : String)
   input = IO::Memory.new(output.to_s)
-  reports = [] of Array(LSP::Diagnostic)
+  reports = [] of LSP::PublishDiagnosticsParams
   while header = input.gets
     length = header.split(":").last.to_i
     input.gets
@@ -88,9 +97,13 @@ private def diagnostic_reports(output : IO::Memory, uri : String)
     next unless JSON.parse(message)["method"]? == "textDocument/publishDiagnostics"
 
     params = LSP::PublishDiagnosticsNotification.from_json(message).params
-    reports << params.diagnostics if params.uri == uri
+    reports << params if params.uri == uri
   end
   reports
+end
+
+private def diagnostic_reports(output : IO::Memory, uri : String)
+  diagnostic_notifications(output, uri).map(&.diagnostics)
 end
 
 private def wait_for_workspace_notification(& : -> Bool)
@@ -102,6 +115,237 @@ private def wait_for_workspace_notification(& : -> Bool)
 end
 
 describe Marmennill::Workspace do
+  it "preserves a virtual alias member through a named tuple field projection" do
+    source = <<-CRYSTAL
+      class ProjectionBase
+        def label
+          "base"
+        end
+      end
+
+      class ProjectionChild < ProjectionBase
+        def label
+          "child"
+        end
+      end
+
+      alias ProjectionItem = ProjectionBase
+      alias Projected = ProjectionItem | Nil
+
+      class Projection
+        @row : NamedTuple(item: Projected) = {item: nil}
+
+        def inspect_row
+          projected = @row[:item]
+          projected.not_nil!.label
+          exact = ProjectionBase.new
+          exact.label
+        end
+      end
+      CRYSTAL
+
+    with_workspace_document(source) do |server, workspace, uri|
+      workspace.recalculate_dependencies(server, workspace.projects.first)
+      lines = source.lines
+      position = ->(fragment : String, token : String) do
+        line = lines.index!(&.includes?(fragment))
+        LSP::Position.new(line: line, character: lines[line].index!(token))
+      end
+      alias_hover = workspace.hover(server, uri, position.call("alias Projected", "Projected")).not_nil!
+      alias_hover.contents.as(LSP::MarkupContent).value.lines[1].should eq("ProjectionBase+ | Nil")
+      projected = workspace.hover(server, uri, position.call("projected.not_nil!", "projected")).not_nil!
+      projected.contents.as(LSP::MarkupContent).value.lines[1].should eq("projected : ProjectionBase+ | Nil")
+      exact = workspace.hover(server, uri, position.call("exact.label", "exact")).not_nil!
+      exact.contents.as(LSP::MarkupContent).value.lines[1].should eq("exact : ProjectionBase")
+
+      virtual_definitions = workspace.definitions(server, uri, position.call("projected.not_nil!", "label")).as(Array(LSP::Location))
+      virtual_definitions.map { |target| {target.uri, target.range.start.line} }.sort.should eq([{uri.to_s, 1}, {uri.to_s, 7}])
+      exact_definitions = workspace.definitions(server, uri, position.call("exact.label", "label")).as(Array(LSP::Location))
+      exact_definitions.map { |target| {target.uri, target.range.start.line} }.should eq([{uri.to_s, 1}])
+    end
+  end
+
+  it "shows the selected source overload's instantiated result on first hover and after a provider edit" do
+    main = <<-CRYSTAL
+      require "./catalog"
+
+      catalog = Catalog(String).new("first")
+      catalog.describe(1)
+      catalog.describe(1, label: :custom)
+      catalog.check(false)
+      catalog.unresolved(false)
+      catalog.forward { |item| item }
+      CRYSTAL
+    provider = <<-CRYSTAL
+      class Catalog(T)
+        def initialize(@item : T)
+        end
+
+        def describe(page : Int32, *, label = "default")
+          counts, pending = totals
+          {item: @item, label: label, stats: {counts: counts, pending: pending}}
+        end
+
+        def describe(page : String, *, label = "default")
+          0
+        end
+
+        def totals : {UInt64, UInt64}
+          {1_u64, 0_u64}
+        end
+
+        def check(available : Bool)
+          refuse unless available
+        end
+
+        private def refuse
+          raise "missing"
+        end
+
+        def unresolved(available : Bool)
+          external_result unless available
+        end
+
+        private def external_result
+          case @item
+          when ""
+            0
+          else
+            1
+          end
+        end
+
+        def forward(&transform : T -> _)
+          convert(&transform)
+        end
+
+        private def convert(&transform : T -> _)
+          {original: @item, mapped: transform.call(@item)}
+        end
+      end
+      CRYSTAL
+
+    with_workspace_document(main) do |server, workspace, uri, _|
+      path = File.join(File.dirname(uri.decoded_path), "catalog.cr")
+      provider_uri = "file://#{path}"
+      File.write(path, provider)
+      hover_at = ->(line : Int32) do
+        position = LSP::Position.new(line: line, character: "catalog.".size)
+        workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
+      end
+      hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: String, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+      hover_at.call(4).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: Symbol, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+      hover_at.call(5).should eq("Catalog(String)#check(available : Bool) : Nil")
+      hover_at.call(6).should eq("Catalog(String)#unresolved(available : Bool)")
+      hover_at.call(7).should eq("Catalog(String)#forward() : NamedTuple(original: String, mapped: String)")
+      targets = workspace.definitions(server, uri, LSP::Position.new(line: 3, character: "catalog.".size)).as(Array(LSP::Location))
+      targets.map { |target| {target.uri, target.range.start.line} }.should eq([{provider_uri, 4}])
+
+      open_diagnostics_document(server, workspace, provider_uri, provider)
+      edited = provider.sub("label = \"default\"", "label = 1.5")
+      change_diagnostics_document(server, workspace, provider_uri, edited, 2)
+      hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: Float64, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+    end
+  end
+
+  it "resolves grouped shard getters from an untyped parameter across files" do
+    main = <<-CRYSTAL
+      require "wire"
+      require "./router"
+
+      class Client
+        @routers = [Router.new] of AbstractRouter
+
+        private def with_router(&)
+          if router = @routers[0]?
+            yield router
+          end
+        end
+
+        def route(input : Wire::Publish | Wire::Return)
+          case input
+          when Wire::Publish
+            forward(input)
+          when Wire::Return
+            OtherRouter.new.accept(input)
+          end
+        end
+
+        private def forward(input)
+          with_router &.accept(input)
+        end
+      end
+
+      Client.new.route(Wire::Publish.new("publish"))
+      Client.new.route(Wire::Return.new("return"))
+      CRYSTAL
+    router = <<-CRYSTAL
+      abstract class AbstractRouter
+      end
+
+      class Router < AbstractRouter
+        def accept(frame)
+          frame.topic
+          frame.durable
+        end
+
+        def typed(frame : Wire::Publish)
+          frame.topic
+        end
+      end
+
+      class OtherRouter
+        def accept(frame)
+          frame.topic
+        end
+      end
+      CRYSTAL
+    frames = <<-CRYSTAL
+      module Wire
+        struct Publish
+          getter topic, durable
+
+          def initialize(@topic : String, @durable = true)
+          end
+        end
+
+        struct Return
+          getter topic
+
+          def initialize(@topic : String)
+          end
+        end
+      end
+      CRYSTAL
+
+    with_workspace_document(main) do |server, workspace, main_uri, _|
+      project = workspace.projects.first
+      router_path = File.join(File.dirname(main_uri.decoded_path), "router.cr")
+      shard_path = File.join(project.default_lib_path, "wire", "src", "wire.cr")
+      Dir.mkdir_p(File.dirname(shard_path))
+      File.write(shard_path, frames)
+      File.write(router_path, router)
+      File.write(File.join(File.dirname(router_path), "unused.cr"), "Router.new.accept(Wire::Return.new(\"unused\") )")
+      router_uri = URI.parse("file://#{router_path}")
+      open_diagnostics_document(server, workspace, router_uri.to_s, router)
+      shard_uri = "file://#{shard_path}"
+      check = ->{
+        {5 => 2, 6 => 2, 10 => 2, 16 => 9}.each do |row, getter_row|
+          targets = workspace.definitions(server, router_uri, LSP::Position.new(line: row, character: 10)).as(Array(LSP::Location))
+          targets.map { |target| {target.uri, target.range.start.line, target.range.start.character, target.range.end.line, target.range.end.character} }
+            .should eq([{shard_uri, getter_row, 4, getter_row, 10}])
+        end
+      }
+
+      check.call
+      workspace.recalculate_dependencies(server, project)
+      check.call
+      result = Marmennill::Analysis.compile(server, main_uri, lib_path: project.default_lib_path, ignore_diagnostics: true).not_nil!
+      workspace.publish_compiler_result_for_test(server, project, result)
+      check.call
+    end
+  end
+
   it "scopes stdlib reopenings to the entry point, including unsaved shard imports" do
     root = File.join(Dir.tempdir, "marmennill-scoped-types-#{Random::Secure.hex(8)}")
     main = File.join(root, "src", "main.cr")
@@ -222,6 +466,166 @@ describe Marmennill::Workspace do
       reports = diagnostic_reports(output, file_uri)
       reports.size.should eq(3)
       reports.last.map(&.to_json).should eq([semantic.to_json])
+    end
+  end
+
+  it "reconciles compiler diagnostics with a buffer opened during startup" do
+    source = "def broken\n  1.counterfactual_missing\nend\nbroken\n"
+    with_workspace_document(source) do |server, workspace, uri, output|
+      project = workspace.projects.first
+      workspace.recalculate_dependencies(server, project)
+      diagnostics = Marmennill::Diagnostics.new
+      Marmennill::Analysis.compile(
+        server,
+        uri,
+        lib_path: project.default_lib_path,
+        wants_doc: true,
+        compiler_flags: project.flags,
+        diagnostics: diagnostics,
+      )
+
+      file_uri = uri.to_s
+      opened = source + "# trailing comment\n"
+      open_diagnostics_document(server, workspace, file_uri, opened)
+      workspace.publish_compiler_diagnostics_for_test(server, diagnostics, true)
+      report = diagnostic_notifications(output, file_uri).last
+      report.version.should eq(1)
+      report.diagnostics.size.should eq(1)
+      report.diagnostics.first.message.should contain("counterfactual_missing")
+      report.diagnostics.first.range.start.line.should eq(1)
+      report.diagnostics.first.range.start.character.should eq(4)
+
+      moved = "\n" + opened
+      change_diagnostics_document(server, workspace, file_uri, moved, 2)
+      report = diagnostic_notifications(output, file_uri).last
+      report.version.should eq(2)
+      report.diagnostics.first.range.start.line.should eq(2)
+
+      fixed = moved.sub("counterfactual_missing", "to_i")
+      change_diagnostics_document(server, workspace, file_uri, fixed, 3)
+      report = diagnostic_notifications(output, file_uri).last
+      report.version.should eq(3)
+      report.diagnostics.should be_empty
+    end
+  end
+
+  it "publishes project call diagnostics for each edited version and clears corrected calls" do
+    source = <<-CRYSTAL
+      require "./overloads"
+
+      def project_diagnostic_overload(value : Int32) : Int32
+        value
+      end
+
+      def project_diagnostic_overload(value : String) : String
+        value
+      end
+
+      def project_diagnostic_int(value : Int32) : Int32
+        value
+      end
+
+      def from_sibling(value : Int32)
+        value
+      end
+
+      def with_private_overload(value : Int32)
+        value
+      end
+
+      private def with_private_overload(value : String)
+        value
+      end
+
+      project_diagnostic_overload("valid")
+      from_sibling("valid")
+      with_private_overload("valid")
+      123.generated_integer_method
+      marker = 1
+      project_diagnostic_int(1)
+      CRYSTAL
+    with_workspace_document(source) do |server, workspace, uri, output|
+      sibling = File.join(File.dirname(uri.decoded_path), "overloads.cr")
+      sibling_source = <<-CRYSTAL
+        def from_sibling(value : String)
+          value
+        end
+
+        macro define_integer_method
+          struct Int32
+            def generated_integer_method
+              self
+            end
+          end
+        end
+
+        define_integer_method
+        CRYSTAL
+      File.write(sibling, sibling_source)
+      file_uri = uri.to_s.sub("main.cr", "%6Dain.cr")
+      workspace.recalculate_dependencies(server, workspace.projects.first)
+
+      unknown = source.sub("project_diagnostic_int(1)", "123.project_diagnostic_missing")
+      open_diagnostics_document(server, workspace, file_uri, unknown)
+      notifications = diagnostic_notifications(output, file_uri)
+      notifications.map(&.version).should eq([1])
+      report = notifications.last.diagnostics.first
+      report.message.should contain("undefined method 'project_diagnostic_missing' for Int32")
+      report.range.start.line.should eq(unknown.lines.size - 1)
+
+      change_diagnostics_document(server, workspace, file_uri, "\n#{unknown.sub("marker = 1", "marker = 2")}", 2)
+      report = diagnostic_reports(output, file_uri).last.first
+      report.range.start.line.should eq(unknown.lines.size)
+
+      mismatch = source.sub("project_diagnostic_int(1)", "project_diagnostic_int(\"wrong\")")
+      change_diagnostics_document(server, workspace, file_uri, mismatch, 3)
+      report = diagnostic_reports(output, file_uri).last.first
+      report.message.should contain("expected argument")
+      report.message.should contain("project_diagnostic_int")
+      report.range.start.line.should eq(mismatch.lines.size - 1)
+
+      added_overload = sibling_source + "\ndef project_diagnostic_int(value : String); value; end\n"
+      sibling_uri = "file://#{sibling}"
+      open_diagnostics_document(server, workspace, sibling_uri, added_overload)
+      diagnostic_reports(output, file_uri).last.should be_empty
+
+      change_diagnostics_document(server, workspace, sibling_uri, sibling_source, 2)
+      diagnostic_reports(output, file_uri).last.first.message.should contain("project_diagnostic_int")
+
+      appended_mismatch = source + "\ndef another_restriction(value : Int32); value; end\nanother_restriction(\"wrong\")\n"
+      change_diagnostics_document(server, workspace, file_uri, appended_mismatch, 4)
+      diagnostic_reports(output, file_uri).last.first.message.should contain("another_restriction")
+
+      corrected = source.sub("project_diagnostic_int(1)", "project_diagnostic_overload(\"also valid\")")
+      change_diagnostics_document(server, workspace, file_uri, corrected, 5)
+      notifications = diagnostic_notifications(output, file_uri)
+      notifications.map(&.version).should eq([1, 2, 3, 3, 3, 4, 5])
+      notifications.map(&.diagnostics.size).should eq([1, 1, 1, 0, 1, 1, 0])
+    end
+  end
+
+  it "clears a saved project call diagnostic after adding a matching overload" do
+    source = "def restricted_call(value : Int32); value; end\nrestricted_call(\"value\")\n"
+    with_workspace_document(source) do |server, workspace, uri, output|
+      file_uri = uri.to_s
+      workspace.recalculate_dependencies(server, workspace.projects.first)
+      compiled = Channel(Nil).new
+      spawn do
+        workspace.compile(server, uri, ignore_diagnostics: false)
+      ensure
+        compiled.send(nil)
+      end
+      wait_for_workspace_notification { !server.requests_sent.empty? }
+      server.requests_sent.values.first.as(LSP::WorkDoneProgressCreateRequest).on_response(nil, nil)
+      compiled.receive
+      diagnostic_reports(output, file_uri).last.first.message.should contain("restricted_call")
+
+      open_diagnostics_document(server, workspace, file_uri, source)
+      corrected = source + "def restricted_call(value : String); value; end\n"
+      change_diagnostics_document(server, workspace, file_uri, corrected, 2)
+      report = diagnostic_notifications(output, file_uri).last
+      report.version.should eq(2)
+      report.diagnostics.should be_empty
     end
   end
 
@@ -547,6 +951,133 @@ describe Marmennill::Workspace do
     end
   end
 
+  it "startup generic receiver evidence" do
+    source = <<-CRYSTAL
+      class Key
+        def outer_member
+        end
+      end
+
+      module Shelf
+        class Key
+          def inner_member
+          end
+        end
+
+        class Ledger(K)
+          @entries : Hash(K, UInt8) = Hash(K, UInt8).new
+
+          def entries : Hash(K, UInt8)
+            @entries
+          end
+
+          def visit
+            @entries.each { |shared, value| puts shared.to_s, value }
+          end
+        end
+      end
+
+      class Catalog
+        getter ledger : Shelf::Ledger(Key) = Shelf::Ledger(Key).new
+      end
+
+      require "./callers"
+      CRYSTAL
+    calls = <<-CRYSTAL
+      macro visit_ledger(receiver)
+        {{ receiver }}.{{ ("vi" + "sit").id }}
+      end
+
+      def visit_second(receiver)
+        visit_ledger(receiver)
+      end
+
+      outer = Catalog.new.ledger
+      inner = Shelf::Ledger(Shelf::Key).new
+      outer.entries.each { |outer_key, value| puts outer_key.to_s, value }
+      inner.entries.each { |inner_key, value| puts inner_key.to_s, value }
+      outer.visit
+      CRYSTAL
+
+    {false, true}.each do |second_visit|
+      with_workspace_document(source) do |server, workspace, uri|
+        caller_path = File.join(File.dirname(uri.decoded_path), "callers.cr")
+        caller_uri = URI.parse("file://#{caller_path}")
+        caller_source = second_visit ? calls + "\nvisit_second(inner)\n" : calls
+        File.write(caller_path, caller_source)
+        open_diagnostics_document(server, workspace, caller_uri.to_s, caller_source)
+
+        hover_type = ->(file : URI, line : String, name : String) do
+          contents = workspace.opened_documents[file.to_s].contents.lines
+          row = contents.index!(&.includes?(line))
+          col = contents[row].index!(name)
+          hover = workspace.hover(server, file, LSP::Position.new(line: row, character: col))
+          hover.should_not(be_nil).contents.as(LSP::MarkupContent).value.lines[1].split(" : ").last.split(" | ").sort
+        end
+        shared = -> { hover_type.call(uri, "|shared,", "shared") }
+        expected = second_visit ? ["Key", "Shelf::Key"] : ["Key"]
+        order = second_visit ? {"inner_key", "outer_key"} : {"outer_key", "inner_key"}
+        check_receivers = ->(inner_type : String) do
+          order.each do |name|
+            hover_type.call(caller_uri, "|#{name},", name).should eq([name == "outer_key" ? "Key" : inner_type])
+          end
+        end
+
+        complete = ->(file : URI, name : String) do
+          lines = workspace.opened_documents[file.to_s].contents.lines
+          row = lines.index!(&.includes?("#{name}.to_s"))
+          col = lines[row].index!("#{name}.to_s") + name.size + 1
+          result = workspace.completion(server, file, LSP::Position.new(line: row, character: col), ".")
+          result.as(LSP::CompletionList).items.compact_map(&.insert_text)
+        end
+        check_members = ->(inner : String) do
+          outer_methods = complete.call(caller_uri, "outer_key")
+          outer_methods.should contain("outer_member")
+          outer_methods.should_not contain("inner_member")
+          inner_methods = complete.call(caller_uri, "inner_key")
+          inner_methods.should contain(inner)
+          inner_methods.should_not contain("outer_member")
+          shared_methods = complete.call(uri, "shared")
+          shared_methods.should contain("outer_member")
+          shared_methods.includes?(inner).should eq(second_visit)
+        end
+
+        workspace.recalculate_dependencies(server, workspace.projects.first)
+        2.times { shared.call.should eq(expected) }
+        check_members.call("inner_member")
+        hover_type.call(uri, "|shared,", "value").should eq(["UInt8"])
+        check_receivers.call("Shelf::Key")
+
+        compiled = Channel(Nil).new
+        spawn do
+          workspace.compile(server, uri, ignore_diagnostics: true)
+        ensure
+          compiled.send(nil)
+        end
+        wait_for_workspace_notification { !server.requests_sent.empty? }
+        server.requests_sent.values.first.as(LSP::WorkDoneProgressCreateRequest).on_response(nil, nil)
+        compiled.receive
+        2.times { shared.call.should eq(expected) }
+        check_receivers.call("Shelf::Key")
+
+        changed = caller_source.sub("Shelf::Ledger(Shelf::Key).new", "Shelf::Ledger(Symbol).new")
+        change_diagnostics_document(server, workspace, caller_uri.to_s, changed, 2)
+        updated = second_visit ? ["Key", "Symbol"] : ["Key"]
+        shared.call.should eq(updated)
+        check_members.call("to_i")
+        check_receivers.call("Symbol")
+
+        buffer = source.sub("@entries.each { |shared, value| puts shared.to_s, value }", "@entries.each do |shared, value|\n          shared.\n        end")
+        change_diagnostics_document(server, workspace, uri.to_s, buffer, 2)
+        row = buffer.lines.index!(&.strip.==("shared."))
+        position = LSP::Position.new(line: row, character: buffer.lines[row].size)
+        items = workspace.completion(server, uri, position, ".").as(LSP::CompletionList).items
+        items.any?(&.insert_text.==("outer_member")).should be_true
+        items.any?(&.insert_text.==("to_i")).should eq(second_visit)
+      end
+    end
+  end
+
   it "uses summary-backed lightweight hover on dirty generic receiver chains" do
     source = <<-CRYSTAL
       def demo
@@ -769,6 +1300,61 @@ describe Marmennill::Workspace do
       hover.contents.as(LSP::MarkupContent).value.should contain("Bool")
       locations = workspace.definitions(server, main_uri, LSP::Position.new(line: 3, character: 6)).as(Array(LSP::Location))
       locations.map(&.range.start.line).should eq([edited_box.lines(chomp: false).index! { |line| line.includes?("def val") }])
+    end
+  end
+
+  it "keeps inherited methods specialized for sibling buffers after an unsaved edit" do
+    main = <<-CRYSTAL
+      require "./sibling"
+
+      class StoredValue(T)
+        def echo(value : T) : T
+          value
+        end
+      end
+
+      class WrappedValue(T) < StoredValue(T)
+      end
+
+      value = WrappedValue(String).new.echo("text")
+      value.upcase
+      CRYSTAL
+    sibling = <<-CRYSTAL
+      value = WrappedValue(Int32).new.echo(42)
+      value.abs
+      CRYSTAL
+
+    with_workspace_document(main) do |server, workspace, uri|
+      path = File.join(File.dirname(uri.decoded_path), "sibling.cr")
+      File.write(path, sibling)
+      sibling_uri = URI.parse("file://#{path}")
+      open_diagnostics_document(server, workspace, sibling_uri.to_s, sibling)
+      project = workspace.projects.first
+      workspace.recalculate_dependencies(server, project)
+      project.lightweight_index.should_not be_nil
+
+      sibling_call = LSP::Position.new(line: 0, character: sibling.lines.first.index!("echo"))
+      main_dot = LSP::Position.new(line: main.lines.size - 1, character: "value.".size)
+      sibling_dot = LSP::Position.new(line: 1, character: "value.".size)
+      labels = ->(file : URI, position : LSP::Position) {
+        workspace.completion(server, file, position, ".").not_nil!.items.compact_map(&.insert_text)
+      }
+
+      labels.call(sibling_uri, sibling_dot).should contain("abs")
+      original = labels.call(uri, main_dot)
+      original.should contain("upcase")
+
+      edited = sibling.sub("Int32", "Bool").sub("42", "true").sub("value.abs", "value.to_s")
+      change_diagnostics_document(server, workspace, sibling_uri.to_s, edited, 2)
+      updated_call = LSP::Position.new(line: 0, character: edited.lines.first.index!("echo"))
+      hover = workspace.hover(server, sibling_uri, updated_call).not_nil!.contents.as(LSP::MarkupContent)
+      hover.value.should contain("Bool")
+      labels.call(sibling_uri, sibling_dot).should_not contain("abs")
+      labels.call(uri, main_dot).should eq(original)
+
+      change_diagnostics_document(server, workspace, sibling_uri.to_s, sibling, 3)
+      hover = workspace.hover(server, sibling_uri, sibling_call).not_nil!.contents.as(LSP::MarkupContent)
+      hover.value.should contain("Int32")
     end
   end
 

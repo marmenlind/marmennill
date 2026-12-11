@@ -2,6 +2,7 @@ require "lsp/server"
 require "../source_mask"
 require "./query"
 require "./resolver"
+require "./call_result"
 
 module Marmennill::Lightweight
   class Hover
@@ -13,11 +14,11 @@ module Marmennill::Lightweight
       hover_and_reason(source, line_number, column_number, query, filename: filename)[1]
     end
 
-    def self.hover_and_reason(source : String, line_number : Int32, column_number : Int32, query : Query, *, filename : String? = nil) : {LSP::Hover?, String}
-      new(source, line_number, column_number, query, filename).hover_or_reason
+    def self.hover_and_reason(source : String, line_number : Int32, column_number : Int32, query : Query, *, filename : String? = nil, read_source : Proc(String, String?)? = nil) : {LSP::Hover?, String}
+      new(source, line_number, column_number, query, filename, read_source).hover_or_reason
     end
 
-    def initialize(@source : String, @line_number : Int32, @column_number : Int32, @query : Query, @filename : String? = nil)
+    def initialize(@source : String, @line_number : Int32, @column_number : Int32, @query : Query, @filename : String? = nil, @read_source : Proc(String, String?)? = nil)
     end
 
     def hover_or_reason : {LSP::Hover?, String}
@@ -55,7 +56,7 @@ module Marmennill::Lightweight
       end
 
       if token == "self"
-        hover = hover_for_self
+        hover = hover_for_self(start_index)
         return {hover, hover ? "resolved" : "could not infer self type"}
       end
 
@@ -72,12 +73,12 @@ module Marmennill::Lightweight
       end
 
       if Resolver.instance_var_name?(token)
-        hover = hover_for_instance_var(token)
+        hover = hover_for_instance_var(token, start_index)
         return {hover, hover ? "resolved" : "could not infer instance var '#{token}'"}
       end
 
       if Resolver.class_var_name?(token)
-        hover = hover_for_class_var(token)
+        hover = hover_for_class_var(token, start_index)
         return {hover, hover ? "resolved" : "could not infer class var '#{token}'"}
       end
 
@@ -124,14 +125,18 @@ module Marmennill::Lightweight
     private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, @query, filename: @filename)
       block_call = call && call.name == method_name && (call.block || call.block_arg)
-      type_names = ["::"] if block_call && !call.try(&.obj) && type_names.empty?
+      type_names = ["::"] if call && call.name == method_name && !call.obj && (call.global? || type_names.empty?)
       arm_results = [] of Array(String)
       matches = type_names.map do |type_name|
         methods = if block_call && call && inference
                     @query.applicable_block_methods(type_name, call, class_method: class_method) { |arg| inference.infer_types(arg) }
                   else
-                    found = @query.methods_named(type_name, method_name, class_method: class_method) +
-                            @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
+                    found = if type_name == "::"
+                              @query.top_level_methods.select { |method| method.name == method_name }
+                            else
+                              @query.methods_named(type_name, method_name, class_method: class_method) +
+                                @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
+                            end
                     if call && inference && call.name == method_name
                       inference.applicable_methods(found, type_name, call)
                     else
@@ -143,10 +148,14 @@ module Marmennill::Lightweight
           inferred_return = nil.as(String?)
           if call && inference && call.name == method_name
             specialize = inference.specialize_call_return?(method, call, type_name)
-            if specialize || single_target
-              types = inference.method_return_types(method, call, type_name)
+            source_result = methods.size == 1 && method.return_type.nil?
+            if specialize || single_target || source_result
+              types = specialize || single_target ? inference.method_return_types(method, call, type_name) : [] of String
+              if types.empty? && source_result
+                types = inference.source_call_return_types(method, call, type_name, @read_source)
+              end
               arm_results << types if single_target
-              inferred_return = types.join(" | ") if specialize && !types.empty?
+              inferred_return = types.join(" | ") if (specialize || source_result) && !types.empty?
             end
           end
           {method, inferred_return}
@@ -406,7 +415,7 @@ module Marmennill::Lightweight
                          ast_value_position
                        end
 
-      label, doc = render_type_hover(type, value_position, type_name)
+      label, doc = render_type_hover(type, value_position, type_name, analysis_column: start_index)
       return unless label
 
       build_hover([label], doc)
@@ -428,15 +437,16 @@ module Marmennill::Lightweight
       value_position : Bool,
       raw_name : String,
       visited : Set(String) = Set(String).new,
+      analysis_column : Int32 = -1,
     ) : {String?, String?}
       case type.kind
       when TypeKind::Constant
-        {constant_hover_type(type, raw_name), type.doc}
+        {constant_hover_type(type, raw_name, analysis_column), type.doc}
       when TypeKind::Alias
         if visited.add?(type.name)
           parents = @query.parent_types_for(type.name)
           if parents.size == 1 && (target_raw = parents.first) != type.name
-            return render_alias_target(type, target_raw, value_position, visited)
+            return render_alias_target(type, target_raw, value_position, visited, analysis_column)
           end
         end
         {value_position ? "#{type.name}.class" : type.name, type.doc}
@@ -462,6 +472,7 @@ module Marmennill::Lightweight
       target_raw : String,
       value_position : Bool,
       visited : Set(String),
+      analysis_column : Int32 = -1,
     ) : {String?, String?}
       namespace = enclosing_namespace(alias_type.name)
       parts = TypeUtils.expand_type_names(target_raw)
@@ -472,7 +483,7 @@ module Marmennill::Lightweight
       end
 
       resolved_target = resolve_type_expression(target_raw, namespace)
-      if resolved_target.includes?('(')
+      if resolved_target.includes?('(') || resolved_target.ends_with?('+')
         if target_info = @query.find_type_info(resolved_target)
           return {format_type_label(resolved_target, target_info.kind, value_position), alias_type.doc || target_info.doc}
         end
@@ -480,7 +491,7 @@ module Marmennill::Lightweight
       end
 
       if target_info = @query.find_type(resolved_target)
-        target_label, target_doc = render_type_hover(target_info, value_position, resolved_target, visited)
+        target_label, target_doc = render_type_hover(target_info, value_position, resolved_target, visited, analysis_column)
         return {target_label, alias_type.doc || target_doc}
       end
 
@@ -500,13 +511,14 @@ module Marmennill::Lightweight
       resolve_non_constant_type(normalized, namespace) || normalized.lchop("::")
     end
 
-    private def constant_hover_type(type : TypeInfo, raw_name : String) : String?
+    private def constant_hover_type(type : TypeInfo, raw_name : String, analysis_column : Int32 = -1) : String?
       parents = @query.parent_types_for(type.name)
       if raw_value_type = parents.first?
         return format_constant_value_type(raw_value_type, enclosing_namespace(type.name))
       end
 
-      if inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query)
+      col = analysis_column >= 0 ? analysis_column : PositionUtils.utf16_to_char_index(@source.lines(chomp: false)[@line_number]? || "", @column_number)
+      if inference = Inference.for(@source, @line_number + 1, col + 1, @query)
         types = inference.types_for(raw_name.lchop("::"))
         return types.uniq.join(" | ") unless types.empty?
       end
@@ -543,8 +555,8 @@ module Marmennill::Lightweight
       full_name.includes?("::") ? full_name.rpartition("::").first : nil
     end
 
-    private def hover_for_self : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
+    private def hover_for_self(analysis_column : Int32) : LSP::Hover?
+      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename)
       return unless inference
 
       type_names, class_method = inference.self_types
@@ -566,8 +578,8 @@ module Marmennill::Lightweight
       build_hover(["#{name} : #{type_names.uniq.join(" | ")}"], doc)
     end
 
-    private def hover_for_instance_var(name : String) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
+    private def hover_for_instance_var(name : String, analysis_column : Int32) : LSP::Hover?
+      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename)
       return unless inference
 
       type_names = inference.types_for_instance_var(name)
@@ -577,8 +589,8 @@ module Marmennill::Lightweight
       build_hover(["#{name} : #{type_names.uniq.join(" | ")}"], doc)
     end
 
-    private def hover_for_class_var(name : String) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
+    private def hover_for_class_var(name : String, analysis_column : Int32) : LSP::Hover?
+      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename)
       return unless inference
 
       type_names = inference.types_for_class_var(name)
@@ -645,14 +657,9 @@ module Marmennill::Lightweight
         if inferred_return
           str << " : #{format_return_type(inferred_return)}"
         elsif return_type = method.return_type
-          rendered_return = if receiver_type && return_type.includes?("self")
-                              parts = TypeUtils.expand_type_names(return_type)
-                              parts.includes?("self") ? parts.map { |t| t == "self" ? receiver_type : t }.join(" | ") : return_type
-                            else
-                              return_type
-                            end
           namespace = method.original_owner || method.owner
-          qualified_return = TypeUtils.expand_type_names(rendered_return).map do |part|
+          qualified_return = TypeUtils.expand_type_names(return_type).map do |part|
+            next receiver_type if receiver_type && part == "self"
             @query.resolve_type_name_deep(part, namespace, method.free_vars, preserve_root: true)
           end.join(" | ")
           str << " : #{format_return_type(qualified_return)}"

@@ -13,12 +13,26 @@ private record ScopeArg,
 
 # The arguments and body of a def, block or proc literal (empty for other
 # nodes). Visible in this file only.
+private def collect_unpacked_vars(node : Crystal::ASTNode, acc : Array(ScopeArg)) : Nil
+  case node
+  when Crystal::Var
+    acc << ScopeArg.new(node.name, node.location) unless node.name.empty?
+  when Crystal::Expressions
+    node.expressions.each { |child| collect_unpacked_vars(child, acc) }
+  when Crystal::TupleLiteral
+    node.elements.each { |child| collect_unpacked_vars(child, acc) }
+  end
+end
+
 private def scope_parts(node : Crystal::ASTNode) : {Array(ScopeArg), Crystal::ASTNode?}
   case node
   when Crystal::Def
     {node.args.map { |arg| ScopeArg.new(arg.name, arg.location, arg.default_value) }, node.body}
   when Crystal::Block
-    {node.args.map { |arg| ScopeArg.new(arg.name, arg.location) }, node.body}
+    args = [] of ScopeArg
+    node.args.each { |arg| args << ScopeArg.new(arg.name, arg.location) unless arg.name.empty? }
+    node.unpacks.try(&.each_value { |unpacked| collect_unpacked_vars(unpacked, args) })
+    {args, node.body}
   when Crystal::ProcLiteral
     {node.def.args.map { |arg| ScopeArg.new(arg.name, arg.location, arg.default_value) }, node.def.body}
   else
@@ -36,7 +50,7 @@ module Marmennill::Lightweight
   # or proc literal. Methods, types and instance variables have no reference
   # index, so their occurrences cannot be computed without a full compilation.
   class Occurrences
-    record Occurrence, range : LSP::Range, write : Bool
+    record Occurrence, range : LSP::Range, write : Bool, declaration : Bool = false
 
     getter occurrences : Array(Occurrence)
 
@@ -190,12 +204,16 @@ module Marmennill::Lightweight
       getter occurrences = [] of Occurrence
 
       def initialize(@name : String, @lines : Array(String))
+        @declared = false
       end
 
       def collect(scope : Crystal::ASTNode) : Array(Occurrence)
         args, body = scope_parts(scope)
         args.each do |arg|
-          record(arg.location, write: true, name: arg.name)
+          if arg.name == @name && arg.location
+            @declared = true
+            record(arg.location, write: true, name: arg.name, declaration: true)
+          end
           arg.default_value.try &.accept(self)
         end
 
@@ -212,7 +230,7 @@ module Marmennill::Lightweight
 
       def visit(node : Crystal::Assign | Crystal::OpAssign)
         if target = node.target.as?(Crystal::Var)
-          record(target.location, write: true, name: target.name)
+          record_write(target.location, target.name)
         else
           # `obj.attribute = value`: the target may read the renamed variable.
           node.target.accept(self)
@@ -224,7 +242,7 @@ module Marmennill::Lightweight
       def visit(node : Crystal::MultiAssign)
         node.targets.each do |target|
           if var = target.as?(Crystal::Var)
-            record(var.location, write: true, name: var.name)
+            record_write(var.location, var.name)
           else
             target.accept(self)
           end
@@ -235,7 +253,7 @@ module Marmennill::Lightweight
 
       def visit(node : Crystal::TypeDeclaration)
         if var = node.var.as?(Crystal::Var)
-          record(var.location, write: true, name: var.name)
+          record_write(var.location, var.name)
         else
           node.var.accept(self)
         end
@@ -270,13 +288,21 @@ module Marmennill::Lightweight
         true
       end
 
-      private def record(location : Crystal::Location?, *, write : Bool, name : String?) : Nil
+      private def record_write(location : Crystal::Location?, name : String?) : Nil
+        return unless name && name == @name && location
+        is_decl = !@declared
+        @declared = true
+        record(location, write: true, name: name, declaration: is_decl)
+      end
+
+      private def record(location : Crystal::Location?, *, write : Bool, name : String?, declaration : Bool = false) : Nil
         return unless name && name == @name
         return unless location
 
         occurrences << Occurrence.new(
           range: Utils.lsp_range(@lines, location, @name.size),
           write: write,
+          declaration: declaration,
         )
       end
     end

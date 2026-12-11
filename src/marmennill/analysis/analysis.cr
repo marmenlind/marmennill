@@ -1,4 +1,5 @@
 require "../diagnostics"
+require "../compiler_queue"
 require "./cursor_visitor"
 require "./submodule_visitor"
 
@@ -53,28 +54,47 @@ module Marmennill::Analysis
   end
 
   # Compile a target *file_uri*.
-  def self.compile(server : LSP::Server, file_uri : URI, *, lib_path : String? = nil, file_overrides : Hash(String, String)? = nil, ignore_diagnostics = false, wants_doc = false, fail_fast = false, top_level = false, compiler_flags : Array(String) = [] of String, diagnostics : Diagnostics? = nil) : Crystal::Compiler::Result?
+  def self.compile(server : LSP::Server, file_uri : URI, *, lib_path : String? = nil, file_overrides : Hash(String, String)? = nil, ignore_diagnostics = false, wants_doc = false, fail_fast = false, top_level = false, compiler_flags : Array(String) = [] of String, diagnostics : Diagnostics? = nil, priority : CompilerQueue::Priority = CompilerQueue::Priority::Save, coalesce_key : String? = nil, stale : (-> Bool)? = nil) : Crystal::Compiler::Result?
     if file_uri.scheme == "file"
       file = File.new file_uri.decoded_path
       sources = [
         Crystal::Compiler::Source.new(file_uri.decoded_path, file.gets_to_end),
       ]
       file.close
-      self.compile(server, sources, lib_path: lib_path, file_overrides: file_overrides, ignore_diagnostics: ignore_diagnostics, wants_doc: wants_doc, fail_fast: fail_fast, top_level: top_level, compiler_flags: compiler_flags, diagnostics: diagnostics)
+      self.compile(server, sources, lib_path: lib_path, file_overrides: file_overrides, ignore_diagnostics: ignore_diagnostics, wants_doc: wants_doc, fail_fast: fail_fast, top_level: top_level, compiler_flags: compiler_flags, diagnostics: diagnostics, priority: priority, coalesce_key: coalesce_key, stale: stale)
     end
   end
 
-  # Compile an array of *sources*.
-  def self.compile(server : LSP::Server, sources : Array(Crystal::Compiler::Source), *, lib_path : String? = nil, file_overrides : Hash(String, String)? = nil, ignore_diagnostics = false, wants_doc = false, fail_fast = false, top_level = false, compiler_flags : Array(String) = [] of String, diagnostics : Diagnostics? = nil)
-    reports = diagnostics || Diagnostics.new
-    reply_channel = Channel(Crystal::Compiler::Result | Exception).new
+  # Compile an array of *sources* through the reentrant single-slot compiler queue.
+  def self.compile(server : LSP::Server, sources : Array(Crystal::Compiler::Source), *, lib_path : String? = nil, file_overrides : Hash(String, String)? = nil, ignore_diagnostics = false, wants_doc = false, fail_fast = false, top_level = false, compiler_flags : Array(String) = [] of String, diagnostics : Diagnostics? = nil, priority : CompilerQueue::Priority = CompilerQueue::Priority::Save, coalesce_key : String? = nil, stale : (-> Bool)? = nil) : Crystal::Compiler::Result?
+    if CompilerQueue.instance.owned_by_current?
+      return CompilerQueue.instance.run(priority: priority, coalesce_key: coalesce_key, stale: stale) do
+        compile_in_slot(server, sources, lib_path: lib_path, file_overrides: file_overrides, ignore_diagnostics: ignore_diagnostics, wants_doc: wants_doc, fail_fast: fail_fast, top_level: top_level, compiler_flags: compiler_flags, diagnostics: diagnostics)
+      end
+    end
 
-    # LSP::Log.info { "sources: #{sources.map(&.filename)}" }
-    # LSP::Log.info { "lib_path: #{lib_path}" }
+    slot_channel = Channel(Crystal::Compiler::Result | Exception | Nil).new(1)
+    spawn_dedicated do
+      begin
+        res = CompilerQueue.instance.run(priority: priority, coalesce_key: coalesce_key, stale: stale) do
+          compile_in_slot(server, sources, lib_path: lib_path, file_overrides: file_overrides, ignore_diagnostics: ignore_diagnostics, wants_doc: wants_doc, fail_fast: fail_fast, top_level: top_level, compiler_flags: compiler_flags, diagnostics: diagnostics)
+        end
+        slot_channel.send(res)
+      rescue ex : Exception
+        slot_channel.send(ex)
+      end
+    end
+    reply = slot_channel.receive
+    raise reply if reply.is_a?(Exception)
+    reply
+  end
+
+  private def self.compile_in_slot(server : LSP::Server, sources : Array(Crystal::Compiler::Source), *, lib_path : String? = nil, file_overrides : Hash(String, String)? = nil, ignore_diagnostics = false, wants_doc = false, fail_fast = false, top_level = false, compiler_flags : Array(String) = [] of String, diagnostics : Diagnostics? = nil) : Crystal::Compiler::Result?
+    reports = diagnostics || Diagnostics.new
     LSP::Log.info { "compiler_flags: #{compiler_flags}" }
 
-    # Delegate heavy processing to a separate thread.
-    spawn_dedicated do
+    reports.completed = true
+    result = begin
       dev_null = File.open(File::NULL, "w")
       compiler = Crystal::Compiler.new
       compiler.no_codegen = true
@@ -104,15 +124,10 @@ module Marmennill::Analysis
           compiler.error_tolerant_compile(sources, "")
         end
       end
-      reply_channel.send(reply)
-    rescue e : Exception
-      reply_channel.send(e)
+      reply
     ensure
       dev_null.try &.close
     end
-    result = reply_channel.receive
-
-    raise result if result.is_a? Exception
 
     unless ignore_diagnostics
       result.program.requires.each do |path|
@@ -170,6 +185,7 @@ module Marmennill::Analysis
 
   # Return the possible definition for the node at the given *location*.
   def self.definitions_at_cursor(result : Crystal::Compiler::Result, location : Crystal::Location) : Definitions?
+    cursor_column = location.column_number
     nodes, context = CursorVisitor.new(location).process(result)
     nodes.last?.try { |node|
       LSP::Log.debug { "Class of node at cursor: #{node.class} " }
@@ -177,14 +193,11 @@ module Marmennill::Analysis
         if node.is_a? Crystal::Call
           if (defs = node.target_defs)
             defs.compact_map { |d|
-              start_location = d.location.try { |loc| loc.expanded_location || loc }.not_nil!
-              end_location = d.end_location.try { |loc| loc.expanded_location || loc }.not_nil!
-              {start_location, end_location}
+              next unless start_location = Utils.definition_origin(d.location) || d.name_location || d.end_location
+              {start_location, d.end_location || start_location}
             }
-          elsif (expanded_macro = node.expanded_macro)
-            start_location = expanded_macro.location.try { |loc| loc.expanded_location || loc }.not_nil!
-            end_location = expanded_macro.end_location.try { |loc| loc.expanded_location || loc } || start_location
-            [{start_location, end_location}]
+          elsif (expanded_macro = node.expanded_macro) && (start_location = expanded_macro.location)
+            [{start_location, expanded_macro.end_location || start_location}]
           end
         elsif node.is_a? Crystal::Require
           location = node.location
@@ -200,7 +213,7 @@ module Marmennill::Analysis
             {location, location}
           }
         elsif node.is_a? Crystal::Path
-          Utils.locations_from_path(node, nodes)
+          Utils.locations_from_path(node, nodes, cursor_column: cursor_column, program: result.program)
         elsif node.is_a? Crystal::Union
           Utils.locations_from_union(node, nodes)
         elsif node.is_a? Crystal::Var

@@ -9,6 +9,33 @@ module Marmennill::Lightweight
         new(file, loc.line_number, loc.column_number, method.name)
       end
     end
+
+    def definition_in(ast : Crystal::ASTNode) : Crystal::Def?
+      finder = FindDef.new(self)
+      ast.accept(finder)
+      finder.definition
+    end
+
+    private class FindDef < Crystal::Visitor
+      getter definition : Crystal::Def?
+
+      def initialize(@site : MethodSite)
+      end
+
+      def visit_any(node)
+        !@definition && (node.location.try(&.line_number) || 0) <= @site.line &&
+          (node.end_location.try(&.line_number) || Int32::MAX) >= @site.line
+      end
+
+      def visit(node : Crystal::Def)
+        @definition = node if MethodSite.for(node, @site.filename) == @site
+        false
+      end
+
+      def visit(node : Crystal::ASTNode)
+        true
+      end
+    end
   end
 
   class SummaryType
@@ -35,7 +62,7 @@ module Marmennill::Lightweight
 
       def add_argument(name : String, type : Crystal::Type)
         types = arguments[name] ||= [] of String
-        TypeUtils.expand_type_names(type.to_s).each do |raw|
+        TypeUtils.expand_type_names(TypeUtils.semantic_type_name(type)).each do |raw|
           value = raw.lchop("::")
           types << value unless types.includes?(value)
         end
@@ -141,7 +168,7 @@ module Marmennill::Lightweight
       type.all_instance_vars.each do |name, ivar|
         if ivar_type = ivar.type?
           key = name.starts_with?('@') ? name : "@#{name}"
-          fields[key] = TypeUtils.expand_type_names(ivar_type.to_s)
+          fields[key] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(ivar_type))
         end
       end
     rescue
@@ -159,7 +186,7 @@ module Marmennill::Lightweight
         begin
           metaclass.all_class_vars.each do |name, cvar|
             if cvar_type = cvar.type?
-              summary_type.class_vars[name] = TypeUtils.expand_type_names(cvar_type.to_s)
+              summary_type.class_vars[name] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(cvar_type))
             end
           end
         rescue
@@ -169,17 +196,10 @@ module Marmennill::Lightweight
 
     private def summarize_typed_def(type : Crystal::Type, typed_def : Crystal::Def)
       owner_name, class_method = owner_info(type)
-      return_type = typed_def.type?.try(&.to_s) || typed_def.body.type?.try(&.to_s)
-      return unless return_type
+      return unless return_type = typed_def.type? || typed_def.body.type?
 
       summary_type = ensure_type(owner_name)
-      location = typed_def.location
-      name_location = typed_def.name_location
-      if location && location.filename.is_a?(Crystal::VirtualFile)
-        if expanded = location.expanded_location
-          name_location = expanded
-        end
-      end
+      name_location, name_size = Lightweight.method_name_origin(typed_def)
       method = MethodInfo.new(
         name: typed_def.name.to_s,
         owner: owner_name,
@@ -188,12 +208,12 @@ module Marmennill::Lightweight
           restriction = arg.type?.try(&.to_s) || arg.restriction.try(&.to_s)
           ArgInfo.new(name: arg.name.to_s, restriction: restriction)
         },
-        return_type: return_type,
+        return_type: TypeUtils.semantic_type_name(return_type),
         class_method: class_method,
         doc: typed_def.doc,
-        location: Lightweight.source_location(location),
-        name_location: Lightweight.source_location(name_location),
-        name_size: typed_def.name.to_s.size,
+        location: Lightweight.source_location(typed_def.location),
+        name_location: name_location,
+        name_size: name_size,
         yields: !!typed_def.block_arity,
       )
 

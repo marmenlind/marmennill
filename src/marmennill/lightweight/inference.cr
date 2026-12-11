@@ -10,6 +10,7 @@ module Marmennill::Lightweight
     include ArgumentSeeding
 
     getter local_types = {} of String => Array(String)
+    @caller_witness_vars = Set(String).new
     getter instance_var_types = {} of String => Array(String)
     getter class_var_types = {} of String => Array(String)
     getter current_def : Crystal::Def?
@@ -36,10 +37,11 @@ module Marmennill::Lightweight
 
       locate_context(ast)
       if current_def = @current_def
-        @method_body = body = @query.method_body(current_def, @filename)
+        @method_body = body = @query.method_body(current_def, @filename, @current_type_name)
         seed_arg_types(current_def, ast, body)
         @method_body = nil
         seed_type_vars_from_summary
+        virtual_fields = @instance_var_types.select { |_, types| types.any?(&.includes?('+')) }
         seed_indexed_ivar_types
         process_initialize_defs(ast) unless class_method_context? || current_def.name == "initialize"
         # Class-level statements before the cursor's def (constants like
@@ -48,7 +50,11 @@ module Marmennill::Lightweight
         if type_body = @current_type_body
           process_node(type_body, apply_cursor_bounds: true)
         end
+        @instance_var_types.merge!(virtual_fields)
         @method_body = body
+        if body && !body.bindings.empty? && body.fields.empty?
+          @instance_var_types.transform_values! { |types| types.flat_map { |type| specialized_body_types(type) || [type] }.uniq }
+        end
         if fields = body.try(&.instance_vars)
           @instance_var_types.merge!(fields)
         end
@@ -68,6 +74,14 @@ module Marmennill::Lightweight
       self
     rescue Crystal::SyntaxException
       nil
+    end
+
+    def mark_caller_witness_var(name : String)
+      @caller_witness_vars << name
+    end
+
+    def from_caller_witness?(name : String) : Bool
+      @caller_witness_vars.includes?(name)
     end
 
     def types_for(name : String, *, at_cursor = false) : Array(String)
@@ -98,7 +112,7 @@ module Marmennill::Lightweight
         return inherited unless inherited.empty?
         @query.methods_for(type_name, class_method: class_method_context?).each do |method|
           if method.name == name.lchop('@') && (return_type = method.return_type)
-            return resolve_type_names(TypeUtils.expand_type_names(return_type))
+            return resolve_type_names(return_type)
           end
         end
       end
@@ -112,7 +126,7 @@ module Marmennill::Lightweight
       if type_name = @current_type_name
         @query.methods_for(type_name, class_method: true).each do |method|
           if method.name == name.lchop("@@") && (return_type = method.return_type)
-            return resolve_type_names(TypeUtils.expand_type_names(return_type))
+            return resolve_type_names(return_type)
           end
         end
       end
@@ -124,7 +138,7 @@ module Marmennill::Lightweight
     end
 
     def self_types : {Array(String), Bool}
-      if type_name = @yield_receiver || @current_type_name
+      if type_name = @yield_receiver || @result_self_type || @current_type_name
         {[type_name], class_method_context?}
       else
         {[] of String, false}
@@ -1076,9 +1090,12 @@ module Marmennill::Lightweight
           return_types.concat(type_returns)
         end
       else
-        if type_name = @yield_receiver || @current_type_name
+        local_method = nil.as(MethodInfo?)
+        if (type_name = @yield_receiver || @current_type_name) && !node.global?
           found = @query.methods_named(type_name, node.name, class_method: class_method_context?)
-          applicable_methods(found, type_name, node).each do |method|
+          applicable = applicable_methods(found, type_name, node)
+          local_method = applicable.first if applicable.size == 1
+          applicable.each do |method|
             return_types.concat(method_return_types(method, node, type_name))
           end
           if return_types.empty? && !class_method_context? && @query.abstract_or_module?(type_name)
@@ -1097,13 +1114,8 @@ module Marmennill::Lightweight
           end
         end
 
-        # A same-file self-call whose def declares no return type
-        # (`operator = preceding_period(...)` ending in a `find`): infer
-        # the def body's last expression.
-        if return_types.empty?
-          if def_node = find_same_file_def(node.name)
-            return_types.concat(same_file_def_last_expression_types(def_node))
-          end
+        if return_types.empty? && (definition = find_same_file_def(node, local_method))
+          return_types.concat(same_file_def_last_expression_types(definition))
         end
       end
 
@@ -1146,6 +1158,26 @@ module Marmennill::Lightweight
       same_file_def_result(def_node) { |body| infer_expression_result_types(body) } || [] of String
     end
 
+    private def find_same_file_def(call : Crystal::Call, selected : MethodInfo? = nil) : Crystal::Def?
+      return if call.obj || call.block || call.block_arg || !(ast = @ast)
+      unless selected
+        owner = call.global? ? nil : (@yield_receiver || @current_type_name)
+        candidates = if owner
+                       methods = @query.methods_named(owner, call.name, class_method: class_method_context?)
+                       applicable_methods(methods, owner, call)
+                     else
+                       [] of MethodInfo
+                     end
+        if candidates.empty?
+          methods = @query.top_level_methods.select { |method| method.name == call.name }
+          candidates = applicable_methods(methods, "::", call)
+        end
+        selected = candidates.first if candidates.size == 1
+      end
+      return unless selected && selected.accepts?(call) && (site = MethodSite.for(selected))
+      site.definition_in(ast) if site.filename == (@filename || "")
+    end
+
     private def same_file_def_result(def_node : Crystal::Def, & : Crystal::ASTNode -> T) : T? forall T
       return unless @visiting_same_file_defs.add?(def_node.object_id)
       body = def_node.body
@@ -1171,32 +1203,6 @@ module Marmennill::Lightweight
         restore_state(saved_state)
         @visiting_same_file_defs.delete(def_node.object_id)
       end
-    end
-
-    # Finds the first same-file def matching `name` (any enclosing type):
-    # used to infer the return of self-calls whose defs omit the return
-    # type restriction.
-    private def find_same_file_def(name : String) : Crystal::Def?
-      return nil unless ast = @ast
-
-      found = nil.as(Crystal::Def?)
-      finder = uninitialized Proc(Crystal::ASTNode, Nil)
-      finder = ->(node : Crystal::ASTNode) do
-        case node
-        when Crystal::Def
-          # The last overload wins: `compile`'s first overload just
-          # delegates to the second, whose body carries the value.
-          found = node if node.name == name && !node.receiver
-        when Crystal::Expressions
-          node.expressions.each { |expression| finder.call(expression) }
-        when Crystal::ClassDef, Crystal::ModuleDef
-          finder.call(node.body)
-        when Crystal::VisibilityModifier
-          finder.call(node.exp)
-        end
-      end
-      finder.call(ast)
-      found
     end
 
     private def resolve_type_names(type_names : Array(String), namespace : String? = @current_type_name) : Array(String)
@@ -1854,13 +1860,11 @@ module Marmennill::Lightweight
 
       type.ivars.each do |name, type_names|
         next if @instance_var_types.has_key?(name)
-        # Raw declarations carry unions (`URI?`, `URI | ::Nil`): expand and
-        # namespace-resolve them so receiver lookups see plain type names.
-        @instance_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(TypeUtils.expand_type_names(type_name)) }.uniq
+        @instance_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(type_name) }.uniq
       end
       type.class_vars.each do |name, type_names|
         next if @class_var_types.has_key?(name)
-        @class_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(TypeUtils.expand_type_names(type_name)) }.uniq
+        @class_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(type_name) }.uniq
       end
     end
 

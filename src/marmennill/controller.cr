@@ -3,13 +3,16 @@ require "./workspace"
 class Marmennill::Controller
   # The project workspace.
   getter! workspace : Workspace
-  # A list of requests that are pending, used when receiving a cancel request.
+  # Pending & pre-spawn cancelled request IDs, guarded atomically across fibers.
+  @requests_lock = Mutex.new
   @pending_requests : Set(LSP::RequestMessage::RequestId) = Set(LSP::RequestMessage::RequestId).new
+  @cancelled_requests = Set(LSP::RequestMessage::RequestId).new
+  MAX_CANCELLED_TRACKED = 256
   # Used to process certain requests synchronously.
   @documents_lock = Mutex.new
 
-  def initialize(@server : LSP::Server)
-    @server.start(self)
+  def initialize(@server : LSP::Server, *, start : Bool = true)
+    @server.start(self) if start
   end
 
   def on_init(init_params : LSP::InitializeParams) : Nil
@@ -34,7 +37,7 @@ class Marmennill::Controller
       workspace.projects.each do |p|
         if (entry_point = p.entry_point?)
           LSP::Log.info { "[compile] startup: #{entry_point.decoded_path}" }
-          workspace.compile(@server, entry_point, wants_doc: true)
+          workspace.compile(@server, entry_point, wants_doc: true, priority: CompilerQueue::Priority::Startup)
         end
       end
     end
@@ -43,7 +46,17 @@ class Marmennill::Controller
   # The compiler unfortunately prevents declaring the following signature for the time being:
   # def on_request(message : LSP::RequestMessage(T)) : T forall T
   def on_request(message : LSP::RequestMessage)
-    @pending_requests << message.id
+    pre_cancelled = @requests_lock.synchronize do
+      if @cancelled_requests.delete(message.id)
+        true
+      else
+        @pending_requests << message.id
+        false
+      end
+    end
+    raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if pre_cancelled
+
+    cancelled = ->{ @requests_lock.synchronize { !@pending_requests.includes?(message.id) } }
     case message
     when LSP::DocumentFormattingRequest
       @documents_lock.synchronize {
@@ -76,9 +89,17 @@ class Marmennill::Controller
       file_uri = URI.parse message.params.text_document.uri
       workspace.hover(@server, file_uri, message.params.position)
     when LSP::DefinitionRequest
-      return nil unless @pending_requests.includes? message.id
+      raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.call
       file_uri = URI.parse message.params.text_document.uri
       workspace.definitions(@server, file_uri, message.params.position)
+    when LSP::TypeDefinitionRequest
+      raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.call
+      file_uri = URI.parse message.params.text_document.uri
+      workspace.type_definitions(@server, file_uri, message.params.position, cancelled: cancelled)
+    when LSP::ReferencesRequest
+      raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.call
+      file_uri = URI.parse message.params.text_document.uri
+      workspace.references(@server, file_uri, message.params.position, include_declaration: message.params.context.include_declaration, cancelled: cancelled)
     when LSP::CompletionRequest
       return nil unless @pending_requests.includes? message.id
       file_uri = URI.parse message.params.text_document.uri
@@ -137,7 +158,10 @@ class Marmennill::Controller
     LSP::Log.warn(exception: e) { e.to_s }
     nil
   ensure
-    @pending_requests.delete message.id
+    @requests_lock.synchronize do
+      @pending_requests.delete(message.id)
+      @cancelled_requests.delete(message.id)
+    end
   end
 
   def on_notification(message : LSP::NotificationMessage) : Nil
@@ -167,10 +191,16 @@ class Marmennill::Controller
           parsed_uri,
           discard_nil_cached_result: true,
           wants_doc: true,
+          priority: CompilerQueue::Priority::Save,
         )
       end
     when LSP::CancelNotification
-      @pending_requests.delete message.params.id
+      @requests_lock.synchronize do
+        unless @pending_requests.delete(message.params.id)
+          @cancelled_requests.clear if @cancelled_requests.size >= MAX_CANCELLED_TRACKED
+          @cancelled_requests << message.params.id
+        end
+      end
     end
   rescue e : Crystal::TypeException
     LSP::Log.warn(exception: e) { e.to_s }

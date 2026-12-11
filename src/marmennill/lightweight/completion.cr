@@ -17,11 +17,11 @@ module Marmennill::Lightweight
 
     # Computes the completion items and their miss reason in a single pass,
     # so that workspace logging does not double the cost of a miss.
-    def self.complete_and_reason(source : String, line_number : Int32, context : Marmennill::CompletionContext, query : Query) : {Array(LSP::CompletionItem)?, String}
-      new(source, line_number, context, query).complete_or_reason
+    def self.complete_and_reason(source : String, line_number : Int32, context : Marmennill::CompletionContext, query : Query, *, filename : String? = nil) : {Array(LSP::CompletionItem)?, String}
+      new(source, line_number, context, query, filename).complete_or_reason
     end
 
-    def initialize(@source : String, @line_number : Int32, @context : Marmennill::CompletionContext, @query : Query)
+    def initialize(@source : String, @line_number : Int32, @context : Marmennill::CompletionContext, @query : Query, @filename : String? = nil)
     end
 
     def complete_or_reason : {Array(LSP::CompletionItem)?, String}
@@ -50,7 +50,7 @@ module Marmennill::Lightweight
     private def complete_methods : Array(LSP::CompletionItem)?
       receiver = receiver_expression
 
-      type_names, class_method = Resolver.receiver_call(@source, @line_number, @context.analysis_column, receiver, @query)
+      type_names, class_method = Resolver.receiver_call(@source, @line_number, @context.analysis_column, receiver, @query, filename: @filename)
       return if type_names.empty?
 
       items = [] of LSP::CompletionItem
@@ -86,7 +86,7 @@ module Marmennill::Lightweight
         # The replace range now includes the sigil, so the fragment does
         # too: strip it before matching against the bare ivar names.
         fragment = fragment.lchop('@').lchop('@')
-        inference = Inference.for(@source, @line_number + 1, @context.analysis_column + 1, @query)
+        inference = Inference.for(@source, @line_number + 1, @context.analysis_column + 1, @query, filename: @filename)
         if inference
           inference.instance_var_types.each_key do |name|
             next unless name.lchop('@').starts_with?(fragment)
@@ -150,7 +150,7 @@ module Marmennill::Lightweight
         return items
       end
 
-      inference = Inference.for(@source, @line_number + 1, @context.analysis_column + 1, @query)
+      inference = Inference.for(@source, @line_number + 1, @context.analysis_column + 1, @query, filename: @filename)
 
       if fragment.empty? || "self".starts_with?(fragment)
         items << variable_completion_item("self", kind: LSP::CompletionItemKind::Variable, detail: self_completion_detail(inference), insert_text: "self")

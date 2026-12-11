@@ -125,7 +125,7 @@ module Marmennill::Lightweight
         end
         return preserved
       end
-      if (def_node = find_same_file_def(node.name)) && def_node.return_type.nil?
+      if (def_node = find_same_file_def(node)) && def_node.return_type.nil?
         return same_file_def_result(def_node) { |body| exact_expression_result_types(body) } || Set(String).new
       end
       Set(String).new

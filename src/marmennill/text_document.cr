@@ -17,11 +17,14 @@ class Marmennill::TextDocument
   # version, in arrival order.
   @pending_changes = [] of {Int32, String, LSP::Range}
   getter? project : Project?
-  getter? dirty = false
-  getter saved_mtime : Time?
-  @saved_contents : String?
+  @@next_open_token = Atomic(UInt64).new(0_u64)
 
-  def initialize(@uri, @project, contents : String)
+  getter? dirty = false
+  getter open_token : UInt64 = @@next_open_token.add(1_u64) + 1_u64
+  getter saved_mtime : Time?
+  getter saved_contents : String?
+
+  def initialize(@uri, @project, contents : String, @version : Int32? = nil)
     self.contents = contents
     @dirty = false
     @saved_contents = read_saved_contents(contents)
