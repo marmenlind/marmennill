@@ -115,6 +115,8 @@ describe "Marmennill::Lightweight::PreludeIndex cache" do
       owner: "::",
       args: [] of Marmennill::Lightweight::ArgInfo,
       return_type: nil,
+      location: Crystal::Location.new("/source.cr", 1, 1),
+      name_location: Crystal::Location.new("/source.cr", 1, 5),
       yields: true,
       yield_body: "def top_level_probe\n  yield \"café\"\nend",
       double_splat: Marmennill::Lightweight::ArgInfo.new(name: "kwargs", restriction: nil),
@@ -137,6 +139,7 @@ describe "Marmennill::Lightweight::PreludeIndex cache" do
       method.block_arg.not_nil!.name.should eq("block")
 
       top_level = loaded.top_level_methods.first
+      Marmennill::Lightweight::MethodSite.for(top_level).should eq(Marmennill::Lightweight::MethodSite.new("/source.cr", 1, 5, "top_level_probe"))
       top_level.yield_body.should eq(index.top_level_methods.first.yield_body)
       top_level.double_splat.not_nil!.name.should eq("kwargs")
       top_level.double_splat.not_nil!.restriction.should be_nil

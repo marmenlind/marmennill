@@ -3,17 +3,20 @@ require "file_utils"
 require "../src/marmennill/requires"
 require "../src/marmennill/main"
 
-private def with_workspace_document(source : String, &)
+private def with_workspace_document(source : String, *, library = false, &)
   root = File.join(Dir.tempdir, "marmennill-workspace-interactive-#{Random::Secure.hex(8)}")
   Dir.mkdir_p(root)
-  path = File.join(root, "src", "main.cr")
+  path = File.join(root, "src", library ? "workspace_interactive.cr" : "main.cr")
   Dir.mkdir_p(File.dirname(path))
-  File.write(File.join(root, "shard.yml"), <<-YAML)
-    name: workspace_interactive
-    targets:
-      workspace_interactive:
-        main: src/main.cr
-  YAML
+  manifest = "name: workspace_interactive\n"
+  unless library
+    manifest += <<-YAML
+      targets:
+        workspace_interactive:
+          main: src/main.cr
+      YAML
+  end
+  File.write(File.join(root, "shard.yml"), manifest)
   File.write(path, source)
 
   begin
@@ -245,6 +248,82 @@ describe Marmennill::Workspace do
       edited = provider.sub("label = \"default\"", "label = 1.5")
       change_diagnostics_document(server, workspace, provider_uri, edited, 2)
       hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: Float64, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+    end
+  end
+
+  it "replays selected folds with a stable accumulator in an uncompiled library" do
+    source = <<-CRYSTAL
+      module Results
+        def self.totals(unbound)
+          unsigned = [1_u64, 2_u64]
+          unsigned.sum { |element| element }
+          unsigned.reduce(0_u64) { |memo, element| memo + element }
+          unsigned.reduce(0_u64) { |memo, element| unbound }
+          [1, 2].reduce(0) { |memo, element| memo + element }
+        end
+      end
+      CRYSTAL
+
+    with_workspace_document(source, library: true) do |server, workspace, uri|
+      workspace.projects.first.library_mode?.should be_true
+      lines = source.lines
+      cases = [{3, "sum", "UInt64"}, {4, "reduce", "UInt64"}, {5, "reduce", nil}, {6, "reduce", "Int32"}]
+      cases.each do |line, token, result_type|
+        position = LSP::Position.new(line: line, character: lines[line].index!(token))
+        hover = workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
+        targets = workspace.type_definitions(server, uri, position)
+        if result_type
+          hover.should end_with(" : #{result_type}")
+          targets.any? do |location|
+            path = URI.parse(location.uri).decoded_path
+            path.ends_with?("/int.cr") && File.read_lines(path)[location.range.start.line].includes?("struct #{result_type}")
+          end.should be_true
+        else
+          hover.should end_with("#reduce(memo)")
+          targets.should be_empty
+        end
+      end
+    end
+  end
+
+  it "uses a source call result as the receiver of the next selected call" do
+    source = <<-CRYSTAL
+      module Participant
+        abstract def names : Array(String)
+      end
+
+      class Group
+        include Participant
+
+        def names : Array(String)
+          ["name"]
+        end
+      end
+
+      class Directory
+        @group : Participant? = Group.new
+
+        def names
+          local = @group.try(&.names)
+          local || [] of String
+        end
+      end
+
+      directory = Directory.new
+      directory.names.any? { |name| name.empty? }
+      directory.names.reject { |name| name.empty? }
+      CRYSTAL
+
+    with_workspace_document(source) do |server, workspace, uri|
+      {"any?" => {"Bool", "/bool.cr"}, "reject" => {"Array(String)", "/array.cr"}}.each do |token, (result_type, suffix)|
+        lines = source.lines
+        line = lines.index!(&.starts_with?("directory.names.#{token}"))
+        position = LSP::Position.new(line: line, character: lines[line].index!(token))
+        hover = workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
+        hover.should end_with(" : #{result_type}")
+        targets = workspace.type_definitions(server, uri, position)
+        targets.any? { |location| URI.parse(location.uri).decoded_path.ends_with?(suffix) }.should be_true
+      end
     end
   end
 

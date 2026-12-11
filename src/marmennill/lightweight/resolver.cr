@@ -1,4 +1,4 @@
-require "./inference"
+require "./call_result"
 require "./document_facts"
 require "./type_utils"
 require "./query"
@@ -49,7 +49,7 @@ module Marmennill::Lightweight
       call_at(inference, line + 1, column + 1).try { |call| inference.super_method(call) }
     end
 
-    def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query, *, filename : String? = nil)
+    def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query, *, filename : String? = nil, read_source : Proc(String, String?)? = nil)
       inference = Inference.for(source, line + 1, column + 2, query, filename: filename)
       call = call_at(inference, line + 1, column + 2)
       if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral))
@@ -57,6 +57,12 @@ module Marmennill::Lightweight
         return {types, inference.class_receiver?(obj.single_expression), call, inference} unless types.empty?
       end
       types, class_method = receiver_types(source, line, column, receiver, query, inference)
+      if types.empty? && read_source && inference && (receiver_node = call.try(&.obj).as?(Crystal::Call))
+        inferred = inference.source_receiver_types(receiver_node, read_source)
+        instances, metaclasses = inferred.partition { |type| !type.ends_with?(".class") }
+        return {instances, false, call, inference} if metaclasses.empty? && !instances.empty?
+        return {metaclasses.map(&.rchop(".class")), true, call, inference} if instances.empty? && !metaclasses.empty?
+      end
       {types, class_method, call, inference}
     end
 

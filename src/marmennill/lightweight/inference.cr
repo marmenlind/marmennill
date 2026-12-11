@@ -612,10 +612,10 @@ module Marmennill::Lightweight
       end
     end
 
-    private def seed_block_arg_types(node : Crystal::Call, block : Crystal::Block, object_types : Array(String)? = nil, method : MethodInfo? = nil) : Array(String)
+    private def seed_block_arg_types(node : Crystal::Call, block : Crystal::Block, object_types : Array(String)? = nil, method : MethodInfo? = nil, *, inputs : Array(Array(String))? = nil) : Array(String)
       return [] of String if block.args.empty?
 
-      arg_types = block_argument_types(node, object_types, method)
+      arg_types = inputs || block_argument_types(node, object_types, method)
       self_exact = if (node.name == "tap" || node.name == "try") && (obj = node.obj)
                      exact_types(obj).reject(&.==("Nil")).to_set
                    else
