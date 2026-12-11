@@ -136,6 +136,21 @@ class Marmennill::Project
     cached[2].try(&.for(definition, file, owner))
   end
 
+  def sources_calling(file : String, method : String, changes : Hash(String, String), prelude_imports : Hash(String, Array(String))?) : Hash(String, String)
+    callers = changes.dup
+    if snapshot = source_snapshot
+      snapshot.members.files.each do |path, data|
+        callers[path] ||= data.source if data.calls.includes?(method)
+      end
+    end
+    callers.delete(file)
+    unless callers.empty?
+      required = required_files(file, changes, prelude_imports)
+      callers.select! { |path, _| required.includes?(path) }
+    end
+    callers
+  end
+
   private def member_context(snapshot, changes, prelude)
     return unless entry = entry_point?
     required = required_files(entry.decoded_path, changes, prelude.try(&.imports))

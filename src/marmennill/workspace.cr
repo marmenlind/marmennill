@@ -400,12 +400,17 @@ class Marmennill::Workspace
             end
 
     if query && project && !query.source_member_body && (query.overlay? || !@semantic_cache.has_key?(project.entry_point?.to_s))
-      query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
-        changes = changed_dependencies(project, include_uncompiled: true).to_h do |doc|
+      source_changes = ->{
+        changed_dependencies(project, include_uncompiled: true).to_h do |doc|
           source = doc.same?(document) ? completion_source || doc.contents : doc.contents
           {doc.uri.decoded_path, source}
         end
-        project.member_body(definition, filename, owner, changes, prelude)
+      }
+      query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
+        project.member_body(definition, filename, owner, source_changes.call, prelude)
+      end
+      query.source_callers = ->(filename : String, method : String) do
+        project.sources_calling(filename, method, source_changes.call, prelude.try(&.imports))
       end
     end
     return query if completion_source
@@ -701,7 +706,7 @@ class Marmennill::Workspace
           project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports))
         }
       end
-      filename = file_uri.decoded_path if query && query.summary? && !query.overlay? && semantic_cache_allowed?(file_uri)
+      filename = body_filename(file_uri, query) if query
       locations, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, file_uri, position.line, position.character, query, scope, filename: filename)
       if locations
         LSP::Log.info { "[definitions] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }

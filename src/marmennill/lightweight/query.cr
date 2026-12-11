@@ -43,6 +43,7 @@ module Marmennill::Lightweight
     @untyped_arg_types : Hash(UntypedArgKey, UntypedArgEntry)? = nil
 
     property source_member_body : Proc(Crystal::Def, String, String, Summary::MethodBody?)?
+    property source_callers : Proc(String, String, Hash(String, String))?
 
     def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil)
     end

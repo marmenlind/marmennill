@@ -46,6 +46,11 @@ class Marmennill::Workspace
     @compiled_source_mtimes[path] = time
   end
 
+  def publish_compiler_result_for_test(project, result)
+    summary, index = build_lightweight_snapshot(result)
+    publish_project_snapshot(project, summary, index)
+  end
+
   def seed_result_cache(key : String, result : Crystal::Compiler::Result?)
     @result_cache.set(key, result)
   end
@@ -102,6 +107,104 @@ private def wait_for_workspace_notification(& : -> Bool)
 end
 
 describe Marmennill::Workspace do
+  it "resolves grouped shard getters from an untyped parameter across files" do
+    main = <<-CRYSTAL
+      require "wire"
+      require "./router"
+
+      class Client
+        @routers = [Router.new] of AbstractRouter
+
+        private def with_router(&)
+          if router = @routers[0]?
+            yield router
+          end
+        end
+
+        def route(input : Wire::Publish | Wire::Return)
+          case input
+          when Wire::Publish
+            forward(input)
+          when Wire::Return
+            OtherRouter.new.accept(input)
+          end
+        end
+
+        private def forward(input)
+          with_router &.accept(input)
+        end
+      end
+
+      Client.new.route(Wire::Publish.new("publish"))
+      Client.new.route(Wire::Return.new("return"))
+      CRYSTAL
+    router = <<-CRYSTAL
+      abstract class AbstractRouter
+      end
+
+      class Router < AbstractRouter
+        def accept(frame)
+          frame.topic
+          frame.durable
+        end
+
+        def typed(frame : Wire::Publish)
+          frame.topic
+        end
+      end
+
+      class OtherRouter
+        def accept(frame)
+          frame.topic
+        end
+      end
+      CRYSTAL
+    frames = <<-CRYSTAL
+      module Wire
+        struct Publish
+          getter topic, durable
+
+          def initialize(@topic : String, @durable = true)
+          end
+        end
+
+        struct Return
+          getter topic
+
+          def initialize(@topic : String)
+          end
+        end
+      end
+      CRYSTAL
+
+    with_workspace_document(main) do |server, workspace, main_uri, _|
+      project = workspace.projects.first
+      router_path = File.join(File.dirname(main_uri.decoded_path), "router.cr")
+      shard_path = File.join(project.default_lib_path, "wire", "src", "wire.cr")
+      Dir.mkdir_p(File.dirname(shard_path))
+      File.write(shard_path, frames)
+      File.write(router_path, router)
+      File.write(File.join(File.dirname(router_path), "unused.cr"), "Router.new.accept(Wire::Return.new(\"unused\") )")
+      router_uri = URI.parse("file://#{router_path}")
+      open_diagnostics_document(server, workspace, router_uri.to_s, router)
+      shard_uri = "file://#{shard_path}"
+      check = ->{
+        {5 => 2, 6 => 2, 10 => 2, 16 => 9}.each do |row, getter_row|
+          targets = workspace.definitions(server, router_uri, LSP::Position.new(line: row, character: 10)).as(Array(LSP::Location))
+          targets.map { |target| {target.uri, target.range.start.line, target.range.start.character, target.range.end.line, target.range.end.character} }
+            .should eq([{shard_uri, getter_row, 4, getter_row, 10}])
+        end
+      }
+
+      check.call
+      workspace.recalculate_dependencies(server, project)
+      check.call
+      result = Marmennill::Analysis.compile(server, main_uri, lib_path: project.default_lib_path, ignore_diagnostics: true).not_nil!
+      workspace.publish_compiler_result_for_test(project, result)
+      check.call
+    end
+  end
+
   it "scopes stdlib reopenings to the entry point, including unsaved shard imports" do
     root = File.join(Dir.tempdir, "marmennill-scoped-types-#{Random::Secure.hex(8)}")
     main = File.join(root, "src", "main.cr")

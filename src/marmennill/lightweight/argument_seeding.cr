@@ -25,20 +25,21 @@ module Marmennill::Lightweight
     end
 
     private record CallScope, node : Crystal::ASTNode, namespace : String?, calls = Set(UInt64).new
-    private record CallReplay, calls : Set(UInt64), seed : CallSiteSeed
+    private record CallReplay, calls : Set(UInt64), seed : CallSiteSeed, site : MethodSite?
 
     private class CallSiteCollector < Crystal::Visitor
       getter scopes = {} of UInt64 => CallScope
       getter? saw_call = false
       @namespace : String?
 
-      def initialize(@seed : CallSiteSeed, @scope : Crystal::ASTNode)
+      def initialize(@seed : CallSiteSeed, @scope : Crystal::ASTNode, @external = false)
       end
 
       def visit(node : Crystal::Call)
         return true unless node.name == @seed.definition.name && node.has_any_args? && @seed.method.accepts?(node)
         @saw_call = true
         return true if @seed.owner ? node.global? : node.obj
+        return true if @external && !node.obj && @namespace != @seed.owner
         scope = @scopes[@scope.object_id] ||= CallScope.new(@scope, @namespace)
         scope.calls << node.object_id
         true
@@ -118,7 +119,7 @@ module Marmennill::Lightweight
       call.named_args.try &.each { |arg| process_node(arg.value, apply_cursor_bounds: false) }
       call.block_arg.try { |arg| process_node(arg, apply_cursor_bounds: false) }
       if (replay = @call_replay) && replay.calls.delete(call.object_id)
-        without_pending_calls { record_call_site_arguments(call, replay.seed) }
+        without_pending_calls { record_call_site_arguments(call, replay.seed, replay.site) }
       end
       process_call(call, apply_cursor_bounds: false) unless pending_calls_resolved?
     end
@@ -147,15 +148,19 @@ module Marmennill::Lightweight
         double_splat: definition.double_splat.try { |arg| ArgInfo.new(arg.name, arg.restriction.try(&.to_s)) },
       )
       seed = CallSiteSeed.new(definition, untyped, owner, method)
-      collector = CallSiteCollector.new(seed, ast)
-      ast.accept(collector)
       top_level = @seeding_path.nil?
       path = @seeding_path || Set(UInt64).new
       added = path.add?(definition.object_id)
       begin
-        collector.scopes.each_value do |scope|
-          caller = Inference.new(@source, @line, @column, @query, @filename)
-          caller.replay_calls(ast, scope, seed, path)
+        collector = replay_argument_calls(ast, seed, path, @source, @filename)
+        if top_level && seed.types.empty? && owner && (filename = @filename) && (sources = @query.source_callers)
+          if (site = MethodSite.for(definition, filename)) && definition.visibility != Crystal::Visibility::Private
+            sources.call(filename, definition.name).each do |file, source|
+              parser = Crystal::Parser.new(source)
+              replay_argument_calls(parser.parse, seed, path, source, file, site)
+            rescue Crystal::SyntaxException
+            end
+          end
         end
       ensure
         path.delete(definition.object_id) if added
@@ -174,6 +179,16 @@ module Marmennill::Lightweight
       end
       @query.cache_untyped_arg_types(cache_key, {seed.types, seed.exact_map}) if cache_key && top_level
       seed.types.each { |name, types| set_local_types(name, types, seed.exact_map[name]?) }
+    end
+
+    private def replay_argument_calls(ast, seed, path, source, filename, site : MethodSite? = nil)
+      collector = CallSiteCollector.new(seed, ast, !site.nil?)
+      ast.accept(collector)
+      collector.scopes.each_value do |scope|
+        caller = Inference.new(source, @line, @column, @query, filename)
+        caller.replay_calls(ast, scope, seed, path, site)
+      end
+      collector
     end
 
     private def seed_inherited_arguments(seed : CallSiteSeed, missing : Array(Crystal::Arg))
@@ -249,7 +264,7 @@ module Marmennill::Lightweight
       @query.resolve_type_name(receiver.to_s, namespace) || receiver.to_s.lchop("::")
     end
 
-    private def calls_definition?(call, seed) : Bool
+    private def calls_definition?(call, seed, site : MethodSite?) : Bool
       unless owner = seed.owner
         caller = @current_type_name
         return call.global? || !caller || matching_receiver_methods(caller, call, class_method_context?).empty?
@@ -262,6 +277,13 @@ module Marmennill::Lightweight
       types.any? do |type|
         class_method = on_class || type.ends_with?(".class")
         type = type.rchop(".class")
+        if site
+          virtual = !receiver || !exact_types(receiver).includes?(type)
+          methods = @query.dispatch_methods(type, call.name, class_method: class_method, virtual: virtual) do |candidates, dispatch_type|
+            @query.applicable_methods(candidates, dispatch_type, call, strict: true) { |arg| argument_value_types(arg) }
+          end
+          next methods.any? { |method| method.class_method == target_class_method && method.owner.partition('(').first == owner && MethodSite.for(method) == site }
+        end
         if class_method == target_class_method
           next true if type.partition('(').first == owner
           next false unless @query.type_hierarchy_depths(type).any? { |ancestor, _| ancestor.partition('(').first == owner }
@@ -278,12 +300,12 @@ module Marmennill::Lightweight
       @query.match_receiver_methods(type, call, class_method: class_method) { |arg| argument_value_types(arg) }
     end
 
-    private def record_call_site_arguments(call : Crystal::Call, seed : CallSiteSeed)
+    private def record_call_site_arguments(call : Crystal::Call, seed : CallSiteSeed, site : MethodSite?)
       if (unseeded = @unseeded_caller_args) && (obj = call.obj) && uses_unseeded_var?(obj, unseeded)
         @needs_caller_args = true
         return
       end
-      return unless calls_definition?(call, seed)
+      return unless calls_definition?(call, seed, site)
       seed.matched = true
       seed.untyped.each do |arg|
         next unless value = call_arg_value(call, seed.definition, arg)
@@ -314,7 +336,7 @@ module Marmennill::Lightweight
       end
     end
 
-    protected def replay_calls(@ast : Crystal::ASTNode, scope : CallScope, seed : CallSiteSeed, path : Set(UInt64))
+    protected def replay_calls(@ast : Crystal::ASTNode, scope : CallScope, seed : CallSiteSeed, path : Set(UInt64), site : MethodSite?)
       node, namespace = scope.node, scope.namespace
       @current_type_name = namespace
       @seeding_path = path
@@ -348,7 +370,7 @@ module Marmennill::Lightweight
       scope_seed = CallSiteSeed.new(seed.definition, seed.untyped, seed.owner, seed.method)
       @unseeded_caller_args = unseeded_args
       @needs_caller_args = false
-      @call_replay = CallReplay.new(scope.calls.dup, scope_seed)
+      @call_replay = CallReplay.new(scope.calls.dup, scope_seed, site)
       replay_scope_body(node)
 
       if @needs_caller_args && initial && (definition = node.as?(Crystal::Def))
@@ -357,7 +379,7 @@ module Marmennill::Lightweight
         @needs_caller_args = false
         without_pending_calls { seed_arg_types(definition, @ast.not_nil!, body) }
         scope_seed = CallSiteSeed.new(seed.definition, seed.untyped, seed.owner, seed.method)
-        @call_replay = CallReplay.new(scope.calls.dup, scope_seed)
+        @call_replay = CallReplay.new(scope.calls.dup, scope_seed, site)
         replay_scope_body(node)
       end
 
