@@ -386,10 +386,8 @@ module Marmennill::Lightweight
           end
         end
       end
-      if spans.empty?
-        if span = DetachedSpan.from_location(type_info.name_location || type_info.location, name_size)
-          spans << span
-        end
+      if span = DetachedSpan.from_location(type_info.name_location || type_info.location, name_size)
+        spans << span unless spans.any? { |existing| existing.file == span.file && existing.start_line == span.start_line }
       end
       spans.each do |span|
         next unless File.file?(span.file)

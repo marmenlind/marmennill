@@ -3,6 +3,51 @@ require "../../src/marmennill/requires"
 require "../../src/marmennill/main"
 
 describe Marmennill::Lightweight::TypeDefinition do
+  it "includes reachable generic reopenings without crossing namespaces or request scope" do
+    root = File.join(Dir.tempdir, "tdef_reopenings_#{Random::Secure.hex(4)}")
+    Dir.mkdir(root)
+    files = {
+      "main.cr"       => "def use(params : Hash(String, String))\n  params\nend\n",
+      "hash.cr"       => "class Hash(K, V)\nend\n",
+      "json_hash.cr"  => "class Hash\nend\n",
+      "unused.cr"     => "class Hash\nend\n",
+      "other_hash.cr" => "module Other\n  class Hash(K, V)\n  end\nend\n",
+    }
+    files.each { |name, source| File.write(File.join(root, name), source) }
+    begin
+      main_file = File.join(root, "main.cr")
+      hash_file = File.join(root, "hash.cr")
+      json_file = File.join(root, "json_hash.cr")
+      indexes = ["hash.cr", "json_hash.cr", "unused.cr", "other_hash.cr"].map do |name|
+        path = File.join(root, name)
+        Marmennill::Lightweight::Index.from_source(files[name], path).not_nil!
+      end
+      secondary = Marmennill::Lightweight::Index.merge(indexes)
+      primary = Marmennill::Lightweight::Index.from_source(files["main.cr"], main_file).not_nil!
+      query = Marmennill::Lightweight::Query.new(primary, secondary: secondary)
+      source = files["main.cr"]
+      line = source.lines(chomp: false).index(&.strip.==("params")).not_nil!
+      column = source.lines(chomp: false)[line].index("params").not_nil!
+      scope = ->{ Set{json_file} }
+      declarations = query.type_declarations("Hash(String, String)", scope).not_nil!
+      declarations.map(&.location.original_filename).should eq([json_file])
+
+      locations = Marmennill::Lightweight::TypeDefinition.type_definitions(
+        source, URI.parse("file://#{main_file}"), line, column, query, scope, filename: main_file
+      ).not_nil!
+
+      paths = locations.map { |location| URI.parse(location.uri).decoded_path }
+      paths.sort.should eq([hash_file, json_file].sort)
+      paths.uniq.size.should eq(2)
+    ensure
+      files.each_key do |name|
+        path = File.join(root, name)
+        File.delete(path) if File.exists?(path)
+      end
+      Dir.delete(root) if Dir.exists?(root)
+    end
+  end
+
   it "follows the 7-row cursor-to-target contract (aliases, generics, unions, literals, strings)" do
     prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     src = <<-'CRYSTAL'

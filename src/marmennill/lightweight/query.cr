@@ -85,28 +85,38 @@ module Marmennill::Lightweight
     end
 
     def type_declarations(name : String, scope : Proc(Set(String))? = nil) : Array(TypeLocation)?
-      indexed = @index.types[name]?
-      overlay = @overlay.try(&.types[name]?)
-      secondary = @secondary.try(&.types[name]?)
+      names = [name]
+      base_name = name.partition('(').first
+      names << base_name unless base_name == name
+      if template = generic_template_name(base_name)
+        names << template unless names.includes?(template)
+      end
+
       declarations = [] of TypeLocation
-      declarations.concat(overlay.declaration_locations) if overlay
-      if indexed
-        indexed.declaration_locations.each do |entry|
-          declarations << entry unless @overlay.try(&.source_files.includes?(entry.location.original_filename))
+      names.each do |candidate|
+        if overlay = @overlay.try(&.types[candidate]?)
+          declarations.concat(overlay.declaration_locations)
+        end
+        if indexed = @index.types[candidate]?
+          indexed.declaration_locations.each do |entry|
+            declarations << entry unless @overlay.try(&.source_files.includes?(entry.location.original_filename))
+          end
+        end
+        if secondary = @secondary.try(&.types[candidate]?)
+          secondary.declaration_locations.each do |entry|
+            path = entry.location.original_filename
+            next if @index.compiled_files.try(&.includes?(path)) || @overlay.try(&.source_files.includes?(path))
+            declarations << entry
+          end
         end
       end
-      if secondary && scope
+
+      if scope
         required = scope.call
-        secondary.declaration_locations.each do |entry|
-          path = entry.location.original_filename
-          next if @index.compiled_files.try(&.includes?(path)) || @overlay.try(&.source_files.includes?(path))
-          declarations << entry
-        end
-        return declarations.select { |entry| required.includes?(entry.location.original_filename) }.uniq
+        declarations.select! { |entry| required.includes?(entry.location.original_filename) }
       end
-      if !indexed && !overlay && secondary
-        declarations.concat(secondary.declaration_locations)
-      end
+
+      declarations.uniq!
       declarations.empty? ? nil : declarations
     end
 
