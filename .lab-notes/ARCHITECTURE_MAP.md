@@ -120,3 +120,17 @@ The optimized build passed and the snapshot resources, result cache, and workspa
 2. Stage 2 (Consolidate): Simplify Stage 1 diffs, delete dead code, keep every file under 2,500 lines, and refresh this map.
 3. Stage 3 (Diagnostics and Accuracy): Wire fast `didChange` diagnostics (target 80%+ broken detection with 0 false positives) and fix high-frequency semantic clusters (`new`, `raise`, `<<`, `==`, stdlib/shard lookup).
 4. Stage 4 (Consolidate): Simplify touched modules, verify idiomatic Crystal API boundaries, and update this map.
+
+
+## Gate 2 & Gate 3 Architectural Seams (`v6.3.0`)
+
+### Reentrant Compiler Queue & 4-Lane Diagnostic Ownership (Gate 2)
+- `src/marmennill/compiler_queue.cr` (`Marmennill::CompilerQueue`): Single exclusive admission slot protecting `Compiler#new_program` from concurrent execution while allowing nested prelude/macro work on the owning fiber to reenter safely (`owned_by_current?`), with priority scheduling (`Interactive`, `Save`, `Dependency`, `Startup`), coalesce keys, and starvation aging (`MAX_INTERACTIVE_STREAK = 3`).
+- `src/marmennill/diagnostic_store.cr` (`Marmennill::DiagnosticStore`): Separates per-URI diagnostics into four explicit lanes (`saved_compiler`, `syntax`, `local_proved` + `tracking_local`, `overlay_compiler`) gated against `DispatchSnapshot` open tokens and dirty version vectors before publication.
+- `src/marmennill/project_call_diagnostics.cr`: Adds `from_indexes` lightweight verification plus `LiteralCallCollector` for uncompiled/non-entry files while skipping metaprogrammed `method_missing` / `forward_missing_to` types.
+
+### Shared Semantic Seams, Detached Snapshot & Library Mode (Gate 3)
+- `src/marmennill/lightweight/document_facts.cr` (`DocumentFacts`, `TextSpan`, `PathPrefix`, `CursorToken`): Canonical half-open `[start, end)` token spans with UTF-16 <-> character boundary conversion, leading-`!` operand splitting (`!@name`, `!@@name`, `!local`), and qualified path prefix segmentation (`::A::B::C`), shared with `Resolver`, `Definitions`, `Hover`, `Utils.path_prefix_at`, `Analysis.definitions_at_cursor`, and `Workspace` compiler fallbacks.
+- `src/marmennill/lightweight/type_evidence.cr` & `resolution.cr`: Value-typed `DetachedSpan`, `DetachedSymbolId`, `TypeEvidence`, `EvidenceProvenance`, and `ResolvedSymbol` separating `selected_declaration` from unknown return types.
+- `src/marmennill/lightweight/detached_snapshot.cr`: Pointer-free `DetachedSnapshot` (`AnalysisGeneration`, `FileLexicalFacts`, `ResolvedEdge`, binary `MSNP\x01` serialization/deserialization) stored on `Project#detached_snapshot` and updated per edit/close/compile.
+- `src/marmennill/project.cr` & `lightweight/argument_seeding.cr`: Strict 3-tier `entry_point?` precedence (`:target` -> `:library_root` conventional `src/<shard>.cr` -> `:none`), deterministic `MAX_WITNESS_FILES = 12` caller bound, depth/site-bounded caller replay (`MAX_WITNESS_DEPTH = 2`, `MAX_WITNESS_SITES = 24`), and owner-scoped `collect_same_name_arg_types`.

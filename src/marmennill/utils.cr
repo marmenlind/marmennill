@@ -20,8 +20,29 @@ module Marmennill::Utils
     end
   end
 
-  def self.locations_from_path(path : Crystal::Path, nodes : Array(Crystal::ASTNode)) : Array({Crystal::Location, Crystal::Location})?
-    target = self.resolve_path(path, nodes)
+  def self.path_prefix_at(path : Crystal::Path, cursor_column : Int32?) : Crystal::Path
+    return path unless cursor_column && path.names.size > 1
+    loc = path.location
+    return path unless loc
+
+    col = loc.column_number + (path.global? ? 2 : 0)
+    path.names.each_with_index do |seg, idx|
+      seg_end = col + seg.size
+      if cursor_column < seg_end || cursor_column < seg_end + 2
+        return path if idx == path.names.size - 1
+        prefix = Crystal::Path.new(path.names[0..idx], global: path.global?)
+        prefix.location = loc
+        prefix.end_location = Crystal::Location.new(loc.filename, loc.line_number, seg_end - 1)
+        return prefix
+      end
+      col = seg_end + 2
+    end
+    path
+  end
+
+  def self.locations_from_path(path : Crystal::Path, nodes : Array(Crystal::ASTNode), *, cursor_column : Int32? = nil, program : Crystal::Program? = nil) : Array({Crystal::Location, Crystal::Location})?
+    target_path = path_prefix_at(path, cursor_column)
+    target = self.resolve_path(target_path, nodes, program)
     target.as?(Crystal::Const | Crystal::Type).try &.locations.try &.map do |location|
       end_location = Crystal::Location.new(
         location.filename,
@@ -48,7 +69,7 @@ module Marmennill::Utils
     locations
   end
 
-  def self.resolve_path(path : Crystal::Path, ast_nodes : Array(Crystal::ASTNode))
+  def self.resolve_path(path : Crystal::Path, ast_nodes : Array(Crystal::ASTNode), program : Crystal::Program? = nil)
     resolved_path = path.type? || path.target_const || path.target_type || ast_nodes[..-2]?.try &.reverse_each.reduce(nil) do |_, elt|
       if elt.responds_to? :resolved_type
         typ = elt.resolved_type
@@ -60,6 +81,7 @@ module Marmennill::Utils
         break p
       end
     end
+    resolved_path ||= program.try(&.lookup_path(path))
 
     if resolved_path.is_a? Crystal::Type
       resolved_path.instance_type

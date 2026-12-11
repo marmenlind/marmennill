@@ -5,6 +5,7 @@ require "./lightweight/index"
 require "./lightweight/summary"
 require "./lightweight/member_bindings"
 require "./project_call_diagnostics"
+require "./lightweight/detached_snapshot"
 
 class Marmennill::Project
   # The project root filesystem uri.
@@ -14,8 +15,12 @@ class Marmennill::Project
   # Compiler-backed semantic summary built from the last successful full compile.
   property semantic_summary : Marmennill::Lightweight::Summary?
   property call_diagnostics : ProjectCallDiagnostics?
+  property detached_snapshot : Marmennill::Lightweight::DetachedSnapshot?
+  getter entry_point_kind : Symbol = :none
   # The dependencies of the project, meaning the list of files required by the compilation target (entry point).
   property dependencies : Set(String) = Set(String).new
+
+  MAX_WITNESS_FILES = 12
 
   record SourceIndex, index : Lightweight::Index, requires : Hash(String, Array(String)), members : Lightweight::MemberSources
 
@@ -70,20 +75,45 @@ class Marmennill::Project
     end
   end
 
-  # Determines the project entry point.
+  # True when the project fell back to a targetless conventional `src/<shard>.cr` library root.
+  def library_mode? : Bool
+    entry_point?
+    @entry_point_kind == :library_root
+  end
+
+  # Determines the project entry point using strict 3-tier precedence:
+  # 1. Explicit target (`marmennill/main`, `crystalline/main`, or `targets/<shard>/main`)
+  # 2. Targetless library conventional root (`src/<shard>.cr` or `src/<shard_underscored>.cr`)
+  # 3. `nil` (standalone open-document closure)
   getter? entry_point : URI? do
     shard_name = shard_yaml["name"].as_s
-    # If shard.yml has the `marmennill/main` key, use that.
     relative_main = (shard_yaml.dig?("marmennill", "main") || shard_yaml.dig?("crystalline", "main")).try &.as_s
-    # Else if shard.yml has a `targets/[shard name]/main` key, use that.
     relative_main ||= shard_yaml.dig?("targets", shard_name, "main").try &.as_s
-    if relative_main && File.exists? Path[root_uri.decoded_path, relative_main]
+    if relative_main && File.exists?(Path[root_uri.decoded_path, relative_main])
       main_path = Path[root_uri.decoded_path, relative_main]
-      # Add the entry point as a dependency to itself.
+      @entry_point_kind = :target
       dependencies << main_path.to_s
       URI.parse("file://#{main_path}")
+    elsif shard_yaml.dig?("targets", shard_name).nil?
+      candidates = ["src/#{shard_name}.cr"]
+      underscored = shard_name.tr("-", "_")
+      candidates << "src/#{underscored}.cr" if underscored != shard_name
+      lib_main = candidates.find { |rel| File.file?(Path[root_uri.decoded_path, rel]) }
+      if lib_main
+        main_path = Path[root_uri.decoded_path, lib_main]
+        @entry_point_kind = :library_root
+        dependencies << main_path.to_s
+        URI.parse("file://#{main_path}")
+      else
+        @entry_point_kind = :none
+        nil
+      end
+    else
+      @entry_point_kind = :none
+      nil
     end
   rescue e
+    @entry_point_kind = :none
     nil
   end
   # Flags to pass to the underlying compiler (e.g. -Dexecution_context).
@@ -149,6 +179,20 @@ class Marmennill::Project
     unless callers.empty?
       required = required_files(file, changes, prelude_imports)
       callers.select! { |path, _| required.includes?(path) }
+    end
+    if callers.size > MAX_WITNESS_FILES
+      bounded = {} of String => String
+      changes.each_key do |path|
+        if source = callers[path]?
+          bounded[path] = source
+          break if bounded.size >= MAX_WITNESS_FILES
+        end
+      end
+      callers.keys.sort.each do |path|
+        break if bounded.size >= MAX_WITNESS_FILES
+        bounded[path] ||= callers[path]
+      end
+      return bounded
     end
     callers
   end

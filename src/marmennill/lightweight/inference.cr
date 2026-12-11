@@ -10,6 +10,7 @@ module Marmennill::Lightweight
     include ArgumentSeeding
 
     getter local_types = {} of String => Array(String)
+    @caller_witness_vars = Set(String).new
     getter instance_var_types = {} of String => Array(String)
     getter class_var_types = {} of String => Array(String)
     getter current_def : Crystal::Def?
@@ -73,6 +74,14 @@ module Marmennill::Lightweight
       self
     rescue Crystal::SyntaxException
       nil
+    end
+
+    def mark_caller_witness_var(name : String)
+      @caller_witness_vars << name
+    end
+
+    def from_caller_witness?(name : String) : Bool
+      @caller_witness_vars.includes?(name)
     end
 
     def types_for(name : String, *, at_cursor = false) : Array(String)

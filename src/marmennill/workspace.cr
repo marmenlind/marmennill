@@ -76,6 +76,11 @@ class Marmennill::Workspace
       end
     end
 
+    if document && (project = project_for_file(parsed_uri, require_dependency: false))
+      if snap = project.detached_snapshot
+        snap.replace_file_facts(parsed_uri.decoded_path, document.contents)
+      end
+    end
     invalidate_document_caches(file_uri, parsed_uri, document)
     publish_document_diagnostics(server, file_uri, document) if document
   end
@@ -92,6 +97,16 @@ class Marmennill::Workspace
         Diagnostics.publish(server, file_uri, @diagnostic_store.saved_compiler(key), version: nil)
       end
       closed_document
+    end
+    if project = project_for_file(parsed_uri, require_dependency: false)
+      if snap = project.detached_snapshot
+        disk_path = parsed_uri.decoded_path
+        if File.file?(disk_path)
+          snap.replace_file_facts(disk_path, File.read(disk_path)) rescue nil
+        else
+          snap.remove_file_facts(disk_path)
+        end
+      end
     end
     invalidate_document_caches(file_uri, parsed_uri, document, clear_source_index: true)
     if project = project_for_diagnostics(parsed_uri)
@@ -461,16 +476,50 @@ class Marmennill::Workspace
     end
   end
 
+  private def build_analysis_generation(project : Project, index : Marmennill::Lightweight::Index) : Marmennill::Lightweight::AnalysisGeneration
+    target = project.entry_point?.try(&.decoded_path) || project.root_uri.decoded_path
+    closure_hash = Digest::SHA256.hexdigest do |digest|
+      project.dependencies.to_a.sort.each do |dep|
+        digest.update(dep)
+        digest.update("\0")
+      end
+    end
+    dep_versions = @documents_mutex.synchronize do
+      versions = {} of String => Int32
+      @opened_documents.each_value do |doc|
+        path = doc.uri.decoded_path
+        versions[path] = doc.version_number if project.dependencies.includes?(path)
+      end
+      versions
+    end
+    Marmennill::Lightweight::AnalysisGeneration.new(
+      target: target,
+      flags: project.flags,
+      require_closure_hash: closure_hash,
+      dependency_versions: dep_versions,
+      compiler_version: Crystal::VERSION,
+      epoch: @documents_mutex.synchronize { @project_epoch },
+    )
+  end
+
   private def publish_project_snapshot(
     server : LSP::Server,
     project : Project,
     summary : Marmennill::Lightweight::Summary,
     index : Marmennill::Lightweight::Index,
     calls : ProjectCallDiagnostics,
+    snapshot : Marmennill::Lightweight::DetachedSnapshot? = nil,
   )
     project.semantic_summary = summary
     project.lightweight_index = index
     project.call_diagnostics = calls
+    gen = build_analysis_generation(project, index)
+    if existing_snap = project.detached_snapshot
+      existing_snap.invalidate_resolved_edges_if_stale(gen)
+      project.detached_snapshot = snapshot || Marmennill::Lightweight::DetachedSnapshot.from_index(gen, index, existing_snap.file_facts)
+    else
+      project.detached_snapshot = snapshot || Marmennill::Lightweight::DetachedSnapshot.from_index(gen, index)
+    end
     @query_cache_lock.synchronize do
       @project_generation += 1
       @query_cache.clear
@@ -513,7 +562,7 @@ class Marmennill::Workspace
               end
             end
 
-    if query && project && !query.source_member_body && (query.overlay? || !@semantic_cache.has_key?(project.entry_point?.to_s))
+    if query && project && !query.source_member_body && (query.overlay? || project.library_mode? || !@semantic_cache.has_key?(project.entry_point?.to_s))
       source_changes = ->{
         changed_dependencies(project, include_uncompiled: true).to_h do |doc|
           source = doc.same?(document) ? completion_source || doc.contents : doc.contents
@@ -553,6 +602,15 @@ class Marmennill::Workspace
         return cached[2] if cached[0] == prelude_generation && cached[1] == project_generation
       end
       query = Marmennill::Lightweight::Query.new(project_index, project.semantic_summary, secondary: prelude)
+      if project.library_mode?
+        empty_changes = {} of String => String
+        query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
+          project.member_body(definition, filename, owner, empty_changes, prelude)
+        end
+        query.source_callers = ->(filename : String, method : String) do
+          project.sources_calling(filename, method, empty_changes, prelude.try(&.imports))
+        end
+      end
       if @project_generation == project_generation
         @clean_project_queries[key] = {prelude_generation, project_generation, query}
       end
@@ -739,11 +797,7 @@ class Marmennill::Workspace
     end
 
     return unless result = semantic_result_for("hover", file_uri, position)
-    location = Crystal::Location.new(
-      file_uri.decoded_path,
-      line_number: position.line + 1,
-      column_number: position.character + 1
-    )
+    location = crystal_location_for(file_uri, position)
     result.try { |r|
       Analysis.nodes_at_cursor(r, location)
     }.try do |nodes, _context|
@@ -781,7 +835,12 @@ class Marmennill::Workspace
         end
         append_markdown_doc contents, (definition || n.expanded_macro).try &.doc
       elsif n.is_a? Crystal::Path
-        node_type = n.type? || Utils.resolve_path(n, nodes)
+        target_path = Utils.path_prefix_at(n, location.column_number)
+        node_type = if target_path == n
+                      n.type? || Utils.resolve_path(n, nodes, result.program)
+                    else
+                      Utils.resolve_path(target_path, nodes, result.program)
+                    end
         if node_type
           contents << code_markdown(node_type.to_s, language: "crystal")
           append_markdown_doc contents, node_type.doc
@@ -807,6 +866,39 @@ class Marmennill::Workspace
     end
   rescue
     nil
+  end
+
+  private def crystal_location_for(file_uri : URI, position : LSP::Position) : Crystal::Location
+    path = file_uri.decoded_path
+    line = source_line_for(file_uri, path, position.line)
+    char_col = line ? PositionUtils.utf16_to_char_index(line, position.character) : position.character
+    Crystal::Location.new(path, line_number: position.line + 1, column_number: char_col + 1)
+  end
+
+  private def utf16_origin_range(file_uri : URI, origin_start : Crystal::Location, origin_end : Crystal::Location) : LSP::Range
+    path = file_uri.decoded_path
+    start_line = source_line_for(file_uri, path, origin_start.line_number - 1)
+    end_line = source_line_for(file_uri, path, origin_end.line_number - 1)
+    s_char = origin_start.column_number - 1
+    e_char = origin_end.column_number
+    LSP::Range.new(
+      start: LSP::Position.new(
+        line: origin_start.line_number - 1,
+        character: start_line ? PositionUtils.char_to_utf16_index(start_line, s_char) : s_char,
+      ),
+      end: LSP::Position.new(
+        line: origin_end.line_number - 1,
+        character: end_line ? PositionUtils.char_to_utf16_index(end_line, e_char) : e_char,
+      ),
+    )
+  end
+
+  private def source_line_for(file_uri : URI, path : String, line_number : Int32) : String?
+    return nil if line_number < 0
+    if doc = @documents_mutex.synchronize { @opened_documents[file_uri.to_s]? }
+      return doc.contents.lines(chomp: false)[line_number]?
+    end
+    hover_source(path).try(&.lines(chomp: false)[line_number]?)
   end
 
   private def hover_source(path : String) : String?
@@ -843,11 +935,7 @@ class Marmennill::Workspace
 
     return unless result = semantic_result_for("definitions", file_uri, position)
 
-    location = Crystal::Location.new(
-      file_uri.decoded_path,
-      line_number: position.line + 1,
-      column_number: position.character + 1
-    )
+    location = crystal_location_for(file_uri, position)
     result.try { |r|
       Analysis.definitions_at_cursor(r, location)
     }.try do |definitions|
@@ -855,17 +943,15 @@ class Marmennill::Workspace
       definitions.locations.try &.compact_map { |start_loc, end_loc|
         next unless target = Utils.definition_location(start_loc, end_loc)
         if node.is_a? Crystal::Path || node.is_a? Crystal::Require
-          origin_location = node.location.not_nil!
-          origin_end_location = definitions.node.end_location || Crystal::Location.new(
+          origin_node = node.is_a?(Crystal::Path) ? Utils.path_prefix_at(node, location.column_number) : node
+          origin_location = origin_node.location.not_nil!
+          origin_end_location = origin_node.end_location || Crystal::Location.new(
             file_uri.decoded_path,
             line_number: origin_location.line_number + 1,
             column_number: 0
           )
 
-          origin_selection_range = LSP::Range.new(
-            start: LSP::Position.new(line: origin_location.line_number - 1, character: origin_location.column_number - 1),
-            end: LSP::Position.new(line: origin_end_location.line_number - 1, character: origin_end_location.column_number),
-          )
+          origin_selection_range = utf16_origin_range(file_uri, origin_location, origin_end_location)
           LSP::LocationLink.new(
             target_uri: target.uri,
             origin_selection_range: origin_selection_range,

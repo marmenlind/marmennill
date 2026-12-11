@@ -185,6 +185,7 @@ module Marmennill::Analysis
 
   # Return the possible definition for the node at the given *location*.
   def self.definitions_at_cursor(result : Crystal::Compiler::Result, location : Crystal::Location) : Definitions?
+    cursor_column = location.column_number
     nodes, context = CursorVisitor.new(location).process(result)
     nodes.last?.try { |node|
       LSP::Log.debug { "Class of node at cursor: #{node.class} " }
@@ -212,7 +213,7 @@ module Marmennill::Analysis
             {location, location}
           }
         elsif node.is_a? Crystal::Path
-          Utils.locations_from_path(node, nodes)
+          Utils.locations_from_path(node, nodes, cursor_column: cursor_column, program: result.program)
         elsif node.is_a? Crystal::Union
           Utils.locations_from_union(node, nodes)
         elsif node.is_a? Crystal::Var

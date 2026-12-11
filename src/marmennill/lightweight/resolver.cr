@@ -1,4 +1,5 @@
 require "./inference"
+require "./document_facts"
 require "./type_utils"
 require "./query"
 require "../source_mask"
@@ -608,21 +609,7 @@ module Marmennill::Lightweight
     # The token span around the cursor column (character-based), or nil
     # when the cursor is not on a token.
     def token_span(line : String, column_number : Int32) : {Int32, Int32}?
-      index = normalized_column(line, column_number)
-      return unless index
-      return unless token_char?(line[index])
-
-      start_index = index
-      while start_index > 0 && token_char?(line[start_index - 1])
-        start_index -= 1
-      end
-
-      end_index = index + 1
-      while (char = line[end_index]?) && token_char?(char)
-        end_index += 1
-      end
-
-      {start_index, end_index}
+      DocumentFacts.token_span(line, column_number)
     end
 
     # The character index under the cursor, snapping to the token when the

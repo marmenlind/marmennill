@@ -56,7 +56,7 @@ module Marmennill::Lightweight
       end
 
       if token == "self"
-        hover = hover_for_self
+        hover = hover_for_self(start_index)
         return {hover, hover ? "resolved" : "could not infer self type"}
       end
 
@@ -73,12 +73,12 @@ module Marmennill::Lightweight
       end
 
       if Resolver.instance_var_name?(token)
-        hover = hover_for_instance_var(token)
+        hover = hover_for_instance_var(token, start_index)
         return {hover, hover ? "resolved" : "could not infer instance var '#{token}'"}
       end
 
       if Resolver.class_var_name?(token)
-        hover = hover_for_class_var(token)
+        hover = hover_for_class_var(token, start_index)
         return {hover, hover ? "resolved" : "could not infer class var '#{token}'"}
       end
 
@@ -415,7 +415,7 @@ module Marmennill::Lightweight
                          ast_value_position
                        end
 
-      label, doc = render_type_hover(type, value_position, type_name)
+      label, doc = render_type_hover(type, value_position, type_name, analysis_column: start_index)
       return unless label
 
       build_hover([label], doc)
@@ -437,15 +437,16 @@ module Marmennill::Lightweight
       value_position : Bool,
       raw_name : String,
       visited : Set(String) = Set(String).new,
+      analysis_column : Int32 = -1,
     ) : {String?, String?}
       case type.kind
       when TypeKind::Constant
-        {constant_hover_type(type, raw_name), type.doc}
+        {constant_hover_type(type, raw_name, analysis_column), type.doc}
       when TypeKind::Alias
         if visited.add?(type.name)
           parents = @query.parent_types_for(type.name)
           if parents.size == 1 && (target_raw = parents.first) != type.name
-            return render_alias_target(type, target_raw, value_position, visited)
+            return render_alias_target(type, target_raw, value_position, visited, analysis_column)
           end
         end
         {value_position ? "#{type.name}.class" : type.name, type.doc}
@@ -471,6 +472,7 @@ module Marmennill::Lightweight
       target_raw : String,
       value_position : Bool,
       visited : Set(String),
+      analysis_column : Int32 = -1,
     ) : {String?, String?}
       namespace = enclosing_namespace(alias_type.name)
       parts = TypeUtils.expand_type_names(target_raw)
@@ -489,7 +491,7 @@ module Marmennill::Lightweight
       end
 
       if target_info = @query.find_type(resolved_target)
-        target_label, target_doc = render_type_hover(target_info, value_position, resolved_target, visited)
+        target_label, target_doc = render_type_hover(target_info, value_position, resolved_target, visited, analysis_column)
         return {target_label, alias_type.doc || target_doc}
       end
 
@@ -509,13 +511,14 @@ module Marmennill::Lightweight
       resolve_non_constant_type(normalized, namespace) || normalized.lchop("::")
     end
 
-    private def constant_hover_type(type : TypeInfo, raw_name : String) : String?
+    private def constant_hover_type(type : TypeInfo, raw_name : String, analysis_column : Int32 = -1) : String?
       parents = @query.parent_types_for(type.name)
       if raw_value_type = parents.first?
         return format_constant_value_type(raw_value_type, enclosing_namespace(type.name))
       end
 
-      if inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query)
+      col = analysis_column >= 0 ? analysis_column : PositionUtils.utf16_to_char_index(@source.lines(chomp: false)[@line_number]? || "", @column_number)
+      if inference = Inference.for(@source, @line_number + 1, col + 1, @query)
         types = inference.types_for(raw_name.lchop("::"))
         return types.uniq.join(" | ") unless types.empty?
       end
@@ -552,8 +555,8 @@ module Marmennill::Lightweight
       full_name.includes?("::") ? full_name.rpartition("::").first : nil
     end
 
-    private def hover_for_self : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
+    private def hover_for_self(analysis_column : Int32) : LSP::Hover?
+      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename)
       return unless inference
 
       type_names, class_method = inference.self_types
@@ -575,8 +578,8 @@ module Marmennill::Lightweight
       build_hover(["#{name} : #{type_names.uniq.join(" | ")}"], doc)
     end
 
-    private def hover_for_instance_var(name : String) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
+    private def hover_for_instance_var(name : String, analysis_column : Int32) : LSP::Hover?
+      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename)
       return unless inference
 
       type_names = inference.types_for_instance_var(name)
@@ -586,8 +589,8 @@ module Marmennill::Lightweight
       build_hover(["#{name} : #{type_names.uniq.join(" | ")}"], doc)
     end
 
-    private def hover_for_class_var(name : String) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, @column_number + 1, @query, filename: @filename)
+    private def hover_for_class_var(name : String, analysis_column : Int32) : LSP::Hover?
+      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename)
       return unless inference
 
       type_names = inference.types_for_class_var(name)

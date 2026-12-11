@@ -36,7 +36,8 @@ module Marmennill::Lightweight
       if (require_match = line.match(/\A\s*require\s+["']([^"']+)["']/))
         string_start = line.index(require_match[1]).not_nil!
         string_end = string_start + require_match[1].size
-        if @column_number >= string_start && @column_number <= string_end
+        char_col = PositionUtils.utf16_to_char_index(line, @column_number)
+        if char_col >= string_start && char_col <= string_end
           if locations = locations_for_require(require_match[1])
             return {locations, "resolved require"}
           end
@@ -91,12 +92,12 @@ module Marmennill::Lightweight
 
       type_token = token.rchop('?')
       if Resolver.type_name?(type_token.lchop("::"))
-        definitions = locations_for_type(type_token)
+        definitions = locations_for_type(type_token, start_index)
         return {definitions, definitions ? "resolved" : "no lightweight type definition for '#{token}'"}
       end
 
       if Resolver.instance_var_name?(token) || Resolver.class_var_name?(token)
-        definitions = locations_for_instance_var(token)
+        definitions = locations_for_instance_var(token, start_index)
         return {definitions, definitions ? "resolved" : "no lightweight ivar definition for '#{token}'"}
       end
 
@@ -116,7 +117,7 @@ module Marmennill::Lightweight
         # A bare method name may be a self-call: resolve it against the
         # enclosing type before falling back to top-level methods.
         if query = @query
-          if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query, filename: @filename)
+          if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
             if type_names = inference.self_types[0]?
               unless type_names.empty?
                 call = Resolver.call_at(inference, @line_number + 1, start_index + 1)
@@ -189,12 +190,13 @@ module Marmennill::Lightweight
       build_locations(matches.map(&.definition))
     end
 
-    private def locations_for_type(type_name : String) : Array(LSP::Location)?
+    private def locations_for_type(type_name : String, analysis_column : Int32 = -1) : Array(LSP::Location)?
       # Resolve the token against the enclosing namespace first, so a bare
       # `Workspace` inside `Marmennill::Controller` jumps to the type's
       # indexed definition in another file.
       if query = @query
-        if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query, filename: @filename)
+        col = analysis_column >= 0 ? analysis_column : PositionUtils.utf16_to_char_index(@source.lines(chomp: false)[@line_number]? || "", @column_number)
+        if inference = Inference.for(@source, @line_number + 1, col + 1, query, filename: @filename)
           if resolved = query.resolve_type_name(type_name, namespace: inference.current_type_name)
             if type_info = query.find_type(resolved)
               if declarations = query.type_declarations(resolved, @scope)
@@ -224,7 +226,7 @@ module Marmennill::Lightweight
     # or the `@server` shorthand argument of initialize). When the variable
     # is never declared, falls back to the definition of its type, which is
     # what hover shows.
-    private def locations_for_instance_var(var_name : String) : Array(LSP::Location)?
+    private def locations_for_instance_var(var_name : String, analysis_column : Int32 = -1) : Array(LSP::Location)?
       if location = visit_ivar_declarations(parsed_ast, var_name)
         if target = named_location(location, var_name.size)
           return [target]
@@ -232,7 +234,8 @@ module Marmennill::Lightweight
       end
 
       if query = @query
-        if inference = Inference.for(@source, @line_number + 1, @column_number + 1, query, filename: @filename)
+        col = analysis_column >= 0 ? analysis_column : PositionUtils.utf16_to_char_index(@source.lines(chomp: false)[@line_number]? || "", @column_number)
+        if inference = Inference.for(@source, @line_number + 1, col + 1, query, filename: @filename)
           type_names = if Resolver.class_var_name?(var_name)
                          inference.types_for_class_var(var_name)
                        else
@@ -240,7 +243,7 @@ module Marmennill::Lightweight
                        end
           type_names = type_names.reject(&.==("Nil"))
           if type_names.size == 1
-            if locations = locations_for_type(type_names.first)
+            if locations = locations_for_type(type_names.first, analysis_column)
               return locations
             end
           end
