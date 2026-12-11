@@ -4,6 +4,7 @@ require "./ext/uri"
 require "./lightweight/index"
 require "./lightweight/summary"
 require "./lightweight/member_bindings"
+require "./project_call_diagnostics"
 
 class Marmennill::Project
   # The project root filesystem uri.
@@ -12,6 +13,7 @@ class Marmennill::Project
   property lightweight_index : Marmennill::Lightweight::Index?
   # Compiler-backed semantic summary built from the last successful full compile.
   property semantic_summary : Marmennill::Lightweight::Summary?
+  property call_diagnostics : ProjectCallDiagnostics?
   # The dependencies of the project, meaning the list of files required by the compilation target (entry point).
   property dependencies : Set(String) = Set(String).new
 

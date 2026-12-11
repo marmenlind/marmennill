@@ -46,9 +46,13 @@ class Marmennill::Workspace
     @compiled_source_mtimes[path] = time
   end
 
-  def publish_compiler_result_for_test(project, result)
-    summary, index = build_lightweight_snapshot(result)
-    publish_project_snapshot(project, summary, index)
+  def publish_compiler_result_for_test(server, project, result)
+    summary, index, calls = build_lightweight_snapshot(result)
+    publish_project_snapshot(server, project, summary, index, calls)
+  end
+
+  def publish_compiler_diagnostics_for_test(server, diagnostics, project_compile : Bool)
+    publish_compiler_diagnostics(server, diagnostics, project_compile: project_compile)
   end
 
   def seed_result_cache(key : String, result : Crystal::Compiler::Result?)
@@ -83,9 +87,9 @@ private def change_diagnostics_document(server, workspace, uri : String, text : 
   ))
 end
 
-private def diagnostic_reports(output : IO::Memory, uri : String)
+private def diagnostic_notifications(output : IO::Memory, uri : String)
   input = IO::Memory.new(output.to_s)
-  reports = [] of Array(LSP::Diagnostic)
+  reports = [] of LSP::PublishDiagnosticsParams
   while header = input.gets
     length = header.split(":").last.to_i
     input.gets
@@ -93,9 +97,13 @@ private def diagnostic_reports(output : IO::Memory, uri : String)
     next unless JSON.parse(message)["method"]? == "textDocument/publishDiagnostics"
 
     params = LSP::PublishDiagnosticsNotification.from_json(message).params
-    reports << params.diagnostics if params.uri == uri
+    reports << params if params.uri == uri
   end
   reports
+end
+
+private def diagnostic_reports(output : IO::Memory, uri : String)
+  diagnostic_notifications(output, uri).map(&.diagnostics)
 end
 
 private def wait_for_workspace_notification(& : -> Bool)
@@ -200,7 +208,7 @@ describe Marmennill::Workspace do
       workspace.recalculate_dependencies(server, project)
       check.call
       result = Marmennill::Analysis.compile(server, main_uri, lib_path: project.default_lib_path, ignore_diagnostics: true).not_nil!
-      workspace.publish_compiler_result_for_test(project, result)
+      workspace.publish_compiler_result_for_test(server, project, result)
       check.call
     end
   end
@@ -325,6 +333,166 @@ describe Marmennill::Workspace do
       reports = diagnostic_reports(output, file_uri)
       reports.size.should eq(3)
       reports.last.map(&.to_json).should eq([semantic.to_json])
+    end
+  end
+
+  it "reconciles compiler diagnostics with a buffer opened during startup" do
+    source = "def broken\n  1.counterfactual_missing\nend\nbroken\n"
+    with_workspace_document(source) do |server, workspace, uri, output|
+      project = workspace.projects.first
+      workspace.recalculate_dependencies(server, project)
+      diagnostics = Marmennill::Diagnostics.new
+      Marmennill::Analysis.compile(
+        server,
+        uri,
+        lib_path: project.default_lib_path,
+        wants_doc: true,
+        compiler_flags: project.flags,
+        diagnostics: diagnostics,
+      )
+
+      file_uri = uri.to_s
+      opened = source + "# trailing comment\n"
+      open_diagnostics_document(server, workspace, file_uri, opened)
+      workspace.publish_compiler_diagnostics_for_test(server, diagnostics, true)
+      report = diagnostic_notifications(output, file_uri).last
+      report.version.should eq(1)
+      report.diagnostics.size.should eq(1)
+      report.diagnostics.first.message.should contain("counterfactual_missing")
+      report.diagnostics.first.range.start.line.should eq(1)
+      report.diagnostics.first.range.start.character.should eq(4)
+
+      moved = "\n" + opened
+      change_diagnostics_document(server, workspace, file_uri, moved, 2)
+      report = diagnostic_notifications(output, file_uri).last
+      report.version.should eq(2)
+      report.diagnostics.first.range.start.line.should eq(2)
+
+      fixed = moved.sub("counterfactual_missing", "to_i")
+      change_diagnostics_document(server, workspace, file_uri, fixed, 3)
+      report = diagnostic_notifications(output, file_uri).last
+      report.version.should eq(3)
+      report.diagnostics.should be_empty
+    end
+  end
+
+  it "publishes project call diagnostics for each edited version and clears corrected calls" do
+    source = <<-CRYSTAL
+      require "./overloads"
+
+      def project_diagnostic_overload(value : Int32) : Int32
+        value
+      end
+
+      def project_diagnostic_overload(value : String) : String
+        value
+      end
+
+      def project_diagnostic_int(value : Int32) : Int32
+        value
+      end
+
+      def from_sibling(value : Int32)
+        value
+      end
+
+      def with_private_overload(value : Int32)
+        value
+      end
+
+      private def with_private_overload(value : String)
+        value
+      end
+
+      project_diagnostic_overload("valid")
+      from_sibling("valid")
+      with_private_overload("valid")
+      123.generated_integer_method
+      marker = 1
+      project_diagnostic_int(1)
+      CRYSTAL
+    with_workspace_document(source) do |server, workspace, uri, output|
+      sibling = File.join(File.dirname(uri.decoded_path), "overloads.cr")
+      sibling_source = <<-CRYSTAL
+        def from_sibling(value : String)
+          value
+        end
+
+        macro define_integer_method
+          struct Int32
+            def generated_integer_method
+              self
+            end
+          end
+        end
+
+        define_integer_method
+        CRYSTAL
+      File.write(sibling, sibling_source)
+      file_uri = uri.to_s.sub("main.cr", "%6Dain.cr")
+      workspace.recalculate_dependencies(server, workspace.projects.first)
+
+      unknown = source.sub("project_diagnostic_int(1)", "123.project_diagnostic_missing")
+      open_diagnostics_document(server, workspace, file_uri, unknown)
+      notifications = diagnostic_notifications(output, file_uri)
+      notifications.map(&.version).should eq([1])
+      report = notifications.last.diagnostics.first
+      report.message.should contain("undefined method 'project_diagnostic_missing' for Int32")
+      report.range.start.line.should eq(unknown.lines.size - 1)
+
+      change_diagnostics_document(server, workspace, file_uri, "\n#{unknown.sub("marker = 1", "marker = 2")}", 2)
+      report = diagnostic_reports(output, file_uri).last.first
+      report.range.start.line.should eq(unknown.lines.size)
+
+      mismatch = source.sub("project_diagnostic_int(1)", "project_diagnostic_int(\"wrong\")")
+      change_diagnostics_document(server, workspace, file_uri, mismatch, 3)
+      report = diagnostic_reports(output, file_uri).last.first
+      report.message.should contain("expected argument")
+      report.message.should contain("project_diagnostic_int")
+      report.range.start.line.should eq(mismatch.lines.size - 1)
+
+      added_overload = sibling_source + "\ndef project_diagnostic_int(value : String); value; end\n"
+      sibling_uri = "file://#{sibling}"
+      open_diagnostics_document(server, workspace, sibling_uri, added_overload)
+      diagnostic_reports(output, file_uri).last.should be_empty
+
+      change_diagnostics_document(server, workspace, sibling_uri, sibling_source, 2)
+      diagnostic_reports(output, file_uri).last.first.message.should contain("project_diagnostic_int")
+
+      appended_mismatch = source + "\ndef another_restriction(value : Int32); value; end\nanother_restriction(\"wrong\")\n"
+      change_diagnostics_document(server, workspace, file_uri, appended_mismatch, 4)
+      diagnostic_reports(output, file_uri).last.first.message.should contain("another_restriction")
+
+      corrected = source.sub("project_diagnostic_int(1)", "project_diagnostic_overload(\"also valid\")")
+      change_diagnostics_document(server, workspace, file_uri, corrected, 5)
+      notifications = diagnostic_notifications(output, file_uri)
+      notifications.map(&.version).should eq([1, 2, 3, 3, 3, 4, 5])
+      notifications.map(&.diagnostics.size).should eq([1, 1, 1, 0, 1, 1, 0])
+    end
+  end
+
+  it "clears a saved project call diagnostic after adding a matching overload" do
+    source = "def restricted_call(value : Int32); value; end\nrestricted_call(\"value\")\n"
+    with_workspace_document(source) do |server, workspace, uri, output|
+      file_uri = uri.to_s
+      workspace.recalculate_dependencies(server, workspace.projects.first)
+      compiled = Channel(Nil).new
+      spawn do
+        workspace.compile(server, uri, ignore_diagnostics: false)
+      ensure
+        compiled.send(nil)
+      end
+      wait_for_workspace_notification { !server.requests_sent.empty? }
+      server.requests_sent.values.first.as(LSP::WorkDoneProgressCreateRequest).on_response(nil, nil)
+      compiled.receive
+      diagnostic_reports(output, file_uri).last.first.message.should contain("restricted_call")
+
+      open_diagnostics_document(server, workspace, file_uri, source)
+      corrected = source + "def restricted_call(value : String); value; end\n"
+      change_diagnostics_document(server, workspace, file_uri, corrected, 2)
+      report = diagnostic_notifications(output, file_uri).last
+      report.version.should eq(2)
+      report.diagnostics.should be_empty
     end
   end
 

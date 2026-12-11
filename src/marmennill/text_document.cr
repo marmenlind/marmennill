@@ -19,9 +19,9 @@ class Marmennill::TextDocument
   getter? project : Project?
   getter? dirty = false
   getter saved_mtime : Time?
-  @saved_contents : String?
+  getter saved_contents : String?
 
-  def initialize(@uri, @project, contents : String)
+  def initialize(@uri, @project, contents : String, @version : Int32? = nil)
     self.contents = contents
     @dirty = false
     @saved_contents = read_saved_contents(contents)

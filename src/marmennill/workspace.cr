@@ -26,6 +26,7 @@ class Marmennill::Workspace
   # on the compile execution context while the main context mutates the map.
   @documents_mutex = Mutex.new
   @interactive_syntax_diagnostics = Set(String).new
+  @interactive_project_diagnostics = {} of String => Array(LSP::Diagnostic)
   @project_semantic_diagnostics = {} of String => Array(LSP::Diagnostic)
   @standalone_diagnostics_lock = Mutex.new
   # The workspace filesystem uri.
@@ -53,7 +54,7 @@ class Marmennill::Workspace
     raw_uri = params.text_document.uri
     uri = URI.parse(raw_uri)
     project = project_for_file(uri)
-    document = TextDocument.new(uri, project, params.text_document.text)
+    document = TextDocument.new(uri, project, params.text_document.text, params.text_document.version)
     previous = @documents_mutex.synchronize do
       old = @opened_documents[raw_uri]?
       @opened_documents[raw_uri] = document
@@ -86,12 +87,17 @@ class Marmennill::Workspace
     document = @documents_mutex.synchronize do
       closed_document = @opened_documents.delete(file_uri)
       cleared_syntax = clear_interactive_syntax_diagnostic(server, file_uri, parsed_uri)
-      if !cleared_syntax && !project_file_for_diagnostics?(parsed_uri, project_for_file(parsed_uri, require_dependency: false))
-        Diagnostics.publish(server, file_uri, [] of LSP::Diagnostic)
+      key = diagnostic_key(file_uri, parsed_uri)
+      interactive = @interactive_project_diagnostics.delete(key)
+      if !cleared_syntax && (interactive || !project_for_diagnostics(parsed_uri))
+        Diagnostics.publish(server, file_uri, @project_semantic_diagnostics[key]? || [] of LSP::Diagnostic)
       end
       closed_document
     end
     invalidate_document_caches(file_uri, parsed_uri, document, clear_source_index: true)
+    if project = project_for_diagnostics(parsed_uri)
+      refresh_project_call_diagnostics(server, project, except: file_uri)
+    end
   end
 
   def save_document(server : LSP::Server, params : LSP::DidSaveTextDocumentParams)
@@ -99,7 +105,13 @@ class Marmennill::Workspace
     parsed_uri = URI.parse(file_uri)
     document = @opened_documents[file_uri]?
 
-    document.try &.mark_saved
+    if document
+      if document.unsaved? && (project = project_for_diagnostics(parsed_uri))
+        project.call_diagnostics = nil
+        @project_semantic_diagnostics.delete(diagnostic_key(file_uri, parsed_uri))
+      end
+      document.mark_saved
+    end
     invalidate_document_caches(file_uri, parsed_uri, document, clear_source_index: true)
   end
 
@@ -133,8 +145,8 @@ class Marmennill::Workspace
     Analysis.compile(server, target, lib_path: lib_path, ignore_diagnostics: true, wants_doc: true, top_level: true, compiler_flags: project.flags).try { |result|
       project.record_dependencies(result.program)
       Analysis.run_dedicated { project.prepare_member_bindings }
-      summary, index = build_lightweight_snapshot(result)
-      publish_project_snapshot(project, summary, index)
+      summary, index, calls = build_lightweight_snapshot(result)
+      publish_project_snapshot(server, project, summary, index, calls)
     }
   rescue
     nil
@@ -215,11 +227,11 @@ class Marmennill::Workspace
 
         if result && !top_level && !@result_cache.invalidated?(target_string)
           if project
-            summary, index = build_lightweight_snapshot(result)
+            summary, index, calls = build_lightweight_snapshot(result)
             unless @result_cache.invalidated?(target_string)
               @semantic_cache[target_string] = result
               stamp_compiled_sources(result)
-              publish_project_snapshot(project, summary, index)
+              publish_project_snapshot(server, project, summary, index, calls)
             end
           else
             @semantic_cache[target_string] = result
@@ -256,6 +268,9 @@ class Marmennill::Workspace
   end
 
   private def publish_compiler_diagnostics(server : LSP::Server, diagnostics : Diagnostics, *, project_compile : Bool)
+    open_uris = @documents_mutex.synchronize do
+      @opened_documents.to_h { |raw_uri, document| {diagnostic_key(raw_uri, document.uri), raw_uri} }
+    end
     diagnostics.each do |compiler_uri, reports|
       @documents_mutex.synchronize do
         if project_compile
@@ -266,10 +281,16 @@ class Marmennill::Workspace
             @project_semantic_diagnostics[compiler_uri] = semantic
           end
         end
-        unless @interactive_syntax_diagnostics.includes?(compiler_uri)
-          uri = "file://#{URI.encode_path(compiler_uri.lchop("file://"))}"
-          Diagnostics.publish(server, uri, reports)
+        uri = open_uris[compiler_uri]? || "file://#{URI.encode_path(compiler_uri.lchop("file://"))}"
+        opened = @opened_documents[uri]?
+        unless @interactive_syntax_diagnostics.includes?(compiler_uri) || (project_compile && opened.try(&.unsaved?))
+          Diagnostics.publish(server, uri, reports, version: opened.try(&.version?))
         end
+      end
+    end
+    if project_compile
+      @projects.each do |project|
+        refresh_project_call_diagnostics(server, project, force_publish: true)
       end
     end
   end
@@ -281,31 +302,37 @@ class Marmennill::Workspace
     contents = document.contents
     parser = Crystal::Parser.new(contents)
     parser.filename = uri.decoded_path
-    begin
+    ast = begin
       parser.parse
     rescue error : Crystal::SyntaxException
       diagnostics = Diagnostics.new
       diagnostics.append_from_exception(error)
       @documents_mutex.synchronize do
         @interactive_syntax_diagnostics.add(diagnostic_key(file_uri, uri))
-        Diagnostics.publish(server, file_uri, diagnostics["file://#{error.true_filename}"])
+        Diagnostics.publish(server, file_uri, diagnostics["file://#{error.true_filename}"], version: document.version?)
+      end
+      if project = project_for_diagnostics(uri)
+        refresh_project_call_diagnostics(server, project, except: file_uri)
       end
       return
     end
 
+    if project = project_for_diagnostics(uri)
+      publish_project_call_diagnostics(server, file_uri, document, project, ast)
+      refresh_project_call_diagnostics(server, project, except: file_uri)
+      return
+    end
     @documents_mutex.synchronize { clear_interactive_syntax_diagnostic(server, file_uri, uri) }
     return unless uri.scheme == "file"
 
     project = project_for_file(uri, require_dependency: false)
-    return if project_file_for_diagnostics?(uri, project)
-
     version = document.version_number
     source = Crystal::Compiler::Source.new(uri.decoded_path, contents)
     spawn do
       @standalone_diagnostics_lock.synchronize do
         current = -> do
           @opened_documents[file_uri]?.same?(document) && document.version_number == version &&
-            document.contents == contents && !project_file_for_diagnostics?(uri, project)
+            document.contents == contents && !project_for_diagnostics(uri)
         end
         if @documents_mutex.synchronize { current.call }
           key = diagnostic_key(file_uri, uri)
@@ -313,10 +340,98 @@ class Marmennill::Workspace
           Analysis.compile(server, [source], lib_path: project.try(&.default_lib_path),
             compiler_flags: project.try(&.flags) || [] of String, fail_fast: true, diagnostics: diagnostics)
           @documents_mutex.synchronize do
-            Diagnostics.publish(server, file_uri, diagnostics[key]) if current.call
+            Diagnostics.publish(server, file_uri, diagnostics[key], version: document.version?) if current.call
           end
         end
       end
+    end
+  end
+
+  private def publish_project_call_diagnostics(server, file_uri, document, project, ast, *, force_publish = false)
+    key = diagnostic_key(file_uri, document.uri)
+    path = document.uri.decoded_path
+    version = document.version?
+    contents = document.contents
+    saved = document.saved_contents
+    result = if document.unsaved? && saved && (checker = project.call_diagnostics) &&
+                contents.bytesize <= ProjectCallDiagnostics::MAX_SOURCE_BYTES
+               siblings = @documents_mutex.synchronize do
+                 @opened_documents.values.compact_map do |opened|
+                   other_path = opened.uri.decoded_path
+                   if other_path != path && project.dependencies.includes?(other_path) && opened.unsaved?
+                     {other_path, opened.contents, opened.saved_contents}
+                   end
+                 end
+               end
+               checker.check(path, ast, saved, siblings)
+             end
+    @documents_mutex.synchronize do
+      return unless @opened_documents[file_uri]?.same?(document) && document.version? == version && document.contents == contents
+      cleared_syntax = @interactive_syntax_diagnostics.delete(key)
+      previous = @interactive_project_diagnostics[key]?
+      compiler_reports = @project_semantic_diagnostics[key]? || [] of LSP::Diagnostic
+      retained = retain_project_diagnostics(compiler_reports, saved, contents, result)
+      reports = result.try(&.diagnostics) || [] of LSP::Diagnostic
+      current = reports + retained
+      if document.unsaved? && (previous || !current.empty? || retained != compiler_reports)
+        @interactive_project_diagnostics[key] = current
+      else
+        @interactive_project_diagnostics.delete(key)
+      end
+      if cleared_syntax || previous || !reports.empty? || retained != compiler_reports || force_publish
+        Diagnostics.publish(server, file_uri, current, version: version)
+      end
+    end
+  end
+
+  private def retain_project_diagnostics(reports, saved, contents, result)
+    return reports if reports.empty? || saved == contents
+    return [] of LSP::Diagnostic unless saved
+
+    before = saved.lines
+    after = contents.lines
+    reports.compact_map do |report|
+      start = report.range.start
+      original_line = before[start.line]?
+      next unless original_line
+      matches = after.each_with_index.select { |line_text, _| line_text == original_line }.to_a
+      next if matches.empty?
+      line = if matches.size == 1
+               matches.first[1]
+             elsif after[start.line]? == original_line
+               start.line
+             else
+               matches.find do |_, candidate|
+                 previous_matches = start.line == 0 || before[start.line - 1]? == after[candidate - 1]?
+                 next_matches = start.line + 1 >= before.size || before[start.line + 1]? == after[candidate + 1]?
+                 previous_matches && next_matches
+               end.try(&.[1]) || next
+             end
+      next if result.try(&.checked.includes?({line, start.character}))
+      next report if line == start.line
+
+      shifted = report.dup
+      shifted.range = LSP::Range.new(
+        start: LSP::Position.new(line: line, character: start.character),
+        end: LSP::Position.new(line: line + report.range.end.line - start.line, character: report.range.end.character),
+      )
+      shifted
+    end
+  end
+
+  private def refresh_project_call_diagnostics(server, project, *, except : String? = nil, force_publish = false)
+    return if server.client_capabilities?.try(&.ignore_diagnostics?)
+    return if except && @interactive_project_diagnostics.empty?
+    documents = @documents_mutex.synchronize { @opened_documents.to_a }
+    documents.each do |file_uri, document|
+      next if file_uri == except || !document.unsaved? || !project.dependencies.includes?(document.uri.decoded_path)
+      key = diagnostic_key(file_uri, document.uri)
+      next if @interactive_syntax_diagnostics.includes?(key)
+      next if except && !@interactive_project_diagnostics.has_key?(key)
+      parser = Crystal::Parser.new(document.contents)
+      parser.filename = document.uri.decoded_path
+      publish_project_call_diagnostics(server, file_uri, document, project, parser.parse, force_publish: force_publish)
+    rescue Crystal::SyntaxException
     end
   end
 
@@ -332,14 +447,16 @@ class Marmennill::Workspace
     uri.scheme == "file" ? "file://#{uri.decoded_path}" : file_uri
   end
 
-  private def project_file_for_diagnostics?(uri : URI, project : Project?) : Bool
-    return false unless uri.scheme == "file"
+  private def project_for_diagnostics(uri : URI) : Project?
+    return unless uri.scheme == "file"
     path = uri.decoded_path
-    return true if @projects.any? { |candidate| candidate.entry_point? && candidate.dependencies.includes?(path) }
-    return false unless project && project.entry_point? && project.dependencies.size <= 1
+    project = project_for_file(uri)
+    return project if project && project.entry_point? && project.dependencies.includes?(path)
+    project = project_for_file(uri, require_dependency: false)
+    return unless project && project.entry_point? && project.dependencies.size <= 1
 
     first_part = Path[path].relative_to?(project.root_uri.decoded_path).try(&.parts.first?)
-    first_part == "src" || first_part == "lib"
+    project if first_part == "src" || first_part == "lib"
   end
 
   private def build_lightweight_snapshot(result : Crystal::Compiler::Result)
@@ -347,23 +464,28 @@ class Marmennill::Workspace
       {
         Marmennill::Lightweight::Summary.from_result(result),
         Marmennill::Lightweight::Index.from_program(result.program),
+        ProjectCallDiagnostics.new(result.program),
       }
     end
   end
 
   private def publish_project_snapshot(
+    server : LSP::Server,
     project : Project,
     summary : Marmennill::Lightweight::Summary,
     index : Marmennill::Lightweight::Index,
+    calls : ProjectCallDiagnostics,
   )
     project.semantic_summary = summary
     project.lightweight_index = index
+    project.call_diagnostics = calls
     @query_cache_lock.synchronize do
       @project_generation += 1
       @query_cache.clear
       @clean_project_queries.clear
     end
     warm_query_cache
+    refresh_project_call_diagnostics(server, project)
   end
 
   private def lightweight_query_for(document : TextDocument, completion_source : String? = nil) : Marmennill::Lightweight::Query?

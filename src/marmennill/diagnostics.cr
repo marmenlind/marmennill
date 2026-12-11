@@ -75,9 +75,9 @@ class Marmennill::Diagnostics
     @diagnostics.each { |uri, diagnostics| self.class.publish(server, uri, diagnostics) }
   end
 
-  def self.publish(server : LSP::Server, uri : String, diagnostics : Array(LSP::Diagnostic))
+  def self.publish(server : LSP::Server, uri : String, diagnostics : Array(LSP::Diagnostic), *, version : Int32? = nil)
     server.send(LSP::PublishDiagnosticsNotification.new(
-      params: LSP::PublishDiagnosticsParams.new(uri: uri, diagnostics: diagnostics),
+      params: LSP::PublishDiagnosticsParams.new(uri: uri, version: version, diagnostics: diagnostics),
     ))
   end
 end
