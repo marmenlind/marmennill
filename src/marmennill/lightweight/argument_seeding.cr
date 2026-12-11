@@ -242,8 +242,8 @@ module Marmennill::Lightweight
       if body
         definition.args.each do |arg|
           next unless types = body.arguments[arg.name]?
-          exact = types.to_set
-          body.virtual_arguments[arg.name]?.try { |virtual| exact.subtract(virtual) }
+          virtual = body.virtual_arguments[arg.name]?
+          exact = types.reject { |type| virtual.try(&.includes?(TypeUtils.lookup_name(type))) }.to_set
           remove_exact_ancestors!(types, exact)
           set_local_types(arg.name, types, exact)
         end

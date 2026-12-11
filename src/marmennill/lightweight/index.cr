@@ -1389,7 +1389,7 @@ module Marmennill::Lightweight
       # single parent for the hierarchy walk.
       if type.is_a?(Crystal::AliasType)
         if aliased = type.remove_alias
-          aliased_name = aliased.to_s
+          aliased_name = TypeUtils.semantic_type_name(aliased)
           type_info.parent_types << aliased_name unless type_info.parent_types.includes?(aliased_name)
         end
       end

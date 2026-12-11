@@ -80,6 +80,7 @@ module Marmennill::Lightweight
     end
 
     def find_type(name : String) : TypeInfo?
+      name = TypeUtils.lookup_name(name)
       overlay_type(name) || preferred_type(name) || generic_specialization_for(name).try(&.[0])
     end
 
@@ -131,6 +132,7 @@ module Marmennill::Lightweight
       if type = find_type(name)
         return type
       end
+      name = TypeUtils.lookup_name(name)
       if name.starts_with?("Proc(") && (proc_type = find_type("Proc"))
         return proc_type
       end
@@ -156,6 +158,9 @@ module Marmennill::Lightweight
 
     private def resolve_type_name_uncached(name : String, namespace : String?, free_vars : Array(String)? = nil, bindings : Hash(String, String)? = nil) : String?
       normalized = name.strip
+      if normalized.ends_with?('+')
+        return resolve_type_name(TypeUtils.lookup_name(normalized), namespace, free_vars: free_vars, bindings: bindings).try { |base| "#{base}+" }
+      end
       global = normalized.starts_with?("::")
       normalized = normalized.lchop("::")
       if (open = normalized.byte_index('(')) && TypeUtils.simple_generic_suffix?(normalized, open)
@@ -367,10 +372,12 @@ module Marmennill::Lightweight
 
         parents = specialize_parents(parent_types_for(owner), mapping)
         target = parents.first?
-        break unless target && !target.includes?(" | ")
+        break unless target
+        parts = TypeUtils.expand_type_names(target)
+        break unless parts.size == 1
 
         owner_ns = owner.partition('(').first.rpartition("::").first
-        current = target
+        current = parts.first
         current_ns = owner_ns.empty? ? nil : owner_ns
         resolved_any = true
       end
@@ -428,6 +435,7 @@ module Marmennill::Lightweight
     end
 
     def methods_for(type_name : String, *, class_method = false, include_macros = false) : Array(MethodInfo)
+      type_name = TypeUtils.lookup_name(type_name)
       # Queries are immutable after construction: memoize the hierarchy walk
       # so repeated lookups for the same type in one request are free.
       cache_key = "#{type_name}:#{class_method}:#{include_macros}"
@@ -773,6 +781,7 @@ module Marmennill::Lightweight
     # once per method (per-method BFSes with a find_type_info miss scan
     # made completion O(methods × type-key scan)).
     def type_hierarchy_depths(from : String) : Hash(String, Int32)
+      from = TypeUtils.lookup_name(from)
       cache = (@hierarchy_depths_cache ||= {} of String => Hash(String, Int32))
       return cache[from] if cache.has_key?(from)
 
@@ -863,9 +872,10 @@ module Marmennill::Lightweight
       return 1 if normalized == "_"
 
       target = normalized == "self" ? receiver_type : (resolve_type_name(normalized, namespace: method.owner) || normalized)
+      target = TypeUtils.lookup_name(target)
       return unless visited.add?(target)
 
-      return single_part ? 100 : 80 if arg_type.lchop("::") == target.lchop("::")
+      return single_part ? 100 : 80 if TypeUtils.lookup_name(arg_type.lchop("::")) == target.lchop("::")
       if distance = arg_depths[target]?
         return Math.max(10, 70 - distance)
       end
@@ -1041,9 +1051,11 @@ module Marmennill::Lightweight
     end
 
     private def vars_for(type_name : String, *, class_var : Bool) : Hash(String, Array(String))
-      summary_types_for(type_name).each do |summary_type|
-        vars = class_var ? summary_type.class_vars : summary_type.instance_vars
-        return normalize_ivar_keys(vars, class_var: class_var) if vars.any?
+      if @summary && !type_overlaid?(type_name)
+        summary_types_for(type_name).each do |summary_type|
+          vars = class_var ? summary_type.class_vars : summary_type.instance_vars
+          return normalize_ivar_keys(vars, class_var: class_var) if vars.any?
+        end
       end
 
       type = overlay_type(type_name) || @index.types[type_name]? || @secondary.try(&.types[type_name]?)
@@ -1094,6 +1106,7 @@ module Marmennill::Lightweight
     end
 
     private def raw_methods_for(type_name : String, *, class_method : Bool, include_macros : Bool, visiting : Set(String)) : {Array(MethodInfo), Bool}
+      type_name = TypeUtils.lookup_name(type_name)
       visit_key = "#{type_name}:#{class_method}:#{include_macros}"
       if cached = (@raw_methods_cache ||= {} of String => Array(MethodInfo))[visit_key]?
         return {cached, false}
@@ -1173,19 +1186,10 @@ module Marmennill::Lightweight
           methods = merge_methods(methods, inherited) unless inherited.empty?
         end
       end
-      specialize_parents(parent_types_for(owner), mapping).each do |parent_type|
-        parent = resolve_parent_name(parent_type, type_name)
-        if parent.includes?(" | ")
-          parts = TypeUtils.split_top_level(parent, '|')
-          if parts.size > 1
-            parts.each do |part|
-              inherited = yield part.strip, class_method
-              methods = merge_methods(methods, inherited) unless inherited.empty?
-            end
-            next
-          end
-        end
-        inherited = yield parent, class_method
+      parents = specialize_parents(parent_types_for(owner), mapping)
+      parents = parents.flat_map { |parent| TypeUtils.expand_type_names(parent) } if delegating_type.try(&.kind.alias?)
+      parents.each do |parent|
+        inherited = yield resolve_parent_name(parent, type_name), class_method
         methods = merge_methods(methods, inherited) unless inherited.empty?
       end
 
@@ -1295,12 +1299,15 @@ module Marmennill::Lightweight
     def methods_named(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool = false) : Array(MethodInfo)
       found = methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
       return found unless found.empty?
+      type_name = TypeUtils.lookup_name(type_name)
       return found unless Query.subtype_fallback_type?(type_name)
 
       subtype_methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
     end
 
     def subtype_of?(candidate : String, ancestor : String) : Bool
+      candidate = TypeUtils.lookup_name(candidate)
+      ancestor = TypeUtils.lookup_name(ancestor)
       return false if candidate == ancestor
       return false if NON_VIRTUAL_ROOT_TYPES.includes?(ancestor.partition('(').first)
       type_hierarchy_depths(candidate).has_key?(ancestor)
@@ -1412,8 +1419,9 @@ module Marmennill::Lightweight
     end
 
     private def canonical_dispatch_type(type_name : String) : String
+      type_name = TypeUtils.lookup_name(type_name)
       if alias_target = resolve_alias_target(type_name)
-        resolve_type_name(alias_target[0], namespace: alias_target[1]) || alias_target[0]
+        TypeUtils.lookup_name(resolve_type_name(alias_target[0], namespace: alias_target[1]) || alias_target[0])
       else
         type_name
       end

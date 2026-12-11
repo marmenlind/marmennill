@@ -31,22 +31,46 @@ module Marmennill::Lightweight::TypeUtils
   def expand_type_names(type_name : String) : Array(String)
     normalized = unwrap_outer_parens(type_name.strip)
     parts = split_top_level(normalized, '|')
-    # `T?` is shorthand for `T | ::Nil`: split it so lookups on nilable
-    # receivers (`t.try`, `node_type.doc`) reach the base type.
     if parts.size == 1 && normalized.ends_with?('?') && normalized.size > 1
       base = normalized[0...-1].rstrip
       unless base.empty? || base.ends_with?('?')
-        return [strip_virtual_suffix(base), "::Nil"]
+        return [base, "::Nil"]
       end
     end
-    (parts.empty? ? [normalized] : parts).map { |part| strip_virtual_suffix(part) }
+    parts.empty? ? [normalized] : parts
   end
 
-  # Compiled semantic return types use the virtual-type notation
-  # (`Crystal::Def+` for the hierarchy root): the index keys the plain
-  # name, so strip the suffix before any lookup.
-  private def strip_virtual_suffix(name : String) : String
-    name.ends_with?('+') ? name[0...-1].rstrip : name
+  def lookup_name(name : String) : String
+    return "#{name.rchop("+.class")}.class" if name.ends_with?("+.class")
+    name.rchop('+')
+  end
+
+  def semantic_type_name(type : Crystal::Type, nested : Bool = false) : String
+    case type
+    when Crystal::UnionType
+      nil_types, members = type.union_types.partition(&.nil_type?)
+      name = (members + nil_types).join(" | ") { |member| semantic_type_name(member, nested: true) }
+      nested ? name : "(#{name})"
+    when Crystal::VirtualType
+      "#{semantic_type_name(type.base_type)}+"
+    when Crystal::VirtualMetaclassType
+      "#{semantic_type_name(type.instance_type)}.class"
+    when Crystal::TupleInstanceType
+      "Tuple(#{type.tuple_types.join(", ") { |element| semantic_type_name(element, nested: true) }})"
+    when Crystal::NamedTupleInstanceType
+      fields = type.entries.join(", ") do |entry|
+        "#{Symbol.quote_for_named_argument(entry.name)}: #{semantic_type_name(entry.type, nested: true)}"
+      end
+      "NamedTuple(#{fields})"
+    when Crystal::GenericInstanceType
+      return type.to_s if type.splat_index || type.is_a?(Crystal::ProcInstanceType)
+      args = type.type_vars.values.join(", ") do |arg|
+        arg.is_a?(Crystal::Var) ? semantic_type_name(arg.type, nested: true) : arg.to_s
+      end
+      "#{type.generic_type.full_name}(#{args})"
+    else
+      type.to_s
+    end
   end
 
   def split_top_level(value : String, delimiter : Char) : Array(String)
@@ -121,9 +145,7 @@ module Marmennill::Lightweight::TypeUtils
   # `Array(Int32)` for ("Array(Int32)", "Array", 1). Returns nil when the
   # name does not match *generic_name* or the arity differs.
   def generic_type_arguments(type_name : String, generic_name : String, arity : Int32?) : Array(String)?
-    normalized = type_name.strip
-    # An absolute path marker (`::Tuple(...)`) must not defeat the match.
-    normalized = normalized.lchop("::")
+    normalized = lookup_name(type_name.strip).lchop("::")
     prefix = "#{generic_name}("
     return unless normalized.starts_with?(prefix) && normalized.ends_with?(')')
 
@@ -170,7 +192,7 @@ module Marmennill::Lightweight::TypeUtils
     split_top_level(normalized["NamedTuple(".size...-1], ',').each do |part|
       key, value = part.split(":", 2)
       next unless value
-      return expand_type_names(value.strip) if key.strip == field_name
+      return expand_type_names(value) if key.strip == field_name
     end
 
     nil
@@ -183,7 +205,7 @@ module Marmennill::Lightweight::TypeUtils
     value_types = split_top_level(normalized["NamedTuple(".size...-1], ',').flat_map do |part|
       _, value = part.split(":", 2)
       next [] of String unless value
-      expand_type_names(value.strip)
+      expand_type_names(value)
     end.uniq
 
     value_types.empty? ? nil : value_types

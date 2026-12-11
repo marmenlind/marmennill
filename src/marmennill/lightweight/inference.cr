@@ -40,6 +40,7 @@ module Marmennill::Lightweight
         seed_arg_types(current_def, ast, body)
         @method_body = nil
         seed_type_vars_from_summary
+        virtual_fields = @instance_var_types.select { |_, types| types.any?(&.includes?('+')) }
         seed_indexed_ivar_types
         process_initialize_defs(ast) unless class_method_context? || current_def.name == "initialize"
         # Class-level statements before the cursor's def (constants like
@@ -48,6 +49,7 @@ module Marmennill::Lightweight
         if type_body = @current_type_body
           process_node(type_body, apply_cursor_bounds: true)
         end
+        @instance_var_types.merge!(virtual_fields)
         @method_body = body
         if body && !body.bindings.empty? && body.fields.empty?
           @instance_var_types.transform_values! { |types| types.flat_map { |type| specialized_body_types(type) || [type] }.uniq }
@@ -101,7 +103,7 @@ module Marmennill::Lightweight
         return inherited unless inherited.empty?
         @query.methods_for(type_name, class_method: class_method_context?).each do |method|
           if method.name == name.lchop('@') && (return_type = method.return_type)
-            return resolve_type_names(TypeUtils.expand_type_names(return_type))
+            return resolve_type_names(return_type)
           end
         end
       end
@@ -115,7 +117,7 @@ module Marmennill::Lightweight
       if type_name = @current_type_name
         @query.methods_for(type_name, class_method: true).each do |method|
           if method.name == name.lchop("@@") && (return_type = method.return_type)
-            return resolve_type_names(TypeUtils.expand_type_names(return_type))
+            return resolve_type_names(return_type)
           end
         end
       end
@@ -1849,13 +1851,11 @@ module Marmennill::Lightweight
 
       type.ivars.each do |name, type_names|
         next if @instance_var_types.has_key?(name)
-        # Raw declarations carry unions (`URI?`, `URI | ::Nil`): expand and
-        # namespace-resolve them so receiver lookups see plain type names.
-        @instance_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(TypeUtils.expand_type_names(type_name)) }.uniq
+        @instance_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(type_name) }.uniq
       end
       type.class_vars.each do |name, type_names|
         next if @class_var_types.has_key?(name)
-        @class_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(TypeUtils.expand_type_names(type_name)) }.uniq
+        @class_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(type_name) }.uniq
       end
     end
 

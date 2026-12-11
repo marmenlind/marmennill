@@ -115,6 +115,56 @@ private def wait_for_workspace_notification(& : -> Bool)
 end
 
 describe Marmennill::Workspace do
+  it "preserves a virtual alias member through a named tuple field projection" do
+    source = <<-CRYSTAL
+      class ProjectionBase
+        def label
+          "base"
+        end
+      end
+
+      class ProjectionChild < ProjectionBase
+        def label
+          "child"
+        end
+      end
+
+      alias ProjectionItem = ProjectionBase
+      alias Projected = ProjectionItem | Nil
+
+      class Projection
+        @row : NamedTuple(item: Projected) = {item: nil}
+
+        def inspect_row
+          projected = @row[:item]
+          projected.not_nil!.label
+          exact = ProjectionBase.new
+          exact.label
+        end
+      end
+      CRYSTAL
+
+    with_workspace_document(source) do |server, workspace, uri|
+      workspace.recalculate_dependencies(server, workspace.projects.first)
+      lines = source.lines
+      position = ->(fragment : String, token : String) do
+        line = lines.index!(&.includes?(fragment))
+        LSP::Position.new(line: line, character: lines[line].index!(token))
+      end
+      alias_hover = workspace.hover(server, uri, position.call("alias Projected", "Projected")).not_nil!
+      alias_hover.contents.as(LSP::MarkupContent).value.lines[1].should eq("ProjectionBase+ | Nil")
+      projected = workspace.hover(server, uri, position.call("projected.not_nil!", "projected")).not_nil!
+      projected.contents.as(LSP::MarkupContent).value.lines[1].should eq("projected : ProjectionBase+ | Nil")
+      exact = workspace.hover(server, uri, position.call("exact.label", "exact")).not_nil!
+      exact.contents.as(LSP::MarkupContent).value.lines[1].should eq("exact : ProjectionBase")
+
+      virtual_definitions = workspace.definitions(server, uri, position.call("projected.not_nil!", "label")).as(Array(LSP::Location))
+      virtual_definitions.map { |target| {target.uri, target.range.start.line} }.sort.should eq([{uri.to_s, 1}, {uri.to_s, 7}])
+      exact_definitions = workspace.definitions(server, uri, position.call("exact.label", "label")).as(Array(LSP::Location))
+      exact_definitions.map { |target| {target.uri, target.range.start.line} }.should eq([{uri.to_s, 1}])
+    end
+  end
+
   it "shows the selected source overload's instantiated result on first hover and after a provider edit" do
     main = <<-CRYSTAL
       require "./catalog"

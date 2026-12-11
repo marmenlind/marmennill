@@ -481,7 +481,7 @@ module Marmennill::Lightweight
       end
 
       resolved_target = resolve_type_expression(target_raw, namespace)
-      if resolved_target.includes?('(')
+      if resolved_target.includes?('(') || resolved_target.ends_with?('+')
         if target_info = @query.find_type_info(resolved_target)
           return {format_type_label(resolved_target, target_info.kind, value_position), alias_type.doc || target_info.doc}
         end
@@ -654,14 +654,9 @@ module Marmennill::Lightweight
         if inferred_return
           str << " : #{format_return_type(inferred_return)}"
         elsif return_type = method.return_type
-          rendered_return = if receiver_type && return_type.includes?("self")
-                              parts = TypeUtils.expand_type_names(return_type)
-                              parts.includes?("self") ? parts.map { |t| t == "self" ? receiver_type : t }.join(" | ") : return_type
-                            else
-                              return_type
-                            end
           namespace = method.original_owner || method.owner
-          qualified_return = TypeUtils.expand_type_names(rendered_return).map do |part|
+          qualified_return = TypeUtils.expand_type_names(return_type).map do |part|
+            next receiver_type if receiver_type && part == "self"
             @query.resolve_type_name_deep(part, namespace, method.free_vars, preserve_root: true)
           end.join(" | ")
           str << " : #{format_return_type(qualified_return)}"
