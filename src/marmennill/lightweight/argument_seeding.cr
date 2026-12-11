@@ -197,22 +197,33 @@ module Marmennill::Lightweight
       return if definition.receiver || definition.abstract? || definition.block_arg || definition.block_arity ||
                 definition.splat_index || definition.double_splat || definition.args.any? { |arg| arg.default_value || arg.restriction }
 
-      candidates = @query.methods_named(owner, definition.name, class_method: false).reject(&.yields)
-      contracts, implementations = candidates.partition(&.abstract_def)
-      return unless contracts.size == 1 && implementations.size == 1 && implementations.first.same_source_signature?(seed.method)
+      call = Crystal::Call.new(nil, definition.name, definition.args.map(&.as(Crystal::ASTNode)))
+      candidates = @query.methods_named(owner, definition.name, class_method: false).select(&.accepts?(call))
+      implementations, inherited = candidates.partition { |method| method.owner == owner && !method.abstract_def }
+      return unless inherited.size == 1 && implementations.size == 1 && implementations.first.same_source_signature?(seed.method)
 
-      contract = contracts.first
+      contract = inherited.first
       return if contract.double_splat || contract.args.size != definition.args.size
       matching_parameters = contract.args.each_with_index.all? do |parameter, i|
         !parameter.splat && !parameter.optional && parameter.keyword == definition.args[i].external_name
       end
-      return unless matching_parameters
+      return unless matching_parameters && (contract.abstract_def || inherits_abstract_signature?(contract))
 
       contract.args.each_with_index do |parameter, i|
         arg = definition.args[i]
         next unless missing.includes?(arg)
         if restriction = parameter.restriction
           append_arg_types(seed.types, arg.name, resolve_type_names(restriction, contract.owner))
+        end
+      end
+    end
+
+    private def inherits_abstract_signature?(method : MethodInfo) : Bool
+      signature = method.signature_key
+      @query.type_hierarchy_depths(method.owner).each_key.any? do |ancestor|
+        next false if ancestor == method.owner
+        @query.methods_named(ancestor, method.name, class_method: false).any? do |candidate|
+          candidate.abstract_def && candidate.signature_key == signature
         end
       end
     end

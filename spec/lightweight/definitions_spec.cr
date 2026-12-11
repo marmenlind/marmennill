@@ -1071,6 +1071,80 @@ describe Marmennill::Lightweight::Definitions do
     end
   end
 
+  it "resolves writer operators from inherited signatures and concrete callers" do
+    source = <<-CRYSTAL
+      struct Endpoint
+        def to_s(io output)
+          output << "address" << ':'
+          nil
+        end
+      end
+
+      class CustomWriter
+        def <<(value) : self
+          self
+        end
+      end
+
+      def write_unknown(io)
+        io << "unknown"
+      end
+      CRYSTAL
+    Marmennill::EnvironmentConfig.run
+    uri = URI.parse("file:///tmp/writer_operators.cr")
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    io_file = prelude.types["IO"].location.not_nil!.original_filename.not_nil!
+    io_operator = {"file://#{URI.encode_path(io_file)}", 177, 6, 177, 8}
+
+    each_definition_query(source, uri, secondary: prelude) do |query|
+      definition_ranges(source, uri, 2, "<<", query).should eq([io_operator])
+      definition_ranges(source, uri, 2, "<< ':'", query).should eq([io_operator])
+      column = source.lines[14].index!("<<")
+      Marmennill::Lightweight::Definitions.definitions(source, uri, 14, column, query).should be_nil
+    end
+
+    custom_source = "#{source}\nEndpoint.new.to_s(CustomWriter.new)\n"
+    each_definition_query(custom_source, uri, secondary: prelude) do |query|
+      custom_operator = {uri.to_s, 8, 6, 8, 8}
+      definition_ranges(custom_source, uri, 2, "<<", query).should eq([custom_operator])
+      definition_ranges(custom_source, uri, 2, "<< ':'", query).should eq([custom_operator])
+    end
+  end
+
+  it "resolves a writer passed through a block with ensure cleanup" do
+    source = <<-CRYSTAL
+      class Store
+        private class Pending
+          getter items : Array(String) = Array(String).new
+        end
+
+        @lock = Mutex.new
+
+        def add
+          update { |batch| append(batch) }
+        end
+
+        private def update(&)
+          batch = Pending.new
+          @lock.synchronize { yield batch }
+        ensure
+          batch.try { |pending| pending.items.clear }
+        end
+
+        private def append(batch)
+          batch.items << "value"
+        end
+      end
+      CRYSTAL
+    Marmennill::EnvironmentConfig.run
+    uri = URI.parse("file:///tmp/block_writer.cr")
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    array_file = prelude.types["Array(T)"].location.not_nil!.original_filename.not_nil!
+    each_definition_query(source, uri, secondary: prelude) do |query|
+      definition_ranges(source, uri, 19, "<<", query).should eq([{"file://#{URI.encode_path(array_file)}", 408, 6, 408, 8}])
+    end
+  end
+
   it "does not mis-type non-new factory or literal-call constants on cold or dirty queries" do
     Marmennill::EnvironmentConfig.run
     early_index = Marmennill::Lightweight::PreludeIndex.available[0].not_nil!
