@@ -3,10 +3,10 @@ require "../../src/marmennill/requires"
 require "../../src/marmennill/main"
 require "../../src/marmennill/lightweight/definitions"
 
-private def build_definition_query(source : String, file_uri : URI)
+private def build_definition_query(source : String, file_uri : URI, *, secondary : Marmennill::Lightweight::Index? = nil)
   index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path)
   raise "expected syntax index" unless index
-  Marmennill::Lightweight::Query.new(index)
+  Marmennill::Lightweight::Query.new(index, secondary: secondary)
 end
 
 private def build_program_definition_query(source : String)
@@ -30,18 +30,20 @@ private def build_program_definition_query(source : String)
   end
 end
 
-private def each_definition_query(source : String, uri : URI, &)
-  yield build_definition_query(source, uri)
+private def each_definition_query(source : String, uri : URI, *, secondary : Marmennill::Lightweight::Index? = nil, top_level = true, &)
+  yield build_definition_query(source, uri, secondary: secondary)
   Marmennill::EnvironmentConfig.run
   server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
   input = Crystal::Compiler::Source.new(uri.decoded_path, source)
-  result = Marmennill::Analysis.compile(server, [input], top_level: true, ignore_diagnostics: true).not_nil!
-  yield Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.from_program(result.program))
+  result = Marmennill::Analysis.compile(server, [input], top_level: top_level, ignore_diagnostics: true).not_nil!
+  summary = Marmennill::Lightweight::Summary.from_result(result) unless top_level
+  yield Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.from_program(result.program), summary: summary)
 end
 
 private def definition_ranges(source, uri, row, name, query)
   column = source.lines[row].index!(name)
-  targets = Marmennill::Lightweight::Definitions.definitions(source, uri, row, column, query).not_nil!
+  targets, _ = Marmennill::Lightweight::Definitions.definitions_and_reason(source, uri, row, column, query, filename: uri.decoded_path)
+  raise "expected definition for #{name} on line #{row + 1}" unless targets
   targets.map do |target|
     range = target.range
     {target.uri, range.start.line, range.start.character, range.end.line, range.end.character}
@@ -49,6 +51,76 @@ private def definition_ranges(source, uri, row, name, query)
 end
 
 describe Marmennill::Lightweight::Definitions do
+  it "selects the accessor macro token for each concrete owner before and after compilation" do
+    source = <<-CRYSTAL
+      require "http/server/handler"
+
+      class ReplyHandler
+        include HTTP::Handler
+
+        def call(context input) : Nil
+          input.response
+          nil
+        end
+      end
+
+      class LocalReply
+        property response = "local"
+        getter display_name = "reply"
+      end
+
+      LocalReply.new.response
+      LocalReply.new.display_name
+
+      handler = ReplyHandler.new
+      handler.next = ReplyHandler.new
+      handler.call_next(HTTP::Server::Context.new(HTTP::Request.new("GET", "/"), HTTP::Server::Response.new(IO::Memory.new)))
+      CRYSTAL
+    uri = URI.parse("file:///tmp/reply_handler.cr")
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    context = prelude.types["HTTP::Server::Context"].location.not_nil!.original_filename.not_nil!
+    each_definition_query(source, uri, secondary: prelude, top_level: false) do |query|
+      definition_ranges(source, uri, 6, "response", query).should eq([{"file://#{URI.encode_path(context)}", 10, 4, 10, 10}])
+      definition_ranges(source, uri, 16, "response", query).should eq([{uri.to_s, 12, 2, 12, 10}])
+      definition_ranges(source, uri, 17, "display_name", query).should eq([{uri.to_s, 13, 2, 13, 8}])
+    end
+  end
+
+  it "uses concrete default and supplied arguments instead of an inherited restriction" do
+    source = <<-CRYSTAL
+      class Promised
+        def marker
+          :promised
+        end
+      end
+
+      class Actual
+        def marker
+          :actual
+        end
+      end
+
+      abstract class Base
+        abstract def run(payload : Promised)
+      end
+
+      class Worker < Base
+        def run(payload = Actual.new)
+          payload.marker
+        end
+      end
+
+      Worker.new.run
+      CRYSTAL
+    uri = URI.parse("file:///tmp/default_argument.cr")
+    supplied = source.sub("payload = Actual.new", "payload").sub("Worker.new.run", "Worker.new.run(Actual.new)")
+    {source, supplied}.each do |fixture|
+      each_definition_query(fixture, uri, top_level: false) do |query|
+        definition_ranges(fixture, uri, 18, "marker", query).should eq([{uri.to_s, 7, 6, 7, 12}])
+      end
+    end
+  end
+
   it "selects the handwritten initializer at its name and resolves constructor calls by overload" do
     source = <<-CRYSTAL
       class Entry

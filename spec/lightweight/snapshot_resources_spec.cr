@@ -26,7 +26,12 @@ describe "Lightweight compiler snapshots" do
     summary = Marmennill::Lightweight::Summary.from_result(result)
     method = index.types["Snapshot"].methods.find { |item| item.name == "value" }.not_nil!
     method.location.should be(original.expanded_location)
-    summary.types["Snapshot"].methods.find { |item| item.name == "value" }.not_nil!.return_type.should eq("String")
+    typed_method = summary.types["Snapshot"].methods.find { |item| item.name == "value" }.not_nil!
+    typed_method.return_type.should eq("String")
+    {method, typed_method}.each do |accessor|
+      accessor.name_location.should be(original.expanded_location)
+      accessor.name_size.should eq("getter".size)
+    end
 
     locations = snapshot_locations(index) + summary.types.values.flat_map do |type|
       type.methods.flat_map { |item| [item.location, item.name_location] }

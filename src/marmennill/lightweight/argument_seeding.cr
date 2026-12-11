@@ -161,7 +161,11 @@ module Marmennill::Lightweight
         path.delete(definition.object_id) if added
       end
       if seed.types.empty? && (!collector.saw_call? || seed.matched?)
-        collect_same_name_arg_types(ast, untyped, seed.types)
+        missing = untyped.reject { |arg| @local_types.has_key?(arg.name) }
+        unless missing.empty?
+          collect_same_name_arg_types(ast, missing, seed.types)
+          seed_inherited_arguments(seed, missing) if seed.types.empty? && !collector.saw_call?
+        end
       end
 
       seed.exact_map.each do |name, exact|
@@ -170,6 +174,32 @@ module Marmennill::Lightweight
       end
       @query.cache_untyped_arg_types(cache_key, {seed.types, seed.exact_map}) if cache_key && top_level
       seed.types.each { |name, types| set_local_types(name, types, seed.exact_map[name]?) }
+    end
+
+    private def seed_inherited_arguments(seed : CallSiteSeed, missing : Array(Crystal::Arg))
+      return unless owner = seed.owner
+      definition = seed.definition
+      return if definition.receiver || definition.abstract? || definition.block_arg || definition.block_arity ||
+                definition.splat_index || definition.double_splat || definition.args.any? { |arg| arg.default_value || arg.restriction }
+
+      candidates = @query.methods_named(owner, definition.name, class_method: false).reject(&.yields)
+      contracts, implementations = candidates.partition(&.abstract_def)
+      return unless contracts.size == 1 && implementations.size == 1 && implementations.first.same_source_signature?(seed.method)
+
+      contract = contracts.first
+      return if contract.double_splat || contract.args.size != definition.args.size
+      matching_parameters = contract.args.each_with_index.all? do |parameter, i|
+        !parameter.splat && !parameter.optional && parameter.keyword == definition.args[i].external_name
+      end
+      return unless matching_parameters
+
+      contract.args.each_with_index do |parameter, i|
+        arg = definition.args[i]
+        next unless missing.includes?(arg)
+        if restriction = parameter.restriction
+          append_arg_types(seed.types, arg.name, resolve_type_names(restriction, contract.owner))
+        end
+      end
     end
 
     private def seed_declared_arg_types(definition : Crystal::Def, body : Summary::MethodBody? = nil)

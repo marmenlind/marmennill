@@ -74,6 +74,19 @@ module Marmennill::Lightweight
     stdlib_source?(filename, "raise.cr")
   end
 
+  def self.method_name_origin(definition : Crystal::Def | Crystal::Macro) : {Crystal::Location?, Int32}
+    location = definition.location
+    name = definition.name
+    if location && (file = location.filename.as?(Crystal::VirtualFile)) && (origin = location.expanded_location)
+      macro_def = file.macro
+      if origin.same?(file.expanded_location) && stdlib_source?(macro_def.location.try(&.original_filename), "object/properties.cr")
+        name = macro_def.name
+      end
+      return {origin, name.size}
+    end
+    {source_location(definition.name_location), name.size}
+  end
+
   enum TypeKind
     Class
     Module
@@ -815,7 +828,7 @@ module Marmennill::Lightweight
       when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::AnnotationDef, Crystal::Alias, Crystal::LibDef
         index_nested_type(node, type_info, type_name)
       when Crystal::Call
-        index_accessor_call(node, type_info, type_name)
+        index_accessor_call(node, type_info)
         index_record_call(node, type_name)
         index_delegate_call(node, type_info)
         index_member_macro_call(node, type_info)
@@ -1109,15 +1122,16 @@ module Marmennill::Lightweight
 
     # Synthesize method entries for `getter`/`setter`/`property` macro calls,
     # which the source index cannot expand without compiling.
-    protected def index_accessor_call(call : Crystal::Call, type_info : TypeInfo, type_name : String)
-      macro_name = call.name.to_s
+    protected def index_accessor_call(call : Crystal::Call, type_info : TypeInfo)
       return if call.obj
+      macro_name = call.name
       return unless ACCESSOR_MACROS.includes?(macro_name)
 
       class_method = macro_name.starts_with?("class_")
       base_name = macro_name.lchop("class_")
       predicate = base_name.ends_with?("?")
       kind = base_name.rchop("?").rchop("!")
+      name_end = macro_name_end(call.name_location)
 
       call.args.each do |arg|
         name, restriction = accessor_arg_info(arg, type_info)
@@ -1130,15 +1144,15 @@ module Marmennill::Lightweight
           backing_non_nil = !backing_ivar.nil? && base_name.ends_with?('!')
           method = MethodInfo.new(
             name: method_name,
-            owner: type_name,
+            owner: type_info.name,
             args: [] of ArgInfo,
             return_type: restriction,
             class_method: class_method,
             doc: call.doc,
             location: call.location,
-            name_location: call.location,
-            name_end_location: macro_name_end(call.name_location),
-            name_size: method_name.size,
+            name_location: call.name_location,
+            name_end_location: name_end,
+            name_size: macro_name.size,
             backing_ivar: backing_ivar,
             backing_non_nil: backing_non_nil,
           )
@@ -1158,18 +1172,17 @@ module Marmennill::Lightweight
         end
 
         if kind == "setter" || kind == "property"
-          method_name = "#{name}="
           type_info.methods << MethodInfo.new(
-            name: method_name,
-            owner: type_name,
+            name: "#{name}=",
+            owner: type_info.name,
             args: [ArgInfo.new(name: "value", restriction: restriction)],
             return_type: restriction,
             class_method: class_method,
             doc: call.doc,
             location: call.location,
-            name_location: call.location,
-            name_end_location: macro_name_end(call.name_location),
-            name_size: method_name.size,
+            name_location: call.name_location,
+            name_end_location: name_end,
+            name_size: macro_name.size,
           )
         end
       end
@@ -1458,11 +1471,7 @@ module Marmennill::Lightweight
       free_vars = definition.responds_to?(:free_vars) ? (definition.free_vars || [] of String).map(&.to_s) : [] of String
       block_restriction = definition.responds_to?(:block_arg) ? definition.block_arg.try(&.restriction.try(&.to_s)) : nil
 
-      location = definition.location
-      name_location = definition.name_location
-      if location && location.filename.is_a?(Crystal::VirtualFile)
-        name_location = location.expanded_location || name_location
-      end
+      name_location, name_size = Lightweight.method_name_origin(definition)
 
       yields = definition.is_a?(Crystal::Def) && !!definition.block_arity
       backing_ivar = nil.as(String?)
@@ -1478,9 +1487,9 @@ module Marmennill::Lightweight
         class_method: class_method,
         macro: is_macro,
         doc: definition.doc,
-        location: Lightweight.source_location(location),
-        name_location: Lightweight.source_location(name_location),
-        name_size: definition.name.size,
+        location: Lightweight.source_location(definition.location),
+        name_location: name_location,
+        name_size: name_size,
         name_end_location: macro_name_end(name_location),
         free_vars: free_vars,
         block_restriction: block_restriction,
