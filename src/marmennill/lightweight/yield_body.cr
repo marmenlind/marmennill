@@ -80,7 +80,7 @@ module Marmennill::Lightweight::YieldBody
   end
 
   private def simple_condition?(node : Crystal::ASTNode) : Bool
-    case node
+    case node = node.single_expression
     when Crystal::Assign          then node.target.is_a?(Crystal::Var) && simple_value?(node.value)
     when Crystal::Not             then simple_condition?(node.exp)
     when Crystal::IsA             then simple_value?(node.obj)

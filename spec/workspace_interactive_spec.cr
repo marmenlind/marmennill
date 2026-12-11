@@ -251,6 +251,154 @@ describe Marmennill::Workspace do
     end
   end
 
+  it "binds an untyped forwarder from a selected sibling call on the first body request" do
+    entry = "require \"./router\"\nrequire \"./caller\"\n"
+    router = <<-CRYSTAL
+      class Router
+        def forward(input)
+          unpack(input)
+        end
+
+        private def unpack(payload)
+          payload
+        end
+
+        def identity(value)
+          value
+        end
+
+        def uncalled(raw)
+          raw
+        end
+
+        def forward(input : Bool)
+          input
+        end
+      end
+
+      class Other
+        def forward(input)
+          input
+        end
+      end
+      CRYSTAL
+    caller = <<-CRYSTAL
+      Router.new.forward(7)
+      Other.new.forward(false)
+      Router.new.identity("first")
+      Router.new.identity(42)
+      Router.new.forward(false)
+      CRYSTAL
+
+    with_workspace_document(entry, library: true) do |server, workspace, uri|
+      directory = File.dirname(uri.decoded_path)
+      router_path = File.join(directory, "router.cr")
+      caller_path = File.join(directory, "caller.cr")
+      File.write(router_path, router)
+      File.write(caller_path, caller)
+      router_uri = URI.parse("file://#{router_path}")
+      caller_uri = URI.parse("file://#{caller_path}")
+      open_diagnostics_document(server, workspace, router_uri.to_s, router)
+      position = LSP::Position.new(line: 6, character: 4)
+      targets = ->{ workspace.type_definitions(server, router_uri, position) }
+      hover = ->{ workspace.hover(server, router_uri, position).try(&.contents.as(LSP::MarkupContent).value.lines[1]) }
+      targets.call.any?(&.uri.ends_with?("/int.cr")).should be_true
+      hover.call.should eq("payload : Int32")
+      workspace.definitions(server, router_uri, position).as(Array(LSP::Location)).map(&.range.start.line).should eq([5])
+
+      open_diagnostics_document(server, workspace, caller_uri.to_s, caller)
+      change_diagnostics_document(server, workspace, caller_uri.to_s, caller.sub("forward(7)", "forward(\"next\")"), 2)
+      targets.call.any?(&.uri.ends_with?("/string.cr")).should be_true
+      hover.call.should eq("payload : String")
+      change_diagnostics_document(server, workspace, caller_uri.to_s, caller.sub("Router.new.forward", "Other.new.forward"), 3)
+      targets.call.should be_empty
+      hover.call.should be_nil
+      workspace.hover(server, router_uri, LSP::Position.new(line: 14, character: 4)).should be_nil
+      {2 => "String", 3 => "Int32"}.each do |line, type|
+        call = LSP::Position.new(line: line, character: caller.lines[line].index!("identity"))
+        workspace.hover(server, caller_uri, call).not_nil!.contents.as(LSP::MarkupContent).value.lines[1].should end_with(" : #{type}")
+      end
+    end
+  end
+
+  it "uses typed record fields and the declared block method in source navigation" do
+    source = <<-'CRYSTAL'
+      module Messages
+        record Old, tag : Bool
+        record Event, tag : String, count : Int32 do
+          def label : String
+            "#{@tag}=#{@count}"
+          end
+        end
+
+        def self.first(event : Event)
+          event.label
+        end
+      end
+      CRYSTAL
+    with_workspace_document(source, library: true) do |server, workspace, uri|
+      lines = source.lines
+      {"@tag" => "String", "@count" => "Int32"}.each do |field, type|
+        position = LSP::Position.new(line: 4, character: lines[4].index!(field))
+        locations = workspace.type_definitions(server, uri, position)
+        locations.any?(&.uri.ends_with?(type == "String" ? "/string.cr" : "/int.cr")).should be_true
+        workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1].should eq("#{field} : #{type}")
+        target = workspace.definitions(server, uri, position).as(Array(LSP::Location)).first.range
+        start = lines[2].index!(field.lchop('@'))
+        {target.start.line, target.start.character, target.end.line, target.end.character}.should eq({2, start, 2, start + field.size - 1})
+      end
+      call = LSP::Position.new(line: 9, character: lines[9].index!("label"))
+      workspace.type_definitions(server, uri, call).any?(&.uri.ends_with?("/string.cr")).should be_true
+      workspace.definitions(server, uri, call).as(Array(LSP::Location)).map(&.range.start.line).should eq([3])
+    end
+  end
+
+  it "binds grouped assignments at a selected yield and keeps an unknown yield input unknown" do
+    source = <<-CRYSTAL
+      class Packet
+      end
+
+      class Store
+        def fetch(key : String) : Packet?
+          Packet.new
+        end
+      end
+
+      class Reader
+        def initialize(@store : Store)
+        end
+
+        def read(key : String, &)
+          if key && (packet = @store.fetch(key))
+            yield packet
+          end
+        end
+
+        def read_both(key : String, &)
+          if key && (packet = @store.fetch(key))
+            yield packet
+          else
+            yield missing_packet
+          end
+        end
+
+        def sample
+          read("x") { |value| value }
+          read_both("x") { |value| value }
+        end
+      end
+      CRYSTAL
+    with_workspace_document(source, library: true) do |server, workspace, uri|
+      lines = source.lines
+      rows = lines.map_with_index { |line, i| i if line.includes?("|value|") }.compact
+      known, unknown = rows.map { |i| LSP::Position.new(line: i, character: lines[i].rindex!("value")) }
+      workspace.type_definitions(server, uri, known).map(&.range.start.line).should eq([0])
+      workspace.hover(server, uri, known).not_nil!.contents.as(LSP::MarkupContent).value.lines[1].should eq("value : Packet")
+      workspace.type_definitions(server, uri, unknown).should be_empty
+      workspace.hover(server, uri, unknown).should be_nil
+    end
+  end
+
   it "replays selected folds with a stable accumulator in an uncompiled library" do
     source = <<-CRYSTAL
       module Results

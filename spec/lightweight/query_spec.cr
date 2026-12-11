@@ -278,6 +278,8 @@ describe "query lookup caching and delegation" do
     query.resolve_type_name("Outer::GenericBox").should eq("Outer::GenericBox(T)")
     query.resolve_type_name("self").should be_nil
     query.resolve_type_name("(Int32 -> String)").should be_nil
-    query.methods_for("Outer::GenericBox(Int32)::Inner(String)").map(&.name).should contain("value")
+    query.resolve_type_name("Inner(String)", namespace: "Outer::GenericBox(Int32)").should eq("Outer::GenericBox::Inner(String)")
+    query.methods_for("Outer::GenericBox(Int32)::Inner(String)").find!(&.name.==("value")).return_type.should eq("String")
+    query.methods_for("Outer::GenericBox(String)::Inner(Int32)").find!(&.name.==("value")).return_type.should eq("Int32")
   end
 end

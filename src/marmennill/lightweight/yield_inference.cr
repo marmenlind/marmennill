@@ -70,21 +70,20 @@ module Marmennill::Lightweight
           @local_types = saved_locals
         end
       when Crystal::Yield
-        node.exps.each_with_index do |exp, index|
-          types = yield_value_types(exp)
-          if existing = collected[index]?
-            collected[index] = existing | types
-          else
-            while collected.size < index
-              collected << [] of String
-            end
-            collected << types
+        inputs = node.exps.map { |exp| yield_value_types(exp) }
+        if collected.empty?
+          collected.concat(inputs)
+        else
+          collected.map_with_index! do |previous, i|
+            incoming = inputs[i]?
+            incoming && !incoming.empty? && !previous.empty? ? previous | incoming : [] of String
           end
         end
       end
     end
 
     private def apply_yield_condition(cond : Crystal::ASTNode, *, truthy : Bool) : Nil
+      cond = cond.single_expression
       if cond.is_a?(Crystal::Assign) && (var = cond.target.as?(Crystal::Var))
         @local_types[var.name] = yield_value_types(cond.value)
       elsif cond.is_a?(Crystal::And) && truthy

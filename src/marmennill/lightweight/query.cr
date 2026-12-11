@@ -39,7 +39,7 @@ module Marmennill::Lightweight
     @known_type_bases_cache : Set(String)? = nil
     @parsed_yield_defs : Hash(String, Crystal::Def?)? = nil
     alias UntypedArgKey = {String, String?, Int32, Int32}
-    alias UntypedArgEntry = {Hash(String, Array(String)), Hash(String, Set(String))}
+    record UntypedArgEntry, types : Hash(String, Array(String)), exact : Hash(String, Set(String)), from_calls : Bool
     @untyped_arg_types : Hash(UntypedArgKey, UntypedArgEntry)? = nil
 
     property source_member_body : Proc(Crystal::Def, String, String, Summary::MethodBody?)?
@@ -1128,7 +1128,7 @@ module Marmennill::Lightweight
     end
 
     private def namespace_candidates(namespace : String) : Array(String)
-      parts = namespace.split("::")
+      parts = TypeUtils.lexical_namespace(namespace).split("::")
       candidates = [] of String
       while parts.any?
         candidates << parts.join("::")
@@ -1769,23 +1769,17 @@ module Marmennill::Lightweight
 
     private def generic_specialization(type_name : String, &resolver : String -> T?) forall T
       normalized = type_name.strip
-      return unless open_index = normalized.index('(')
-      return unless normalized.ends_with?(')')
-
-      # The args between the first `(` and the last `)` must be balanced:
-      # a nested-path name (`Priority::Queue(::Tuple(...))::Item(...)`)
-      # has an extra `)` that would otherwise build a garbage 1:1 mapping
-      # against the `Priority::Queue(V)` template.
-      depth = 0
-      normalized[open_index + 1...-1].each_char do |char|
-        depth += 1 if char == '('
-        depth -= 1 if char == ')'
-        return if depth < 0
+      return unless open = normalized.byte_index('(')
+      unless TypeUtils.simple_generic_suffix?(normalized, open)
+        member = TypeUtils.last_top_level_segment(normalized)
+        return if member == normalized
+        parent = normalized.byte_slice(0, normalized.bytesize - member.bytesize - 2)
+        normalized = "#{TypeUtils.lexical_namespace(parent)}::#{member}"
+        return unless (open = normalized.byte_index('(')) && TypeUtils.simple_generic_suffix?(normalized, open)
       end
-      return unless depth == 0
 
-      base_name = normalized[0, open_index]
-      actual_args = TypeUtils.split_top_level(normalized[open_index + 1...-1], ',')
+      base_name = normalized.byte_slice(0, open)
+      actual_args = TypeUtils.split_top_level(normalized.byte_slice(open + 1, normalized.bytesize - open - 2), ',')
 
       generic_candidate_names(base_name).each do |candidate_name|
         candidate_params = TypeUtils.split_top_level(candidate_name[base_name.size + 1...-1], ',')

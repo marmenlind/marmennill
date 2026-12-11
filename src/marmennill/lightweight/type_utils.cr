@@ -331,6 +331,23 @@ module Marmennill::Lightweight::TypeUtils
     depth == 0
   end
 
+  def lexical_namespace(name : String) : String
+    return name unless open = name.byte_index('(')
+    return name.byte_slice(0, open) if simple_generic_suffix?(name, open)
+
+    depth = 0
+    String.build do |io|
+      name.each_char do |char|
+        case char
+        when '(' then depth += 1
+        when ')' then depth -= 1
+        else
+          io << char if depth == 0
+        end
+      end
+    end
+  end
+
   def last_top_level_segment(value : String) : String
     bytes = value.to_slice
     paren = 0

@@ -7,6 +7,10 @@ require "../require_graph"
 require "../utils"
 
 module Marmennill::Lightweight
+  def self.record_type_path(call : Crystal::Call) : Crystal::Path?
+    call.args.first?.as?(Crystal::Path) if !call.obj && call.name == "record"
+  end
+
   def self.source_location(location : Crystal::Location?) : Crystal::Location?
     if location && location.filename.is_a?(Crystal::VirtualFile)
       Utils.definition_origin(location)
@@ -1117,13 +1121,9 @@ module Marmennill::Lightweight
     # macro: synthesize a type with the fields as getters so receivers of
     # records resolve (`Crystal::Compiler::Result#node` etc.).
     private def index_record_call(call : Crystal::Call, type_name : String?)
-      return if call.obj
-      return unless call.name == "record"
+      return unless first = Lightweight.record_type_path(call)
 
-      first = call.args.first?
-      return unless first.is_a?(Crystal::Path)
-
-      record_name = qualify_type_name(first.to_s, type_name)
+      record_name = qualify_type_name(first.to_s, type_name.try { |owner| TypeUtils.lexical_namespace(owner) })
       record_info = (@types[record_name] ||= TypeInfo.new(record_name, TypeKind::Struct, call.doc, call.location, first.name_location))
 
       fields = [] of ArgInfo
@@ -1139,6 +1139,10 @@ module Marmennill::Lightweight
         restriction = arg.is_a?(Crystal::TypeDeclaration) ? arg.declared_type.to_s : arg.as(Crystal::Arg).restriction.try(&.to_s)
         optional = arg.is_a?(Crystal::TypeDeclaration) ? !arg.value.nil? : !arg.as(Crystal::Arg).default_value.nil?
         fields << ArgInfo.new(field_name, restriction, optional: optional)
+        if restriction
+          record_info.add_var_type("@#{field_name}", restriction)
+          record_info.add_declared_ivar("@#{field_name}", restriction)
+        end
         next if record_info.methods.any? { |m| m.name == field_name }
         record_info.methods << MethodInfo.new(
           name: field_name,
@@ -1163,17 +1167,8 @@ module Marmennill::Lightweight
         )
       end
 
-      return if record_info.methods.any? { |m| m.name == "new" && m.class_method }
-      record_info.methods << MethodInfo.new(
-        name: "new",
-        owner: record_name,
-        args: fields,
-        return_type: record_name,
-        class_method: true,
-        doc: nil,
-        location: call.location,
-        generated_new: true,
-      )
+      call.block.try { |block| index_syntax_type_body(record_info, block.body, record_name) }
+      index_new_method(record_info, record_name)
     end
 
     # Synthesize method entries for `getter`/`setter`/`property` macro calls,
@@ -1366,9 +1361,10 @@ module Marmennill::Lightweight
     end
 
     protected def index_nested_type(node : Crystal::ClassDef | Crystal::ModuleDef | Crystal::EnumDef | Crystal::AnnotationDef | Crystal::Alias | Crystal::LibDef, type_info : TypeInfo, type_name : String)
-      nested_name = qualify_type_name(node.name.to_s, type_name)
+      namespace = TypeUtils.lexical_namespace(type_name)
+      nested_name = qualify_type_name(node.name.to_s, namespace)
       type_info.subtypes << nested_name unless type_info.subtypes.includes?(nested_name)
-      index_syntax_node(node, type_name)
+      index_syntax_node(node, namespace)
     end
 
     protected def qualify_type_name(name : String, namespace : String?)

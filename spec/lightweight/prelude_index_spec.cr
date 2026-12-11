@@ -14,6 +14,12 @@ describe Marmennill::Lightweight::PreludeIndex do
     index.not_nil!.types["FileUtils"]?.should_not be_nil
     index.not_nil!.types["Indexable(T)"]?.should_not be_nil
     index.not_nil!.types["IO"]?.should_not be_nil
+
+    source = "store = {} of UInt32 => String\nstore.each_key.find { |id| id.odd? }"
+    query = Marmennill::Lightweight::Query.new(index.not_nil!)
+    column = source.lines[1].index!("id.odd?")
+    hover = Marmennill::Lightweight::Hover.hover(source, 1, column, query)
+    hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should eq("id : UInt32")
   end
 
   it "does not overwrite a published prelude with an empty-only early index" do

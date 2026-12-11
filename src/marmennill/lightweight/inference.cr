@@ -1451,6 +1451,13 @@ module Marmennill::Lightweight
             end
             walker.call(current.body, qualified_name, current.body)
           end
+        when Crystal::Call
+          if (block = current.block) && contains_cursor?(block.body) && (path = Lightweight.record_type_path(current))
+            qualified_name = Inference.qualify_type_name(path.to_s, type_name)
+            @current_type_name = qualified_name
+            @current_type_body = block.body
+            walker.call(block.body, qualified_name, block.body)
+          end
         when Crystal::EnumDef
           qualified_name = Inference.qualify_type_name(current.name.to_s, type_name)
           current.members.each do |member|

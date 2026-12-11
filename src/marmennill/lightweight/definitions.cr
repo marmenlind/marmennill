@@ -227,6 +227,12 @@ module Marmennill::Lightweight
     # is never declared, falls back to the definition of its type, which is
     # what hover shows.
     private def locations_for_instance_var(var_name : String, analysis_column : Int32 = -1) : Array(LSP::Location)?
+      cursor = Crystal::Location.new(@file_uri.decoded_path, @line_number + 1, analysis_column + 1)
+      finder = RecordFieldAt.new(var_name, cursor)
+      parsed_ast.accept(finder)
+      if field = finder.field
+        return named_location(field.location, field.name.size).try { |target| [target] }
+      end
       if location = visit_ivar_declarations(parsed_ast, var_name)
         if target = named_location(location, var_name.size)
           return [target]
@@ -297,6 +303,33 @@ module Marmennill::Lightweight
         end
       end
       nil
+    end
+
+    private class RecordFieldAt < Crystal::Visitor
+      getter field : Crystal::Var?
+
+      def initialize(@name : String, @cursor : Crystal::Location)
+      end
+
+      def visit_any(node)
+        @cursor.between?(node.location, node.end_location || node.location)
+      end
+
+      def visit(node : Crystal::ClassDef | Crystal::ModuleDef | Crystal::EnumDef)
+        @field = nil
+        true
+      end
+
+      def visit(node : Crystal::Call)
+        if (block = node.block) && @cursor.between?(block.body.location, block.body.end_location) && Lightweight.record_type_path(node)
+          @field = node.args.compact_map(&.as?(Crystal::TypeDeclaration).try(&.var.as?(Crystal::Var))).find { |var| "@#{var.name}" == @name }
+        end
+        true
+      end
+
+      def visit(node : Crystal::ASTNode)
+        true
+      end
     end
 
     private class SelectAt < Crystal::Visitor
