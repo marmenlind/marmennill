@@ -2,6 +2,7 @@ require "lsp/server"
 require "../source_mask"
 require "./query"
 require "./resolver"
+require "./call_result"
 
 module Marmennill::Lightweight
   class Hover
@@ -13,11 +14,11 @@ module Marmennill::Lightweight
       hover_and_reason(source, line_number, column_number, query, filename: filename)[1]
     end
 
-    def self.hover_and_reason(source : String, line_number : Int32, column_number : Int32, query : Query, *, filename : String? = nil) : {LSP::Hover?, String}
-      new(source, line_number, column_number, query, filename).hover_or_reason
+    def self.hover_and_reason(source : String, line_number : Int32, column_number : Int32, query : Query, *, filename : String? = nil, read_source : Proc(String, String?)? = nil) : {LSP::Hover?, String}
+      new(source, line_number, column_number, query, filename, read_source).hover_or_reason
     end
 
-    def initialize(@source : String, @line_number : Int32, @column_number : Int32, @query : Query, @filename : String? = nil)
+    def initialize(@source : String, @line_number : Int32, @column_number : Int32, @query : Query, @filename : String? = nil, @read_source : Proc(String, String?)? = nil)
     end
 
     def hover_or_reason : {LSP::Hover?, String}
@@ -124,14 +125,18 @@ module Marmennill::Lightweight
     private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, @query, filename: @filename)
       block_call = call && call.name == method_name && (call.block || call.block_arg)
-      type_names = ["::"] if block_call && !call.try(&.obj) && type_names.empty?
+      type_names = ["::"] if call && call.name == method_name && !call.obj && (call.global? || type_names.empty?)
       arm_results = [] of Array(String)
       matches = type_names.map do |type_name|
         methods = if block_call && call && inference
                     @query.applicable_block_methods(type_name, call, class_method: class_method) { |arg| inference.infer_types(arg) }
                   else
-                    found = @query.methods_named(type_name, method_name, class_method: class_method) +
-                            @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
+                    found = if type_name == "::"
+                              @query.top_level_methods.select { |method| method.name == method_name }
+                            else
+                              @query.methods_named(type_name, method_name, class_method: class_method) +
+                                @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
+                            end
                     if call && inference && call.name == method_name
                       inference.applicable_methods(found, type_name, call)
                     else
@@ -143,10 +148,14 @@ module Marmennill::Lightweight
           inferred_return = nil.as(String?)
           if call && inference && call.name == method_name
             specialize = inference.specialize_call_return?(method, call, type_name)
-            if specialize || single_target
-              types = inference.method_return_types(method, call, type_name)
+            source_result = methods.size == 1 && method.return_type.nil?
+            if specialize || single_target || source_result
+              types = specialize || single_target ? inference.method_return_types(method, call, type_name) : [] of String
+              if types.empty? && source_result
+                types = inference.source_call_return_types(method, call, type_name, @read_source)
+              end
               arm_results << types if single_target
-              inferred_return = types.join(" | ") if specialize && !types.empty?
+              inferred_return = types.join(" | ") if (specialize || source_result) && !types.empty?
             end
           end
           {method, inferred_return}

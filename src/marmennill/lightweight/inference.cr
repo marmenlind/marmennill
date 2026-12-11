@@ -127,7 +127,7 @@ module Marmennill::Lightweight
     end
 
     def self_types : {Array(String), Bool}
-      if type_name = @yield_receiver || @current_type_name
+      if type_name = @yield_receiver || @result_self_type || @current_type_name
         {[type_name], class_method_context?}
       else
         {[] of String, false}
@@ -1079,9 +1079,12 @@ module Marmennill::Lightweight
           return_types.concat(type_returns)
         end
       else
-        if type_name = @yield_receiver || @current_type_name
+        local_method = nil.as(MethodInfo?)
+        if (type_name = @yield_receiver || @current_type_name) && !node.global?
           found = @query.methods_named(type_name, node.name, class_method: class_method_context?)
-          applicable_methods(found, type_name, node).each do |method|
+          applicable = applicable_methods(found, type_name, node)
+          local_method = applicable.first if applicable.size == 1
+          applicable.each do |method|
             return_types.concat(method_return_types(method, node, type_name))
           end
           if return_types.empty? && !class_method_context? && @query.abstract_or_module?(type_name)
@@ -1100,13 +1103,8 @@ module Marmennill::Lightweight
           end
         end
 
-        # A same-file self-call whose def declares no return type
-        # (`operator = preceding_period(...)` ending in a `find`): infer
-        # the def body's last expression.
-        if return_types.empty?
-          if def_node = find_same_file_def(node.name)
-            return_types.concat(same_file_def_last_expression_types(def_node))
-          end
+        if return_types.empty? && (definition = find_same_file_def(node, local_method))
+          return_types.concat(same_file_def_last_expression_types(definition))
         end
       end
 
@@ -1149,6 +1147,26 @@ module Marmennill::Lightweight
       same_file_def_result(def_node) { |body| infer_expression_result_types(body) } || [] of String
     end
 
+    private def find_same_file_def(call : Crystal::Call, selected : MethodInfo? = nil) : Crystal::Def?
+      return if call.obj || call.block || call.block_arg || !(ast = @ast)
+      unless selected
+        owner = call.global? ? nil : (@yield_receiver || @current_type_name)
+        candidates = if owner
+                       methods = @query.methods_named(owner, call.name, class_method: class_method_context?)
+                       applicable_methods(methods, owner, call)
+                     else
+                       [] of MethodInfo
+                     end
+        if candidates.empty?
+          methods = @query.top_level_methods.select { |method| method.name == call.name }
+          candidates = applicable_methods(methods, "::", call)
+        end
+        selected = candidates.first if candidates.size == 1
+      end
+      return unless selected && selected.accepts?(call) && (site = MethodSite.for(selected))
+      site.definition_in(ast) if site.filename == (@filename || "")
+    end
+
     private def same_file_def_result(def_node : Crystal::Def, & : Crystal::ASTNode -> T) : T? forall T
       return unless @visiting_same_file_defs.add?(def_node.object_id)
       body = def_node.body
@@ -1174,32 +1192,6 @@ module Marmennill::Lightweight
         restore_state(saved_state)
         @visiting_same_file_defs.delete(def_node.object_id)
       end
-    end
-
-    # Finds the first same-file def matching `name` (any enclosing type):
-    # used to infer the return of self-calls whose defs omit the return
-    # type restriction.
-    private def find_same_file_def(name : String) : Crystal::Def?
-      return nil unless ast = @ast
-
-      found = nil.as(Crystal::Def?)
-      finder = uninitialized Proc(Crystal::ASTNode, Nil)
-      finder = ->(node : Crystal::ASTNode) do
-        case node
-        when Crystal::Def
-          # The last overload wins: `compile`'s first overload just
-          # delegates to the second, whose body carries the value.
-          found = node if node.name == name && !node.receiver
-        when Crystal::Expressions
-          node.expressions.each { |expression| finder.call(expression) }
-        when Crystal::ClassDef, Crystal::ModuleDef
-          finder.call(node.body)
-        when Crystal::VisibilityModifier
-          finder.call(node.exp)
-        end
-      end
-      finder.call(ast)
-      found
     end
 
     private def resolve_type_names(type_names : Array(String), namespace : String? = @current_type_name) : Array(String)

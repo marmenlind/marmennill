@@ -1028,6 +1028,10 @@ module Marmennill::Lightweight
       end
     end
 
+    def generic_bindings_for(owner : String) : Hash(String, String)
+      generic_template_for(owner).try(&.[1]) || {} of String => String
+    end
+
     def instance_vars_for(type_name : String) : Hash(String, Array(String))
       vars_for(type_name, class_var: false)
     end

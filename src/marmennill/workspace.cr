@@ -733,7 +733,8 @@ class Marmennill::Workspace
       source = fix_source(text_document.contents)
       if query = lightweight_query_for(text_document)
         filename = body_filename(file_uri, query)
-        hover, reason = Marmennill::Lightweight::Hover.hover_and_reason(source, position.line, position.character, query, filename: filename)
+        hover, reason = Marmennill::Lightweight::Hover.hover_and_reason(source, position.line, position.character, query,
+          filename: filename, read_source: ->hover_source(String))
         if hover
           LSP::Log.info { "[hover] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
           return hover
@@ -814,6 +815,16 @@ class Marmennill::Workspace
     end
   rescue
     nil
+  end
+
+  private def hover_source(path : String) : String?
+    buffer = @documents_mutex.synchronize do
+      @opened_documents.each_value.find { |document| document.uri.decoded_path == path }.try(&.contents)
+    end
+    return fix_source(buffer) if buffer
+    if (info = File.info?(path)) && info.file? && info.size <= Lightweight::Inference::MAX_CALL_SOURCE_BYTES
+      File.read(path)
+    end
   end
 
   def definitions(server : LSP::Server, file_uri : URI, position : LSP::Position)

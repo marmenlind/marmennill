@@ -136,6 +136,7 @@ module Marmennill::Lightweight
     abstract_def : Bool = false,
     backing_ivar : String? = nil,
     backing_non_nil : Bool = false,
+    expanded_source : String? = nil,
     name_end_location : Crystal::Location? = nil do
     alias Signature = Tuple(String, Bool, Bool, Array(ArgInfo), ArgInfo?)
 
@@ -1479,6 +1480,10 @@ module Marmennill::Lightweight
       if return_type.nil? && definition.is_a?(Crystal::Def) && args.empty? && !yields && !definition.abstract?
         backing_ivar, backing_non_nil = simple_backing_ivar_body(definition.body)
       end
+      if return_type.nil? && definition.is_a?(Crystal::Def) && definition.location.try(&.filename).is_a?(Crystal::VirtualFile)
+        source = definition.to_s
+        expanded_source = source if source.bytesize <= 4096
+      end
       MethodInfo.new(
         name: definition.name.to_s,
         owner: owner,
@@ -1503,6 +1508,7 @@ module Marmennill::Lightweight
         abstract_def: definition.is_a?(Crystal::Def) && definition.abstract?,
         backing_ivar: backing_ivar,
         backing_non_nil: backing_non_nil,
+        expanded_source: expanded_source,
       )
     end
 

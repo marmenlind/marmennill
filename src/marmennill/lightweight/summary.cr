@@ -9,6 +9,33 @@ module Marmennill::Lightweight
         new(file, loc.line_number, loc.column_number, method.name)
       end
     end
+
+    def definition_in(ast : Crystal::ASTNode) : Crystal::Def?
+      finder = FindDef.new(self)
+      ast.accept(finder)
+      finder.definition
+    end
+
+    private class FindDef < Crystal::Visitor
+      getter definition : Crystal::Def?
+
+      def initialize(@site : MethodSite)
+      end
+
+      def visit_any(node)
+        !@definition && (node.location.try(&.line_number) || 0) <= @site.line &&
+          (node.end_location.try(&.line_number) || Int32::MAX) >= @site.line
+      end
+
+      def visit(node : Crystal::Def)
+        @definition = node if MethodSite.for(node, @site.filename) == @site
+        false
+      end
+
+      def visit(node : Crystal::ASTNode)
+        true
+      end
+    end
   end
 
   class SummaryType

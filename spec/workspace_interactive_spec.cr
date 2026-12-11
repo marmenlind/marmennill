@@ -115,6 +115,89 @@ private def wait_for_workspace_notification(& : -> Bool)
 end
 
 describe Marmennill::Workspace do
+  it "shows the selected source overload's instantiated result on first hover and after a provider edit" do
+    main = <<-CRYSTAL
+      require "./catalog"
+
+      catalog = Catalog(String).new("first")
+      catalog.describe(1)
+      catalog.describe(1, label: :custom)
+      catalog.check(false)
+      catalog.unresolved(false)
+      catalog.forward { |item| item }
+      CRYSTAL
+    provider = <<-CRYSTAL
+      class Catalog(T)
+        def initialize(@item : T)
+        end
+
+        def describe(page : Int32, *, label = "default")
+          counts, pending = totals
+          {item: @item, label: label, stats: {counts: counts, pending: pending}}
+        end
+
+        def describe(page : String, *, label = "default")
+          0
+        end
+
+        def totals : {UInt64, UInt64}
+          {1_u64, 0_u64}
+        end
+
+        def check(available : Bool)
+          refuse unless available
+        end
+
+        private def refuse
+          raise "missing"
+        end
+
+        def unresolved(available : Bool)
+          external_result unless available
+        end
+
+        private def external_result
+          case @item
+          when ""
+            0
+          else
+            1
+          end
+        end
+
+        def forward(&transform : T -> _)
+          convert(&transform)
+        end
+
+        private def convert(&transform : T -> _)
+          {original: @item, mapped: transform.call(@item)}
+        end
+      end
+      CRYSTAL
+
+    with_workspace_document(main) do |server, workspace, uri, _|
+      path = File.join(File.dirname(uri.decoded_path), "catalog.cr")
+      provider_uri = "file://#{path}"
+      File.write(path, provider)
+      hover_at = ->(line : Int32) do
+        position = LSP::Position.new(line: line, character: "catalog.".size)
+        workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
+      end
+      hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: String, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+      hover_at.call(4).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: Symbol, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+      hover_at.call(5).should eq("Catalog(String)#check(available : Bool) : Nil")
+      hover_at.call(6).should eq("Catalog(String)#unresolved(available : Bool)")
+      hover_at.call(7).should eq("Catalog(String)#forward() : NamedTuple(original: String, mapped: String)")
+      targets = workspace.definitions(server, uri, LSP::Position.new(line: 3, character: "catalog.".size)).as(Array(LSP::Location))
+      targets.map { |target| {target.uri, target.range.start.line} }.should eq([{provider_uri, 4}])
+
+      open_diagnostics_document(server, workspace, provider_uri, provider)
+      edited = provider.sub("label = \"default\"", "label = 1.5")
+      change_diagnostics_document(server, workspace, provider_uri, edited, 2)
+      hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: Float64, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+    end
+  end
+
   it "resolves grouped shard getters from an untyped parameter across files" do
     main = <<-CRYSTAL
       require "wire"
