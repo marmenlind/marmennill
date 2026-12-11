@@ -6,6 +6,7 @@ require "./lightweight/summary"
 require "./lightweight/member_bindings"
 require "./project_call_diagnostics"
 require "./lightweight/detached_snapshot"
+require "./lightweight/reference_index"
 
 class Marmennill::Project
   # The project root filesystem uri.
@@ -16,6 +17,7 @@ class Marmennill::Project
   property semantic_summary : Marmennill::Lightweight::Summary?
   property call_diagnostics : ProjectCallDiagnostics?
   property detached_snapshot : Marmennill::Lightweight::DetachedSnapshot?
+  getter reference_index : Marmennill::Lightweight::ReferenceIndex = Marmennill::Lightweight::ReferenceIndex.new
   getter entry_point_kind : Symbol = :none
   # The dependencies of the project, meaning the list of files required by the compilation target (entry point).
   property dependencies : Set(String) = Set(String).new

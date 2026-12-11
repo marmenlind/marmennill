@@ -106,7 +106,8 @@ module Marmennill::Lightweight
           return false
         when Crystal::Alias
           qualified = qualify(node.name.to_s, node.name.global?)
-          add_decl(DetachedSymbolId.new(kind: SymbolKind::Alias, owner: parent_owner, name: short_name(qualified), file: @file, line: line_of(node.name_location || node.location)), node.name_location || node.location, node.name.to_s.size)
+          loc = node.name_location || node.name.location || node.location
+          add_decl(DetachedSymbolId.new(kind: SymbolKind::Alias, owner: parent_owner, name: short_name(qualified), file: @file, line: line_of(loc)), loc, node.name.to_s.size)
         when Crystal::Def
           owner = @namespace_stack.last? || "::"
           loc = node.name_location || node.location

@@ -622,7 +622,8 @@ module Marmennill::Lightweight
     private def source_type(name, kind, node)
       type = @types[name] ||= TypeInfo.new(name, kind, node.doc)
       type.kind = kind if type.kind.unknown?
-      type.add_declaration(node.location, node.name_location, macro_name_end(node.name_location))
+      name_loc = node.name_location || (node.name.is_a?(Crystal::Path) ? node.name.location : nil) || node.location
+      type.add_declaration(node.location, name_loc, macro_name_end(name_loc))
       type
     end
 
@@ -645,8 +646,9 @@ module Marmennill::Lightweight
         parent.subtypes << type_name unless parent.subtypes.includes?(type_name)
       when Crystal::Alias
         type_name = qualify_type_name(node.name.to_s, namespace)
-        type_info = (@types[type_name] ||= TypeInfo.new(type_name, TypeKind::Alias, node.doc, node.location, node.name_location))
-        type_info.add_declaration(node.location, node.name_location)
+        name_loc = node.name_location || node.name.location || node.location
+        type_info = (@types[type_name] ||= TypeInfo.new(type_name, TypeKind::Alias, node.doc, node.location, name_loc))
+        type_info.add_declaration(node.location, name_loc)
         parent.subtypes << type_name unless parent.subtypes.includes?(type_name)
       when Crystal::FunDef
         args = node.args.map { |arg| ArgInfo.new(arg.name, arg.restriction.try(&.to_s)) }

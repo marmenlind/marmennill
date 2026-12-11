@@ -247,10 +247,13 @@ class Marmennill::Workspace
         if result && !top_level && !@result_cache.invalidated?(target_string)
           if project
             summary, index, calls = build_lightweight_snapshot(result)
+            edges = Analysis.run_dedicated do
+              Lightweight::ReferenceIndex.extract_compiled_edges(result.program, project.root_uri.decoded_path, result.node)
+            end
             unless @result_cache.invalidated?(target_string)
               @semantic_cache[target_string] = result
               stamp_compiled_sources(result)
-              publish_project_snapshot(server, project, summary, index, calls)
+              publish_project_snapshot(server, project, summary, index, calls, resolved_edges: edges)
             end
           else
             @semantic_cache[target_string] = result
@@ -509,17 +512,23 @@ class Marmennill::Workspace
     index : Marmennill::Lightweight::Index,
     calls : ProjectCallDiagnostics,
     snapshot : Marmennill::Lightweight::DetachedSnapshot? = nil,
+    resolved_edges : Array(Marmennill::Lightweight::ResolvedEdge)? = nil,
   )
     project.semantic_summary = summary
     project.lightweight_index = index
     project.call_diagnostics = calls
     gen = build_analysis_generation(project, index)
-    if existing_snap = project.detached_snapshot
-      existing_snap.invalidate_resolved_edges_if_stale(gen)
-      project.detached_snapshot = snapshot || Marmennill::Lightweight::DetachedSnapshot.from_index(gen, index, existing_snap.file_facts)
-    else
-      project.detached_snapshot = snapshot || Marmennill::Lightweight::DetachedSnapshot.from_index(gen, index)
+    new_snap = if existing_snap = project.detached_snapshot
+                 existing_snap.invalidate_resolved_edges_if_stale(gen)
+                 snapshot || Marmennill::Lightweight::DetachedSnapshot.from_index(gen, index, existing_snap.file_facts)
+               else
+                 snapshot || Marmennill::Lightweight::DetachedSnapshot.from_index(gen, index)
+               end
+    if resolved_edges
+      new_snap.resolved_edges.concat(resolved_edges)
+      project.reference_index.load_edges(resolved_edges)
     end
+    project.detached_snapshot = new_snap
     @query_cache_lock.synchronize do
       @project_generation += 1
       @query_cache.clear
@@ -909,6 +918,135 @@ class Marmennill::Workspace
     if (info = File.info?(path)) && info.file? && info.size <= Lightweight::Inference::MAX_CALL_SOURCE_BYTES
       File.read(path)
     end
+  end
+
+  def type_definitions(server : LSP::Server, file_uri : URI, position : LSP::Position, *, cancelled : (-> Bool)? = nil)
+    raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
+    if text_document = @documents_mutex.synchronize { @opened_documents[file_uri.to_s]? }
+      source = fix_source(text_document.contents)
+      query = lightweight_query_for(text_document)
+      if project = text_document.project? || project_for_file(file_uri, require_dependency: false)
+        scope = ->{
+          sources = @documents_mutex.synchronize do
+            @opened_documents.values.select(&.unsaved?).to_h { |doc| {doc.uri.decoded_path, doc.contents} }
+          end
+          project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports))
+        }
+      end
+      filename = body_filename(file_uri, query) if query
+      locations, reason = Marmennill::Lightweight::TypeDefinition.type_definitions_and_reason(
+        source, file_uri, position.line, position.character, query, scope, filename: filename, read_source: ->hover_source(String)
+      )
+      if locations
+        LSP::Log.info { "[typeDefinition] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character} (#{reason})" }
+        return locations
+      end
+      LSP::Log.info { "[typeDefinition] lightweight miss: #{file_uri.decoded_path}:#{position.line}:#{position.character} reason=#{reason}" }
+    end
+
+    raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
+    return [] of LSP::Location unless result = semantic_result_for("typeDefinition", file_uri, position)
+    location = crystal_location_for(file_uri, position)
+    nodes, _context = Analysis.nodes_at_cursor(result, location)
+    n = nodes.last?
+    return [] of LSP::Location unless n
+    return [] of LSP::Location if n.is_a?(Crystal::StringLiteral | Crystal::StringInterpolation)
+
+    crystal_type = if n.is_a?(Crystal::Path)
+                     target_path = Utils.path_prefix_at(n, location.column_number)
+                     resolved = target_path == n ? (n.type? || Utils.resolve_path(n, nodes, result.program)) : Utils.resolve_path(target_path, nodes, result.program)
+                     resolved.as?(Crystal::Type)
+                   else
+                     (n.responds_to?(:resolved_type) ? n.resolved_type : nil) || n.type?
+                   end
+    return [] of LSP::Location unless crystal_type
+
+    collect_compiler_type_def_locations(crystal_type)
+  rescue ex : LSP::Exception
+    raise ex
+  rescue
+    [] of LSP::Location
+  end
+
+  private def collect_compiler_type_def_locations(crystal_type : Crystal::Type) : Array(LSP::Location)
+    locs = [] of LSP::Location
+    seen_keys = Set({String, Int32}).new
+    seen_types = Set(Crystal::Type).new.compare_by_identity
+    collect_type_decl_recursive(crystal_type, locs, seen_keys, seen_types)
+    locs
+  end
+
+  private def collect_type_decl_recursive(type : Crystal::Type, out_locs : Array(LSP::Location), seen_keys : Set({String, Int32}), seen_types : Set(Crystal::Type)) : Nil
+    return unless seen_types.add?(type)
+    case type
+    when Crystal::VoidType, Crystal::NoReturnType, Crystal::TypeParameter
+      return
+    when Crystal::UnionType
+      non_nil = type.union_types.reject(&.is_a?(Crystal::NilType))
+      arms = non_nil.empty? ? type.union_types : non_nil
+      arms.each { |arm| collect_type_decl_recursive(arm, out_locs, seen_keys, seen_types) }
+      return
+    when Crystal::VirtualType
+      collect_type_decl_recursive(type.base_type, out_locs, seen_keys, seen_types)
+      return
+    when Crystal::VirtualMetaclassType
+      collect_type_decl_recursive(type.instance_type.base_type, out_locs, seen_keys, seen_types)
+      return
+    when Crystal::MetaclassType
+      collect_type_decl_recursive(type.instance_type, out_locs, seen_keys, seen_types)
+      return
+    when Crystal::GenericInstanceType
+      collect_type_decl_recursive(type.generic_type.as(Crystal::Type), out_locs, seen_keys, seen_types)
+      return
+    end
+
+    type.locations.try(&.each do |raw_loc|
+      next unless loc = Utils.definition_location(raw_loc, raw_loc)
+      key = {loc.uri, loc.range.start.line}
+      next unless seen_keys.add?(key)
+      out_locs << loc
+    end)
+  end
+
+  def references(server : LSP::Server, file_uri : URI, position : LSP::Position, *, include_declaration : Bool = true, cancelled : (-> Bool)? = nil)
+    raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
+    text_document = @documents_mutex.synchronize { @opened_documents[file_uri.to_s]? }
+    return [] of LSP::Location unless text_document
+
+    source = fix_source(text_document.contents)
+    query = lightweight_query_for(text_document)
+    project = text_document.project? || project_for_file(file_uri, require_dependency: false)
+    open_buffers, has_unsaved = @documents_mutex.synchronize do
+      docs = @opened_documents.values
+      {docs.to_h { |doc| {doc.uri.decoded_path, doc.contents} }, docs.any?(&.unsaved?)}
+    end
+    scope = if project
+              ->{
+                sources = @documents_mutex.synchronize do
+                  @opened_documents.values.select(&.unsaved?).to_h { |doc| {doc.uri.decoded_path, doc.contents} }
+                end
+                project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports))
+              }
+            end
+    filename = body_filename(file_uri, query) if query
+    Marmennill::Lightweight::References.references(
+      source,
+      file_uri,
+      position.line,
+      position.character,
+      query,
+      project,
+      open_buffers,
+      include_declaration: include_declaration,
+      scope: scope,
+      filename: filename,
+      cancelled: cancelled,
+      has_unsaved: has_unsaved,
+    )
+  rescue ex : LSP::Exception
+    raise ex
+  rescue
+    [] of LSP::Location
   end
 
   def definitions(server : LSP::Server, file_uri : URI, position : LSP::Position)
