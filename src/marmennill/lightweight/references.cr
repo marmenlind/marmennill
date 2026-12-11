@@ -68,7 +68,7 @@ module Marmennill::Lightweight
 
     def find_all : Array(LSP::Location)
       check_cancelled!
-      lines = @source.lines(chomp: false)
+      lines = @lines_cache[@file_uri.decoded_path]
       line = lines[@line_number]?
       return [] of LSP::Location unless line
 
@@ -125,9 +125,9 @@ module Marmennill::Lightweight
       end
 
       # 4. Type / Module / Alias / Constant (including qualified prefix segments)
-      type_token = token.rchop('?')
+      type_token = token.rchop('?').rchop("::")
       if Resolver.type_name?(type_token.lchop("::"))
-        return type_references_for(type_token, start_index, query)
+        return type_references_for(type_token.rpartition("::").last, start_index + type_token.size, query)
       end
 
       # 5. Instance var / Class var
@@ -158,7 +158,13 @@ module Marmennill::Lightweight
     end
 
     private def add_span(map : Hash(SpanKey, LSP::Location), span : DetachedSpan) : Nil
-      return unless File.file?(span.file)
+      unless @lines_cache.has_key?(span.file)
+        if source = @open_buffers[span.file]?
+          @lines_cache[span.file] = source.lines(chomp: false)
+        else
+          return unless File.file?(span.file)
+        end
+      end
       add_unique_location(map, span.to_lsp_location(@lines_cache))
     end
 
@@ -402,211 +408,192 @@ module Marmennill::Lightweight
     # Types, Modules, Aliases & Constants
     # ========================================================================
 
-    private def type_references_for(type_token : String, start_index : Int32, query : Query) : Array(LSP::Location)
-      inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
-      namespace = inference.try(&.current_type_name)
-      resolved = query.resolve_type_name(type_token, namespace: namespace) || type_token.lchop("::")
-      bare_target = resolved.partition('(').first
-      short_name = bare_target.rpartition("::").last
-      return [] of LSP::Location if short_name.empty?
-
-      decl_spans = [] of DetachedSpan
-      decl_line_keys = Set({String, Int32}).new
-
-      [resolved, bare_target].uniq.each do |name|
-        if declarations = query.type_declarations(name, @scope)
-          declarations.each do |entry|
-            if sp = DetachedSpan.from_location(entry.name_location || entry.location, short_name.size)
-              decl_spans << sp
-              decl_line_keys << {sp.file, sp.start_line}
-            end
-          end
-        end
-      end
-
+    private def type_references_for(short_name : String, end_index : Int32, query : Query) : Array(LSP::Location)
+      path = @file_uri.decoded_path
       ridx = ref_index
-      use_compiled_fast_path = !has_unsaved_buffers? && !@project.try(&.library_mode?) && !@project.try(&.detached_snapshot).nil?
-      if use_compiled_fast_path && !decl_line_keys.empty?
-        compiled_edges = ridx.edges_for_targets(decl_line_keys, SymbolKind::Type)
-        unless compiled_edges.empty?
-          result = {} of SpanKey => LSP::Location
-          decl_coord_keys = decl_spans.map { |d| {d.file, d.start_line, d.start_col} }.to_set
-          compiled_edges.each do |edge|
-            next if decl_coord_keys.includes?({edge.from_file, edge.from_span.start_line, edge.from_span.start_col})
-            add_span(result, edge.from_span)
-          end
-          if @include_declaration
-            decl_spans.each { |sp| add_span(result, sp) }
-          end
-          return sort_locations(result)
-        end
-      end
+      entry = ridx.parsed_file(path, @source)
+      return [] of LSP::Location unless entry
 
-      use_spans = [] of DetachedSpan
-      ws_files = workspace_files
-      ws_files.each do |path, content|
-        check_cancelled!
-        next unless content.includes?(short_name)
-        next unless entry = ridx.parsed_file(path, content)
-
-        collector = TypeRefCollector.new(path, bare_target, short_name, query, entry.lines)
-        entry.ast.accept(collector)
-        collector.decls.each do |sp|
-          if decl_line_keys.add?({sp.file, sp.start_line})
-            decl_spans << sp
-          end
+      target : String? = nil
+      entry.ast.accept(TypeRefCollector.new(path, short_name, query, entry.lines) do |name, span, _|
+        if span.start_line == @line_number && span.end_col == end_index
+          target = name
         end
-        use_spans.concat(collector.uses)
-      end
-
-      # Merge compiled cross-file edges when buffer state is clean (adds any file missed by dir scan)
-      if !has_unsaved_buffers? && @project.try(&.detached_snapshot)
-        ridx.edges_for_targets(decl_line_keys, SymbolKind::Type).each do |edge|
-          next if decl_line_keys.includes?({edge.from_file, edge.from_span.start_line}) &&
-                  decl_spans.any? { |d| d.file == edge.from_file && d.start_line == edge.from_span.start_line && d.start_col == edge.from_span.start_col }
-          use_spans << edge.from_span
-        end
-      end
+      end)
+      return [] of LSP::Location unless selected = target
 
       result = {} of SpanKey => LSP::Location
-      decl_coord_keys = decl_spans.map { |d| {d.file, d.start_line, d.start_col} }.to_set
-      use_spans.each do |sp|
-        next if decl_coord_keys.includes?({sp.file, sp.start_line, sp.start_col})
-        add_span(result, sp)
+      declarations = Set({String, Int32}).new
+      indexed_declarations = query.type_declarations(selected, @scope)
+      files = workspace_files
+      if project = @project
+        root = project.root_uri.decoded_path.rstrip('/') + "/"
+        indexed_declarations.try &.each do |entry|
+          if (file = entry.location.original_filename) && file.starts_with?(root) && !files.has_key?(file)
+            files[file] = @open_buffers[file]? || (File.read(file) rescue next)
+          end
+        end
       end
+      files.each do |file, content|
+        check_cancelled!
+        next unless content.includes?(short_name)
+        next unless parsed = ridx.parsed_file(file, content)
+
+        parsed.ast.accept(TypeRefCollector.new(file, short_name, query, parsed.lines) do |name, span, declaration|
+          if name == selected
+            declarations << {span.file, span.start_line} if declaration
+            add_span(result, span) if !declaration || @include_declaration
+          end
+        end)
+      end
+
       if @include_declaration
-        decl_spans.each { |sp| add_span(result, sp) }
+        indexed_declarations.try &.each do |entry|
+          if span = DetachedSpan.from_location(entry.name_location || entry.location, short_name.size)
+            add_span(result, span) unless declarations.includes?({span.file, span.start_line})
+          end
+        end
       end
       sort_locations(result)
     end
 
     private class TypeRefCollector < Crystal::Visitor
-      getter decls = [] of DetachedSpan
-      getter uses = [] of DetachedSpan
+      @namespace : String?
+      @type_vars = [] of Array(String)
 
-      @namespace_stack = [] of String
-
-      def initialize(
-        @file : String,
-        @target_type : String,
-        @short_name : String,
-        @query : Query,
-        @lines : Array(String),
-      )
+      def initialize(@file : String, @short_name : String, @query : Query, @lines : Array(String), &@on_match : String, DetachedSpan, Bool ->)
       end
 
       def visit(node : Crystal::ASTNode)
         case node
-        when Crystal::ClassDef
-          qual = qualify(node.name.to_s, node.name.global?)
-          if qual == @target_type && (loc = node.name_location || header_name_location(node))
-            @decls << leaf_span(loc, node.name.names.last.size)
+        when Crystal::ClassDef, Crystal::ModuleDef
+          name, owner = declaration(node.name)
+          if node.is_a?(Crystal::ClassDef)
+            in_scope(owner, node.type_vars) { node.superclass.try(&.accept(self)) }
           end
-          node.superclass.try(&.accept(self))
-          @namespace_stack.push(qual)
-          node.body.accept(self)
-          @namespace_stack.pop
-          return false
-        when Crystal::ModuleDef, Crystal::LibDef
-          qual = qualify(node.name.to_s, node.name.global?)
-          if qual == @target_type && (loc = node.name_location || header_name_location(node))
-            @decls << leaf_span(loc, node.name.names.last.size)
-          end
-          @namespace_stack.push(qual)
-          node.body.accept(self)
-          @namespace_stack.pop
-          return false
+          in_scope(name, node.type_vars) { node.body.accept(self) }
+        when Crystal::LibDef
+          name, _ = declaration(node.name)
+          in_scope(name) { node.body.accept(self) }
         when Crystal::EnumDef
-          qual = qualify(node.name.to_s, node.name.global?)
-          if qual == @target_type && (loc = node.name_location || header_name_location(node))
-            @decls << leaf_span(loc, node.name.names.last.size)
-          end
-          node.base_type.try(&.accept(self))
-          @namespace_stack.push(qual)
-          node.members.each(&.accept(self))
-          @namespace_stack.pop
-          return false
-        when Crystal::Alias
-          qual = qualify(node.name.to_s, node.name.global?)
-          if qual == @target_type && (loc = node.name_location || header_name_location(node))
-            @decls << leaf_span(loc, node.name.names.last.size)
-          end
-          node.value.accept(self)
-          return false
-        when Crystal::AnnotationDef
-          qual = qualify(node.name.to_s, node.name.global?)
-          if qual == @target_type && (loc = node.name_location || header_name_location(node))
-            @decls << leaf_span(loc, node.name.names.last.size)
-          end
-          return false
-        when Crystal::Assign
-          if (target = node.target).is_a?(Crystal::Path)
-            qual = qualify(target.to_s, target.global?)
-            if qual == @target_type && (loc = target.location)
-              @decls << path_leaf_span(target, loc)
-              node.value.accept(self)
-              return false
+          name, owner = declaration(node.name)
+          in_scope(owner) { node.base_type.try(&.accept(self)) }
+          in_scope(name) do
+            node.members.each do |member|
+              member.is_a?(Crystal::Path) ? declaration(member) : member.accept(self)
             end
           end
+        when Crystal::Alias
+          _, owner = declaration(node.name)
+          in_scope(owner) { node.value.accept(self) }
+        when Crystal::AnnotationDef
+          declaration(node.name)
+        when Crystal::Assign
+          return true unless (path = node.target).is_a?(Crystal::Path)
+          _, owner = declaration(path)
+          in_scope(owner) { node.value.accept(self) }
+        when Crystal::TypeDeclaration
+          return true unless (path = node.var).is_a?(Crystal::Path)
+          _, owner = declaration(path)
+          in_scope(owner) do
+            node.declared_type.accept(self)
+            node.value.try(&.accept(self))
+          end
+        when Crystal::Def
+          return true unless free_vars = node.free_vars
+          in_scope(@namespace, free_vars) { node.accept_children(self) }
         when Crystal::Call
-          if node.obj.nil? && node.name == "record" && (first = node.args.first?)
-            if path = (first.as?(Crystal::Path) || first.as?(Crystal::Generic).try(&.name.as?(Crystal::Path)))
-              qual = qualify(path.to_s, path.global?)
-              if qual == @target_type && (loc = path.location)
-                @decls << path_leaf_span(path, loc)
+          return true unless node.obj.nil? && node.name == "record" && (first = node.args.first?)
+          path = first.is_a?(Crystal::Generic) ? first.name : first
+          return true unless path.is_a?(Crystal::Path)
+          declaration(path)
+          first.as?(Crystal::Generic).try(&.type_vars.each(&.accept(self)))
+          node.args.each_with_index { |arg, index| arg.accept(self) unless index == 0 }
+          node.named_args.try(&.each(&.accept(self)))
+          node.block.try(&.accept(self))
+          node.block_arg.try(&.accept(self))
+        when Crystal::Path
+          visit_path(node)
+        else
+          return true
+        end
+        false
+      end
+
+      private def in_scope(namespace : String?, type_vars : Array(String)? = nil, &)
+        previous = @namespace
+        @namespace = namespace
+        @type_vars << type_vars if type_vars
+        yield
+      ensure
+        @namespace = previous
+        @type_vars.pop if type_vars
+      end
+
+      private def declaration(path : Crystal::Path) : {String, String?}
+        owner = path.global? ? nil : @namespace
+        each_segment(path) do |segment, index, line, col|
+          if index == path.names.size - 1
+            name = qualify(owner, segment)
+            add_match(name, segment, line, col, declaration: true)
+            return {name, owner}
+          end
+          if resolved = @query.reference_path_item(segment, owner, lexical: false, lookup_self: index == 0 && !path.global?)
+            owner = resolved
+            add_match(resolved, segment, line, col)
+          else
+            owner = qualify(owner, segment)
+          end
+        end
+        {qualify(owner, path.names.last), owner}
+      end
+
+      private def visit_path(path : Crystal::Path)
+        return unless path.names.includes?(@short_name)
+        return if !path.global? && @type_vars.any?(&.includes?(path.names.first))
+
+        owner = path.global? ? nil : @namespace
+        each_segment(path) do |segment, index, line, col|
+          break unless resolved = @query.reference_path_item(segment, owner, lexical: index == 0 && !path.global?)
+          add_match(resolved, segment, line, col)
+          owner = resolved
+        end
+      end
+
+      private def each_segment(path : Crystal::Path, &)
+        return unless loc = path.location
+        line = loc.line_number - 1
+        col = loc.column_number - 1
+        path.names.each_with_index do |segment, index|
+          if path.global? || index > 0
+            return unless @lines[line]?.try(&.[col, 2]?) == "::"
+            col += 2
+            while text = @lines[line]?
+              if ch = text[col]?
+                break unless ch.ascii_whitespace?
+                col += 1
+              else
+                line += 1
+                col = 0
               end
             end
           end
-        when Crystal::Path
-          check_path(node)
-          return false
-        end
-        true
-      end
-
-      private def check_path(node : Crystal::Path) : Nil
-        return unless node.names.includes?(@short_name)
-        return unless loc = node.location
-        ns = @namespace_stack.last?
-
-        node.names.each_with_index do |seg, idx|
-          next unless seg == @short_name
-          prefix_str = (node.global? ? "::" : "") + node.names[0..idx].join("::")
-          resolved = @query.resolve_type_name(prefix_str, namespace: ns)
-          bare = resolved.try(&.partition('(').first) || prefix_str.lchop("::")
-          next unless bare == @target_type
-
-          col_offset = (node.global? ? 2 : 0) + (idx > 0 ? node.names[0...idx].sum { |n| n.size + 2 } : 0)
-          seg_col0 = (loc.column_number - 1) + col_offset
-          line0 = loc.line_number - 1
-          ln = @lines[line0]?
-          next unless ln && seg_col0 >= 0 && ln[seg_col0..]?.try(&.starts_with?(seg))
-          @uses << DetachedSpan.new(@file, line0, seg_col0, line0, seg_col0 + seg.size)
+          return unless @lines[line]?.try(&.[col, segment.size]?) == segment
+          yield segment, index, line, col
+          col += segment.size
         end
       end
 
-      private def header_name_location(node : Crystal::ASTNode) : Crystal::Location?
-        node.location
+      private def qualify(owner : String?, name : String) : String
+        owner ? "#{owner}::#{name}" : name
       end
 
-      private def leaf_span(loc : Crystal::Location, size : Int32) : DetachedSpan
-        DetachedSpan.new(@file, loc.line_number - 1, loc.column_number - 1, loc.line_number - 1, loc.column_number - 1 + size)
-      end
-
-      private def path_leaf_span(path : Crystal::Path, loc : Crystal::Location) : DetachedSpan
-        offset = (path.global? ? 2 : 0) + (path.names.size > 1 ? path.names[0...-1].sum { |n| n.size + 2 } : 0)
-        col0 = (loc.column_number - 1) + offset
-        len = path.names.last.size
-        DetachedSpan.new(@file, loc.line_number - 1, col0, loc.line_number - 1, col0 + len)
-      end
-
-      private def qualify(name : String, global : Bool) : String
-        return name.lchop("::") if global
-        if parent = @namespace_stack.last?
-          "#{parent}::#{name}"
-        else
-          name
+      private def add_match(name : String, segment : String, line : Int32, col : Int32, *, declaration : Bool = false)
+        return unless segment == @short_name
+        if name.includes?('(')
+          name = TypeUtils.split_top_level(name, ':').map(&.partition('(').first).join("::")
         end
+        @on_match.call(name, DetachedSpan.new(@file, line, col, line, col + segment.size), declaration)
       end
     end
 
@@ -917,4 +904,3 @@ module Marmennill::Lightweight
     end
   end
 end
-

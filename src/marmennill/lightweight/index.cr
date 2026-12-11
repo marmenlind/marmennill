@@ -1372,6 +1372,7 @@ module Marmennill::Lightweight
     end
 
     protected def qualify_type_name(name : String, namespace : String?)
+      return name.lchop("::") if name.starts_with?("::")
       return name if namespace.nil? || name.includes?("::")
       "#{namespace}::#{name}"
     end

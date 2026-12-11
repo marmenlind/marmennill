@@ -150,44 +150,6 @@ module Marmennill::Lightweight
         true
       end
 
-      def visit(node : Crystal::Path)
-        if (loc = node.location) && (src = in_workspace?(loc))
-          sym = node.names.join("::")
-          full_tok = node.global? ? "::#{sym}" : sym
-          col0 = loc.column_number - 1
-          line0 = loc.line_number - 1
-          if token_at_source?(src[0], line0, col0, full_tok) || token_at_source?(src[0], line0, col0, sym)
-            prefix_len = (node.global? ? 2 : 0) + (node.names.size > 1 ? node.names[0...-1].sum { |n| n.size + 2 } : 0)
-            leaf_col0 = col0 + prefix_len
-            leaf_len = node.names.last.size
-            lines = lines_for(src[0])
-            ln = lines[line0]?
-            if ln && leaf_col0 >= 0 && ln[leaf_col0..]?.try(&.starts_with?(node.names.last))
-              target = node.target_const || node.target_type
-              if target && (locs = target.locations)
-                from_span = DetachedSpan.new(src[0], line0, leaf_col0, line0, leaf_col0 + leaf_len)
-                locs.each do |tloc_raw|
-                  tloc = Utils.definition_origin(tloc_raw)
-                  next unless tloc && (tfile = tloc.filename.as?(String))
-                  t_line0 = tloc.line_number - 1
-                  edge_key = {src[0], line0, leaf_col0, tfile, t_line0}
-                  next unless @seen_edges.add?(edge_key)
-                  sym_id = DetachedSymbolId.new(
-                    kind: SymbolKind::Type,
-                    owner: "::",
-                    name: sym,
-                    file: tfile,
-                    line: t_line0,
-                  )
-                  @edges << ResolvedEdge.new(src[0], from_span, sym_id, true)
-                end
-              end
-            end
-          end
-        end
-        true
-      end
-
       def visit(node : Crystal::ASTNode)
         true
       end

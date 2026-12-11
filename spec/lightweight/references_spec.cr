@@ -4,6 +4,104 @@ require "../../src/marmennill/requires"
 require "../../src/marmennill/main"
 
 describe Marmennill::Lightweight::References do
+  it "keeps written aliases and qualified segments tied to their own declarations across edits" do
+    declarations = <<-CRYSTAL
+      module ::East
+        class Origin
+          class Leaf
+          end
+        end
+        alias Pick = Origin
+        Pick.new
+        Pick::Leaf.new
+      end
+      CRYSTAL
+    uses = <<-CRYSTAL
+      require "./east"
+      module West
+        class Origin
+          class Leaf
+          end
+        end
+        alias Pick = Origin
+        Pick.new
+        ::East::Pick.new
+        East::
+          Pick.new
+        class Leaf
+        end
+        class Reader(T) < ::East::Origin
+          Leaf.new
+        end
+      end
+      CRYSTAL
+
+    dir = File.join(Dir.tempdir, "marmennill_alias_refs_#{Random::Secure.hex(6)}")
+    FileUtils.mkdir_p(File.join(dir, "src"))
+    begin
+      east = URI.parse("file://#{dir}/src/east.cr")
+      west = URI.parse("file://#{dir}/src/main.cr")
+      File.write(File.join(dir, "shard.yml"), "name: alias_refs\ntargets:\n  alias_refs:\n    main: src/main.cr\n")
+      File.write(east.decoded_path, declarations)
+      File.write(west.decoded_path, uses)
+
+      Marmennill::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
+      project = workspace.projects.first
+      { {east, declarations}, {west, uses} }.each do |uri, source|
+        workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+          text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source),
+        ))
+      end
+
+      check = ->(declaration : {URI, Int32, Int32}, occurrences : Array({URI, Int32, Int32}), length : Int32) do
+        ([declaration] + occurrences).each do |uri, line, col|
+          {false, true}.each do |include_declaration|
+            result = workspace.references(server, uri, LSP::Position.new(line: line, character: col), include_declaration: include_declaration)
+            actual = result.map { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} }
+            expected = include_declaration ? [declaration] + occurrences : occurrences
+            actual.should eq(expected.map { |u, l, c| {u.to_s, l, c, l, c + length} }.sort), "#{uri}:#{line + 1}:#{col + 1}, includeDeclaration=#{include_declaration}"
+          end
+        end
+      end
+
+      {false, true}.each do |compiled|
+        if compiled
+          result = Channel(Crystal::Compiler::Result?).new(1)
+          spawn { result.send(workspace.compile(server, west, ignore_diagnostics: true)) }
+          deadline = Time.instant + 10.seconds
+          while server.requests_sent.empty?
+            raise "Timed out waiting for compilation progress" if Time.instant >= deadline
+            sleep 10.milliseconds
+          end
+          server.requests_sent.values.first.as(LSP::WorkDoneProgressCreateRequest).on_response(nil, nil)
+          result.receive.should_not be_nil
+          project.detached_snapshot.should_not be_nil
+        end
+        check.call({east, 5, 8}, [{east, 6, 2}, {east, 7, 2}, {west, 8, 10}, {west, 10, 4}], 4)
+        check.call({west, 6, 8}, [{west, 7, 2}], 4)
+        check.call({east, 0, 9}, [{west, 8, 4}, {west, 9, 2}, {west, 13, 22}], 4)
+        check.call({east, 1, 8}, [{east, 5, 15}, {west, 13, 28}], 6)
+        check.call({east, 2, 10}, [{east, 7, 8}, {west, 14, 4}], 4)
+      end
+
+      changed = "\n" + declarations.sub("alias Pick = Origin", "alias Pick = ::West::Origin").sub("Pick.new", "Origin.new")
+      workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+        text_document: LSP::VersionedTextDocumentIdentifier.new(uri: east.to_s, version: 2),
+        content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: changed)],
+      ))
+      check.call({east, 6, 8}, [{east, 8, 2}, {west, 8, 10}, {west, 10, 4}], 4)
+      check.call({west, 6, 8}, [{west, 7, 2}], 4)
+      check.call({east, 1, 9}, [{west, 8, 4}, {west, 9, 2}, {west, 13, 22}], 4)
+      check.call({east, 2, 8}, [{east, 7, 2}, {west, 13, 28}], 6)
+      check.call({east, 3, 10}, [{west, 14, 4}], 4)
+      check.call({west, 3, 10}, [{east, 8, 8}], 4)
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   it "enforces includeDeclaration algebra, unpacked block args, and zero-duplicate output" do
     src = <<-'CRYSTAL'
     def demo(pairs : Array({Int32, Int32}))
@@ -114,7 +212,7 @@ describe Marmennill::Lightweight::References do
       ex = expect_raises(LSP::Exception) do
         Marmennill::Lightweight::References.references(
           src_caller, URI.parse("file://#{f_caller}"), call_line, call_col, query, nil, files_map,
-          include_declaration: true, cancelled: ->{ true }, fallback_files: files_map
+          include_declaration: true, cancelled: -> { true }, fallback_files: files_map
         )
       end
       ex.code.should eq(LSP::ErrorCodes::RequestCancelled)

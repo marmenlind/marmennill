@@ -423,13 +423,49 @@ module Marmennill::Lightweight
       parent_types_with_explicit_count(name)[0]
     end
 
-    private def lookup_member(scope : String, segment : String, visited : Set(String)) : String?
-      return unless visited.add?(scope)
-      if found = declared_type_name("#{scope}::#{segment}")
-        return found
+    def reference_path_item(segment : String, namespace : String?, *, lexical : Bool, lookup_self : Bool = lexical) : String?
+      scope = namespace
+      visited = Set(String).new
+      while scope && !scope.empty?
+        if found = lookup_member(scope, segment, visited, lookup_self: lookup_self, for_reference: true)
+          return found
+        end
+        return nil unless lexical
+        lookup_self = false
+        scope = scope.rpartition("::").first
       end
-      parent_types_for(scope).each do |parent|
-        if found = lookup_member(resolve_parent_name(parent, scope), segment, visited)
+      reference_type_name(segment)
+    end
+
+    private def reference_type_name(candidate : String) : String?
+      name = declared_type_name(candidate)
+      if name && (overlay = @overlay) && !overlay.types.has_key?(name) && (type = find_type(name))
+        locations = type.declaration_locations
+        return nil if !locations.empty? && locations.all? { |entry| overlay.source_files.includes?(entry.location.original_filename) }
+      end
+      name
+    end
+
+    private def lookup_member(scope : String, segment : String, visited : Set(String), *, lookup_self : Bool = false, for_reference : Bool = false) : String?
+      return unless visited.add?(scope)
+      candidate = "#{scope}::#{segment}"
+      found = for_reference ? reference_type_name(candidate) : declared_type_name(candidate)
+      return found if found
+
+      if for_reference
+        return scope if lookup_self && TypeUtils.last_top_level_segment(scope).partition('(').first == segment
+        if (template = generic_template_name(scope)) && scope != template
+          if found = lookup_member(template, segment, visited, for_reference: true)
+            return found
+          end
+        end
+        type = find_type(scope)
+        return if type.try(&.kind.constant?)
+        parents = type.parent_types if type && type.kind.alias?
+      end
+
+      (parents || parent_types_for(scope)).each do |parent|
+        if found = lookup_member(resolve_parent_name(parent, scope), segment, visited, for_reference: for_reference)
           return found
         end
       end
