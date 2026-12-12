@@ -796,18 +796,18 @@ module Marmennill::Lightweight
       end
 
       # Live lightweight verification across workspace files mentioning any target call name
-      target_names = methods.map(&.name).to_set
       search_list = search_names.to_a
+      include_super = methods.any? { |method| method.name.in?("initialize", "new") }
       allowed_receivers = allowed_class_method_receivers(methods, query)
       workspace_files.each do |path, content|
         check_cancelled!
-        next unless search_list.any? { |nm| content.includes?(nm) } || (target_names.any? { |n| n == "initialize" || n == "new" } && content.includes?("super"))
+        next unless search_list.any? { |nm| content.includes?(nm) } || (include_super && content.includes?("super"))
         next unless entry = @reference_index.parsed_file(path, content)
 
-        collector = CallCandidateCollector.new(search_names, methods.any? { |m| m.name == "new" || m.name == "initialize" }, entry.lines, allowed_receivers)
+        collector = CallCandidateCollector.new(search_names, include_super, entry.lines, allowed_receivers)
         entry.ast.accept(collector)
 
-        file_uri = URI.parse("file://#{URI.encode_path(File.expand_path(path))}")
+        definitions = nil
         steps = 0
         collector.candidates.each do |cand|
           steps += 1
@@ -816,8 +816,12 @@ module Marmennill::Lightweight
           next if decl_spans.any? { |d| d.file == path && d.start_line == cand.line0 && d.start_col == cand.col0 }
           next if compiled_coords.includes?({path, cand.line0, cand.col0})
 
-          resolved = resolve_candidate_call(content, file_uri, cand, path, query)
-          if resolved.any? { |loc| target_keys.includes?({uri_decoded_path(loc.uri), loc.range.start.line}) }
+          next unless line = entry.lines[cand.line0]?
+          definitions ||= Definitions.new(content, URI.parse("file://#{URI.encode_path(File.expand_path(path))}"), query, @scope, path, lines: entry.lines, parsed_ast: entry.ast)
+          utf16_col = PositionUtils.char_to_utf16_index(line, cand.col0)
+          resolved, _ = definitions.definitions_or_reason(cand.line0, utf16_col)
+          if resolved && resolved.any? { |loc| target_keys.includes?({uri_decoded_path(loc.uri), loc.range.start.line}) }
+            @lines_cache[path] ||= entry.lines
             add_span(result, DetachedSpan.new(path, cand.line0, cand.col0, cand.line0, cand.col0 + cand.len))
           end
         end
@@ -838,7 +842,7 @@ module Marmennill::Lightweight
       query.class_method_receiver_short_names(owners)
     end
 
-    private record CallCandidate, line0 : Int32, col0 : Int32, len : Int32, operator : Bool = false
+    private record CallCandidate, line0 : Int32, col0 : Int32, len : Int32
 
     private class CallCandidateCollector < Crystal::Visitor
       getter candidates = [] of CallCandidate
@@ -871,7 +875,7 @@ module Marmennill::Lightweight
               line0 = loc.line_number - 1
               col0 = loc.column_number - 1
               len = compute_len(node.name, line0, col0)
-              @candidates << CallCandidate.new(line0, col0, len, Lightweight.binary_operator?(node.name) || node.name.starts_with?("[]"))
+              @candidates << CallCandidate.new(line0, col0, len)
             end
           end
         end
@@ -892,14 +896,6 @@ module Marmennill::Lightweight
       URI.parse(uri_str).decoded_path
     rescue
       ""
-    end
-
-    private def resolve_candidate_call(source : String, file_uri : URI, cand : CallCandidate, path : String, query : Query) : Array(LSP::Location)
-      line = @lines_cache[path]?.try(&.[cand.line0]?) || source.lines(chomp: false)[cand.line0]?
-      return [] of LSP::Location unless line
-      utf16_col = PositionUtils.char_to_utf16_index(line, cand.col0)
-      locs, _ = Definitions.definitions_and_reason(source, file_uri, cand.line0, utf16_col, query, @scope, filename: path)
-      locs || [] of LSP::Location
     end
   end
 end

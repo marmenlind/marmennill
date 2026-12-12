@@ -512,7 +512,7 @@ class Marmennill::Workspace
     index : Marmennill::Lightweight::Index,
     calls : ProjectCallDiagnostics,
     snapshot : Marmennill::Lightweight::DetachedSnapshot? = nil,
-    resolved_edges : Array(Marmennill::Lightweight::ResolvedEdge)? = nil,
+    resolved_edges : Marmennill::Lightweight::ReferenceIndex::CompiledEdges? = nil,
   )
     project.semantic_summary = summary
     project.lightweight_index = index
@@ -525,7 +525,7 @@ class Marmennill::Workspace
                  snapshot || Marmennill::Lightweight::DetachedSnapshot.from_index(gen, index)
                end
     if resolved_edges
-      new_snap.resolved_edges.concat(resolved_edges)
+      new_snap.resolved_edges.concat(resolved_edges.edges)
       project.reference_index.load_edges(resolved_edges)
     end
     project.detached_snapshot = new_snap

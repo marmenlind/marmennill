@@ -1,5 +1,53 @@
 module Marmennill::Lightweight
   class Inference
+    private def process_select(node : Crystal::Select, *, apply_cursor_bounds : Bool)
+      selected = if apply_cursor_bounds
+                   node.whens.find do |arm|
+                     contains_cursor?(arm.body) || arm.conds.any? { |cond| contains_cursor?(cond) }
+                   end
+                 end
+      if selected
+        selected.conds.each { |cond| process_node(cond) }
+        process_node(selected.body)
+        return
+      end
+      if apply_cursor_bounds && (branch = node.else) && contains_cursor?(branch)
+        process_node(branch)
+        return
+      end
+
+      base = current_state
+      merged = nil
+      node.whens.each do |arm|
+        restore_state(base)
+        arm.conds.each { |cond| process_node(cond, apply_cursor_bounds: apply_cursor_bounds) }
+        process_node(arm.body, apply_cursor_bounds: apply_cursor_bounds)
+        return if pending_calls_resolved?
+        merged = merge_select_branch(base, merged, arm.body)
+      end
+      if branch = node.else
+        restore_state(base)
+        process_node(branch, apply_cursor_bounds: apply_cursor_bounds)
+        return if pending_calls_resolved?
+        merged = merge_select_branch(base, merged, branch)
+      end
+      restore_state(merged || base)
+    end
+
+    private def merge_select_branch(base, merged, body)
+      return merged if branch_exits?(body)
+
+      state = current_state
+      return state unless merged
+
+      {
+        merge_branch_types(base[0], merged[0], state[0]),
+        merge_branch_types(base[1], merged[1], state[1]),
+        merge_branch_types(base[2], merged[2], state[2]),
+        merge_branch_exact_types(base[0], merged[0], state[0], base[3], merged[3], state[3]),
+      }
+    end
+
     private def process_conditional(cond : Crystal::ASTNode, then_branch : Crystal::ASTNode, else_branch : Crystal::ASTNode, *, then_truthy : Bool, apply_cursor_bounds : Bool)
       if apply_cursor_bounds
         if contains_cursor?(cond)

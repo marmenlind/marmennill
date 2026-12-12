@@ -22,17 +22,19 @@ module Marmennill::Lightweight
     @assignment_at_cursor : {String, Array(String)}? = nil
     @visiting_same_file_defs = Set(UInt64).new
 
-    def self.for(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil) : self?
-      new(source, line, column, query, filename).run
+    def self.for(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil, ast : Crystal::ASTNode? = nil) : self?
+      new(source, line, column, query, filename).run(ast)
     end
 
     def initialize(@source : String, @line : Int32, @column : Int32, @query : Query, @filename : String? = nil)
     end
 
-    def run : self?
-      parser = Crystal::Parser.new(@source)
-      parser.wants_doc = false
-      ast = parser.parse
+    def run(ast : Crystal::ASTNode? = nil) : self?
+      ast ||= begin
+        parser = Crystal::Parser.new(@source)
+        parser.wants_doc = false
+        parser.parse
+      end
       @ast = ast
 
       locate_context(ast)
@@ -372,11 +374,7 @@ module Marmennill::Lightweight
       when Crystal::Select
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
-        node.whens.each do |when_node|
-          when_node.conds.each { |cond| process_node(cond, apply_cursor_bounds: apply_cursor_bounds) }
-          process_node(when_node.body, apply_cursor_bounds: apply_cursor_bounds)
-        end
-        node.else.try { |else_node| process_node(else_node, apply_cursor_bounds: apply_cursor_bounds) }
+        process_select(node, apply_cursor_bounds: apply_cursor_bounds)
       when Crystal::ExceptionHandler
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 

@@ -10,52 +10,59 @@ module Marmennill::Lightweight
     MAX_CACHED_ASTS = 512
 
     record ParsedEntry, content_hash : String, ast : Crystal::ASTNode, lines : Array(String)
+    record CompiledEdges, edges : Array(ResolvedEdge), sources : Hash(String, File::Info)
 
     private class DiskEntry
-      getter mtime : Time
-      getter byte_size : Int64
+      getter info : File::Info
       getter content : String
       property parsed : ParsedEntry?
 
-      def initialize(@mtime : Time, @byte_size : Int64, @content : String, @parsed : ParsedEntry? = nil)
+      def initialize(@info : File::Info, @content : String, @parsed : ParsedEntry? = nil)
       end
     end
 
     @edges_by_target = Hash({String, Int32}, Array(ResolvedEdge)).new
+    @edge_sources = Hash(String, File::Info).new
     @parsed_cache = Hash(String, ParsedEntry).new
     @disk_cache = Hash(String, DiskEntry).new
     @cache_lock = Mutex.new
 
-    def self.extract_compiled_edges(program : Crystal::Program, root_path : String, top_node : Crystal::ASTNode) : Array(ResolvedEdge)
+    def self.extract_compiled_edges(program : Crystal::Program, root_path : String, top_node : Crystal::ASTNode) : CompiledEdges
       extractor = CompiledEdgeExtractor.new(root_path)
       extractor.collect(program, top_node)
-      extractor.edges
+      CompiledEdges.new(extractor.edges, extractor.sources)
     end
 
-    def load_edges(edges : Array(ResolvedEdge)) : Nil
+    def load_edges(compiled : CompiledEdges) : Nil
       by_target = Hash({String, Int32}, Array(ResolvedEdge)).new
-      edges.each do |edge|
+      compiled.edges.each do |edge|
         key = {edge.target.file, edge.target.line}
         (by_target[key] ||= [] of ResolvedEdge) << edge
       end
       @cache_lock.synchronize do
         @edges_by_target = by_target
+        @edge_sources = compiled.sources
       end
     end
 
     def edges_for_targets(target_keys : Set({String, Int32}), kind : SymbolKind? = nil) : Array(ResolvedEdge)
-      @cache_lock.synchronize do
-        out = [] of ResolvedEdge
-        target_keys.each do |key|
-          if list = @edges_by_target[key]?
-            list.each do |edge|
-              next if kind && edge.target.kind != kind
-              out << edge
-            end
+      by_target, sources = @cache_lock.synchronize { {@edges_by_target, @edge_sources} }
+      current = {} of String => Bool
+      out = [] of ResolvedEdge
+      target_keys.each do |key|
+        next unless list = by_target[key]?
+        list.each do |edge|
+          next if kind && edge.target.kind != kind
+          file = edge.from_file
+          fresh = current.fetch(file) do
+            info = File.info?(file)
+            stamp = sources[file]?
+            current[file] = !!(info && stamp && same_source?(info, stamp))
           end
+          out << edge if fresh
         end
-        out
       end
+      out
     end
 
     def read_disk_source(path : String) : String?
@@ -64,7 +71,7 @@ module Marmennill::Lightweight
 
       @cache_lock.synchronize do
         if cached = @disk_cache[path]?
-          return cached.content if cached.mtime == info.modification_time && cached.byte_size == info.size
+          return cached.content if same_source?(info, cached.info)
         end
       end
 
@@ -76,9 +83,13 @@ module Marmennill::Lightweight
 
       @cache_lock.synchronize do
         @disk_cache.shift? if @disk_cache.size >= MAX_CACHED_ASTS
-        @disk_cache[path] = DiskEntry.new(info.modification_time, info.size, content)
+        @disk_cache[path] = DiskEntry.new(info, content)
       end
       content
+    end
+
+    private def same_source?(info : File::Info, previous : File::Info) : Bool
+      info.size == previous.size && info.modification_time == previous.modification_time && info.same_file?(previous)
     end
 
     def parsed_file(path : String, source : String) : ParsedEntry?
@@ -127,6 +138,7 @@ module Marmennill::Lightweight
 
     private class CompiledEdgeExtractor < Crystal::Visitor
       getter edges = [] of ResolvedEdge
+      getter sources = {} of String => File::Info
       @visited_defs = Set(Crystal::Def).new.compare_by_identity
       @visited_types = Set(Crystal::Type).new.compare_by_identity
       @visited_ast_nodes = Set(UInt64).new
@@ -265,7 +277,16 @@ module Marmennill::Lightweight
       end
 
       private def lines_for(file : String) : Array(String)
-        @file_lines[file] ||= (File.file?(file) ? (File.read_lines(file, chomp: false) rescue [] of String) : [] of String)
+        @file_lines[file] ||= begin
+          if (info = File.info?(file)) && info.file?
+            @sources[file] = info
+            File.read_lines(file, chomp: false)
+          else
+            [] of String
+          end
+        rescue File::Error
+          [] of String
+        end
       end
     end
   end
