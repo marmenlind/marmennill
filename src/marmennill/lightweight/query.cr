@@ -15,12 +15,7 @@ module Marmennill::Lightweight
     # no `name`/`body`/`args` while `Var`/`Def`/`Block` do. Only these
     # bases get the subtype-method fallback (see methods_named).
     def self.subtype_fallback_type?(type_name : String) : Bool
-      case type_name
-      when "Crystal::ASTNode", "Crystal::Type", "Crystal::NamedType"
-        true
-      else
-        false
-      end
+      type_name.in?("Crystal::ASTNode", "Crystal::Type", "Crystal::NamedType")
     end
 
     # Memoized lookups; queries are immutable after construction.
@@ -482,27 +477,6 @@ module Marmennill::Lightweight
       index
     end
 
-    def methods_for(type_name : String, *, class_method = false, include_macros = false) : Array(MethodInfo)
-      type_name = TypeUtils.lookup_name(type_name)
-      # Queries are immutable after construction: memoize the hierarchy walk
-      # so repeated lookups for the same type in one request are free.
-      cache_key = "#{type_name}:#{class_method}:#{include_macros}"
-      if cached = (@methods_cache ||= {} of String => Array(MethodInfo))[cache_key]?
-        return cached
-      end
-
-      methods = raw_methods_for(type_name, class_method: class_method, include_macros: include_macros, visiting: Set(String).new)[0]
-      if class_method
-        if constructors = effective_constructors(type_name)
-          methods = methods.reject { |method| method.name == "new" && !method.macro } + constructors
-        end
-      end
-      methods = fill_summary_returns(methods, type_name)
-      methods = fill_backing_ivar_returns(methods)
-      @methods_cache.not_nil![cache_key] = methods
-      methods
-    end
-
     NO_DEFAULT_NEW_TYPES   = Set{"Object", "Value", "Number", "Int", "Float", "Struct", "Enum", "Tuple", "Proc"}
     NON_VIRTUAL_ROOT_TYPES = Set{"Object", "Reference", "Value", "Struct"}
 
@@ -664,11 +638,16 @@ module Marmennill::Lightweight
       arg.copy_with(restriction: restriction)
     end
 
+    private def adapt_constructor_signature(method : MethodInfo, owner_name : String, receiver_type : String, mapping : Hash(String, String)?)
+      args = method.args.map { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, method.free_vars) }
+      double_splat = method.double_splat.try { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, method.free_vars) }
+      block_arg = method.block_arg.try { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, method.free_vars) }
+      block_restriction = mapping ? substitute_type_vars(method.block_restriction, mapping) : method.block_restriction
+      {args, double_splat, block_arg, block_restriction}
+    end
+
     private def synthesize_constructor(init : MethodInfo, owner_name : String, receiver_type : String, mapping : Hash(String, String)?) : MethodInfo
-      args = init.args.map { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, init.free_vars) }
-      double_splat = init.double_splat.try { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, init.free_vars) }
-      block_arg = init.block_arg.try { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, init.free_vars) }
-      block_restriction = mapping ? substitute_type_vars(init.block_restriction, mapping) : init.block_restriction
+      args, double_splat, block_arg, block_restriction = adapt_constructor_signature(init, owner_name, receiver_type, mapping)
 
       MethodInfo.new(
         name: "new",
@@ -691,10 +670,7 @@ module Marmennill::Lightweight
     end
 
     private def adapt_explicit_constructor(method : MethodInfo, owner_name : String, receiver_type : String, mapping : Hash(String, String)?) : MethodInfo
-      args = method.args.map { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, method.free_vars) }
-      double_splat = method.double_splat.try { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, method.free_vars) }
-      block_arg = method.block_arg.try { |arg| adapt_constructor_arg(arg, owner_name, receiver_type, mapping, method.free_vars) }
-      block_restriction = mapping ? substitute_type_vars(method.block_restriction, mapping) : method.block_restriction
+      args, double_splat, block_arg, block_restriction = adapt_constructor_signature(method, owner_name, receiver_type, mapping)
 
       return_type = method.return_type
       if return_type
@@ -841,53 +817,6 @@ module Marmennill::Lightweight
         return true if type.declaration_locations.any? { |loc| overlay.source_files.includes?(loc.location.original_filename) }
       end
       false
-    end
-
-    def subtypes_for(type_name : String) : Array(String)
-      subtypes = [] of String
-      if type = overlay_type(type_name)
-        subtypes.concat(type.subtypes)
-      end
-      if type = @index.types[type_name]?
-        subtypes.concat(type.subtypes)
-      elsif secondary = @secondary.try(&.types[type_name]?)
-        subtypes.concat(secondary.subtypes)
-      end
-      subtypes.uniq
-    end
-
-    # The BFS distance from *from* to every reachable type in the
-    # recorded parent graph (0 = the type itself, 1 = a direct parent or
-    # included module, ...). Completion ranks methods by their owner's
-    # distance — computed once per receiver type per request instead of
-    # once per method (per-method BFSes with a find_type_info miss scan
-    # made completion O(methods × type-key scan)).
-    def type_hierarchy_depths(from : String) : Hash(String, Int32)
-      from = TypeUtils.lookup_name(from)
-      cache = (@hierarchy_depths_cache ||= {} of String => Hash(String, Int32))
-      return cache[from] if cache.has_key?(from)
-
-      depths = {from => 0}
-      queue = [from]
-      until queue.empty?
-        current = queue.shift
-        depth = depths[current]
-        parents = if (specialization = generic_template_for(current))
-                    owner_name, mapping = specialization
-                    specialize_parents(parent_types_for(owner_name), mapping)
-                  elsif type = find_type_info(current)
-                    parent_types_for(type.name)
-                  end
-        next unless parents
-        parents.each do |parent|
-          resolved = resolve_parent_name(parent, current)
-          unless depths.has_key?(resolved)
-            depths[resolved] = depth + 1
-            queue << resolved
-          end
-        end
-      end
-      cache[from] = depths
     end
 
     def match_binary_operator(receiver_type : String, operator : String, arg_types : Array(String), *, class_method : Bool = false) : Array(MethodInfo)
@@ -1403,194 +1332,6 @@ module Marmennill::Lightweight
       {collected, hit_cycle}
     end
 
-    # A base type's own methods may lack accessors that only exist on
-    # its subclasses (`Crystal::ASTNode` carries no `name`/`body`/`args`
-    # while `Var`/`Def`/`Block` do): when the direct lookup has no match
-    # for *method_name*, fall back to the indexed subtypes' methods so
-    # `node.name`-style receivers on compiler hierarchy roots still
-    # resolve. Best effort: the dynamic type is unknown, but every
-    # returned method is valid for some subtype.
-    def methods_named(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool = false) : Array(MethodInfo)
-      found = methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
-      return found unless found.empty?
-      type_name = TypeUtils.lookup_name(type_name)
-      return found unless Query.subtype_fallback_type?(type_name)
-
-      subtype_methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
-    end
-
-    def subtype_of?(candidate : String, ancestor : String) : Bool
-      candidate = TypeUtils.lookup_name(candidate)
-      ancestor = TypeUtils.lookup_name(ancestor)
-      return false if candidate == ancestor
-      return false if NON_VIRTUAL_ROOT_TYPES.includes?(ancestor.partition('(').first)
-      type_hierarchy_depths(candidate).has_key?(ancestor)
-    end
-
-    def abstract_or_module?(type_name : String) : Bool
-      canonical = canonical_dispatch_type(type_name)
-      return false if NON_VIRTUAL_ROOT_TYPES.includes?(canonical.partition('(').first)
-      info = find_type_info(canonical)
-      return false unless info
-      info.kind.module? || ((info.kind.class? || info.kind.struct?) && info.abstract_type)
-    end
-
-    def dispatch_methods(
-      type_name : String,
-      method_name : String,
-      *,
-      class_method : Bool,
-      virtual : Bool = true,
-      include_macros : Bool = false,
-      enclosing_def_name : String? = nil,
-      &filter : (Array(MethodInfo), String) -> Array(MethodInfo)
-    ) : Array(MethodInfo)
-      canonical = canonical_dispatch_type(type_name)
-      if class_method
-        base = methods_named(canonical, method_name, class_method: true, include_macros: include_macros)
-        concrete = base.reject(&.abstract_def)
-        return yield concrete, canonical unless concrete.empty?
-        if base.any?(&.abstract_def)
-          expanded = dispatch_across_concrete_types(canonical, method_name, class_method: true, include_macros: include_macros, enclosing_def_name: nil) do |candidates, owner|
-            yield candidates, owner
-          end
-          return expanded unless expanded.empty?
-        end
-        return yield base, canonical
-      end
-
-      base_key = canonical.partition('(').first
-      if NON_VIRTUAL_ROOT_TYPES.includes?(base_key)
-        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
-      end
-
-      info = find_type_info(canonical)
-      unless info && (info.kind.class? || info.kind.module? || (info.kind.struct? && info.abstract_type))
-        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
-      end
-
-      if !virtual && info.kind.class? && !info.abstract_type
-        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
-      end
-
-      direct_children = direct_subtypes_for(canonical)
-      if direct_children.nil? || direct_children.empty?
-        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
-      end
-
-      if info.kind.module?
-        expanded = dispatch_across_concrete_types(canonical, method_name, class_method: false, include_macros: include_macros, enclosing_def_name: enclosing_def_name) do |candidates, owner|
-          yield candidates, owner
-        end
-        return expanded unless expanded.empty?
-        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
-      end
-
-      base_concrete = concrete_methods_named(canonical, method_name, class_method: false, include_macros: include_macros)
-      if !info.abstract_type && base_concrete.empty?
-        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
-      end
-
-      concrete_types, descendants = collect_dispatch_hierarchy(canonical, info, enclosing_def_name: enclosing_def_name)
-      if concrete_types.empty?
-        return yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
-      end
-
-      if !base_concrete.empty? && descendants.none? { |sub| defines_concrete_method_with_modules?(sub, method_name, class_method: false, include_macros: include_macros) }
-        return yield base_concrete, canonical
-      end
-
-      results = [] of MethodInfo
-      concrete_types.each do |concrete_type|
-        candidates = concrete_methods_named(concrete_type, method_name, class_method: false, include_macros: include_macros)
-        next if candidates.empty?
-        append_unique_dispatch_methods(results, yield(candidates, concrete_type))
-      end
-
-      return results unless results.empty?
-      yield methods_named(canonical, method_name, class_method: false, include_macros: include_macros), canonical
-    end
-
-    private def dispatch_across_concrete_types(
-      type_name : String,
-      method_name : String,
-      *,
-      class_method : Bool,
-      include_macros : Bool,
-      enclosing_def_name : String?,
-      &filter : (Array(MethodInfo), String) -> Array(MethodInfo)
-    ) : Array(MethodInfo)
-      info = find_type_info(type_name)
-      return [] of MethodInfo unless info
-      concrete_types, _ = collect_dispatch_hierarchy(type_name, info, enclosing_def_name: enclosing_def_name)
-      results = [] of MethodInfo
-      concrete_types.each do |concrete_type|
-        candidates = concrete_methods_named(concrete_type, method_name, class_method: class_method, include_macros: include_macros)
-        next if candidates.empty?
-        append_unique_dispatch_methods(results, yield(candidates, concrete_type))
-      end
-      results
-    end
-
-    private def canonical_dispatch_type(type_name : String) : String
-      type_name = TypeUtils.lookup_name(type_name)
-      if alias_target = resolve_alias_target(type_name)
-        TypeUtils.lookup_name(resolve_type_name(alias_target[0], namespace: alias_target[1]) || alias_target[0])
-      else
-        type_name
-      end
-    end
-
-    private def collect_dispatch_hierarchy(type_name : String, info : TypeInfo, *, enclosing_def_name : String? = nil) : {Array(String), Array(String)}
-      concrete = [] of String
-      descendants = [] of String
-      visited = Set{type_name}
-      concrete << type_name if info.kind.class? && !info.abstract_type
-
-      prune_override = enclosing_def_name && enclosing_def_name != "initialize" ? enclosing_def_name : nil
-      queue = (direct_subtypes_for(type_name) || [] of String).dup
-      while sub_name = queue.shift?
-        next unless visited.add?(sub_name)
-        sub_info = find_type_info(sub_name)
-        next unless sub_info
-        if prune_override && defines_concrete_method_directly?(sub_name, prune_override, class_method: false, include_macros: false)
-          next
-        end
-        descendants << sub_name
-        if ((sub_info.kind.class? || sub_info.kind.struct?) && !sub_info.abstract_type) || sub_info.kind.enum?
-          concrete << sub_name
-        end
-        if children = direct_subtypes_for(sub_name)
-          queue.concat(children)
-        end
-      end
-
-      {concrete, descendants}
-    end
-
-    private def direct_subtypes_for(type_name : String) : Array(String)?
-      base = type_name.partition('(').first
-      candidates = reverse_parents.subtypes[base]?
-      return candidates unless candidates && type_name.includes?('(')
-
-      candidates.select { |sub| compatible_generic_subtype?(sub, type_name, base) }
-    end
-
-    private def compatible_generic_subtype?(sub_name : String, target_type : String, base : String) : Bool
-      sub_params = enclosing_generic_params(sub_name)
-      parents, explicit_count = parent_types_with_explicit_count(sub_name)
-      known_bases = known_type_bases
-      explicit_count.times do |i|
-        resolved = resolve_indexed_parent_name(parents[i], sub_name, known_bases)
-        next unless resolved.partition('(').first == base
-        return true unless resolved.includes?('(')
-        return true if resolved == target_type
-        parent_args = TypeUtils.split_top_level(resolved.partition('(').last.rchop(')'), ',')
-        return true if parent_args.any? { |arg| sub_params.includes?(arg) }
-      end
-      false
-    end
-
     private def known_type_bases : Set(String)
       @known_type_bases_cache ||= begin
         bases = Set(String).new
@@ -1665,80 +1406,6 @@ module Marmennill::Lightweight
       end
     end
 
-    def type_family(owners : Array(String), *, include_aliases : Bool = false, follow_ancestor : Proc(TypeInfo, Bool)? = nil) : Set(String)
-      family = Set(String).new
-      queue = owners.compact_map do |owner|
-        bare = owner.partition('(').first
-        bare if !bare.empty? && family.add?(bare)
-      end
-      return family if queue.empty?
-
-      if follow_ancestor
-        queue.each do |owner|
-          type_hierarchy_depths(owner).each_key { |ancestor| family << ancestor.partition('(').first }
-        end
-      end
-
-      parents = reverse_parents
-      while current = queue.shift?
-        alias_children = include_aliases ? parents.aliases[current]? : nil
-        {parents.subtypes[current]?, alias_children}.each do |children|
-          next unless children
-          children.each do |child|
-            bare = child.partition('(').first
-            next if bare.empty? || !family.add?(bare)
-            queue << bare
-            add_family_ancestors(bare, family, queue, follow_ancestor) if follow_ancestor
-          end
-        end
-      end
-      family
-    end
-
-    private def add_family_ancestors(type_name : String, family : Set(String), queue : Array(String), follow_ancestor : Proc(TypeInfo, Bool)) : Nil
-      type_hierarchy_depths(type_name).each_key do |ancestor|
-        bare = ancestor.partition('(').first
-        next if bare.empty? || family.includes?(bare) || NON_VIRTUAL_ROOT_TYPES.includes?(bare) || bare == "Class"
-        next unless info = find_type(bare)
-        unless info.kind.module?
-          next unless follow_ancestor.call(info)
-          queue << bare
-        end
-        family << bare
-      end
-    end
-
-    def class_method_receiver_short_names(owners : Array(String)) : Set(String)
-      type_family(owners, include_aliases: true).to_set { |name| name.rpartition("::").last }
-    end
-
-    private def defines_concrete_method_with_modules?(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool, visited : Set(String) = Set(String).new) : Bool
-      return false unless visited.add?(type_name)
-      return true if defines_concrete_method_directly?(type_name, method_name, class_method: class_method, include_macros: include_macros)
-
-      owner_name = generic_template_for(type_name).try(&.[0]) || type_name
-      mixins = type_parents(owner_name, class_method)[0]
-      mixins.any? do |mixin|
-        resolved = mixin == "self" ? type_name : resolve_parent_name(mixin, type_name)
-        defines_concrete_method_with_modules?(resolved, method_name, class_method: false, include_macros: include_macros, visited: visited)
-      end
-    end
-
-    private def defines_concrete_method_directly?(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool) : Bool
-      owner_name = generic_template_for(type_name).try(&.[0]) || type_name
-      if overlay = @overlay.try(&.types[owner_name]?)
-        if match = overlay.methods_named(method_name).find { |m| (m.class_method == class_method || (class_method && overlay.kind == TypeKind::Module)) && (include_macros || !m.macro) }
-          return !match.abstract_def
-        end
-      end
-      {@index.types[owner_name]?, @secondary.try(&.types[owner_name]?)}.each do |layer|
-        next unless layer
-        return true if layer.methods_named(method_name).any? { |m| !m.abstract_def && (m.class_method == class_method || (class_method && layer.kind == TypeKind::Module)) && (include_macros || !m.macro) }
-        return true if layer.delegates.has_key?(method_name) || layer.forward_missing_to
-      end
-      false
-    end
-
     private def concrete_methods_named(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool, visited : Set(String) = Set(String).new) : Array(MethodInfo)
       visit_key = "#{type_name}:#{class_method}:#{include_macros}"
       return [] of MethodInfo unless visited.add?(visit_key)
@@ -1760,44 +1427,8 @@ module Marmennill::Lightweight
       end
     end
 
-    private def append_unique_dispatch_methods(target : Array(MethodInfo), additions : Array(MethodInfo)) : Nil
-      additions.each do |method|
-        already = target.any? do |existing|
-          if existing.location && method.location
-            existing.location == method.location && existing.name_location == method.name_location && existing.name == method.name
-          else
-            Index.same_method?(existing, method)
-          end
-        end
-        target << method unless already
-      end
-    end
-
     private def overlaid_block_method?(method : MethodInfo)
       method.yields && (overlay = @overlay) && overlay.source_files.includes?(method.location.try(&.original_filename))
-    end
-
-    def applicable_block_methods(receiver : String, call : Crystal::Call, *, class_method : Bool, &infer : Crystal::ASTNode -> Array(String))
-      methods = if receiver == "::"
-                  top_level_methods.select { |method| method.name == call.name }
-                else
-                  methods_named(receiver, call.name, class_method: class_method)
-                end
-      if class_method && methods.any?(&.class_method)
-        class_matches = applicable_methods(methods.select(&.class_method), receiver, call, require_signature: true, &infer)
-        return class_matches unless class_matches.empty?
-      end
-      matches = applicable_methods(methods, receiver, call, require_signature: true, &infer)
-      if matches.empty? && !class_method && abstract_or_module?(receiver)
-        matches = dispatch_methods(receiver, call.name, class_method: false) do |candidates, owner|
-          applicable_methods(candidates, owner, call, require_signature: true, &infer)
-        end
-      end
-      if matches.empty? && !call.obj && receiver != "::"
-        methods = top_level_methods.select { |method| method.name == call.name }
-        return applicable_methods(methods, "::", call, require_signature: true, &infer)
-      end
-      matches
     end
 
     # A reverse-parent map built once: parent name (as recorded, plus its
@@ -1817,37 +1448,6 @@ module Marmennill::Lightweight
           end
         end
         index
-      end
-    end
-
-    # The methods of a type's indexed subtypes (see methods_named). Exposed
-    # for completion, which lists the full surface of hierarchy roots.
-    def subtype_methods_for(type_name : String, *, class_method : Bool, include_macros : Bool) : Array(MethodInfo)
-      cache_key = "#{type_name}:#{class_method}:#{include_macros}"
-      cache = (@subtype_methods_cache ||= {} of String => Array(MethodInfo))
-      if cached = cache[cache_key]?
-        cached
-      else
-        collected = [] of MethodInfo
-        visited = Set(String).new
-        collect_subtype_methods(type_name, class_method: class_method, include_macros: include_macros, visited: visited, collected: collected)
-        cache[cache_key] = collected
-        collected
-      end
-    end
-
-    private def collect_subtype_methods(type_name : String, *, class_method : Bool, include_macros : Bool, visited : Set(String), collected : Array(MethodInfo))
-      return if visited.includes?(type_name)
-      visited << type_name
-
-      keys = [type_name, type_name.split("::").last?].compact
-      subtype_names = keys.flat_map { |key| subtypes_index[key]? || [] of String }.uniq
-      subtype_names.each do |subtype_name|
-        next if visited.includes?(subtype_name)
-        if subtype = @index.types[subtype_name]? || @secondary.try(&.types[subtype_name]?) || @overlay.try(&.types[subtype_name]?)
-          collected.concat(select_methods(subtype, class_method, include_macros))
-        end
-        collect_subtype_methods(subtype_name, class_method: class_method, include_macros: include_macros, visited: visited, collected: collected)
       end
     end
 
@@ -2069,3 +1669,6 @@ module Marmennill::Lightweight
     end
   end
 end
+
+require "./query_dispatch"
+require "./query_hierarchy"

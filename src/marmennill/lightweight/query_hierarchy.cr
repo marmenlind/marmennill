@@ -1,0 +1,122 @@
+module Marmennill::Lightweight
+  class Query
+    def subtypes_for(type_name : String) : Array(String)
+      subtypes = [] of String
+      if type = overlay_type(type_name)
+        subtypes.concat(type.subtypes)
+      end
+      if type = @index.types[type_name]?
+        subtypes.concat(type.subtypes)
+      elsif secondary = @secondary.try(&.types[type_name]?)
+        subtypes.concat(secondary.subtypes)
+      end
+      subtypes.uniq
+    end
+
+    def type_hierarchy_depths(from : String) : Hash(String, Int32)
+      from = TypeUtils.lookup_name(from)
+      cache = (@hierarchy_depths_cache ||= {} of String => Hash(String, Int32))
+      return cache[from] if cache.has_key?(from)
+
+      depths = {from => 0}
+      queue = [from]
+      until queue.empty?
+        current = queue.shift
+        depth = depths[current]
+        parents = if (specialization = generic_template_for(current))
+                    owner_name, mapping = specialization
+                    specialize_parents(parent_types_for(owner_name), mapping)
+                  elsif type = find_type_info(current)
+                    parent_types_for(type.name)
+                  end
+        next unless parents
+        parents.each do |parent|
+          resolved = resolve_parent_name(parent, current)
+          unless depths.has_key?(resolved)
+            depths[resolved] = depth + 1
+            queue << resolved
+          end
+        end
+      end
+      cache[from] = depths
+    end
+
+    def subtype_of?(candidate : String, ancestor : String) : Bool
+      candidate = TypeUtils.lookup_name(candidate)
+      ancestor = TypeUtils.lookup_name(ancestor)
+      return false if candidate == ancestor
+      return false if NON_VIRTUAL_ROOT_TYPES.includes?(ancestor.partition('(').first)
+      type_hierarchy_depths(candidate).has_key?(ancestor)
+    end
+
+    private def direct_subtypes_for(type_name : String) : Array(String)?
+      base = type_name.partition('(').first
+      candidates = reverse_parents.subtypes[base]?
+      return candidates unless candidates && type_name.includes?('(')
+
+      candidates.select { |sub| compatible_generic_subtype?(sub, type_name, base) }
+    end
+
+    private def compatible_generic_subtype?(sub_name : String, target_type : String, base : String) : Bool
+      sub_params = enclosing_generic_params(sub_name)
+      parents, explicit_count = parent_types_with_explicit_count(sub_name)
+      known_bases = known_type_bases
+      explicit_count.times do |i|
+        resolved = resolve_indexed_parent_name(parents[i], sub_name, known_bases)
+        next unless resolved.partition('(').first == base
+        return true unless resolved.includes?('(')
+        return true if resolved == target_type
+        parent_args = TypeUtils.split_top_level(resolved.partition('(').last.rchop(')'), ',')
+        return true if parent_args.any? { |arg| sub_params.includes?(arg) }
+      end
+      false
+    end
+
+    def type_family(owners : Array(String), *, include_aliases : Bool = false, follow_ancestor : Proc(TypeInfo, Bool)? = nil) : Set(String)
+      family = Set(String).new
+      queue = owners.compact_map do |owner|
+        bare = owner.partition('(').first
+        bare if !bare.empty? && family.add?(bare)
+      end
+      return family if queue.empty?
+
+      if follow_ancestor
+        queue.each do |owner|
+          type_hierarchy_depths(owner).each_key { |ancestor| family << ancestor.partition('(').first }
+        end
+      end
+
+      parents = reverse_parents
+      while current = queue.shift?
+        alias_children = include_aliases ? parents.aliases[current]? : nil
+        {parents.subtypes[current]?, alias_children}.each do |children|
+          next unless children
+          children.each do |child|
+            bare = child.partition('(').first
+            next if bare.empty? || !family.add?(bare)
+            queue << bare
+            add_family_ancestors(bare, family, queue, follow_ancestor) if follow_ancestor
+          end
+        end
+      end
+      family
+    end
+
+    private def add_family_ancestors(type_name : String, family : Set(String), queue : Array(String), follow_ancestor : Proc(TypeInfo, Bool)) : Nil
+      type_hierarchy_depths(type_name).each_key do |ancestor|
+        bare = ancestor.partition('(').first
+        next if bare.empty? || family.includes?(bare) || NON_VIRTUAL_ROOT_TYPES.includes?(bare) || bare == "Class"
+        next unless info = find_type(bare)
+        unless info.kind.module?
+          next unless follow_ancestor.call(info)
+          queue << bare
+        end
+        family << bare
+      end
+    end
+
+    def class_method_receiver_short_names(owners : Array(String)) : Set(String)
+      type_family(owners, include_aliases: true).to_set { |name| name.rpartition("::").last }
+    end
+  end
+end

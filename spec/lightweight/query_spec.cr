@@ -337,4 +337,46 @@ describe "query lookup caching and delegation" do
     query.methods_for("Outer::GenericBox(Int32)::Inner(String)").find!(&.name.==("value")).return_type.should eq("String")
     query.methods_for("Outer::GenericBox(String)::Inner(Int32)").find!(&.name.==("value")).return_type.should eq("Int32")
   end
+
+  it "dispatches through an edited hierarchy without leaking a same-named sibling" do
+    base = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/edited_hierarchy.cr").not_nil!
+      module App
+        abstract class Base
+          abstract def render : Int32
+        end
+
+        class Child < Base
+          def render : Int32
+            1
+          end
+        end
+      end
+
+      module Other
+        class Child
+          def render : Bool
+            true
+          end
+        end
+      end
+    CRYSTAL
+
+    overlay = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/edited_hierarchy.cr").not_nil!
+
+      module App
+        class Child < Base
+          def render : String
+            "edited"
+          end
+        end
+      end
+    CRYSTAL
+
+    query = Marmennill::Lightweight::Query.new(base, overlay: overlay)
+    dispatched = query.dispatch_methods("App::Base", "render", class_method: false) { |methods, _| methods }
+    dispatched.map { |m| {m.owner, m.return_type} }.should eq([{"App::Child", "String"}])
+    query.subtype_of?("App::Child", "App::Base").should be_true
+    query.subtype_of?("Other::Child", "App::Base").should be_false
+    query.type_family(["App::Base"]).should eq(Set{"App::Base", "App::Child"})
+  end
 end

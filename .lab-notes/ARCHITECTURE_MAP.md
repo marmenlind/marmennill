@@ -22,7 +22,9 @@ Marmennill pairs the official Crystal 1.22.3 parser and semantic compiler with a
 - `exact_receiver_tracking.cr`: Tracks when a receiver is known to be a particular concrete type, including after branches join.
 - `conditional_flow.cr` (138): Narrows types in `if` and `unless` branches and merges their local types after the conditional.
 - `index.cr` (1609): Extracts `TypeInfo` and `MethodInfo` from both `Crystal::Program` and source ASTs.
-- `query.cr`: Merges project index, per-file dirty overlay, secondary prelude index, and memoized method lookups.
+- `query.cr`: Merges project index, per-file dirty overlay, secondary prelude index, type name resolution, constructor synthesis, and method collection (`collect_methods`).
+- `query_dispatch.cr`: Reopens `Query` with method lookup and virtual dispatch (`methods_for`, `methods_named`, `dispatch_methods`, `subtype_methods_for`, `applicable_block_methods`).
+- `query_hierarchy.cr`: Reopens `Query` with hierarchy queries (`subtypes_for`, `type_hierarchy_depths`, `subtype_of?`, `type_family`, `class_method_receiver_short_names`).
 - `resolver.cr` maps cursor tokens, binary operators, and receiver expressions to receiver types. It uses `DocumentFacts` to recognize token characters and find token bounds.
 - `definitions.cr` (591), `completion.cr` (375), `hover.cr` (630): Interactive LSP feature handlers built on `Query` + `Resolver` + `Inference`.
 - `prelude_index.cr` (374), `contracts.cr` (302), `type_utils.cr` (292), `summary.cr` (132): Disk-cached stdlib index, enumerable/block contracts, type parsing, restriction summaries.
@@ -82,6 +84,8 @@ When a required, untyped instance method parameter still has no type and the fil
 `Query` builds the reverse maps for inheritance and alias targets in one pass over the overlay, project index, and prelude. Compiled queries take inheritance links from the project and overlay, and can still follow aliases from the prelude. Inheritance links exclude the roots in `Query::NON_VIRTUAL_ROOT_TYPES`.
 
 `Query#type_family` walks descendants for class method receivers and variable references. Class method lookups also follow aliases. References skip receiver filtering for methods owned by `Class` or one of the root types. Variable references include the starting owner's ancestors and the mixins reached through descendants. Starting from a module can lead through a descendant's class ancestor to its other subclasses only when that ancestor defines the variable.
+
+In LavinMQ stage timing runs after publication, `definition` handlers finished in 3 to 4 ms (1.6 ms warm), and a first `didChange` edit plus following `definition` finished in 2.3 ms for the edit and 42.1 ms for the request (40.1 ms in traversal, 1.3 ms in query preparation). Isolated `type_references_for` queries took 25 to 60 ms handler time (16 to 19 ms warm), while a 20-case LavinMQ smoke saw one `type_references_for` tail of 863.8 ms dominated by `workspace_files` preparation (`848.1 ms`) and non-type reference scans at 342 to 704 ms, plus one client-side `definition` tail (`p99 = 233.6 ms` vs `handler_ms <= 53.5 ms`) outside `Query`.
 
 ## Binary Operator Dispatch and Indexing Flow
 
