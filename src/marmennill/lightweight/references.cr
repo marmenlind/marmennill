@@ -30,6 +30,7 @@ module Marmennill::Lightweight
       cancelled : (-> Bool)? = nil,
       fallback_files : Hash(String, String)? = nil,
       has_unsaved : Bool = false,
+      snapshot : ProjectSnapshot? = project.try(&.snapshot),
     ) : Array(LSP::Location)
       new(
         source: source,
@@ -45,6 +46,7 @@ module Marmennill::Lightweight
         cancelled: cancelled,
         fallback_files: fallback_files,
         has_unsaved: has_unsaved,
+        snapshot: snapshot,
       ).find_all
     end
 
@@ -62,6 +64,7 @@ module Marmennill::Lightweight
       @cancelled : (-> Bool)? = nil,
       @fallback_files : Hash(String, String)? = nil,
       @has_unsaved : Bool = false,
+      @snapshot : ProjectSnapshot? = nil,
     )
       @reference_index = @project.try(&.reference_index) || FALLBACK_INDEX
       @lines_cache = {} of String => Array(String)
@@ -110,12 +113,17 @@ module Marmennill::Lightweight
         return method_references_for(op_result[1].flat_map(&.[1]), query)
       end
 
+      # Check headers before dotted calls, including `def self.name`.
+      if Resolver.local_name?(token) && line.matches?(/\bdef\s/) && (header = resolve_def_header(token, start_index, query))
+        return method_references_for(header, query)
+      end
+
       # 2. Method call after `.`
       if start_index > 0 && line[start_index - 1] == '.' && !(start_index > 1 && line[start_index - 2] == '.')
         line_prefix = line[0, start_index - 1]
         receiver = Resolver.receiver_from_line_prefix(@source, @line_number, line_prefix)
         methods = resolve_method_targets(receiver, token, start_index - 1, query)
-        return method_references_for(methods, query)
+        return method_references_for(methods, query, start_index)
       end
 
       # 3. `super`
@@ -139,8 +147,8 @@ module Marmennill::Lightweight
 
       # 6. Def header or bare self-call / top-level call
       if Resolver.local_name?(token)
-        if def_target = resolve_def_header_or_self_call(token, start_index, query)
-          return method_references_for(def_target, query)
+        if def_target = resolve_self_call(token, start_index, query)
+          return method_references_for(def_target, query, start_index)
         end
       end
 
@@ -189,7 +197,7 @@ module Marmennill::Lightweight
             files[path] = content if content
           end
         end
-        project.dependencies.each do |path|
+        (@snapshot.try(&.dependencies) || project.dependencies).each do |path|
           next if files.has_key?(path)
           next unless path.starts_with?(root_prefix) && !path.starts_with?("#{root_prefix}lib/")
           next unless File.file?(path)
@@ -629,7 +637,7 @@ module Marmennill::Lightweight
       results
     end
 
-    private def resolve_def_header_or_self_call(token : String, start_index : Int32, query : Query) : Array(MethodInfo)?
+    private def resolve_def_header(token : String, start_index : Int32, query : Query) : Array(MethodInfo)?
       # Check if cursor sits on a `def` header declaration
       if entry = @reference_index.parsed_file(@file_uri.decoded_path, @source)
         def_finder = DefAtCursor.new(@line_number + 1, start_index + 1, token)
@@ -637,27 +645,15 @@ module Marmennill::Lightweight
         if found_def = def_finder.found_def
           owner = def_finder.owner || "::"
           class_method = !found_def.receiver.nil?
-          def_line = (found_def.name_location || found_def.location).try(&.line_number)
+          id = DetachedSymbolId.for_def(found_def, owner, class_method)
           candidates = owner == "::" ? query.top_level_methods.select { |m| m.name == token } : query.methods_named(owner, token, class_method: class_method)
-          matched = candidates.select do |m|
-            loc = m.name_location || m.location
-            loc && Utils.definition_origin(loc).try(&.line_number) == def_line
-          end
-          if token == "initialize" && matched.empty?
-            new_cands = query.methods_named(owner, "new", class_method: true)
-            matched = new_cands.select do |m|
-              loc = m.name_location || m.location
-              loc && Utils.definition_origin(loc).try(&.line_number) == def_line
-            end
-          end
+          matched = candidates.select { |method| id && DetachedSymbolId.for_method(method) == id }
           return matched unless matched.empty?
-          if !candidates.empty?
-            return candidates
-          end
           # Fallback MethodInfo synthesized directly from AST def
           return [MethodInfo.new(
             name: token,
             owner: owner,
+            declaration_id: id,
             args: Index.arguments_for(found_def),
             return_type: found_def.return_type.try(&.to_s),
             class_method: class_method,
@@ -667,20 +663,26 @@ module Marmennill::Lightweight
           )]
         end
       end
+    end
 
+    private def resolve_self_call(token : String, start_index : Int32, query : Query) : Array(MethodInfo)?
       # Otherwise check self-call or top-level call
       if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
+        call = Resolver.call_at(inference, @line_number + 1, start_index + 1)
         type_names, class_method = inference.self_types
         unless type_names.empty?
           enclosing_name = inference.current_def.try(&.name)
           found = type_names.flat_map do |type_name|
-            query.dispatch_methods(type_name, token, class_method: class_method, virtual: false, enclosing_def_name: enclosing_name) { |c, _| c }
+            query.dispatch_methods(type_name, token, class_method: class_method, virtual: false, enclosing_def_name: enclosing_name) do |candidates, owner|
+              call ? inference.applicable_methods(candidates, owner, call) : candidates
+            end
           end
           return found unless found.empty?
         end
       end
 
       top = query.top_level_methods.select { |m| m.name == token }
+      top = inference.applicable_methods(top, "::", call) if inference && call && top.size > 1
       top.empty? ? nil : top
     end
 
@@ -728,34 +730,34 @@ module Marmennill::Lightweight
       end
     end
 
-    private def method_references_for(methods : Array(MethodInfo), query : Query) : Array(LSP::Location)
+    private def method_references_for(methods : Array(MethodInfo), query : Query, call_col : Int32? = nil) : Array(LSP::Location)
       return [] of LSP::Location if methods.empty?
 
-      decl_spans = [] of DetachedSpan
-      target_keys = Set({String, Int32}).new
-      search_names = Set(String).new
-
-      methods.each do |method|
-        search_names << method.name.rchop('=')
-        search_names << "new" if method.name == "initialize"
-        loc = method.name_location || method.location
-        origin = Utils.definition_origin(loc) || Utils.definition_origin(method.location)
-        if origin && (file = origin.filename.as?(String))
-          target_keys << {file, origin.line_number - 1}
-          name_len = method.name_size > 0 ? method.name_size : method.name.size
-          if sp = DetachedSpan.from_location(loc, name_len)
-            decl_spans << sp
-          end
-        end
-        # Also include underlying `location` line if different (Crystal synthesized `new` vs `initialize`)
-        if raw_orig = Utils.definition_origin(method.location)
-          if rfile = raw_orig.filename.as?(String)
-            target_keys << {rfile, raw_orig.line_number - 1}
-          end
+      target_keys = methods.compact_map { |method| DetachedSymbolId.for_method(method) }.to_set
+      compiled = @snapshot.try(&.compiled_edges) unless has_unsaved_buffers? || @project.try(&.library_mode?)
+      search_names = methods.map(&.name.rchop('=')).to_set
+      target_keys.to_a.each do |id|
+        # The compiler's synthetic class-side new is physically authored
+        # as an instance-side initialize. Explicit new methods stay distinct.
+        if id.name == "initialize"
+          search_names << "new"
+          target_keys << id.copy_with(name: "new", class_method: true)
         end
       end
 
+      # A clean call can select just one of several applicable overloads, or
+      # several definitions across instantiations of the same authored site.
+      if compiled && call_col && (actual = @reference_index.targets_at(compiled, @file_uri.decoded_path, @line_number, call_col))
+        selected = actual.select { |id| search_names.includes?(id.name.rchop('=')) }.to_set
+        unless selected.empty?
+          target_keys.select! do |id|
+            selected.includes?(id) || (id.name == "initialize" && selected.includes?(id.copy_with(name: "new", class_method: true)))
+          end
+          target_keys.concat(selected)
+        end
+      end
       return [] of LSP::Location if target_keys.empty?
+      decl_spans = target_keys.map(&.name_span).uniq
 
       result = {} of SpanKey => LSP::Location
 
@@ -763,9 +765,8 @@ module Marmennill::Lightweight
       # then supplement via cached lightweight scan so uncompiled methods, macro
       # expansions, and sibling binaries are never omitted.
       compiled_coords = Set({String, Int32, Int32}).new
-      use_compiled_fast_path = !has_unsaved_buffers? && !@project.try(&.library_mode?) && !@project.try(&.detached_snapshot).nil?
-      if use_compiled_fast_path
-        compiled_edges = @reference_index.edges_for_targets(target_keys, SymbolKind::Method)
+      if compiled
+        compiled_edges = @reference_index.edges_for_targets(target_keys, compiled)
         compiled_edges.each do |edge|
           next if decl_spans.any? { |d| d.file == edge.from_file && d.start_line == edge.from_span.start_line && d.start_col == edge.from_span.start_col }
           add_span(result, edge.from_span)
@@ -797,8 +798,9 @@ module Marmennill::Lightweight
           next unless line = entry.lines[cand.line0]?
           definitions ||= Definitions.new(content, URI.parse("file://#{URI.encode_path(File.expand_path(path))}"), query, @scope, path, lines: entry.lines, parsed_ast: entry.ast)
           utf16_col = PositionUtils.char_to_utf16_index(line, cand.col0)
-          resolved, _ = definitions.definitions_or_reason(cand.line0, utf16_col)
-          if resolved && resolved.any? { |loc| target_keys.includes?({uri_decoded_path(loc.uri), loc.range.start.line}) }
+          resolved = compiled.try { |edges| @reference_index.targets_at(edges, path, cand.line0, cand.col0) } ||
+                     definitions.method_targets_at(cand.line0, utf16_col)
+          if resolved.any? { |id| target_keys.includes?(id) }
             @lines_cache[path] ||= entry.lines
             add_span(result, DetachedSpan.new(path, cand.line0, cand.col0, cand.line0, cand.col0 + cand.len))
           end
@@ -868,12 +870,6 @@ module Marmennill::Lightweight
         end
         name.size > 0 ? name.size : 1
       end
-    end
-
-    private def uri_decoded_path(uri_str : String) : String
-      URI.parse(uri_str).decoded_path
-    rescue
-      ""
     end
   end
 end

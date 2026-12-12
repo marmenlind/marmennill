@@ -10,7 +10,40 @@ module Marmennill::Lightweight
     MAX_CACHED_ASTS = 512
 
     record ParsedEntry, content_hash : String, ast : Crystal::ASTNode, lines : Array(String)
-    record CompiledEdges, edges : Array(ResolvedEdge), sources : Hash(String, File::Info)
+    alias CompiledEdge = ResolvedEdge
+
+    # Both directions belong to the generation. A request holding an older
+    # snapshot never consults the current project's reverse map.
+    class CompiledEdges
+      @by_target = {} of DetachedSymbolId => Array(Int32)
+      @by_site = {} of {String, Int32, Int32} => Array(Int32)
+
+      def initialize(@edges : Array(CompiledEdge), @sources : Hash(String, File::Info))
+        @edges = @edges.dup
+        @sources = @sources.dup
+        @edges.each_with_index do |edge, i|
+          site = {edge.from_file, edge.from_span.start_line, edge.from_span.start_col}
+          (@by_target[edge.target] ||= [] of Int32) << i
+          (@by_site[site] ||= [] of Int32) << i
+        end
+      end
+
+      def edges
+        @edges.dup
+      end
+
+      def source_info(file)
+        @sources[file]?
+      end
+
+      def each_for_target(id, &)
+        @by_target[id]?.try &.each { |i| yield @edges[i] }
+      end
+
+      def targets_at(file, line, col)
+        @by_site[{file, line, col}]?.try &.map { |i| @edges[i].target }
+      end
+    end
 
     private class DiskEntry
       getter info : File::Info
@@ -21,8 +54,7 @@ module Marmennill::Lightweight
       end
     end
 
-    @edges_by_target = Hash({String, Int32}, Array(ResolvedEdge)).new
-    @edge_sources = Hash(String, File::Info).new
+    @compiled : CompiledEdges?
     @parsed_cache = Hash(String, ParsedEntry).new
     @disk_cache = Hash(String, DiskEntry).new
     @cache_lock = Mutex.new
@@ -33,36 +65,32 @@ module Marmennill::Lightweight
       CompiledEdges.new(extractor.edges, extractor.sources)
     end
 
-    def load_edges(compiled : CompiledEdges) : Nil
-      by_target = Hash({String, Int32}, Array(ResolvedEdge)).new
-      compiled.edges.each do |edge|
-        key = {edge.target.file, edge.target.line}
-        (by_target[key] ||= [] of ResolvedEdge) << edge
-      end
-      @cache_lock.synchronize do
-        @edges_by_target = by_target
-        @edge_sources = compiled.sources
-      end
+    def load_edges(compiled : CompiledEdges?) : Nil
+      @cache_lock.synchronize { @compiled = compiled }
     end
 
-    def edges_for_targets(target_keys : Set({String, Int32}), kind : SymbolKind? = nil) : Array(ResolvedEdge)
-      by_target, sources = @cache_lock.synchronize { {@edges_by_target, @edge_sources} }
+    def edges_for_targets(target_keys : Set(DetachedSymbolId), compiled : CompiledEdges? = @cache_lock.synchronize { @compiled }) : Array(ResolvedEdge)
+      return [] of ResolvedEdge unless compiled
       current = {} of String => Bool
       out = [] of ResolvedEdge
       target_keys.each do |key|
-        next unless list = by_target[key]?
-        list.each do |edge|
-          next if kind && edge.target.kind != kind
+        compiled.each_for_target(key) do |edge|
           file = edge.from_file
           fresh = current.fetch(file) do
             info = File.info?(file)
-            stamp = sources[file]?
+            stamp = compiled.source_info(file)
             current[file] = !!(info && stamp && same_source?(info, stamp))
           end
           out << edge if fresh
         end
       end
       out
+    end
+
+    def targets_at(compiled : CompiledEdges, file : String, line : Int32, col : Int32)
+      return unless targets = compiled.targets_at(file, line, col)
+      return unless (stamp = compiled.source_info(file)) && (info = File.info?(file)) && same_source?(info, stamp)
+      targets
     end
 
     def read_disk_source(path : String) : String?
@@ -143,7 +171,7 @@ module Marmennill::Lightweight
       @visited_types = Set(Crystal::Type).new.compare_by_identity
       @visited_ast_nodes = Set(UInt64).new
       @visited_initializers = Set(UInt64).new
-      @seen_edges = Set({String, Int32, Int32, String, Int32}).new
+      @seen_edges = Set({DetachedSpan, DetachedSymbolId}).new
       @file_lines = Hash(String, Array(String)).new
 
       def initialize(root_path : String)
@@ -198,19 +226,8 @@ module Marmennill::Lightweight
               span_len = call_span_length(node, src[0], line0, col0)
               from_span = DetachedSpan.new(src[0], line0, col0, line0, col0 + span_len)
               defs.each do |tdef|
-                tloc = Utils.definition_origin(tdef.location) || Utils.definition_origin(tdef.name_location)
-                next unless tloc && (tfile = tloc.filename.as?(String))
-                t_line0 = tloc.line_number - 1
-                edge_key = {src[0], from_span.start_line, from_span.start_col, tfile, t_line0}
-                next unless @seen_edges.add?(edge_key)
-                sym = DetachedSymbolId.new(
-                  kind: SymbolKind::Method,
-                  owner: tdef.owner.to_s,
-                  name: node.name,
-                  class_method: false,
-                  file: tfile,
-                  line: t_line0,
-                )
+                next unless sym = target_id(tdef)
+                next unless @seen_edges.add?({from_span, sym})
                 @edges << ResolvedEdge.new(src[0], from_span, sym, exact)
               end
             end
@@ -236,6 +253,21 @@ module Marmennill::Lightweight
           end
         end
         true
+      end
+
+      private def target_id(typed : Crystal::Def) : DetachedSymbolId?
+        owner = typed.original_owner? || typed.owner
+        side = owner.metaclass?
+        type = side ? owner.instance_type : owner
+        name = type.is_a?(Crystal::Program | Crystal::FileModule) ? "::" : type.to_s
+        # Default/named argument expansion can change the typed signature.
+        # Recover the declaration at its exact AST position, including column.
+        original = owner.defs.try(&.[typed.name]?).try(&.find { |item| item.def.location == typed.location }).try(&.def)
+        if (original || typed).new?
+          init = type.defs.try(&.["initialize"]?).try(&.find { |item| item.def.location == typed.location }).try(&.def)
+          return DetachedSymbolId.for_def(init, name, side).try(&.copy_with(name: "new")) if init
+        end
+        DetachedSymbolId.for_def(original || typed, name, side)
       end
 
       private def call_source_location(node : Crystal::Call) : Crystal::Location?

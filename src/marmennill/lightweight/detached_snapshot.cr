@@ -4,6 +4,11 @@ require "./type_evidence"
 require "./index"
 
 module Marmennill::Lightweight
+  enum SnapshotMode
+    TopLevel
+    FullSemantic
+  end
+
   # Immutable identity of the analysis environment producing resolved edges.
   # Any change to target, flags, require closure, dependency versions,
   # compiler version, or workspace epoch invalidates resolved cross-file edges.
@@ -13,7 +18,22 @@ module Marmennill::Lightweight
     require_closure_hash : String,
     dependency_versions : Hash(String, Int32),
     compiler_version : String,
-    epoch : UInt64 do
+    epoch : UInt64,
+    mode : SnapshotMode = SnapshotMode::FullSemantic,
+    source_digests : Hash(String, String) = {} of String => String do
+    # Do not expose mutable vectors owned by the generation.
+    def flags
+      @flags.dup
+    end
+
+    def dependency_versions
+      @dependency_versions.dup
+    end
+
+    def source_digests
+      @source_digests.dup
+    end
+
     def fingerprint : String
       Digest::SHA256.hexdigest do |digest|
         digest.update(target)
@@ -24,15 +44,21 @@ module Marmennill::Lightweight
         end
         digest.update(require_closure_hash)
         digest.update("\0")
-        dependency_versions.keys.sort.each do |path|
+        @dependency_versions.keys.sort.each do |path|
           digest.update(path)
           digest.update("=")
-          digest.update(dependency_versions[path].to_s)
+          digest.update(@dependency_versions[path].to_s)
           digest.update("\0")
         end
         digest.update(compiler_version)
         digest.update("\0")
         digest.update(epoch.to_s)
+        digest.update(mode.to_s)
+        @source_digests.keys.sort.each do |path|
+          digest.update(path)
+          digest.update("\0")
+          digest.update(@source_digests[path])
+        end
       end
     end
   end
@@ -95,15 +121,14 @@ module Marmennill::Lightweight
         case node
         when Crystal::ClassDef
           qualified = qualify(node.name.to_s, node.name.global?)
-          kind = node.struct? ? SymbolKind::Type : SymbolKind::Type
-          add_decl(DetachedSymbolId.new(kind: kind, owner: parent_owner, name: short_name(qualified), file: @file, line: line_of(node.name_location || node.location)), node.name_location || node.location, node.name.to_s.size)
+          add_decl(SymbolKind::Type, parent_owner, short_name(qualified), node.name_location || node.location, node.name.to_s.size)
           @namespace_stack.push(qualified)
           node.body.accept(self)
           @namespace_stack.pop
           return false
         when Crystal::ModuleDef
           qualified = qualify(node.name.to_s, node.name.global?)
-          add_decl(DetachedSymbolId.new(kind: SymbolKind::Module, owner: parent_owner, name: short_name(qualified), file: @file, line: line_of(node.name_location || node.location)), node.name_location || node.location, node.name.to_s.size)
+          add_decl(SymbolKind::Module, parent_owner, short_name(qualified), node.name_location || node.location, node.name.to_s.size)
           @namespace_stack.push(qualified)
           node.body.accept(self)
           @namespace_stack.pop
@@ -111,19 +136,20 @@ module Marmennill::Lightweight
         when Crystal::Alias
           qualified = qualify(node.name.to_s, node.name.global?)
           loc = node.name_location || node.name.location || node.location
-          add_decl(DetachedSymbolId.new(kind: SymbolKind::Alias, owner: parent_owner, name: short_name(qualified), file: @file, line: line_of(loc)), loc, node.name.to_s.size)
+          add_decl(SymbolKind::Alias, parent_owner, short_name(qualified), loc, node.name.to_s.size)
         when Crystal::Def
-          owner = @namespace_stack.last? || "::"
-          loc = node.name_location || node.location
-          add_decl(
-            DetachedSymbolId.new(kind: SymbolKind::Method, owner: owner, name: node.name, class_method: !node.receiver.nil?, file: @file, line: line_of(loc)),
-            loc,
-            node.name.size,
-          )
+          owner = parent_owner
+          if receiver = node.receiver.as?(Crystal::Path)
+            owner = qualify(receiver.to_s, receiver.global?)
+          end
+          if sym = DetachedSymbolId.for_def(node, owner, !node.receiver.nil?)
+            @declarations << sym
+            @declaration_spans << sym.name_span
+          end
         when Crystal::Assign
           if (target = node.target).is_a?(Crystal::Path)
             qualified = qualify(target.to_s, target.global?)
-            add_decl(DetachedSymbolId.new(kind: SymbolKind::Constant, owner: parent_owner, name: short_name(qualified), file: @file, line: line_of(target.location)), target.location, target.to_s.size)
+            add_decl(SymbolKind::Constant, parent_owner, short_name(qualified), target.location, target.to_s.size)
           elsif target.is_a?(Crystal::InstanceVar)
             add_candidate(target.name, SymbolKind::InstanceVar, target.location, target.name.size)
           elsif target.is_a?(Crystal::ClassVar)
@@ -131,9 +157,9 @@ module Marmennill::Lightweight
           end
         when Crystal::TypeDeclaration
           if (var = node.var).is_a?(Crystal::InstanceVar)
-            add_decl(DetachedSymbolId.new(kind: SymbolKind::InstanceVar, owner: @namespace_stack.last? || "::", name: var.name, file: @file, line: line_of(var.location)), var.location, var.name.size)
+            add_decl(SymbolKind::InstanceVar, @namespace_stack.last? || "::", var.name, var.location, var.name.size)
           elsif var.is_a?(Crystal::ClassVar)
-            add_decl(DetachedSymbolId.new(kind: SymbolKind::ClassVar, owner: @namespace_stack.last? || "::", name: var.name, file: @file, line: line_of(var.location)), var.location, var.name.size)
+            add_decl(SymbolKind::ClassVar, @namespace_stack.last? || "::", var.name, var.location, var.name.size)
           end
         when Crystal::Call
           add_candidate(node.name, SymbolKind::Method, node.name_location || node.location, node.name.size)
@@ -147,9 +173,9 @@ module Marmennill::Lightweight
         true
       end
 
-      private def add_decl(sym : DetachedSymbolId, loc : Crystal::Location?, length : Int32)
+      private def add_decl(kind, owner, name, loc : Crystal::Location?, length : Int32)
         return unless span = span_for(loc, length)
-        @declarations << sym
+        @declarations << DetachedSymbolId.new(kind, owner, name, span)
         @declaration_spans << span
       end
 
@@ -167,10 +193,6 @@ module Marmennill::Lightweight
           end_line: loc.line_number - 1,
           end_col: loc.column_number - 1 + (length > 0 ? length : 1),
         )
-      end
-
-      private def line_of(loc : Crystal::Location?) : Int32
-        loc ? loc.line_number - 1 : 0
       end
 
       private def parent_owner : String
@@ -202,12 +224,24 @@ module Marmennill::Lightweight
   # edits, and generation-scoped resolved cross-file edges. Supports deterministic
   # binary serialization so Gate 4/5 and out-of-process workers share one contract.
   class DetachedSnapshot
-    MAGIC = "MSNP\x01".to_slice
+    MAGIC = "MSNP\x02".to_slice
 
     getter generation : AnalysisGeneration
-    getter symbols : Hash(DetachedSymbolId, Array(DetachedSpan))
-    getter file_facts : Hash(String, FileLexicalFacts)
-    getter resolved_edges : Array(ResolvedEdge)
+    def symbols
+      @symbols.transform_values(&.dup)
+    end
+
+    def file_facts
+      @file_facts.clone
+    end
+
+    def resolved_edges
+      @resolved_edges.dup
+    end
+
+    def effective_file_facts(overlay)
+      file_facts.merge(overlay.file_facts)
+    end
 
     def initialize(
       @generation : AnalysisGeneration,
@@ -215,12 +249,17 @@ module Marmennill::Lightweight
       @file_facts : Hash(String, FileLexicalFacts) = {} of String => FileLexicalFacts,
       @resolved_edges : Array(ResolvedEdge) = [] of ResolvedEdge,
     )
+      @generation = @generation.clone
+      @file_facts = @file_facts.clone
+      @resolved_edges = @resolved_edges.dup
+      @symbols = @symbols.transform_values(&.dup)
     end
 
     def self.from_index(
       generation : AnalysisGeneration,
       index : Index,
-      existing_file_facts : Hash(String, FileLexicalFacts)? = nil,
+      file_facts : Hash(String, FileLexicalFacts) = {} of String => FileLexicalFacts,
+      resolved_edges : Array(ResolvedEdge) = [] of ResolvedEdge,
     ) : DetachedSnapshot
       symbols = {} of DetachedSymbolId => Array(DetachedSpan)
 
@@ -244,64 +283,20 @@ module Marmennill::Lightweight
           end
         end
         unless type_spans.empty?
-          sym_id = DetachedSymbolId.new(kind: kind, owner: owner, name: short, file: type_spans.first.file, line: type_spans.first.start_line)
+          sym_id = DetachedSymbolId.new(kind, owner, short, type_spans.first)
           symbols[sym_id] = type_spans
         end
 
-        type_info.methods.each do |method|
-          loc = method.name_location || method.location
-          len = method.name_size > 0 ? method.name_size : method.name.size
-          next unless span = DetachedSpan.from_location(loc, len)
-          m_id = DetachedSymbolId.new(
-            kind: method.macro ? SymbolKind::Macro : SymbolKind::Method,
-            owner: method.owner,
-            name: method.name,
-            class_method: method.class_method,
-            file: span.file,
-            line: span.start_line,
-          )
-          (symbols[m_id] ||= [] of DetachedSpan) << span
-        end
+        type_info.methods.each { |method| add_method(symbols, method) }
       end
+      index.top_level_methods.each { |method| add_method(symbols, method) }
 
-      index.top_level_methods.each do |method|
-        loc = method.name_location || method.location
-        len = method.name_size > 0 ? method.name_size : method.name.size
-        next unless span = DetachedSpan.from_location(loc, len)
-        m_id = DetachedSymbolId.new(
-          kind: method.macro ? SymbolKind::Macro : SymbolKind::Method,
-          owner: "::",
-          name: method.name,
-          class_method: method.class_method,
-          file: span.file,
-          line: span.start_line,
-        )
-        (symbols[m_id] ||= [] of DetachedSpan) << span
-      end
-
-      facts = existing_file_facts ? existing_file_facts.dup : {} of String => FileLexicalFacts
-      new(generation: generation, symbols: symbols, file_facts: facts)
+      new(generation, symbols, file_facts, resolved_edges)
     end
 
-    def replace_file_facts(file : String, source : String, *, ast : Crystal::ASTNode? = nil, syntax_error : Bool = false) : Bool
-      new_hash = Digest::SHA256.hexdigest(source)
-      if existing = @file_facts[file]?
-        return false if existing.content_hash == new_hash
-      end
-      @file_facts[file] = FileLexicalFacts.from_source(file, source, ast: ast, syntax_error: syntax_error)
-      true
-    end
-
-    def remove_file_facts(file : String) : Bool
-      !@file_facts.delete(file).nil?
-    end
-
-    def invalidate_resolved_edges_if_stale(current : AnalysisGeneration) : Bool
-      return false if @generation == current
-      had_edges = !@resolved_edges.empty?
-      @resolved_edges.clear
-      @generation = current
-      had_edges
+    private def self.add_method(symbols, method)
+      return unless id = DetachedSymbolId.for_method(method)
+      (symbols[id] ||= [] of DetachedSpan) << id.name_span
     end
 
     def serialized_byte_size : Int32
@@ -322,6 +317,12 @@ module Marmennill::Lightweight
       end
       write_string(io, @generation.compiler_version)
       write_uint64(io, @generation.epoch)
+      io.write_byte(@generation.mode.value.to_u8)
+      write_int32(io, @generation.source_digests.size)
+      @generation.source_digests.each do |path, digest|
+        write_string(io, path)
+        write_string(io, digest)
+      end
 
       write_int32(io, @symbols.size)
       @symbols.each do |sym, spans|
@@ -373,7 +374,13 @@ module Marmennill::Lightweight
       end
       compiler_version = read_string(io)
       epoch = read_uint64(io)
-      generation = AnalysisGeneration.new(target, flags, closure_hash, dep_versions, compiler_version, epoch)
+      mode = SnapshotMode.from_value(read_u8(io).to_i32)
+      digests = {} of String => String
+      read_int32(io).times do
+        path = read_string(io)
+        digests[path] = read_string(io)
+      end
+      generation = AnalysisGeneration.new(target, flags, closure_hash, dep_versions, compiler_version, epoch, mode, digests)
 
       sym_count = read_int32(io)
       symbols = {} of DetachedSymbolId => Array(DetachedSpan)
@@ -458,8 +465,9 @@ module Marmennill::Lightweight
       write_string(io, sym.name)
       io.write_byte(sym.class_method ? 1_u8 : 0_u8)
       write_string(io, sym.signature)
-      write_string(io, sym.file)
-      write_int32(io, sym.line)
+      write_span(io, sym.name_span)
+      io.write_byte(sym.macro_origin ? 1_u8 : 0_u8)
+      sym.macro_origin.try { |span| write_span(io, span) }
     end
 
     private def self.read_u8(io : IO) : UInt8
@@ -504,12 +512,12 @@ module Marmennill::Lightweight
     private def self.read_symbol_id(io : IO) : DetachedSymbolId
       DetachedSymbolId.new(
         kind: SymbolKind.from_value(read_u8(io).to_i32),
-        owner: read_string(io),
+        canonical_owner: read_string(io),
         name: read_string(io),
         class_method: read_u8(io) != 0_u8,
         signature: read_string(io),
-        file: read_string(io),
-        line: read_int32(io),
+        name_span: read_span(io),
+        macro_origin: read_u8(io).zero? ? nil : read_span(io),
       )
     end
   end

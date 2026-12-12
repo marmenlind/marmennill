@@ -220,7 +220,7 @@ module Marmennill::Lightweight
         names.each { |name| write_string(io, name) }
       end
 
-      temp_path = "#{path}.tmp"
+      temp_path = "#{path}.tmp.#{Process.pid}.#{Random::Secure.hex(4)}"
       File.write(temp_path, io.to_s)
       File.rename(temp_path, path)
     rescue ex
@@ -409,7 +409,8 @@ module Marmennill::Lightweight
       indexes = [] of Index
       imports = {} of String => Array(String)
       flags = Crystal::Program.new.flags
-      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
+      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |raw_entry|
+        path_entry = File.expand_path(raw_entry)
         platform = Crystal::CrystalPath.new([path_entry]).entries[1]?
         stdlib_files = Dir.glob(File.join(path_entry, "**", "*.cr")).reject do |file|
           file.includes?("/compiler/") || (file.starts_with?(File.join(path_entry, "lib_c") + "/") && !(platform && file.starts_with?(platform + "/")))
@@ -430,7 +431,8 @@ module Marmennill::Lightweight
       indexes = [] of Index
       imports = {} of String => Array(String)
       flags = program.flags
-      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
+      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |raw_entry|
+        path_entry = File.expand_path(raw_entry)
         files = EARLY_SOURCE_FILES.map { |file| File.join(path_entry, file) }
         %w(file json uri channel fiber/execution_context log socket string time).each do |directory|
           files.concat(Dir.glob(File.join(path_entry, directory, "**", "*.cr")).sort)

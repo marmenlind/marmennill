@@ -97,109 +97,64 @@ module Marmennill::Lightweight
   # Serializable, pointer-free canonical identifier for an indexed or lexical symbol.
   record DetachedSymbolId,
     kind : SymbolKind,
-    owner : String,
+    canonical_owner : String,
     name : String,
+    name_span : DetachedSpan,
     class_method : Bool = false,
     signature : String = "",
-    file : String = "",
-    line : Int32 = 0
+    macro_origin : DetachedSpan? = nil do
+    def file
+      name_span.file
+    end
 
-  # Structured semantic type representation shared across Hover, Definitions,
-  # TypeDefinition, and Reference dispatch.
-  record TypeEvidence,
-    canonical : String,
-    arms : Array(String),
-    exact : Bool = true,
-    virtual : Bool = false,
-    metaclass : Bool = false,
-    module_type : Bool = false,
-    nilable : Bool = false,
-    alias_name : String? = nil,
-    provenance : EvidenceProvenance = EvidenceProvenance::Unknown do
-    def self.from_type_names(
-      raw_types : Array(String),
-      *,
-      exact_types : Set(String)? = nil,
-      provenance : EvidenceProvenance = EvidenceProvenance::LocalFlow,
-      alias_name : String? = nil,
-      module_type : Bool = false,
-    ) : TypeEvidence
-      arms = [] of String
-      nilable = false
-      virtual = false
-      metaclass = false
-      is_module = module_type
+    def line
+      name_span.start_line
+    end
 
-      raw_types.each do |raw|
-        TypeUtils.split_top_level(raw.strip, '|').each do |part|
-          item = part.strip
-          next if item.empty?
-          if item.ends_with?('?') && !item.starts_with?("?")
-            nilable = true
-            item = item.rchop('?')
-          end
-          if item.ends_with?('+')
-            virtual = true
-            item = item.rchop('+')
-          end
-          if item.ends_with?(".class")
-            metaclass = true
-          elsif item.ends_with?(":Module")
-            is_module = true
-          end
-          nilable = true if item == "Nil" || item == "::Nil"
-          arms << item unless arms.includes?(item)
+    def owner
+      canonical_owner
+    end
+
+    # Use declaration restrictions, never the inferred argument types of a
+    # particular invocation. Return types do not participate in dispatch.
+    def self.signature_for(args, double_splat, block_restriction, yields)
+      String.build do |io|
+        io << '('
+        args.each_with_index do |arg, i|
+          io << ", " unless i.zero?
+          io << '*' if arg.splat
+          io << arg.keyword
+          io << " : " << arg.restriction if arg.restriction
+          io << '=' if arg.optional
         end
+        io << ";**" << double_splat.restriction if double_splat
+        io << ";&" << block_restriction if yields || block_restriction
+        io << ')'
       end
-
-      return unknown if arms.empty?
-
-      exact = if exact_types
-                arms.all? { |arm| exact_types.includes?(TypeUtils.lookup_name(arm.rchop(".class").rchop(":Module"))) }
-              else
-                !virtual
-              end
-
-      canonical = arms.join(" | ")
-      new(
-        canonical: canonical,
-        arms: arms,
-        exact: exact,
-        virtual: virtual,
-        metaclass: metaclass,
-        module_type: is_module,
-        nilable: nilable,
-        alias_name: alias_name,
-        provenance: provenance,
-      )
     end
 
-    def self.unknown : TypeEvidence
-      new(
-        canonical: "",
-        arms: [] of String,
-        exact: false,
-        provenance: EvidenceProvenance::Unknown,
-      )
+    def self.for_method(method : MethodInfo) : self?
+      return id if id = method.declaration_id
+      length = method.name_size > 0 ? method.name_size : method.name.size
+      span = DetachedSpan.from_locations(method.name_location || method.location, method.name_end_location, length)
+      return unless span
+      signature = signature_for(method.args, method.double_splat, method.block_restriction, method.yields)
+      new(method.macro ? SymbolKind::Macro : SymbolKind::Method, method.original_owner || method.owner,
+        method.name, span, method.class_method, signature, method.macro_origin)
     end
 
-    def known? : Bool
-      !arms.empty? && provenance != EvidenceProvenance::Unknown
+    def self.for_def(definition : Crystal::Def, owner : String, class_method : Bool) : self?
+      location, length = Lightweight.method_name_origin(definition)
+      return unless span = DetachedSpan.from_location(location || definition.location, length)
+      signature = signature_for(Index.arguments_for(definition), definition.double_splat,
+        definition.block_arg.try(&.restriction.try(&.to_s)), !!definition.block_arity)
+      new(SymbolKind::Method, owner, definition.name, span, class_method, signature, macro_span(definition))
+    end
+
+    def self.macro_span(definition) : DetachedSpan?
+      if file = definition.location.try(&.filename).as?(Crystal::VirtualFile)
+        DetachedSpan.from_location(definition.location, file.macro.name.size)
+      end
     end
   end
-
-  # Unified immutable result of resolving a cursor position.
-  #
-  # Explicitly distinguishes `selected_declaration: true, value_type: nil`
-  # ("selected a real declaration whose value/return type is unknown") from
-  # `selected_declaration: false` ("unresolved symbol").
-  record ResolvedSymbol,
-    symbol_id : DetachedSymbolId,
-    role : CursorRole,
-    targets : Array(DetachedSpan),
-    value_type : TypeEvidence?,
-    selected_declaration : Bool,
-    provenance : EvidenceProvenance,
-    receiver_exact : Bool = true,
-    doc : String? = nil
 end

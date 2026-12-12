@@ -8,6 +8,7 @@ module Crystal
     private def new_program(sources)
       program = previous_def
       program.file_overrides = @file_overrides
+      sources.each { |input| program.source_digests[input.filename] = ::Digest::SHA256.hexdigest(input.code) }
       program
     end
   end
@@ -190,7 +191,6 @@ module Crystal
     def error_tolerant_compile(source : Source | Array(Source), output_filename : String) : Result
       source = [source] unless source.is_a?(Array)
       program = new_program(source)
-      source.each { |input| program.source_digests[input.filename] = ::Digest::SHA256.hexdigest(input.code) }
       node = parse program, source
       node = program.error_tolerant_semantic node, cleanup: !no_cleanup?
       Result.new(program, node)

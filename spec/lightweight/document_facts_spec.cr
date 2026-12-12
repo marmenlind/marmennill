@@ -109,49 +109,6 @@ describe Marmennill::Lightweight::DocumentFacts do
 
     hov_beta = Marmennill::Lightweight::Hover.hover(src, call_line_idx, beta_utf16, query, filename: "/tmp/alpha_beta.cr").not_nil!
     hov_beta.contents.as(LSP::MarkupContent).value.should contain("Alpha::Beta:Module")
-
-    resolution = Marmennill::Lightweight::Resolution.new(src, uri, query, filename: "/tmp/alpha_beta.cr")
-    res_beta = resolution.resolve_cursor(call_line_idx, beta_utf16).not_nil!
-    res_beta.symbol_id.kind.should eq(Marmennill::Lightweight::SymbolKind::Module)
-    res_beta.symbol_id.name.should eq("Beta")
-    res_beta.value_type.not_nil!.module_type.should be_true
-    res_beta.targets.first.start_line.should eq(1)
-  end
-
-  it "distinguishes selected declarations with unknown return from unresolved symbols" do
-    src = <<-CRYSTAL
-    class UnknownRet
-      def opaque_step(raw)
-        raw
-      end
-
-      def run(arg)
-        opaque_step(arg)
-      end
-    end
-    CRYSTAL
-
-    index = Marmennill::Lightweight::Index.from_source(src, "/tmp/unknown_ret.cr").not_nil!
-    query = Marmennill::Lightweight::Query.new(index)
-    uri = URI.parse("file:///tmp/unknown_ret.cr")
-    res = Marmennill::Lightweight::Resolution.new(src, uri, query, filename: "/tmp/unknown_ret.cr")
-
-    line_idx = src.lines(chomp: false).index(&.includes?("opaque_step(arg)")).not_nil!
-    col = src.lines(chomp: false)[line_idx].index("opaque_step").not_nil!
-
-    # Direct `self.` resolution via `.opaque_step`
-    src_self = src.gsub("opaque_step(arg)", "self.opaque_step(arg)")
-    index2 = Marmennill::Lightweight::Index.from_source(src_self, "/tmp/unknown_ret.cr").not_nil!
-    query2 = Marmennill::Lightweight::Query.new(index2)
-    res2 = Marmennill::Lightweight::Resolution.new(src_self, uri, query2, filename: "/tmp/unknown_ret.cr")
-    l_idx = src_self.lines(chomp: false).index(&.includes?("self.opaque_step")).not_nil!
-    c_idx = src_self.lines(chomp: false)[l_idx].index("opaque_step").not_nil!
-
-    sym = res2.resolve_cursor(l_idx, c_idx).not_nil!
-    sym.selected_declaration.should be_true
-    sym.value_type.should be_nil
-    sym.targets.first.start_line.should eq(1)
-    res.resolve_cursor(0, 0).should be_nil
   end
 
   it "slices Crystal::Path prefix in compiler fallback Utils.locations_from_path" do

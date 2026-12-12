@@ -82,7 +82,7 @@ class Marmennill::RequireGraph
     @flags = Crystal::Program.new.flags.concat(flags)
   end
 
-  def compiled(program : Crystal::Program)
+  def self.compiled_imports(program : Crystal::Program)
     imports = {} of String => Array(String)
     program.requires.each { |file| imports[file] = [] of String }
     program.recorded_requires.each do |edge|
@@ -90,6 +90,10 @@ class Marmennill::RequireGraph
         (imports[file] ||= [] of String) << edge.filename
       end
     end
+    imports
+  end
+
+  def compiled(imports : Hash(String, Array(String)))
     @compiled = imports
     @entry_files = nil
   end

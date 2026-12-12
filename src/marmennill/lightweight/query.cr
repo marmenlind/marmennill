@@ -709,6 +709,7 @@ module Marmennill::Lightweight
         doc: init.doc,
         location: init.location,
         name_location: init.name_location,
+        declaration_id: DetachedSymbolId.for_method(init),
         name_size: init.name_size,
         name_end_location: init.name_end_location,
         free_vars: init.free_vars,
@@ -737,6 +738,7 @@ module Marmennill::Lightweight
       end
 
       method.copy_with(
+        declaration_id: DetachedSymbolId.for_method(method),
         owner: receiver_type,
         args: args,
         return_type: return_type,
@@ -1794,6 +1796,7 @@ module Marmennill::Lightweight
         end
       end
       method.copy_with(
+        declaration_id: DetachedSymbolId.for_method(method),
         owner: owner_name,
         args: method.args.map { |arg| arg.copy_with(restriction: substitute_type_vars(arg.restriction, scoped)) },
         return_type: substitute_type_vars(method.return_type, scoped),

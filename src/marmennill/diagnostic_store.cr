@@ -13,7 +13,8 @@ module Marmennill
       project_epoch : UInt64,
       entry_point : String?,
       flags : Array(String),
-      doc_versions : Hash(String, DocumentVersion)
+      doc_versions : Hash(String, DocumentVersion),
+      id : UInt64 = 0_u64
 
     class UriLanes
       property saved_compiler : Array(LSP::Diagnostic) = [] of LSP::Diagnostic

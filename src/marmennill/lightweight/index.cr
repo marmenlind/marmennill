@@ -1,5 +1,6 @@
 require "compiler/crystal/syntax"
 require "./type_utils"
+require "./type_evidence"
 require "./yield_body"
 require "./macro_source"
 require "./member_sources"
@@ -141,6 +142,8 @@ module Marmennill::Lightweight
     getter generated_new : Bool
     getter yield_body : String?
     getter original_owner : String?
+    getter macro_origin : DetachedSpan?
+    getter declaration_id : DetachedSymbolId?
     getter returned_arg : String?
     getter abstract_def : Bool
     getter backing_ivar : String?
@@ -173,6 +176,8 @@ module Marmennill::Lightweight
       @backing_ivar : String? = nil,
       @backing_non_nil : Bool = false,
       @expanded_source : String? = nil,
+      @macro_origin : DetachedSpan? = nil,
+      @declaration_id : DetachedSymbolId? = nil,
       @name_end_location : Crystal::Location? = nil,
     )
     end
@@ -479,7 +484,7 @@ module Marmennill::Lightweight
 
     def self.from_program(program : Crystal::Program) : self
       new.tap do |index|
-        index.compiled_files = program.requires
+        index.compiled_files = program.requires.dup
         index.index_macro_sources(program.metaclass)
         program.file_modules.each_value { |file| index.index_macro_sources(file.metaclass) }
         program.types.each_value do |type|
@@ -1723,6 +1728,7 @@ module Marmennill::Lightweight
         backing_ivar: backing_ivar,
         backing_non_nil: backing_non_nil,
         expanded_source: expanded_source,
+        macro_origin: DetachedSymbolId.macro_span(definition),
       )
     end
 

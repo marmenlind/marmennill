@@ -24,6 +24,18 @@ module Marmennill::Lightweight
       new(source, file_uri, query, scope, filename, parsed_ast: ast, read_source: read_source).definitions_or_reason(line_number, column_number)
     end
 
+    # References need the selected declarations before LSP range conversion
+    # loses owner, overload and method side.
+    @method_targets : Array(DetachedSymbolId)?
+
+    def method_targets_at(line, column)
+      targets = @method_targets = [] of DetachedSymbolId
+      definitions_or_reason(line, column)
+      targets
+    ensure
+      @method_targets = nil
+    end
+
     @line_number = 0
     @column_number = 0
     @lines : Array(String)
@@ -192,6 +204,11 @@ module Marmennill::Lightweight
 
       matches = def_infos.select do |info|
         type_names.includes?(info.owner) && info.class_method == class_method && info.definition.name == effective_name
+      end
+      if targets = @method_targets
+        matches.each do |info|
+          DetachedSymbolId.for_def(info.definition, info.owner || "::", info.class_method).try { |id| targets << id }
+        end
       end
       build_locations(matches.map(&.definition))
     end
@@ -402,6 +419,11 @@ module Marmennill::Lightweight
       matches = def_infos.select do |info|
         info.owner.nil? && info.definition.name == method_name
       end
+      if targets = @method_targets
+        matches.each do |info|
+          DetachedSymbolId.for_def(info.definition, info.owner || "::", info.class_method).try { |id| targets << id }
+        end
+      end
       build_locations(matches.map(&.definition))
     end
 
@@ -553,6 +575,9 @@ module Marmennill::Lightweight
 
     private def build_locations(definitions) : Array(LSP::Location)?
       locations = definitions.compact_map do |definition|
+        if (targets = @method_targets) && definition.is_a?(MethodInfo)
+          DetachedSymbolId.for_method(definition).try { |id| targets << id }
+        end
         size = definition.name_size.zero? ? definition.name.size : definition.name_size
         finish = definition.name_end_location if definition.responds_to?(:name_end_location)
         if name = definition.name_location

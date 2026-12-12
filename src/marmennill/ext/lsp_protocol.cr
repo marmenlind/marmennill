@@ -30,7 +30,12 @@ module LSP
   # Reopen LSP::RequestMessage(Result) because lib/lsp's json_discriminator
   # expands statically at load time. Peek "method" from raw JSON to construct
   # ReferencesRequest and TypeDefinitionRequest cleanly without modifying lib/lsp/.
+  module TrackedRequest
+  end
+
   class RequestMessage(Result)
+    include TrackedRequest
+
     def self.new(pull : ::JSON::PullParser)
       raw = pull.read_raw
       method_name = nil
@@ -104,6 +109,7 @@ module LSP
 
   class Server
     @requests_lock = Mutex.new
+    @tracked_requests = {} of RequestMessage::RequestId => TrackedRequest
     getter progress_registry = Marmennill::Progress::Registry.new
 
     def next_request_id : Int64
@@ -113,32 +119,45 @@ module LSP
       end
     end
 
-    # Keep the library getter usable for inspection without exposing the live map.
+    # Keep the library getter usable for inspection without exposing the live map
+    # or widening RequestMessage through mixed-struct LSP::Message unions.
     def requests_sent
-      @requests_lock.synchronize { @requests_sent.dup }
+      @requests_lock.synchronize { @tracked_requests.dup }
     end
 
     def pending_sent_count : Int32
-      @requests_lock.synchronize { @requests_sent.size }
+      @requests_lock.synchronize { @tracked_requests.size }
     end
 
     def unregister_sent_request(id)
-      @requests_lock.synchronize { @requests_sent.delete(id) }
+      @requests_lock.synchronize { @tracked_requests.delete(id) }
+    end
+
+    def send(message : RequestMessage, *, do_not_log = false)
+      @requests_lock.synchronize { @tracked_requests[message.id] = message }
+      write_message(message, do_not_log: do_not_log)
+    rescue ex
+      unregister_sent_request(message.id)
+      raise ex
     end
 
     def send(message : LSP::Message, *, do_not_log = false)
-      if message.is_a?(RequestMessage)
-        @requests_lock.synchronize { @requests_sent[message.id] = message }
+      if message.is_a?(TrackedRequest)
+        @requests_lock.synchronize { @tracked_requests[message.id] = message }
       end
+      write_message(message, do_not_log: do_not_log)
+    rescue ex
+      unregister_sent_request(message.id) if message.is_a?(TrackedRequest)
+      raise ex
+    end
+
+    private def write_message(message, *, do_not_log = false)
       json = message.to_json
       Log.debug { "[Server -> Client]\n" + json } unless do_not_log
       @out_lock.synchronize do
         @output << "Content-Length: #{json.bytesize}\r\n\r\n#{json}"
         @output.flush
       end
-    rescue ex
-      unregister_sent_request(message.id) if message.is_a?(RequestMessage)
-      raise ex
     end
 
     private def delegate(controller, message : LSP::ResponseMessage)

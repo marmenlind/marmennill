@@ -51,12 +51,24 @@ class Marmennill::Workspace
   end
 
   def publish_compiler_result_for_test(server, project, result)
-    summary, index, calls = build_lightweight_snapshot(result)
-    publish_project_snapshot(server, project, summary, index, calls)
+    dispatch = capture_dispatch_snapshot(project, project.entry_point?.try(&.decoded_path), project.flags)
+    snapshot = build_project_snapshot(project, result, dispatch, Lightweight::SnapshotMode::FullSemantic)
+    project.install_snapshot(snapshot, dispatch.project_epoch).should be_true
+    snapshot_installed(server, project, snapshot)
+  end
+
+  def install_indexes_for_test(project, index, summary)
+    target = project.entry_point?.not_nil!.decoded_path
+    generation = Lightweight::AnalysisGeneration.new(target, project.flags, "", Hash(String, Int32).new, Crystal::VERSION, project.epoch)
+    calls = ProjectCallDiagnostics.new(project_index: index, prelude_index: Lightweight::Index.new)
+    snapshot = Lightweight::ProjectSnapshot.new(generation, Set{target}, Hash(String, Array(String)).new,
+      index, summary, calls, Lightweight::DetachedSnapshot.from_index(generation, index))
+    project.install_snapshot(snapshot, project.epoch).should be_true
   end
 
   def publish_compiler_diagnostics_for_test(server, diagnostics, project_compile : Bool)
-    publish_compiler_diagnostics(server, diagnostics, project_compile: project_compile)
+    @documents_mutex.synchronize { publish_compiler_diagnostics_locked(server, diagnostics, project_compile) }
+    @projects.each { |owner| refresh_project_call_diagnostics(server, owner, force_publish: true) } if project_compile
   end
 
   def seed_result_cache(key : String, result : Crystal::Compiler::Result?)
@@ -1723,7 +1735,7 @@ describe Marmennill::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
+      workspace.publish_compiler_result_for_test(server, project, result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, source)
 
@@ -1781,7 +1793,7 @@ describe Marmennill::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
+      workspace.publish_compiler_result_for_test(server, project, result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, dirty_source)
 
@@ -1831,9 +1843,7 @@ describe Marmennill::Workspace do
       summary_type = Marmennill::Lightweight::SummaryType.new("LabX_EiBox")
       summary_type.methods << original_method.copy_with(return_type: "Int32")
       summary.types["LabX_EiBox"] = summary_type
-      project.lightweight_index = base
-      project.semantic_summary = summary
-      project.dependencies << uri.decoded_path
+      workspace.install_indexes_for_test(project, base, summary)
 
       change = ->(contents : String, version : Int32) {
         workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
@@ -1902,16 +1912,15 @@ describe Marmennill::Workspace do
       File.write(box_path, box_source)
       box_uri = URI.parse("file://#{box_path}")
       project = workspace.projects.first
-      project.dependencies << main_uri.decoded_path
       box_index = Marmennill::Lightweight::Index.from_source(box_source, box_path).not_nil!
       main_index = Marmennill::Lightweight::Index.from_source(main_source, main_uri.decoded_path).not_nil!
-      project.lightweight_index = Marmennill::Lightweight::Index.merge([box_index, main_index])
+      base = Marmennill::Lightweight::Index.merge([box_index, main_index])
       original_method = box_index.types["CrossBox"].methods.find! { |method| method.name == "val" }
       summary = Marmennill::Lightweight::Summary.new
       summary_type = Marmennill::Lightweight::SummaryType.new("CrossBox")
       summary_type.methods << original_method.copy_with(return_type: "Int32")
       summary.types["CrossBox"] = summary_type
-      project.semantic_summary = summary
+      workspace.install_indexes_for_test(project, base, summary)
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(uri: box_uri.to_s, language_id: "crystal", version: 1, text: box_source),
       ))
@@ -2013,7 +2022,7 @@ describe Marmennill::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
+      workspace.publish_compiler_result_for_test(server, project, result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, source)
 
@@ -2075,7 +2084,7 @@ describe Marmennill::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
+      workspace.publish_compiler_result_for_test(server, project, result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, source)
 
@@ -2117,7 +2126,7 @@ describe Marmennill::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
+      workspace.publish_compiler_result_for_test(server, project, result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, source)
 
@@ -2155,7 +2164,7 @@ describe Marmennill::Workspace do
         compiler_flags: project.flags,
       )
       result.should_not be_nil
-      project.semantic_summary = Marmennill::Lightweight::Summary.from_result(result.not_nil!)
+      workspace.publish_compiler_result_for_test(server, project, result.not_nil!)
 
       mark_workspace_document_dirty(workspace.opened_documents[uri.to_s].not_nil!, source)
 
@@ -2370,7 +2379,7 @@ describe Marmennill::Workspace do
       workspace.result_cache_invalidated?(entry_point.to_s).should be_false
       workspace.semantic_cache_has_key?(entry_point.to_s).should be_true
 
-      project.dependencies = Set{entry_point.decoded_path}
+      project.dependencies.should eq(Set{entry_point.decoded_path})
 
       workspace.handle_save(
         server,
