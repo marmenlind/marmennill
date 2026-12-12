@@ -17,7 +17,8 @@ Marmennill pairs the official Crystal 1.22.3 parser and semantic compiler with a
 - GC initialization and collection policy come from Crystal’s standard `gc/boehm.cr`. The unused local GC wrapper and tuning declarations have been removed.
 
 ### Lightweight Query Engine (`src/marmennill/lightweight/`)
-- `inference.cr`: Walks the syntax tree to infer variable types and the results of calls and blocks.
+- `inference.cr`: Walks the syntax tree to infer variable types and call results. Block locals and yield evidence live in `inference_block_arguments.cr`.
+- `inference_block_arguments.cr`: Binds block arguments from the selected method's yield body or block contract first, then uses receiver and collection fallbacks. Tuple unpacking and the local scope cleanup are handled here.
 - `argument_seeding.cr`: Infers method parameter types from restrictions, defaults, and calls in the same file. It also handles the fallback to nearby declarations and assignments with the same parameter name.
 - `exact_receiver_tracking.cr`: Tracks when a receiver is known to be a particular concrete type, including after branches join.
 - `conditional_flow.cr` (138): Narrows types in `if` and `unless` branches and merges their local types after the conditional.
@@ -40,6 +41,10 @@ Crystal's `type_assign` visits the right-hand expression before binding its type
 The walker visits conditions and case subjects with cursor bounds when the cursor is inside them. Branches continue to narrow the types they receive from a completed condition. A loop merges its body types with the incoming types after the cursor has left the body.
 
 Named array and hash literals use the named type's constructor. The lightweight walker uses the existing constructor lookup when the type is known and skips inference for named literals whose type arguments must be derived from the elements.
+
+## Block Argument Inference
+
+`Inference#seed_block_arg_types` assigns inferred input types to block locals and tuple-unpacked names. `selected_block_inputs` reads evidence from the selected overload's yielded values or declared block restriction. Only when that evidence has no inputs does `fallback_block_inputs` use receiver and collection rules such as ordinary `tap`, `each_with_index`, and `reduce`. Block locals are removed when the walker leaves their scope. Crystal's semantic visitor binds a block from its selected call and each yield site, including tuple unpacking, so this order preserves selected overload behavior when a method name also has a fallback rule.
 
 ## Compiler State Ownership
 

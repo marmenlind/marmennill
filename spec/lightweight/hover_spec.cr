@@ -509,6 +509,42 @@ describe Marmennill::Lightweight::Hover do
     hover_value(value_hover.not_nil!).should contain("value : Greeter")
   end
 
+  it "prefers selected yield inputs over tap receiver fallbacks" do
+    source = <<-CRYSTAL
+      class MessageBox
+        def tap(&block : String ->)
+          yield "message"
+          self
+        end
+      end
+
+      class Greeter
+      end
+
+      def demo
+        MessageBox.new.tap do |message|
+          message
+        end
+
+        Greeter.new.tap do |greeter|
+          greeter
+        end
+      end
+    CRYSTAL
+
+    query = build_lightweight_hover_query(source)
+    lines = source.lines(chomp: false)
+
+    {"message", "String", "greeter", "Greeter"}.each_slice(2) do |pair|
+      name, type = pair
+      line_number = lines.index! { |line| line.strip == name }
+      column_number = lines[line_number].index(name).not_nil! + 1
+      hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
+      hover.should_not be_nil
+      hover_value(hover.not_nil!).should contain("#{name} : #{type}")
+    end
+  end
+
   it "hovers tuple and named tuple derived receivers" do
     source = <<-CRYSTAL
       class Greeter
