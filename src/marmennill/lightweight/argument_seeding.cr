@@ -193,7 +193,7 @@ module Marmennill::Lightweight
         remove_exact_ancestors!(normalized_types(seed.types[name]), exact)
       end
       entry = Query::UntypedArgEntry.new(seed.types, seed.exact_map, from_calls)
-      @query.cache_untyped_arg_types(cache_key, entry) if cache_key
+      @query.cache_untyped_arg_types(cache_key, entry) if top_level && cache_key
       bind_untyped_arguments(entry)
     end
 
@@ -321,8 +321,7 @@ module Marmennill::Lightweight
           next false unless methods.size == 1
           method = methods.first
           next false unless method.class_method == target_class_method && MethodSite.for(method) == site
-          method.args.none?(&.restriction) || (call.args.all? { |arg| argument_value_types(arg).size == 1 } &&
-            !call.named_args.try(&.any? { |arg| argument_value_types(arg.value).size != 1 }))
+          restricted_args_single_type?(method, call)
         end
       end
       types.any? do |type|
@@ -340,6 +339,25 @@ module Marmennill::Lightweight
       end
     end
 
+    private def restricted_args_single_type?(method : MethodInfo, call : Crystal::Call) : Bool
+      return true if method.args.none?(&.restriction)
+      pos_limit = method.args.index(&.splat) || method.args.size
+      call.args.each_with_index do |arg, idx|
+        if idx < pos_limit && method.args[idx]?.try(&.restriction)
+          return false if argument_value_types(arg).size != 1
+        end
+      end
+      if named = call.named_args
+        named.each do |narg|
+          matched = method.args.find { |a| (a.external_name || a.name) == narg.name }
+          if matched.try(&.restriction) && argument_value_types(narg.value).size != 1
+            return false
+          end
+        end
+      end
+      true
+    end
+
     private def matching_receiver_methods(type, call, class_method)
       @query.match_receiver_methods(type, call, class_method: class_method) { |arg| argument_value_types(arg) }
     end
@@ -347,12 +365,12 @@ module Marmennill::Lightweight
     private def record_call_site_arguments(call : Crystal::Call, seed : CallSiteSeed, site : MethodSite?)
       search = @witness_search.not_nil!
       return if search.sites_left <= 0
-      search.sites_left -= 1
       if (unseeded = @unseeded_caller_args) && (obj = call.obj) && uses_unseeded_var?(obj, unseeded)
         @needs_caller_args = true
         return
       end
       return unless calls_definition?(call, seed, site)
+      search.sites_left -= 1
       seed.matched = true
       seed.untyped.each do |arg|
         next unless value = call_arg_value(call, seed.definition, arg)

@@ -1477,10 +1477,12 @@ module Marmennill::Lightweight
               end
       line = lines.try(&.[location.line_number - 1]?)
       return unless line
-      declaration = line[location.column_number - 1..-1]? || line
-      return location unless declaration =~ /\A\s*(?:class|struct|module|enum|annotation|alias|lib|type)\b/
+      start_col0 = location.column_number - 1
+      declaration = line[start_col0..-1]? || line
+      match = declaration.match(/\A\s*(?:(?:private|protected|abstract)\s+)*(?:class|struct|union|module|enum|annotation|alias|lib|type)\b/)
+      return location unless match
       short_name = type_name.partition('(').first.rpartition("::").last
-      offset = line.index(short_name, location.column_number - 1)
+      offset = line.index(short_name, start_col0 + match.end(0))
       return unless offset
       Crystal::Location.new(filename, location.line_number, offset + 1)
     rescue

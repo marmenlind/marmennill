@@ -219,7 +219,7 @@ class Marmennill::ProjectCallDiagnostics
     visitor = Crystal::MainVisitor.new(program)
     registered = Set(String).new
     checked = Set({Int32, Int32}).new
-    diagnostics = Diagnostics.new.init_value("file://#{file}")
+    diagnostics = Diagnostics.new(clamp_disk: false).init_value("file://#{file}")
 
     if current.same_context?(original) && !current.calls.empty? && current.calls.size <= MAX_CALLS
       changed_names = Set(String).new

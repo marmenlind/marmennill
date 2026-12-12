@@ -7,12 +7,23 @@ module Marmennill::Lightweight
   # Crystal::Program and provides indexed lookups for clean snapshots while
   # tracking AST caches for live incremental verification.
   class ReferenceIndex
-    MAX_CACHED_ASTS = 40
+    MAX_CACHED_ASTS = 512
 
     record ParsedEntry, content_hash : String, ast : Crystal::ASTNode, lines : Array(String)
 
+    private class DiskEntry
+      getter mtime : Time
+      getter byte_size : Int64
+      getter content : String
+      property parsed : ParsedEntry?
+
+      def initialize(@mtime : Time, @byte_size : Int64, @content : String, @parsed : ParsedEntry? = nil)
+      end
+    end
+
     @edges_by_target = Hash({String, Int32}, Array(ResolvedEdge)).new
     @parsed_cache = Hash(String, ParsedEntry).new
+    @disk_cache = Hash(String, DiskEntry).new
     @cache_lock = Mutex.new
 
     def self.build_from_program(program : Crystal::Program, root_path : String, top_node : Crystal::ASTNode) : {Array(ResolvedEdge), self}
@@ -54,11 +65,48 @@ module Marmennill::Lightweight
       end
     end
 
-    def parsed_file(path : String, source : String) : ParsedEntry?
-      digest = Digest::SHA256.hexdigest(source)
+    def read_disk_source(path : String) : String?
+      info = File.info?(path)
+      return nil unless info && info.file?
+
       @cache_lock.synchronize do
-        if cached = @parsed_cache[path]?
-          return cached if cached.content_hash == digest
+        if cached = @disk_cache[path]?
+          return cached.content if cached.mtime == info.modification_time && cached.byte_size == info.size
+        end
+      end
+
+      content = begin
+        File.read(path)
+      rescue File::Error
+        return nil
+      end
+
+      @cache_lock.synchronize do
+        @disk_cache.shift? if @disk_cache.size >= MAX_CACHED_ASTS
+        @disk_cache[path] = DiskEntry.new(info.modification_time, info.size, content)
+      end
+      content
+    end
+
+    def parsed_file(path : String, source : String) : ParsedEntry?
+      disk_hit = false
+      digest : String? = nil
+      @cache_lock.synchronize do
+        if (disk = @disk_cache[path]?) && disk.content.same?(source)
+          disk_hit = true
+          if cached = disk.parsed
+            return cached
+          end
+        end
+      end
+
+      unless disk_hit
+        d = Digest::SHA256.hexdigest(source)
+        digest = d
+        @cache_lock.synchronize do
+          if cached = @parsed_cache[path]?
+            return cached if cached.content_hash == d
+          end
         end
       end
 
@@ -72,10 +120,14 @@ module Marmennill::Lightweight
       end
 
       lines = source.lines(chomp: false)
-      entry = ParsedEntry.new(digest, ast, lines)
+      entry = ParsedEntry.new(digest || "", ast, lines)
       @cache_lock.synchronize do
-        @parsed_cache.clear if @parsed_cache.size >= MAX_CACHED_ASTS
-        @parsed_cache[path] = entry
+        if disk_hit && (disk = @disk_cache[path]?) && disk.content.same?(source)
+          disk.parsed = entry
+        else
+          @parsed_cache.shift? if @parsed_cache.size >= MAX_CACHED_ASTS
+          @parsed_cache[path] = entry
+        end
       end
       entry
     end
@@ -84,6 +136,8 @@ module Marmennill::Lightweight
       getter edges = [] of ResolvedEdge
       @visited_defs = Set(Crystal::Def).new.compare_by_identity
       @visited_types = Set(Crystal::Type).new.compare_by_identity
+      @visited_ast_nodes = Set(UInt64).new
+      @visited_initializers = Set(UInt64).new
       @seen_edges = Set({String, Int32, Int32, String, Int32}).new
       @file_lines = Hash(String, Array(String)).new
 
@@ -95,6 +149,14 @@ module Marmennill::Lightweight
       def collect(program : Crystal::Program, top_node : Crystal::ASTNode) : Nil
         process_type(program)
         program.file_modules.each_value { |fm| process_type(fm) }
+        program.class_var_initializers.each do |init|
+          next unless @visited_initializers.add?(init.object_id)
+          init.node.accept(self)
+        end
+        program.const_initializers.each do |const|
+          next unless @visited_initializers.add?(const.object_id)
+          const.value.accept(self)
+        end
         top_node.accept(self)
       end
 
@@ -105,6 +167,12 @@ module Marmennill::Lightweight
         end
         if type.is_a?(Crystal::GenericType)
           type.each_instantiated_type { |inst| process_type(inst) }
+        end
+        if !type.is_a?(Crystal::GenericType) && type.is_a?(Crystal::InstanceVarInitializerContainer)
+          type.instance_vars_initializers.try &.each do |init|
+            next unless @visited_initializers.add?(init.object_id)
+            init.value.accept(self)
+          end
         end
         process_type(type.metaclass) if type.metaclass != type
         if type.is_a?(Crystal::DefInstanceContainer)
@@ -147,10 +215,21 @@ module Marmennill::Lightweight
             tdef.accept(self)
           end
         end
+        if fun_lit = node.block.try(&.fun_literal)
+          fun_lit.accept(self) if @visited_ast_nodes.add?(fun_lit.object_id)
+        end
+        if expanded = node.expanded
+          expanded.accept(self) if @visited_ast_nodes.add?(expanded.object_id)
+        end
         true
       end
 
       def visit(node : Crystal::ASTNode)
+        if node.is_a?(Crystal::MacroIf | Crystal::MacroFor | Crystal::MacroExpression)
+          if expanded = node.expanded
+            expanded.accept(self) if @visited_ast_nodes.add?(expanded.object_id)
+          end
+        end
         true
       end
 

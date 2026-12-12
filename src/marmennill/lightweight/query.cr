@@ -36,6 +36,7 @@ module Marmennill::Lightweight
     @subtype_methods_cache : Hash(String, Array(MethodInfo))? = nil
     @subtypes_index : Hash(String, Array(String))? = nil
     @direct_subtypes_cache : Hash(String, Array(String))? = nil
+    @alias_targets_cache : Hash(String, Array(String))? = nil
     @known_type_bases_cache : Set(String)? = nil
     @parsed_yield_defs : Hash(String, Crystal::Def?)? = nil
     alias UntypedArgKey = {String, String?, Int32, Int32}
@@ -992,10 +993,14 @@ module Marmennill::Lightweight
 
     def all_types : Array(TypeInfo)
       types = @index.types.values.to_a
+      seen = Set(String).new(types.size)
+      types.each { |existing| seen << existing.name }
       [@overlay, @secondary].each do |extra|
         next unless extra
         extra.types.each do |name, type|
-          next if types.any? { |existing| existing.name == name }
+          next if seen.includes?(name)
+          seen << name
+          seen << type.name
           types << type
         end
       end
@@ -1588,6 +1593,66 @@ module Marmennill::Lightweight
 
         index
       end
+    end
+
+    private def alias_targets_index : Hash(String, Array(String))
+      @alias_targets_cache ||= begin
+        index = {} of String => Array(String)
+        known_bases = known_type_bases
+        seen = Set(String).new
+
+        record_alias = ->(name : String, type_info : TypeInfo) do
+          return unless seen.add?(name)
+          return unless type_info.kind == TypeKind::Alias
+
+          parent_types_for(name).each do |p|
+            TypeUtils.expand_type_names(p).each do |part|
+              resolved = resolve_indexed_parent_name(part, name, known_bases)
+              base = resolved.partition('(').first
+              next if base.empty?
+              list = (index[base] ||= [] of String)
+              list << name unless list.includes?(name)
+            end
+          end
+        end
+
+        @overlay.try(&.types.each { |name, type_info| record_alias.call(name, type_info) })
+        @index.types.each { |name, type_info| record_alias.call(name, type_info) }
+        @secondary.try(&.types.each { |name, type_info| record_alias.call(name, type_info) })
+
+        index
+      end
+    end
+
+    def class_method_receiver_short_names(owners : Array(String)) : Set(String)
+      visited = Set(String).new
+      queue = [] of String
+      owners.each do |o|
+        bare = o.partition('(').first
+        next if bare.empty?
+        if visited.add?(bare)
+          queue << bare
+        end
+      end
+
+      while cur = queue.shift?
+        direct_subtypes_for(cur).try &.each do |sub|
+          bare = sub.partition('(').first
+          queue << bare if !bare.empty? && visited.add?(bare)
+        end
+        find_type(cur).try(&.subtypes).try &.each do |sub|
+          bare = sub.partition('(').first
+          queue << bare if !bare.empty? && visited.add?(bare)
+        end
+        alias_targets_index[cur]?.try &.each do |al|
+          bare = al.partition('(').first
+          queue << bare if !bare.empty? && visited.add?(bare)
+        end
+      end
+
+      short_names = Set(String).new(visited.size)
+      visited.each { |name| short_names << name.rpartition("::").last }
+      short_names
     end
 
     private def defines_concrete_method_with_modules?(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool, visited : Set(String) = Set(String).new) : Bool

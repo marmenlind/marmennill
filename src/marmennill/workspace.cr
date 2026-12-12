@@ -344,7 +344,7 @@ class Marmennill::Workspace
     ast = begin
       parser.parse
     rescue error : Crystal::SyntaxException
-      diagnostics = Diagnostics.new
+      diagnostics = Diagnostics.new({uri.decoded_path => document.contents})
       diagnostics.append_from_exception(error)
       @documents_mutex.synchronize do
         @diagnostic_store.set_syntax(key, diagnostics["file://#{error.true_filename}"])
@@ -380,7 +380,7 @@ class Marmennill::Workspace
         end
       end
       next if stale_check.call
-      diagnostics = Diagnostics.new.init_value(key)
+      diagnostics = Diagnostics.new({uri.decoded_path => contents}).init_value(key)
       Analysis.compile(
         server,
         [source],
@@ -593,6 +593,47 @@ class Marmennill::Workspace
         else
           @query_cache.delete(cache_key)
         end
+      end
+    end
+    query
+  end
+
+  private def lightweight_query_for_unopened(document : TextDocument, project : Project) : Marmennill::Lightweight::Query?
+    if !project.lightweight_index && !Lightweight::PreludeIndex.get
+      project.source_snapshot
+    end
+    prelude, prelude_generation = Marmennill::Lightweight::PreludeIndex.available
+    project_generation = @query_cache_lock.synchronize { @project_generation }
+
+    query = if project_index = project.lightweight_index
+              overlay = project_overlay(document, nil, project)
+              if overlay.nil?
+                shared_clean_query(project, project_index, prelude, prelude_generation, project_generation)
+              else
+                Marmennill::Lightweight::Query.new(project_index, project.semantic_summary, overlay: overlay, secondary: prelude)
+              end
+            else
+              base, overlay = relative_require_indexes(document, nil, project.source_snapshot)
+              if base
+                Lightweight::Query.new(base, overlay: overlay, secondary: prelude)
+              elsif prelude
+                Lightweight::Query.new(overlay || Lightweight::Index.new, secondary: prelude)
+              elsif overlay
+                Lightweight::Query.new(overlay)
+              end
+            end
+
+    if query && !query.source_member_body && (query.overlay? || project.library_mode? || !@semantic_cache.has_key?(project.entry_point?.to_s))
+      source_changes = ->{
+        changed_dependencies(project, include_uncompiled: true).to_h do |doc|
+          {doc.uri.decoded_path, doc.contents}
+        end
+      }
+      query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
+        project.member_body(definition, filename, owner, source_changes.call, prelude)
+      end
+      query.source_callers = ->(filename : String, method : String) do
+        project.sources_calling(filename, method, source_changes.call, prelude.try(&.imports))
       end
     end
     query
@@ -1011,15 +1052,30 @@ class Marmennill::Workspace
   def references(server : LSP::Server, file_uri : URI, position : LSP::Position, *, include_declaration : Bool = true, cancelled : (-> Bool)? = nil)
     raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
     text_document = @documents_mutex.synchronize { @opened_documents[file_uri.to_s]? }
-    return [] of LSP::Location unless text_document
+    raw_source : String
+    query : Marmennill::Lightweight::Query?
+    project : Project?
+    if text_document
+      raw_source = text_document.contents
+      query = lightweight_query_for(text_document)
+      project = text_document.project? || project_for_file(file_uri, require_dependency: false)
+    else
+      return [] of LSP::Location unless file_uri.scheme == "file"
+      disk_path = file_uri.decoded_path
+      return [] of LSP::Location unless File.file?(disk_path)
+      project = project_for_file(file_uri, require_dependency: false)
+      return [] of LSP::Location unless project
+      raw_source = File.read(disk_path)
+      transient = TextDocument.new(file_uri, project, raw_source)
+      query = lightweight_query_for_unopened(transient, project)
+    end
 
-    source = fix_source(text_document.contents)
-    query = lightweight_query_for(text_document)
-    project = text_document.project? || project_for_file(file_uri, require_dependency: false)
+    source = fix_source(raw_source)
     open_buffers, has_unsaved = @documents_mutex.synchronize do
       docs = @opened_documents.values
       {docs.to_h { |doc| {doc.uri.decoded_path, doc.contents} }, docs.any?(&.unsaved?)}
     end
+    has_stale = has_unsaved || (project ? !changed_dependencies(project).empty? : false)
     scope = if project
               ->{
                 sources = @documents_mutex.synchronize do
@@ -1028,7 +1084,13 @@ class Marmennill::Workspace
                 project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports))
               }
             end
-    filename = body_filename(file_uri, query) if query
+    filename = if query
+                 if text_document
+                   body_filename(file_uri, query)
+                 elsif !query.summary? || query.overlay? || semantic_cache_allowed?(file_uri)
+                   file_uri.decoded_path
+                 end
+               end
     Marmennill::Lightweight::References.references(
       source,
       file_uri,
@@ -1041,7 +1103,7 @@ class Marmennill::Workspace
       scope: scope,
       filename: filename,
       cancelled: cancelled,
-      has_unsaved: has_unsaved,
+      has_unsaved: has_stale,
     )
   rescue ex : LSP::Exception
     raise ex

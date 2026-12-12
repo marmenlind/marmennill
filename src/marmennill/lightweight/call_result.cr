@@ -6,7 +6,7 @@ module Marmennill::Lightweight
     MAX_FILES =   5
 
     @steps = 0
-    @deadline = Time.instant + 25.milliseconds
+    @deadline = Time.instant + 100.milliseconds
     @sources = {} of String => Crystal::ASTNode?
     @definitions = {} of MethodSite => Crystal::Def?
     getter active = Set({MethodSite, String}).new

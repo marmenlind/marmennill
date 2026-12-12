@@ -85,7 +85,7 @@ class Marmennill::TextDocument
       partial_update(pending[1], pending[2], version: pending[0])
     end
 
-    @dirty = true
+    @dirty = (saved = @saved_contents) ? (contents != saved) : true
   end
 
   def mark_saved

@@ -1,0 +1,253 @@
+require "spec"
+require "file_utils"
+require "../src/marmennill/requires"
+require "../src/marmennill/main"
+
+describe "v6.3.0e fixes" do
+
+  it "unwinds VirtualFile diagnostics to true_filename and clamps out-of-bounds spans (#1)" do
+    dir = File.join(Dir.tempdir, "marmennill_diag_clamp_#{Random::Secure.hex(4)}")
+    FileUtils.mkdir_p(dir)
+    begin
+      path = File.join(dir, "spec.cr")
+      File.write(path, "puts 1\n  # end\n")
+      macro_def = Crystal::Macro.new("record_it", [] of Crystal::Arg, Crystal::Nop.new)
+      outer_vf = Crystal::VirtualFile.new(macro_def, "expanded", Crystal::Location.new(path, 2, 1))
+      inner_vf = Crystal::VirtualFile.new(macro_def, "nested", Crystal::Location.new(outer_vf, 12, 3))
+      err = Crystal::TypeException.new("undefined constant DB::Database", 42, 11, inner_vf, 12)
+
+      diags = Marmennill::Diagnostics.new
+      diags.append_from_exception(err)
+      list = diags["file://#{path}"]
+      list.size.should eq(1)
+      diag = list.first
+      diag.source.should eq(path)
+      diag.range.start.line.should eq(1)
+      diag.range.start.character.should eq(0)
+      diag.range.end.line.should eq(1)
+      diag.range.end.character.should be <= 7
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "anchors abstract, private, and protected type definitions on the type name (#2)" do
+    dir = File.join(Dir.tempdir, "marmennill_abstract_def_#{Random::Secure.hex(4)}")
+    FileUtils.mkdir_p(File.join(dir, "src"))
+    begin
+      base_path = File.join(dir, "src", "base.cr")
+      File.write(File.join(dir, "shard.yml"), "name: abs_test\ntargets:\n  abs_test:\n    main: src/base.cr\n")
+      base_src = "module App\n  abstract class Base\n  end\n\n  private class Inner\n  end\nend\n"
+      File.write(base_path, base_src)
+
+      compiler = Crystal::Compiler.new
+      compiler.prelude = "empty"
+      top = compiler.top_level_semantic(Crystal::Compiler::Source.new(base_path, base_src)).program
+      idx = Marmennill::Lightweight::Index.from_program(top)
+      loc = idx.types["App::Base"].declaration_locations.first.name_location.not_nil!
+      loc.line_number.should eq(2)
+      loc.column_number.should eq(base_src.lines[1].index!("Base") + 1)
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "serves references for unopened files, excludes lib/, handles EnumDef, and retains macro-block calls post-compile (#3, #4, F7)" do
+    dir = File.join(Dir.tempdir, "marmennill_unopened_refs_#{Random::Secure.hex(4)}")
+    FileUtils.mkdir_p(File.join(dir, "src"))
+    FileUtils.mkdir_p(File.join(dir, "lib", "ext", "src"))
+    begin
+      File.write(File.join(dir, "shard.yml"), "name: ref_unopened\ntargets:\n  ref_unopened:\n    main: src/main.cr\n")
+      item_path = File.join(dir, "src", "item.cr")
+      main_path = File.join(dir, "src", "main.cr")
+      ext_path = File.join(dir, "lib", "ext", "src", "ext.cr")
+      item_src = <<-CRYSTAL
+        enum Color
+          Red
+          Green
+        end
+
+        class Cfg
+          def self.instance
+            1
+          end
+        end
+
+        class Item
+          def color : Color
+            Color::Red
+          end
+        end
+        CRYSTAL
+      main_src = <<-CRYSTAL
+        require "./item"
+
+        macro route(&block)
+          -> { {{yield}} }
+        end
+
+        x = Item.new
+        x.color
+        c = Color::Red
+        f = route do
+          Cfg.instance
+        end
+        f.call
+        CRYSTAL
+      ext_src = "class Item\nend\n"
+      File.write(item_path, item_src)
+      File.write(main_path, main_src)
+      File.write(ext_path, ext_src)
+
+      Marmennill::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
+      item_uri = URI.parse("file://#{item_path}")
+      main_uri = URI.parse("file://#{main_path}")
+
+      # Unopened file references work without adding to opened_documents and exclude lib/
+      refs = workspace.references(server, item_uri, LSP::Position.new(line: 11, character: 6), include_declaration: true)
+      workspace.opened_documents.has_key?(item_uri.to_s).should be_false
+      refs.map { |l| URI.parse(l.uri).decoded_path }.should contain(main_path)
+      refs.any? { |l| URI.parse(l.uri).decoded_path == ext_path }.should be_false
+
+      # EnumDef Crystal::Arg member declaration matches Color::Red usages
+      enum_refs = workspace.references(server, item_uri, LSP::Position.new(line: 1, character: 2), include_declaration: true)
+      enum_lines = enum_refs.map { |l| {URI.parse(l.uri).decoded_path, l.range.start.line} }
+      enum_lines.should contain({item_path, 1})
+      enum_lines.should contain({item_path, 13})
+      enum_lines.should contain({main_path, 8})
+
+      # Open main.cr and compile; verify macro-expanded ProcLiteral call (Cfg.instance) is retained post-compile
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: main_uri.to_s, language_id: "crystal", version: 1, text: main_src),
+      ))
+      result = Channel(Crystal::Compiler::Result?).new(1)
+      spawn { result.send(workspace.compile(server, main_uri, ignore_diagnostics: true)) }
+      deadline = Time.instant + 10.seconds
+      while server.requests_sent.empty?
+        raise "Timed out waiting for compilation progress" if Time.instant >= deadline
+        sleep 10.milliseconds
+      end
+      server.requests_sent.values.first.as(LSP::WorkDoneProgressCreateRequest).on_response(nil, nil)
+      result.receive.should_not be_nil
+
+      post_refs = workspace.references(server, item_uri, LSP::Position.new(line: 6, character: 11), include_declaration: true)
+      post_lines = post_refs.map { |l| {URI.parse(l.uri).decoded_path, l.range.start.line} }
+      post_lines.should contain({main_path, 10})
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "resets TextDocument#dirty? when an edit is undone back to saved_contents (#5)" do
+    dir = File.join(Dir.tempdir, "marmennill_undo_dirty_#{Random::Secure.hex(4)}")
+    FileUtils.mkdir_p(dir)
+    begin
+      path = File.join(dir, "undo.cr")
+      File.write(path, "puts 1\n")
+      doc = Marmennill::TextDocument.new(URI.parse("file://#{path}"), nil, "puts 1\n", 1)
+      doc.dirty?.should be_false
+      doc.update_contents([{"\n\nputs 1\n", nil}], version: 2)
+      doc.dirty?.should be_true
+      doc.update_contents([{"puts 1\n", nil}], version: 3)
+      doc.dirty?.should be_false
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "keeps NamedTuple typeDefinition primary location in named_tuple.cr instead of json/to_json.cr (F8)" do
+    index = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    index.types["NamedTuple"]?.try(&.location.try(&.original_filename)).should eq(
+      File.join(Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).first, "named_tuple.cr")
+    )
+  end
+
+  it "seeds untyped args across union-typed peer calls in strict call-site matching (F4)" do
+    source = <<-CRYSTAL
+      class Box
+        def tag(x) : Int32
+          1
+        end
+      end
+
+      class Caller
+        def run(v : Int32 | String)
+          Box.new.tag(v)
+        end
+      end
+      CRYSTAL
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/f4.cr").not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
+    col = source.lines[2].index!("1")
+    inf = Marmennill::Lightweight::Inference.for(source, 3, col + 1, query, filename: "/tmp/f4.cr").not_nil!
+    inf.types_for("x").should contain("Int32")
+    inf.types_for("x").should contain("String")
+  end
+
+  it "finds class-method references through subclasses and type aliases via downward lookup" do
+    dir = File.join(Dir.tempdir, "marmennill_cls_alias_refs_#{Random::Secure.hex(4)}")
+    FileUtils.mkdir_p(File.join(dir, "src"))
+    begin
+      File.write(File.join(dir, "shard.yml"), "name: cls_alias\ntargets:\n  cls_alias:\n    main: src/main.cr\n")
+      main_path = File.join(dir, "src", "main.cr")
+      main_src = <<-CRYSTAL
+        class BaseCfg
+          def self.instance
+            1
+          end
+        end
+
+        class SubCfg < BaseCfg
+        end
+
+        alias AliasCfg = BaseCfg
+        alias SubAliasCfg = SubCfg
+
+        BaseCfg.instance
+        SubCfg.instance
+        AliasCfg.instance
+        SubAliasCfg.instance
+        CRYSTAL
+      File.write(main_path, main_src)
+
+      Marmennill::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
+      main_uri = URI.parse("file://#{main_path}")
+
+      refs = workspace.references(server, main_uri, LSP::Position.new(line: 1, character: 12), include_declaration: false)
+      ref_lines = refs.select { |l| URI.parse(l.uri).decoded_path == main_path }.map(&.range.start.line).sort
+      ref_lines.should eq([12, 13, 14, 15])
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "compiles programs with constants inside record macros under CleanupTransformer without NilAssertionError" do
+    dir = File.join(Dir.tempdir, "marmennill_macro_cleanup_#{Random::Secure.hex(4)}")
+    FileUtils.mkdir_p(dir)
+    begin
+      path = File.join(dir, "sample.cr")
+      source = <<-CRYSTAL
+        record SampleRec, x : Int32 do
+          CONST_VAL = 42_i64
+          def value : Int64
+            @x.to_i64 + CONST_VAL
+          end
+        end
+        SampleRec.new(1).value
+        CRYSTAL
+      File.write(path, source)
+
+      compiler = Crystal::Compiler.new
+      compiler.no_codegen = true
+      result = compiler.compile(Crystal::Compiler::Source.new(path, source), File.join(dir, "out"))
+      result.program.error_stack.should be_empty
+      result.node.should_not be_nil
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+end

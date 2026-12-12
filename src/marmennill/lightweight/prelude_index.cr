@@ -18,9 +18,9 @@ module Marmennill::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 24_u8
+    FORMAT_VERSION = 25_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr dir.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
+    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr dir.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr named_tuple.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
 
     def self.get : Index?
       snapshot[0]
@@ -398,8 +398,11 @@ module Marmennill::Lightweight
       flags = Crystal::Program.new.flags
       Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
         platform = Crystal::CrystalPath.new([path_entry]).entries[1]?
-        stdlib_files = Dir.glob(File.join(path_entry, "**", "*.cr")).sort.reject do |file|
+        stdlib_files = Dir.glob(File.join(path_entry, "**", "*.cr")).reject do |file|
           file.includes?("/compiler/") || (file.starts_with?(File.join(path_entry, "lib_c") + "/") && !(platform && file.starts_with?(platform + "/")))
+        end.sort_by do |file|
+          rel = file.lchop(path_entry).lchop('/')
+          {rel.count('/'), rel}
         end
         merge_source_files(stdlib_files, indexes, imports, flags)
 

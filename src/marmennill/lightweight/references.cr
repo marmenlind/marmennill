@@ -179,18 +179,21 @@ module Marmennill::Lightweight
       elsif project = @project
         root_prefix = project.root_uri.decoded_path
         root_prefix = "#{root_prefix}/" unless root_prefix.ends_with?('/')
+        ridx = ref_index
         src_dir = Path[project.root_uri.decoded_path, "src"]
         if Dir.exists?(src_dir)
           Dir.glob(Path[src_dir, "**", "*.cr"]).sort.each do |path|
             next unless File.file?(path)
-            files[path] = @open_buffers[path]? || (File.read(path) rescue next)
+            content = @open_buffers[path]? || ridx.read_disk_source(path)
+            files[path] = content if content
           end
         end
         project.dependencies.each do |path|
           next if files.has_key?(path)
           next unless path.starts_with?(root_prefix) && !path.starts_with?("#{root_prefix}lib/")
           next unless File.file?(path)
-          files[path] = @open_buffers[path]? || (File.read(path) rescue next)
+          content = @open_buffers[path]? || ridx.read_disk_source(path)
+          files[path] = content if content
         end
       end
 
@@ -428,9 +431,11 @@ module Marmennill::Lightweight
       files = workspace_files
       if project = @project
         root = project.root_uri.decoded_path.rstrip('/') + "/"
+        lib_prefix = "#{root}lib/"
         indexed_declarations.try &.each do |entry|
-          if (file = entry.location.original_filename) && file.starts_with?(root) && !files.has_key?(file)
-            files[file] = @open_buffers[file]? || (File.read(file) rescue next)
+          if (file = entry.location.original_filename) && file.starts_with?(root) && !file.starts_with?(lib_prefix) && !files.has_key?(file)
+            content = @open_buffers[file]? || ridx.read_disk_source(file)
+            files[file] = content if content
           end
         end
       end
@@ -448,8 +453,13 @@ module Marmennill::Lightweight
       end
 
       if @include_declaration
+        lib_prefix = @project.try { |p| "#{p.root_uri.decoded_path.rstrip('/')}/lib/" }
         indexed_declarations.try &.each do |entry|
-          if span = DetachedSpan.from_location(entry.name_location || entry.location, short_name.size)
+          loc = entry.name_location || entry.location
+          if lib_prefix && (fname = loc.original_filename) && fname.starts_with?(lib_prefix)
+            next
+          end
+          if span = DetachedSpan.from_location(loc, short_name.size)
             add_span(result, span) unless declarations.includes?({span.file, span.start_line})
           end
         end
@@ -480,7 +490,17 @@ module Marmennill::Lightweight
           in_scope(owner) { node.base_type.try(&.accept(self)) }
           in_scope(name) do
             node.members.each do |member|
-              member.is_a?(Crystal::Path) ? declaration(member) : member.accept(self)
+              case member
+              when Crystal::Arg
+                if (loc = member.location) && member.name == @short_name
+                  add_match(qualify(@namespace, member.name), member.name, loc.line_number - 1, loc.column_number - 1, declaration: true)
+                end
+                member.default_value.try(&.accept(self))
+              when Crystal::Path
+                declaration(member)
+              else
+                member.accept(self)
+              end
             end
           end
         when Crystal::Alias
@@ -766,19 +786,17 @@ module Marmennill::Lightweight
       result = {} of SpanKey => LSP::Location
       decl_line_keys = decl_spans.map { |d| {d.file, d.start_line} }.to_set
 
-      # Fast path: use compiled DetachedSnapshot edges when buffer state is clean and compiled
+      # Seed with compiled DetachedSnapshot edges when buffer & saved state are clean,
+      # then supplement via cached lightweight scan so uncompiled methods, macro
+      # expansions, and sibling binaries are never omitted.
+      compiled_coords = Set({String, Int32, Int32}).new
       use_compiled_fast_path = !has_unsaved_buffers? && !@project.try(&.library_mode?) && !@project.try(&.detached_snapshot).nil?
       if use_compiled_fast_path
         compiled_edges = ridx.edges_for_targets(target_keys, SymbolKind::Method)
-        unless compiled_edges.empty?
-          compiled_edges.each do |edge|
-            next if decl_spans.any? { |d| d.file == edge.from_file && d.start_line == edge.from_span.start_line && d.start_col == edge.from_span.start_col }
-            add_span(result, edge.from_span)
-          end
-          if @include_declaration
-            decl_spans.each { |sp| add_span(result, sp) }
-          end
-          return sort_locations(result)
+        compiled_edges.each do |edge|
+          next if decl_spans.any? { |d| d.file == edge.from_file && d.start_line == edge.from_span.start_line && d.start_col == edge.from_span.start_col }
+          add_span(result, edge.from_span)
+          compiled_coords << {edge.from_file, edge.from_span.start_line, edge.from_span.start_col}
         end
       end
 
@@ -801,6 +819,7 @@ module Marmennill::Lightweight
           check_cancelled! if (steps & 15) == 0
 
           next if decl_spans.any? { |d| d.file == path && d.start_line == cand.line0 && d.start_col == cand.col0 }
+          next if compiled_coords.includes?({path, cand.line0, cand.col0})
 
           resolved = resolve_candidate_call(content, file_uri, cand, path, query)
           if resolved.any? { |loc| target_keys.includes?({uri_decoded_path(loc.uri), loc.range.start.line}) }
@@ -821,21 +840,7 @@ module Marmennill::Lightweight
       owners = methods.map { |m| m.owner.partition('(').first }.reject(&.empty?).uniq
       return nil if owners.empty? || owners.any? { |o| o == "::" || o == "Object" || o == "Reference" || o == "Struct" || o == "Value" || o == "Class" }
 
-      allowed = Set(String).new
-      owners.each { |o| allowed << o.rpartition("::").last }
-
-      query.all_types.each do |ti|
-        bare = ti.name.partition('(').first
-        if owners.includes?(bare) || owners.any? { |o| query.subtype_of?(bare, o) }
-          allowed << bare.rpartition("::").last
-        elsif ti.kind == TypeKind::Alias
-          parents = query.parent_types_for(ti.name)
-          if parents.any? { |p| pb = p.partition('(').first; owners.includes?(pb) || owners.any? { |o| query.subtype_of?(pb, o) } }
-            allowed << bare.rpartition("::").last
-          end
-        end
-      end
-
+      allowed = query.class_method_receiver_short_names(owners)
       allowed.empty? ? nil : allowed
     end
 

@@ -230,16 +230,6 @@ module Crystal
     end
   end
 
-  class MacroInterpreter < Visitor
-    getter program : Crystal::Program
-
-    def visit(node : MacroExpression)
-      previous_def.tap {
-        node.expanded = @last
-      }
-    end
-  end
-
   struct CrystalPath
     # Adds functionality to get the CRYSTAL_PATH value, but without the default
     # library directory.
