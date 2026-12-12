@@ -34,6 +34,14 @@ module Marmennill::Lightweight
       @source_digests.dup
     end
 
+    def source_digest(file : String)
+      @source_digests[file]?
+    end
+
+    def each_source_digest(&)
+      @source_digests.each { |file, digest| yield file, digest }
+    end
+
     def fingerprint : String
       Digest::SHA256.hexdigest do |digest|
         digest.update(target)
@@ -227,6 +235,7 @@ module Marmennill::Lightweight
     MAGIC = "MSNP\x02".to_slice
 
     getter generation : AnalysisGeneration
+
     def symbols
       @symbols.transform_values(&.dup)
     end

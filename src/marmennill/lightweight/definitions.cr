@@ -593,7 +593,12 @@ module Marmennill::Lightweight
     private def named_location(location : Crystal::Location?, size : Int32, finish : Crystal::Location? = nil) : LSP::Location?
       return unless location
       finish ||= Crystal::Location.new(location.filename, location.line_number, location.column_number + size - 1)
-      Utils.definition_location(location, finish)
+      # Overlay locations refer to the open buffer, which may have moved
+      # the declaration onto a different line from the file on disk.
+      if file = location.original_filename
+        lines = file == @file_uri.decoded_path ? @lines : @read_source.try(&.call(file)).try(&.lines)
+      end
+      Utils.definition_location(location, finish, lines)
     end
 
     private def def_infos : Array(DefInfo)

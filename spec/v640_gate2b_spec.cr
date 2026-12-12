@@ -1,0 +1,366 @@
+require "spec"
+require "file_utils"
+require "../src/marmennill/main"
+
+class LSP::Server
+  def gate2b_links(enabled : Bool)
+    @client_capabilities = LSP::ClientCapabilities.from_json(%({"textDocument":{"definition":{"linkSupport":#{enabled}}}}))
+  end
+end
+
+class Marmennill::Workspace
+  def gate2b_sites(uri)
+    request_state(@opened_documents[uri.to_s]).sites
+  end
+
+  def gate2b_cache_empty?
+    @semantic_cache.empty?
+  end
+end
+
+private def gate2b_open(workspace, uri, source)
+  workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+    text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source)))
+end
+
+private def gate2b_change(workspace, server, uri, source, version)
+  workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+    text_document: LSP::VersionedTextDocumentIdentifier.new(uri: uri.to_s, version: version),
+    content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: source)]))
+end
+
+private def gate2b_position(source, row, needle, offset = 0)
+  line = source.lines[row]
+  column = Marmennill::PositionUtils.char_to_utf16_index(line, line.index!(needle) + offset)
+  LSP::Position.new(line: row, character: column)
+end
+
+private def with_gate2b(source, provider = "", &)
+  old = ENV["MARMENNILL_DISABLE_SEMANTIC_CACHE"]?
+  ENV["MARMENNILL_DISABLE_SEMANTIC_CACHE"] = "1"
+  root = File.join(Dir.tempdir, "marmennill-gate2b-#{Random::Secure.hex(8)}")
+  Dir.mkdir_p(File.join(root, "src"))
+  File.write(File.join(root, "shard.yml"), "name: example\ntargets:\n  example:\n    main: src/main.cr\n")
+  uri = URI.parse("file://#{root}/src/main.cr")
+  File.write(uri.decoded_path, source)
+  File.write(File.join(root, "src/models.cr"), provider)
+  Marmennill::EnvironmentConfig.run
+  server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+  workspace = Marmennill::Workspace.new(server, "file://#{root}")
+  gate2b_open(workspace, uri, source)
+  workspace.gate2b_sites(uri).should be_nil
+  workspace.compile(server, uri, wants_doc: true).should_not be_nil
+  workspace.gate2b_cache_empty?.should be_true
+  snapshot = workspace.projects.first.snapshot.not_nil!
+  snapshot.generation.mode.full_semantic?.should be_true
+  workspace.gate2b_sites(uri).should be(snapshot.compiled_sites)
+  yield server, workspace, uri, snapshot, root
+ensure
+  ENV["MARMENNILL_DISABLE_SEMANTIC_CACHE"] = old
+  FileUtils.rm_rf(root) if root
+end
+
+describe Marmennill::Lightweight::ProjectSnapshot do
+  it "round trips the full binary generation and serves identical queries without compiler results" do
+    source = <<-CRYSTAL
+      class Envelope(T)
+        def initialize(@value : T); end
+        # A visible method
+        def combine(other : T)
+          @value + other
+        end
+      end
+      box = Envelope(String).new("first")
+      box.combine( "second")
+      CRYSTAL
+    with_gate2b(source) do |server, workspace, uri, snapshot, root|
+      bytes = IO::Memory.new
+      snapshot.serialize(bytes)
+      stats = snapshot.serialized_stats
+      stats.total_bytes.should eq(bytes.size)
+      stats.tables["compiled_sites"].count.should be > 0
+      stats.tables["strings"].bytes.should be > 0
+      copy = Marmennill::Lightweight::ProjectSnapshot.deserialize(bytes.rewind)
+      copy.generation.should eq(snapshot.generation)
+      copy.id.should eq(snapshot.id)
+      copy.doc_versions.should eq(snapshot.doc_versions)
+      copy.search_paths.should eq(snapshot.search_paths)
+      copy.dependencies.should eq(snapshot.dependencies)
+      copy.compiled_requires.should eq(snapshot.compiled_requires)
+      copy.compiled_edges.not_nil!.edges.should eq(snapshot.compiled_edges.not_nil!.edges)
+      copy.detached_snapshot.symbols.should eq(snapshot.detached_snapshot.symbols)
+      copy.index.types["Envelope(T)"].methods.should eq(snapshot.index.types["Envelope(T)"].methods)
+      site = snapshot.summary.method_bodies.keys.find(&.name.==("combine")).not_nil!
+      original = snapshot.summary.method_bodies[site]
+      restored = copy.summary.method_bodies[site]
+      restored.arguments.should eq(original.arguments)
+      restored.virtual_arguments.should eq(original.virtual_arguments)
+      restored.fields.should eq(original.fields)
+      restored.bindings.should eq(original.bindings)
+      restored.bindings.should_not be_empty
+      check = IO::Memory.new
+      copy.serialize(check)
+      check.to_slice.should eq(bytes.to_slice)
+      expect_raises(ArgumentError) { Marmennill::Lightweight::ProjectSnapshot.deserialize(IO::Memory.new("wrong")) }
+
+      decoded = Marmennill::Workspace.new(server, "file://#{root}")
+      decoded.projects.first.install_snapshot(copy, copy.generation.epoch).should be_true
+      gate2b_open(decoded, uri, source)
+      position = gate2b_position(source, 8, "combine")
+      prefix = gate2b_position(source, 8, "combine", 3)
+      arguments = gate2b_position(source, 8, "(", 1)
+      answers = {workspace, decoded}.map do |ws|
+        ws.gate2b_sites(uri).should_not be_nil
+        hover = ws.hover(server, uri, position).not_nil!
+        hover.contents.as(LSP::MarkupContent).value.should contain("A visible method")
+        definitions = ws.definitions(server, uri, position).as(Array(LSP::Location))
+        definitions.map(&.range.start.line).should eq([3])
+        types = ws.type_definitions(server, uri, position)
+        types.any?(&.uri.ends_with?("/string.cr")).should be_true
+        references = ws.references(server, uri, position)
+        references.map(&.range.start.line).should eq([3, 8])
+        items = ws.completion(server, uri, prefix, nil).not_nil!.items
+        items.map(&.insert_text).should contain("combine")
+        items.all?(&.insert_text.not_nil!.starts_with?("com")).should be_true
+        item = items.find(&.insert_text.==("combine")).not_nil!
+        item.text_edit.not_nil!.range.end.character.should eq(11)
+        ws.signature_help(uri, arguments).not_nil!.signatures.should_not be_empty
+        ws.document_highlights(uri, gate2b_position(source, 8, "box")).not_nil!.size.should eq(2)
+        ws.workspace_symbols("combine").any?(&.name.==("combine")).should be_true
+        {hover, definitions, types, references, items}.to_json
+      end
+      answers.first.should eq(answers.last)
+    end
+  end
+
+  it "does not truncate large UTF-8 pool entries or omit optional method and field metadata" do
+    doc = "🍎" * 20000
+    source = <<-CRYSTAL
+      # #{doc}
+      class Example
+        getter! label : String
+        @items = [] of Int32
+        delegate size, to: @items
+        forward_missing_to @items
+      end
+      SAMPLE = Example.new
+      CRYSTAL
+    index = Marmennill::Lightweight::Index.from_source(source, "/example.cr").not_nil!
+    info = index.types["Example"]
+    method = info.methods.first
+    origin = Marmennill::Lightweight::DetachedSpan.new("/example.cr", 2, 2, 2, 9)
+    info.methods << method.copy_with(expanded_source: doc, original_owner: "Parent", macro_origin: origin,
+      declaration_id: Marmennill::Lightweight::DetachedSymbolId.for_method(method),
+      name_end_location: Crystal::Location.new("/example.cr", 2, 10))
+    generation = Marmennill::Lightweight::AnalysisGeneration.new("/example.cr", ["flag"], "closure", {"x" => 2}, Crystal::VERSION, 49_u64)
+    facts = Marmennill::Lightweight::FileLexicalFacts.from_source("/example.cr", source)
+    detached = Marmennill::Lightweight::DetachedSnapshot.from_index(generation, index, {facts.file => facts})
+    calls = Marmennill::ProjectCallDiagnostics.new(project_index: index, prelude_index: index)
+    snap = Marmennill::Lightweight::ProjectSnapshot.new(generation, Set{facts.file}, Hash(String, Array(String)).new,
+      index, Marmennill::Lightweight::Summary.new, calls, detached)
+    io = IO::Memory.new
+    snap.serialize(io)
+    copy = Marmennill::Lightweight::ProjectSnapshot.deserialize(io.rewind)
+    type = copy.index.types["Example"]
+    type.doc.should eq(doc)
+    type.methods.should eq(info.methods)
+    type.delegates.should eq(info.delegates)
+    type.forward_missing_to.should eq(info.forward_missing_to)
+    type.ivar_initializers.should eq(info.ivar_initializers)
+    copy.index.types["SAMPLE"].constant_factory.should eq({"Example", "new"})
+    copy.detached_snapshot.file_facts.should eq(detached.file_facts)
+  end
+
+  it "merges instantiations and retains distinct same-line UTF-16 declaration targets" do
+    source = <<-CRYSTAL
+      "🍎"; class Apple; end; class Pear; end
+      def identity(item)
+        item
+      end
+      identity(Apple.new)
+      identity(Pear.new)
+      chosen = ARGV.empty? ? Apple.new : Pear.new
+      chosen
+      class Fruit; end
+      class Orange < Fruit; end
+      fruits = [Orange.new] of Fruit
+      fruits.each { |fruit| fruit.to_s }
+      CRYSTAL
+    with_gate2b(source) do |server, ws, uri, snap, _|
+      pos = gate2b_position(source, 2, "item")
+      match = snap.compiled_sites.lookup(uri.decoded_path, pos.line, pos.character).not_nil!
+      match.ambiguous?.should be_true
+      match.variants.map(&.substitution).uniq.size.should eq(2)
+      match.type_names.sort.should eq(%w(Apple Pear))
+      value = ws.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value
+      value.should contain("Apple")
+      value.should contain("Pear")
+      match.variants.clear
+      match.type_definitions.not_nil!.clear
+      snap.compiled_sites.lookup(uri.decoded_path, pos.line, pos.character).not_nil!.ambiguous?.should be_true
+      parameter = gate2b_position(source, 11, "|fruit", 1)
+      formal = snap.compiled_sites.lookup(uri.decoded_path, parameter.line, parameter.character).not_nil!
+      formal.type_names.should eq(["Fruit+"])
+      hover = ws.hover(server, uri, parameter).not_nil!.contents.as(LSP::MarkupContent).value
+      hover.lines[1].should eq("fruit : Fruit")
+      hover.should contain("Fruit+")
+      {pos, gate2b_position(source, 6, "chosen")}.each do |position|
+        targets = ws.type_definitions(server, uri, position)
+        targets.map(&.range.start.character).sort.should eq(%w(Apple Pear).map { |name| gate2b_position(source, 0, name).character })
+        targets.map(&.range.start.line).should eq([0, 0])
+      end
+    end
+  end
+
+  it "uses capability-gated links, exact prefix anchors, require targets, aliases and lexical exclusions" do
+    source = <<-CRYSTAL
+      require "./models"
+      "🍎"; value = ::Models::Apple.new
+      value
+      alias Fruit = Models::Apple
+      fruit = Fruit.new
+      "value" # value
+      CRYSTAL
+    provider = %("🍎"; module Models; class Apple; end; end)
+    with_gate2b(source, provider) do |server, ws, uri, snap, _|
+      apple = gate2b_position(source, 1, "Apple")
+      prefix = gate2b_position(source, 1, "Models")
+      ws.definitions(server, uri, apple).should be_a(Array(LSP::Location))
+      server.gate2b_links(false)
+      ws.definitions(server, uri, apple).should be_a(Array(LSP::Location))
+      server.gate2b_links(true)
+      {apple, prefix}.each_with_index do |pos, i|
+        links = ws.definitions(server, uri, pos).as(Array(LSP::LocationLink))
+        links.size.should eq(1)
+        link = links.first
+        link.target_uri.should end_with("/models.cr")
+        link.target_range.start.character.should eq(gate2b_position(provider, 0, i == 0 ? "Apple" : "Models").character)
+        origin = link.origin_selection_range.not_nil!
+        origin.start.character.should eq(prefix.character - 2)
+        origin.end.character.should eq(pos.character + (i == 0 ? 5 : 6))
+      end
+      required = ws.definitions(server, uri, gate2b_position(source, 0, "models")).as(Array(LSP::LocationLink))
+      required.first.target_uri.should end_with("/models.cr")
+      ws.type_definitions(server, uri, gate2b_position(source, 4, "Fruit")).map(&.range.start.line).should eq([3])
+      ws.type_definitions(server, uri, gate2b_position(source, 4, "fruit")).first.uri.should end_with("/models.cr")
+      {2, 12}.each do |col|
+        pos = LSP::Position.new(line: 5, character: col)
+        ws.hover(server, uri, pos).should be_nil
+        ws.type_definitions(server, uri, pos).should be_empty
+      end
+      moved = "\n" + provider
+      gate2b_open(ws, URI.parse(uri.to_s.sub("main.cr", "models.cr")), moved)
+      ws.gate2b_sites(uri).should be_nil
+      target = ws.definitions(server, uri, apple).as(Array(LSP::LocationLink)).first.target_range
+      {target, ws.type_definitions(server, uri, apple).first.range}.each do |range|
+        range.start.line.should eq(1)
+        range.start.character.should eq(gate2b_position(moved, 1, "Apple").character)
+      end
+    end
+  end
+
+  it "uses typed locals, fields and qualified members with complete replacement ranges" do
+    source = <<-CRYSTAL
+      module Catalog
+        class Apple
+          @@kind = 42
+          def initialize(@label : String); end
+          def name
+            local = @label
+            @@kind
+            local
+          end
+        end
+      end
+      Catalog::Apple.new("x").name
+      CRYSTAL
+    with_gate2b(source) do |server, ws, uri, snap, _|
+      facts = Marmennill::Lightweight::DocumentFacts.new(uri.to_s, source)
+      { {5, "@label", 2}, {6, "@@kind", 3}, {7, "local", 2}, {11, "Apple", 2} }.each do |row, name, offset|
+        position = gate2b_position(source, row, name, offset)
+        context = Marmennill::CompletionContext.detect(source.lines[row], position.character, nil).not_nil!
+        evidence = snap.compiled_sites.context(uri.decoded_path, facts, row, context).not_nil!
+        case name
+        when "Apple"
+          evidence.receivers.map(&.name).should contain("Catalog")
+        when "local"
+          evidence.locals[name].should contain("String")
+        else
+          evidence.owners.map(&.name).should contain("Catalog::Apple")
+        end
+        items = ws.completion(server, uri, position, nil).not_nil!.items
+        edit = items.find(&.insert_text.==(name)).not_nil!.text_edit.not_nil!
+        edit.new_text.should eq(name)
+        edit.range.start.line.should eq(row)
+        edit.range.end.line.should eq(row)
+        edit.range.start.character.should eq(gate2b_position(source, row, name).character)
+        edit.range.end.character.should eq(gate2b_position(source, row, name, name.size).character)
+      end
+    end
+  end
+
+  it "preserves macro provenance, operator calls and authoritative empty type targets" do
+    source = <<-CRYSTAL
+      macro twice(x)
+        {{x}} + {{x}}
+      end
+      answer = twice(21)
+      value = answer+1
+      raise "stop"
+      CRYSTAL
+    with_gate2b(source) do |server, ws, uri, snap, _|
+      call = gate2b_position(source, 3, "twice")
+      match = snap.compiled_sites.lookup(uri.decoded_path, call.line, call.character).not_nil!
+      match.variants.any? { |variant| variant.macro_origin == match.span }.should be_true
+      ws.definitions(server, uri, call).as(Array(LSP::Location)).map(&.range.start.line).should eq([0])
+      op = gate2b_position(source, 4, "+")
+      ws.hover(server, uri, op).not_nil!.contents.as(LSP::MarkupContent).value.should contain("Int32")
+      stop = gate2b_position(source, 5, "raise")
+      snap.compiled_sites.lookup(uri.decoded_path, stop.line, stop.character).not_nil!.type_definitions.should eq([] of LSP::Location)
+      ws.type_definitions(server, uri, stop).should be_empty
+    end
+  end
+
+  it "invalidates a generation when a macro input outside the require graph changes" do
+    source = <<-CRYSTAL
+      content = {{ read_file(__DIR__ + "/models.cr") }}
+      content
+      CRYSTAL
+    with_gate2b(source) do |server, ws, uri, snap, root|
+      path = File.join(root, "src/models.cr")
+      snap.generation.source_digest(path).should eq(Digest::SHA256.hexdigest(File.read(path)))
+      snap.dependencies.should_not contain(path)
+      File.write(path, "updated")
+      ws.gate2b_sites(uri).should be_nil
+    end
+  end
+
+  it "rejects dirty buffers, a same-mtime provider rewrite, changed flags and external entry edits" do
+    source = "require \"./models\"\nvalue = Models.read\nvalue\n"
+    provider = "module Models; def self.read; 123; end; end"
+    with_gate2b(source, provider) do |server, ws, uri, snap, root|
+      pos = gate2b_position(source, 2, "value")
+      hover = -> { ws.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value }
+      hover.call.should contain("Int32")
+      gate2b_change(ws, server, uri, source.gsub("Models.read", "true"), 2)
+      ws.gate2b_sites(uri).should be_nil
+      hover.call.should contain("Bool")
+      gate2b_change(ws, server, uri, source, 3)
+      ws.gate2b_sites(uri).should be(snap.compiled_sites)
+      file = File.join(root, "src/models.cr")
+      mtime = File.info(file).modification_time
+      File.write(file, provider.gsub("123", %("x")))
+      File.touch(file, mtime)
+      ws.gate2b_sites(uri).should be_nil
+      hover.call.should contain("String")
+      File.write(file, provider)
+      ws.gate2b_sites(uri).should be(snap.compiled_sites)
+      File.write(uri.decoded_path, source + "# changed")
+      ws.gate2b_sites(uri).should be_nil
+      File.write(uri.decoded_path, source)
+      manifest = File.join(root, "shard.yml")
+      File.write(manifest, File.read(manifest) + "marmennill:\n  flags: [other]\n")
+      ws.gate2b_sites(uri).should be_nil
+    end
+  end
+end

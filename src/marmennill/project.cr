@@ -221,7 +221,7 @@ class Marmennill::Project
     # Publication and unchanged-save checks must agree about the files
     # actually selected, including an added wildcard or shadowing shard.
     def inputs_current?(path : String? = nil, contents : String? = nil) : Bool
-      return false unless dependencies == digests.keys && recorded_requires.size == resolved_requires.size
+      return false unless dependencies.all? { |file| digests.has_key?(file) } && recorded_requires.size == resolved_requires.size
       resolver = Crystal::CrystalPath.for_project(lib_path)
       return false unless resolver.entries == @search_paths
       recorded_requires.each_with_index do |(name, relative_to), index|

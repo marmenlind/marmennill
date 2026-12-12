@@ -3,6 +3,7 @@ require "../broken_source_fixer"
 require "../completion_context"
 require "../source_mask"
 require "./inference"
+require "./compiled_site_index"
 require "./query"
 require "./resolver"
 
@@ -18,11 +19,11 @@ module Marmennill::Lightweight
 
     # Computes the completion items and their miss reason in a single pass,
     # so that workspace logging does not double the cost of a miss.
-    def self.complete_and_reason(source : String, line_number : Int32, context : Marmennill::CompletionContext, query : Query, *, filename : String? = nil, ast : Crystal::ASTNode? = nil) : {Array(LSP::CompletionItem)?, String}
-      new(source, line_number, context, query, filename, ast).complete_or_reason
+    def self.complete_and_reason(source : String, line_number : Int32, context : Marmennill::CompletionContext, query : Query, *, filename : String? = nil, ast : Crystal::ASTNode? = nil, compiled : CompiledSiteIndex::Context? = nil) : {Array(LSP::CompletionItem)?, String}
+      new(source, line_number, context, query, filename, ast, compiled).complete_or_reason
     end
 
-    def initialize(@source : String, @line_number : Int32, @context : Marmennill::CompletionContext, @query : Query, @filename : String? = nil, @parsed_ast : Crystal::ASTNode? = nil)
+    def initialize(@source : String, @line_number : Int32, @context : Marmennill::CompletionContext, @query : Query, @filename : String? = nil, @parsed_ast : Crystal::ASTNode? = nil, @compiled : CompiledSiteIndex::Context? = nil)
     end
 
     def complete_or_reason : {Array(LSP::CompletionItem)?, String}
@@ -49,6 +50,26 @@ module Marmennill::Lightweight
     end
 
     private def complete_methods : Array(LSP::CompletionItem)?
+      if compiled = @compiled
+        items = [] of LSP::CompletionItem
+        seen = Set({String, MethodInfo::Signature}).new
+        ranks = method_ranks(compiled.receivers.map(&.name))
+        resolved = false
+        compiled.receivers.each do |receiver|
+          next unless @query.find_type_info(receiver.name)
+          resolved = true
+          methods = @query.methods_for(receiver.name, class_method: receiver.class_method, include_macros: true)
+          if !receiver.exact && Query.subtype_fallback_type?(receiver.name)
+            methods = methods + @query.subtype_methods_for(receiver.name, class_method: receiver.class_method, include_macros: true)
+          end
+          methods.each do |method|
+            next unless method.name.starts_with?(@context.typed_fragment)
+            next unless seen.add?({method.owner, method.signature_key})
+            items << method_completion_item(method, hierarchy_rank: ranks[method.owner]?)
+          end
+        end
+        return items if resolved
+      end
       receiver = receiver_expression
 
       type_names, class_method = Resolver.receiver_call(@source, @line_number, @context.analysis_column, receiver, @query, filename: @filename, ast: @parsed_ast)
@@ -93,7 +114,24 @@ module Marmennill::Lightweight
           # the user has not typed it, so match as if the fragment were empty.
           fragment = "" if fragment == "Placeholder"
           receiver = Resolver.receiver_from_prefix(@context.analysis_prefix).rchop("::")
+          verified = @compiled.try(&.receivers.map(&.name).uniq)
           resolved = @query.find_type(receiver) || @query.resolve_type_name(receiver, namespace: nil)
+          if verified && !verified.empty?
+            verified.each do |owner|
+              pending = @query.subtypes_for(owner)
+              until pending.empty?
+                name = pending.pop
+                next unless seen.add?(name)
+                pending.concat(@query.subtypes_for(name))
+                relative = name.lchop("#{owner}::")
+                next unless relative.starts_with?(fragment)
+                if type = @query.find_type(name)
+                  items << type_completion_item(type, scoped: true, relative: relative)
+                end
+              end
+            end
+            return items
+          end
           if resolved
             resolved_name = resolved.is_a?(String) ? resolved : resolved.name
             @query.subtypes_for(resolved_name).each do |type_name|
@@ -129,6 +167,13 @@ module Marmennill::Lightweight
 
       inference = Inference.for(@source, @line_number + 1, @context.analysis_column + 1, @query, filename: @filename, ast: @parsed_ast, eager_args: true)
 
+      if compiled = @compiled
+        compiled.locals.each do |name, types|
+          next unless name.starts_with?(fragment) && seen.add?(name)
+          items << variable_completion_item(name, detail: "#{name} : #{types.join(" | ")}")
+        end
+      end
+
       if fragment.empty? || "self".starts_with?(fragment)
         items << variable_completion_item("self", kind: LSP::CompletionItemKind::Variable, detail: self_completion_detail(inference), insert_text: "self")
         seen << "self"
@@ -141,20 +186,21 @@ module Marmennill::Lightweight
           seen << name
           items << variable_completion_item(name, detail: "#{name} : #{type_names.uniq.join(" | ")}")
         end
+      end
 
-        # A bare identifier in a def body is a self-call: offer the current
-        # type's own methods (class methods when in class context) so
-        # `process` completes to `process_result`/`process_type`.
-        if current_type = inference.current_type_name
-          ranks = method_ranks([current_type])
-          @query.methods_for(current_type, class_method: inference.class_method_context?).each do |method|
-            next unless method.name.starts_with?(fragment)
-            args_signature = method.args.map { |arg| "#{arg.name}:#{arg.restriction}" }.join(",")
-            key = "#{method.owner}:#{method.class_method}:#{method.name}(#{args_signature})"
-            next if seen.includes?(key)
-            seen << key
-            items << method_completion_item(method, hierarchy_rank: ranks[method.owner]?)
-          end
+      # A bare identifier in a def body can also be a self-call.
+      owners = @compiled.try(&.owners) || [] of CompiledSiteIndex::Receiver
+      if owners.empty? && inference && (current = inference.current_type_name)
+        owners = [CompiledSiteIndex::Receiver.new(current, inference.class_method_context?, true)]
+      end
+      ranks = method_ranks(owners.map(&.name))
+      owners.each do |owner|
+        @query.methods_for(owner.name, class_method: owner.class_method, include_macros: !@compiled.nil?).each do |method|
+          next unless method.name.starts_with?(fragment)
+          args_signature = method.args.map { |arg| "#{arg.name}:#{arg.restriction}" }.join(",")
+          key = "#{method.owner}:#{method.class_method}:#{method.name}(#{args_signature})"
+          next unless seen.add?(key)
+          items << method_completion_item(method, hierarchy_rank: ranks[method.owner]?)
         end
       end
 
@@ -223,14 +269,14 @@ module Marmennill::Lightweight
         kind: kind,
         sort_text: name,
         text_edit: LSP::TextEdit.new(
-          range: @context.completion_range(@line_number),
+          range: @context.completion_range(@line_number, include_suffix: !@compiled.nil?),
           new_text: insert_text,
         ),
       )
     end
 
-    private def type_completion_item(type : TypeInfo, *, scoped : Bool = false) : LSP::CompletionItem
-      insert = scoped ? type.name.split("::").last : type.name
+    private def type_completion_item(type : TypeInfo, *, scoped : Bool = false, relative : String? = nil) : LSP::CompletionItem
+      insert = relative || (scoped ? type.name.split("::").last : type.name)
       LSP::CompletionItem.new(
         label: type.name,
         insert_text: insert,
@@ -263,6 +309,18 @@ module Marmennill::Lightweight
     private def complete_fields(raw_fragment : String) : Array(LSP::CompletionItem)
       class_var_only = raw_fragment.starts_with?("@@")
       fragment = raw_fragment.lchop('@').lchop('@')
+      if (compiled = @compiled) && !compiled.owners.empty?
+        fields = {} of String => Array(String)
+        compiled.owners.each do |owner|
+          {false, true}.each do |class_var|
+            next if !class_var && (class_var_only || owner.class_method)
+            @query.visible_fields_for(owner.name, class_var: class_var).each do |name, types|
+              (fields[name] ||= [] of String).concat(types).uniq!
+            end
+          end
+        end
+        return field_items(fields, fragment, !class_var_only)
+      end
       inference = Inference.for(@source, @line_number + 1, @context.analysis_column + 1, @query, filename: @filename, ast: @parsed_ast)
       unless inference
         lines = @source.lines(chomp: false)
@@ -295,6 +353,10 @@ module Marmennill::Lightweight
         end
       end
 
+      field_items(fields, fragment, include_ivars)
+    end
+
+    private def field_items(fields, fragment, include_ivars)
       fields.compact_map do |name, types|
         next unless name.starts_with?("@@") || include_ivars
         next unless name.lchop('@').lchop('@').starts_with?(fragment)
@@ -305,6 +367,7 @@ module Marmennill::Lightweight
     end
 
     private def current_fragment : String
+      return @context.typed_fragment if @compiled
       line = @source.lines(chomp: false)[@line_number]? || ""
       line[@context.replace_start...@context.replace_end]? || ""
     end

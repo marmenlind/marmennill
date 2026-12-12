@@ -1,0 +1,408 @@
+require "./compiled_site_index"
+
+module Marmennill::Lightweight
+  class CompiledSiteIndex
+    def self.from_result(result : Crystal::Compiler::Result, root : String, index : Index)
+      Extractor.new(result.program, root, index).extract(result.node)
+    end
+
+    # Private to a single compilation. Follow typed instances (including
+    # yield specializations reachable only through calls) separately from
+    # the top-level tree. A queued def starts with a fresh lexical stack.
+    private class Extractor < Crystal::Visitor
+      @strings = {} of UInt32 => String
+      @offsets = {} of String => UInt32
+      @next_offset = 1_u32
+      @files = {} of String => UInt32
+      @lines = {} of String => Array(String)
+      @types = [] of TypeFact
+      @type_ids = {} of Crystal::Type => UInt32
+      @groups = {} of Span => Array(Variant)
+      @typed_paths = Set(Span).new
+      @scopes = {} of UInt32 => Array(Scope)
+      @visited = Set(Crystal::Type).new.compare_by_identity
+      @queued = Set(Crystal::Def).new.compare_by_identity
+      @queue = [] of Crystal::Def
+      @nodes = [] of Crystal::ASTNode
+      @locals = {} of String => Span
+      @top = {} of UInt32 => Array(Binding)
+      @owner : Crystal::Type?
+      @definition : Crystal::Def?
+      @signature : UInt32?
+      @substitution : UInt32?
+      @scope : Scope?
+      @requires = {} of {String?, String} => Array(String)
+
+      def initialize(@program : Crystal::Program, root : String, @index : Index)
+        @root = File.expand_path(root).rchop('/') + "/"
+        @lib = @root + "lib/"
+        @program.recorded_requires.each_with_index do |edge, i|
+          if targets = @program.resolved_requires[i]?
+            @requires[{edge.relative_to, edge.filename}] = targets
+          end
+        end
+      end
+
+      def extract(node)
+        collect(@program)
+        @program.file_modules.each_value { |type| collect(type) }
+        @program.const_initializers.each { |init| init.value.accept(self) }
+        @program.class_var_initializers.each { |init| init.node.accept(self) }
+        node.accept(self)
+        until @queue.empty?
+          definition = @queue.pop
+          @locals.clear
+          @owner = definition.owner?
+          @definition = definition
+          @signature = @substitution = nil
+          @scope = scope_for(definition)
+          bind_arguments(definition)
+          definition.body.accept(self)
+        end
+        @top.each do |id, bindings|
+          add_scope(Scope.new(Span.new(id, 0_u32, 0_u32, @lines[@strings[id]].size.to_u32, 0_u32), 0_u32, false, bindings))
+        end
+        sites = {} of UInt32 => Array(Site)
+        variants = [] of Variant
+        @groups.keys.sort_by { |s| {s.file_id, s.start_line, s.start_col, s.end_line, s.end_col} }.each do |span|
+          group = @groups[span]
+          (sites[span.file_id] ||= [] of Site) << Site.new(span, variants.size.to_u32, group.size.to_u32)
+          variants.concat(group)
+        end
+        @scopes.each_value(&.uniq!)
+        CompiledSiteIndex.new(@strings, @files, @types, sites, variants, @scopes)
+      end
+
+      private def collect(type : Crystal::Type) : Nil
+        return unless @visited.add?(type)
+        if type.is_a?(Crystal::NamedType | Crystal::Program | Crystal::FileModule)
+          type.types?.try(&.each_value { |inner| collect(inner) })
+        end
+        if type.is_a?(Crystal::GenericType)
+          type.each_instantiated_type { |instance| collect(instance) }
+        elsif type.is_a?(Crystal::InstanceVarInitializerContainer)
+          type.instance_vars_initializers.try &.each { |init| init.value.accept(self) }
+        end
+        collect(type.metaclass) if type.metaclass != type
+        if type.is_a?(Crystal::DefInstanceContainer)
+          type.def_instances.each_value { |definition| enqueue(definition) }
+        end
+      end
+
+      private def enqueue(definition)
+        return if definition.new? || !@queued.add?(definition)
+        # A foreign definition may still contain an authored block.
+        @queue << definition
+      end
+
+      private def intern(value : String?) : UInt32
+        return 0_u32 unless value
+        @offsets[value] ||= begin
+          offset = @next_offset
+          @next_offset += 4_u32 + value.bytesize.to_u32
+          @strings[offset] = value
+          offset
+        end
+      end
+
+      private def source(file)
+        @lines[file] ||= begin
+          bytes = @program.file_overrides.try(&.[file]?) || File.read(file)
+          raise IO::Error.new("Compiler input changed during extraction: #{file}") unless Digest::SHA256.hexdigest(bytes) == @program.source_digests[file]?
+          bytes.lines
+        end
+      end
+
+      private def physical(span : DetachedSpan?) : Span?
+        return unless span && @program.source_digests.has_key?(span.file)
+        return if span.start_line < 0 || span.start_col < 0
+        lines = source(span.file)
+        first = lines[span.start_line]? || ""
+        last = lines[span.end_line]? || ""
+        id = @files[span.file] ||= intern(File.expand_path(span.file))
+        Span.new(id, span.start_line.to_u32, PositionUtils.char_to_utf16_index(first, span.start_col).to_u32,
+          span.end_line.to_u32, PositionUtils.char_to_utf16_index(last, span.end_col).to_u32)
+      end
+
+      private def authored?(location)
+        file = location.try(&.filename).as?(String)
+        file && file.starts_with?(@root) && !file.starts_with?(@lib) && @program.source_digests.has_key?(file)
+      end
+
+      private def anchor(loc, text : String)
+        return unless authored?(loc) && loc && !text.empty?
+        file = loc.filename.as(String)
+        row = source(file)[loc.line_number - 1]?
+        return unless row && row[loc.column_number - 1, text.size]? == text
+        physical(DetachedSpan.from_location(loc, text.size))
+      end
+
+      private def declarations(type)
+        name = type.to_s
+        size = name.partition('(').first.rpartition("::").last.size
+        if info = @index.types[name]?
+          spans = info.declaration_locations.compact_map do |entry|
+            physical(DetachedSpan.from_locations(entry.name_location, entry.name_end_location, size))
+          end
+          return spans.uniq unless spans.empty?
+        end
+        type.locations.try(&.compact_map { |loc| physical(DetachedSpan.from_location(loc, size)) }) || [] of Span
+      end
+
+      private def type_declarations(type : Crystal::Type, seen = Set(Crystal::Type).new.compare_by_identity) : Array(Span)
+        return [] of Span unless seen.add?(type)
+        case type
+        when Crystal::VoidType, Crystal::NoReturnType, Crystal::TypeParameter
+          [] of Span
+        when Crystal::UnionType
+          arms = type.union_types.reject(&.nil_type?)
+          arms = type.union_types if arms.empty?
+          arms.flat_map { |arm| type_declarations(arm, seen) }.uniq
+        when Crystal::VirtualType
+          type_declarations(type.base_type, seen)
+        when Crystal::MetaclassType, Crystal::VirtualMetaclassType
+          type_declarations(type.instance_type, seen)
+        when Crystal::GenericInstanceType
+          type_declarations(type.generic_type.as(Crystal::Type), seen)
+        else
+          declarations(type)
+        end
+      end
+
+      private def type_id(type : Crystal::Type?) : UInt32
+        return 0_u32 unless type
+        @type_ids[type] ||= begin
+          spelling = TypeUtils.semantic_type_name(type, field: true)
+          @types << TypeFact.new(intern(spelling), intern(type.doc), type_declarations(type), type.is_a?(Crystal::AliasType))
+          @types.size.to_u32
+        end
+      end
+
+      private def owner_name(type)
+        return unless type
+        type.is_a?(Crystal::Program | Crystal::FileModule) ? "::" : type.instance_type.to_s
+      end
+
+      private def specialization(definition)
+        intern(String.build do |io|
+          io << definition.owner? << '('
+          definition.args.join(io, ", ") { |arg, out_io| out_io << arg.name << " : " << arg.type? }
+          io << ')'
+          if vars = definition.snapshot_free_vars
+            io << " forall " << vars
+          end
+        end)
+      end
+
+      private def add(span : Span?, role : Role, name : String?, type : Crystal::Type?, *,
+                      owner = @owner, signature = @signature, parameters = 0_u32, substitution = @substitution,
+                      receiver : Crystal::Type? = nil, origin : Span? = nil, expanded : String? = nil,
+                      doc : String? = nil, definitions : Array(Span)? = nil)
+        return unless span
+        # Only intern signatures for instantiated bodies with authored
+        # sites. Most of the reachable compiler graph is in dependencies.
+        if definition = @definition
+          signature ||= (@signature ||= intern(Utils.format_def(definition)))
+          substitution ||= (@substitution ||= specialization(definition))
+        end
+        exact = !receiver || !(receiver.virtual? || receiver.virtual_metaclass? || receiver.is_a?(Crystal::UnionType) || receiver.module?)
+        variant = Variant.new(role, intern(name), type_id(type), intern(owner_name(owner)), !!owner.try(&.metaclass?),
+          signature || 0_u32, parameters, substitution || 0_u32, type_id(receiver), exact, origin, intern(expanded), intern(doc), definitions)
+        group = @groups[span] ||= [] of Variant
+        group << variant unless group.includes?(variant)
+      end
+
+      private def add_scope(scope)
+        (@scopes[scope.span.file_id] ||= [] of Scope) << scope
+        scope
+      end
+
+      private def scope_for(node)
+        return unless authored?(node.location)
+        return unless span = physical(DetachedSpan.from_locations(node.location, node.end_location))
+        add_scope(Scope.new(span, intern(owner_name(@owner)), !!@owner.try(&.metaclass?), [] of Binding))
+      end
+
+      private def bind(name, type, location)
+        return unless span = anchor(location, name)
+        @locals[name] ||= span
+        return unless type
+        bindings = @scope.try(&.bindings) || (@top[span.file_id] ||= [] of Binding)
+        binding = Binding.new(intern(name), type_id(type), span)
+        bindings << binding unless bindings.includes?(binding)
+      end
+
+      private def bind_arguments(node)
+        node.args.each do |arg|
+          @locals.delete(arg.name)
+          bind(arg.name, arg.type?, arg.location)
+          if (span = @locals[arg.name]?) && arg.type?
+            add(span, Role::Parameter, arg.name, arg.type?, definitions: [span])
+          end
+        end
+        node.vars.try &.each do |name, var|
+          bind(name, var.type?, var.location) unless @locals.has_key?(name)
+        end
+      end
+
+      def visit_any(node)
+        @nodes << node
+        true
+      end
+
+      def end_visit_any(node)
+        @nodes.pop
+      end
+
+      def visit(node : Crystal::ASTNode)
+        case node
+        when Crystal::FileNode
+          outer = @locals
+          @locals = {} of String => Span
+          node.node.accept(self)
+          @locals = outer
+          return false
+        when Crystal::Require
+          if authored?(node.location)
+            paths = @requires[{node.location.try(&.original_filename), node.string}]?
+            targets = paths.try(&.compact_map { |path| physical(DetachedSpan.new(path, 0, 0, 0, 1)) })
+            add(physical(DetachedSpan.from_locations(node.location, node.end_location)), Role::Require, node.string, nil, definitions: targets)
+          end
+          node.expanded.try(&.accept(self))
+          return false
+        when Crystal::Def, Crystal::Macro
+          if span = anchor(node.name_location, node.name)
+            role = node.is_a?(Crystal::Def) ? Role::Def : Role::Macro
+            add(span, role, node.name, nil, owner: node.owner?, signature: intern(Utils.format_def(node)), doc: node.doc, definitions: [span])
+            node.args.each { |arg| arg.restriction.try(&.accept(self)) }
+            node.return_type.try(&.accept(self)) if node.is_a?(Crystal::Def)
+          end
+          return false
+        when Crystal::Block
+          saved = @locals
+          scope = @scope
+          @locals = saved.dup
+          @scope = scope_for(node) || scope
+          bind_arguments(node)
+          node.body.accept(self)
+          @locals = saved
+          @scope = scope
+          return false
+        when Crystal::Call
+          node.target_defs.try(&.each { |target| enqueue(target) })
+          node.block.try(&.fun_literal).try(&.accept(self))
+          node.expanded.try(&.accept(self))
+          record_call(node)
+        when Crystal::Assign
+          if target = node.target.as?(Crystal::Var)
+            bind(target.name, node.value.type? || target.type?, target.location)
+          end
+        when Crystal::Path
+          record_path(node) if authored?(node.location)
+        when Crystal::Union
+          if authored?(node.location)
+            targets = Utils.locations_from_union(node, @nodes).compact_map { |start, finish| physical(DetachedSpan.from_locations(start, finish)) }
+            add(physical(DetachedSpan.from_locations(node.location, node.end_location)), Role::Union, nil, node.type?, definitions: targets) unless targets.empty?
+          end
+        when Crystal::Var, Crystal::InstanceVar, Crystal::ClassVar
+          if span = anchor(node.location, node.name)
+            case node
+            when Crystal::InstanceVar
+              role = Role::InstanceVar
+              location = @owner.try(&.lookup_instance_var?(node.name)).try(&.location)
+              target = physical(DetachedSpan.from_location(location, node.name.size))
+            when Crystal::ClassVar
+              role = Role::ClassVar
+              location = @owner.try(&.lookup_class_var?(node.name)).try(&.location)
+              target = physical(DetachedSpan.from_location(location, node.name.size))
+            else
+              role = Role::Var
+              target = @locals[node.name]?
+            end
+            add(span, role, node.name, node.type?, definitions: target ? [target] : nil) if node.type? || target
+          end
+        when Crystal::MacroExpression, Crystal::MacroIf, Crystal::MacroFor
+          if expanded = node.expanded
+            if authored?(node.location)
+              add(physical(DetachedSpan.from_locations(node.location, node.end_location)), Role::Expansion, nil, node.type?, expanded: expanded.to_s)
+            end
+            expanded.accept(self)
+          end
+          return false
+        when Crystal::NumberLiteral, Crystal::BoolLiteral, Crystal::CharLiteral, Crystal::SymbolLiteral, Crystal::NilLiteral,
+             Crystal::ArrayLiteral, Crystal::HashLiteral, Crystal::TupleLiteral, Crystal::NamedTupleLiteral, Crystal::RangeLiteral,
+             Crystal::Cast, Crystal::NilableCast, Crystal::IsA, Crystal::RespondsTo, Crystal::Not, Crystal::SizeOf, Crystal::TypeOf
+          if node.type? && authored?(node.location)
+            add(physical(DetachedSpan.from_locations(node.location, node.end_location)), Role::Expression, nil, node.type?)
+          end
+        else
+          if node.responds_to?(:resolved_type?) && (resolved = node.resolved_type?) && authored?(node.location)
+            if node.responds_to?(:name) && (span = anchor(node.name_location, node.name.to_s))
+              add(span, Role::Path, node.name.to_s, resolved, doc: resolved.doc, definitions: declarations(resolved))
+            end
+          end
+        end
+        true
+      end
+
+      private def record_path(node)
+        loc = node.location.not_nil!
+        col = loc.column_number + (node.global? ? 2 : 0)
+        node.names.each_with_index do |name, i|
+          prefix = Utils.path_prefix_at(node, col)
+          col += name.size + 2
+          next unless span = anchor(loc, prefix.to_s)
+          full = i == node.names.size - 1
+          target = (full ? node.target_const || node.target_type : nil) || Utils.resolve_path(prefix, @nodes, @program)
+          next unless target.is_a?(Crystal::Type | Crystal::Const)
+          # The compiler can also visit the original, untyped copy of a
+          # generic path. It is a fallback, not another instantiation.
+          if full && node.type?
+            @groups[span]?.try(&.reject!(&.role.path?)) if @typed_paths.add?(span)
+          elsif @typed_paths.includes?(span)
+            next
+          end
+          # A written alias denotes its declaration, a value its expanded type.
+          type = if target.is_a?(Crystal::AliasType)
+                   target
+                 elsif full && node.type?
+                   node.type?
+                 elsif target.is_a?(Crystal::Const)
+                   target.value.type?
+                 else
+                   target
+                 end
+          defs = declarations(target)
+          add(span, Role::Path, prefix.to_s, type, doc: target.doc, definitions: defs.empty? ? nil : defs)
+        end
+      end
+
+      private def record_call(node)
+        loc = node.name_location || node.location
+        return unless authored?(loc)
+        name = node.name
+        span = anchor(loc, name)
+        span ||= anchor(loc, name.rchop('=')) if name.ends_with?('=')
+        span ||= anchor(loc, "[") if name.starts_with?("[]")
+        return unless span
+        receiver = node.obj ? node.obj.try(&.type?) : @owner
+        if (targets = node.target_defs) && !targets.empty?
+          targets.each do |target|
+            start, size = Lightweight.method_name_origin(target)
+            definition = physical(DetachedSpan.from_location(start || target.location, size))
+            add(span, Role::Call, name, node.type? || target.type?, owner: target.owner?,
+              signature: intern(Utils.format_def(target)), parameters: intern(Utils.format_parameters(target)), substitution: specialization(target),
+              receiver: receiver, origin: physical(DetachedSymbolId.macro_span(target)),
+              doc: target.doc, definitions: definition ? [definition] : nil)
+          end
+        elsif definition = node.expanded_macro
+          target = physical(DetachedSpan.from_location(definition.name_location || definition.location, definition.name.size))
+          add(span, Role::Call, name, node.type?, owner: definition.owner?, signature: intern(Utils.format_def(definition)),
+            receiver: receiver, origin: span, expanded: node.expanded.try(&.to_s), doc: definition.doc, definitions: target ? [target] : nil)
+        elsif node.type?
+          add(span, Role::Call, name, node.type?, receiver: receiver, signature: 0_u32)
+        end
+      end
+    end
+  end
+end

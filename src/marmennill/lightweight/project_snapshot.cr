@@ -1,5 +1,6 @@
 require "./reference_index"
 require "./summary"
+require "./compiled_site_extractor"
 require "../project_call_diagnostics"
 require "../diagnostic_store"
 
@@ -14,20 +15,105 @@ module Marmennill::Lightweight
       @@sequence.add(1_u64) + 1_u64
     end
 
+    alias Resolutions = Array(Tuple(String, String?, Array(String)))
+
+    @earlier_candidates = Set(String).new
+    @dynamic_requires = Resolutions.new
+
     getter id : UInt64
     getter generation : AnalysisGeneration
     getter index : Index
     getter summary : Summary
     getter call_diagnostics : ProjectCallDiagnostics
     getter detached_snapshot : DetachedSnapshot
+    getter compiled_sites : CompiledSiteIndex
     getter compiled_edges : ReferenceIndex::CompiledEdges?
 
     def initialize(@generation, @dependencies : Set(String), @compiled_requires : Hash(String, Array(String)),
                    @index, @summary, @call_diagnostics, @detached_snapshot, @compiled_edges = nil,
-                   @id = ProjectSnapshot.next_id)
+                   @id = ProjectSnapshot.next_id, @compiled_sites = CompiledSiteIndex.new,
+                   @search_paths = [] of String, @doc_versions = {} of String => DiagnosticStore::DocumentVersion,
+                   @resolutions = Resolutions.new)
+      @resolutions = @resolutions.map { |name, from, paths| {name, from, paths.dup} }
+      @search_paths = @search_paths.dup
+      @doc_versions = @doc_versions.dup
       @generation = @generation.clone
       @dependencies = @dependencies.dup
       @compiled_requires = @compiled_requires.transform_values(&.dup)
+      prepare_require_checks
+    end
+
+    # The digest pass validates the selected files. For ordinary requires,
+    # only a new file earlier in Crystal's search order can supersede them.
+    # Cache those candidate names once. Globs still need a directory scan.
+    private def prepare_require_checks
+      resolver = Crystal::CrystalPath.new(@search_paths.dup)
+      @resolutions.each do |edge|
+        name, from, paths = edge
+        if name.ends_with?('*') || paths.size != 1 || !includes?(paths.first)
+          @dynamic_requires << edge
+          next
+        end
+        roots = from ? [File.dirname(from)] : @search_paths
+        found = false
+        roots.each do |root|
+          resolver.each_file_expansion(name, root) do |candidate|
+            path = File.expand_path(candidate)
+            if path == paths.first
+              found = true
+              break
+            end
+            @earlier_candidates << path
+          end
+          break if found
+        end
+        @dynamic_requires << edge unless found
+      end
+    end
+
+    # Reuse the read buffer and OpenSSL context across the closure. Allocating
+    # a new copy of every source for every cursor is especially expensive
+    # while the old compiler result is still retained during shadow testing.
+    def changed_inputs(external : Hash(String, String)) : Bool
+      scratch = Bytes.new(64 * 1024)
+      hex = Bytes.new(64)
+      sha = Digest::SHA256.new
+      stale = false
+      @generation.each_source_digest do |file, digest|
+        begin
+          sha.reset
+          File.open(file) do |input|
+            while (count = input.read(scratch)) > 0
+              sha.update(scratch[0, count])
+            end
+          end
+          sha.hexfinal(hex)
+          next if hex == digest.to_slice
+          external[file] = File.read(file) if includes?(file)
+        rescue IO::Error
+          external[file] = "" if includes?(file)
+        end
+        stale = true
+      end
+      stale
+    end
+
+    def inputs_match?(lib_path : String) : Bool
+      return false unless @dependencies.all? { |file| @generation.source_digest(file) }
+      resolver = Crystal::CrystalPath.for_project(lib_path)
+      return false unless @search_paths == resolver.entries
+      return false if @earlier_candidates.any? { |candidate| File.file?(candidate) }
+      @dynamic_requires.all? { |name, from, paths| resolver.find(name, from) == paths }
+    rescue IO::Error | Crystal::CrystalPath::NotFoundError
+      false
+    end
+
+    def search_paths
+      @search_paths.dup
+    end
+
+    def doc_versions
+      @doc_versions.dup
     end
 
     def dependencies
@@ -65,7 +151,14 @@ module Marmennill::Lightweight
       calls = ProjectCallDiagnostics.new(program)
       edges = ReferenceIndex.extract_compiled_edges(program, root, result.node) if mode.full_semantic?
       detached = DetachedSnapshot.from_index(generation, index, resolved_edges: edges.try(&.edges) || [] of ResolvedEdge)
-      new(generation, dependencies, imports, index, summary, calls, detached, edges, dispatch.id)
+      sites = mode.full_semantic? ? CompiledSiteIndex.from_result(result, root, index) : CompiledSiteIndex.new
+      resolutions = program.recorded_requires.map_with_index do |edge, i|
+        # Non-relative requires search the same paths from every file.
+        from = edge.relative_to if edge.filename.starts_with?('.')
+        {edge.filename, from, program.resolved_requires[i]}
+      end.uniq
+      new(generation, dependencies, imports, index, summary, calls, detached, edges, dispatch.id,
+        sites, program.crystal_path.entries, dispatch.doc_versions, resolutions)
     end
   end
 end

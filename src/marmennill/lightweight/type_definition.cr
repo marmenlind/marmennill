@@ -310,7 +310,7 @@ module Marmennill::Lightweight
       target_arms = non_nil.empty? ? arms : non_nil
 
       locations = [] of LSP::Location
-      seen_keys = Set({String, Int32}).new
+      seen_keys = Set({String, Int32, Int32, Int32, Int32}).new
       lines_cache = {} of String => Array(String)
 
       type_params = generic_type_params(namespace)
@@ -370,7 +370,7 @@ module Marmennill::Lightweight
 
     private def declarations_for_exact_type(resolved : String, type_info : TypeInfo, query : Query) : Array(LSP::Location)?
       locations = [] of LSP::Location
-      seen_keys = Set({String, Int32}).new
+      seen_keys = Set({String, Int32, Int32, Int32, Int32}).new
       lines_cache = {} of String => Array(String)
       append_type_locations(resolved, type_info, query, locations, seen_keys, lines_cache)
       locations.empty? ? nil : locations
@@ -381,7 +381,7 @@ module Marmennill::Lightweight
       type_info : TypeInfo,
       query : Query,
       locations : Array(LSP::Location),
-      seen_keys : Set({String, Int32}),
+      seen_keys : Set({String, Int32, Int32, Int32, Int32}),
       lines_cache : Hash(String, Array(String)),
     ) : Nil
       name_size = resolved.partition('(').first.rpartition("::").last.size
@@ -394,12 +394,21 @@ module Marmennill::Lightweight
         end
       end
       if span = DetachedSpan.from_location(type_info.name_location || type_info.location, name_size)
-        spans << span unless spans.any? { |existing| existing.file == span.file && existing.start_line == span.start_line }
+        # A scoped reopening can be reachable without the generic head
+        # appearing in the scoped declaration list. Keep both full ranges.
+        spans << span unless spans.includes?(span)
       end
       spans.each do |span|
-        next unless File.file?(span.file)
+        unless lines_cache.has_key?(span.file)
+          source = span.file == @file_uri.decoded_path ? @source : @read_source.try(&.call(span.file))
+          if source
+            lines_cache[span.file] = source.lines
+          elsif !File.file?(span.file)
+            next
+          end
+        end
         loc = span.to_lsp_location(lines_cache)
-        key = {loc.uri, loc.range.start.line}
+        key = {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character}
         next unless seen_keys.add?(key)
         locations << loc
       end

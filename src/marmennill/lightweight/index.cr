@@ -358,8 +358,8 @@ module Marmennill::Lightweight
       return unless name_location = Lightweight.source_location(name_location)
       @location ||= location
       @name_location ||= name_location
-      return if @declaration_locations.any? { |entry| entry.location.filename == location.filename && entry.location.line_number == location.line_number }
-      @declaration_locations << TypeLocation.new(location, name_location, name_end_location)
+      entry = TypeLocation.new(location, name_location, Lightweight.source_location(name_end_location))
+      @declaration_locations << entry unless @declaration_locations.includes?(entry)
     end
 
     def default_superclass : String?
@@ -485,6 +485,7 @@ module Marmennill::Lightweight
     def self.from_program(program : Crystal::Program) : self
       new.tap do |index|
         index.compiled_files = program.requires.dup
+        program.file_overrides.try &.each { |file, source| index.declaration_lines(file, source) }
         index.index_macro_sources(program.metaclass)
         program.file_modules.each_value { |file| index.index_macro_sources(file.metaclass) }
         program.types.each_value do |type|
@@ -498,6 +499,8 @@ module Marmennill::Lightweight
             end
           end
         end
+        # These lines are extraction scratch space, never published source scopes.
+        index.clear_declaration_lines
         index.prepare_lookup_tables
         index.prepare_method_lookup
       end
@@ -1576,6 +1579,11 @@ module Marmennill::Lightweight
 
       if metaclass = type.metaclass
         index_macro_sources(metaclass)
+        metaclass.macros.try &.each_value do |definitions|
+          definitions.each do |definition|
+            type_info.methods << method_info_for(definition, owner: type_name, class_method: true, is_macro: true)
+          end
+        end
         metaclass.parents.try &.each do |parent|
           type_info.extended_modules << parent.to_s if parent.module?
         end
@@ -1625,15 +1633,22 @@ module Marmennill::Lightweight
       end
     end
 
+    protected def declaration_lines(file, source)
+      @declaration_source_lines[file] = source.lines
+    end
+
+    protected def clear_declaration_lines
+      @declaration_source_lines.clear
+    end
+
     private def declared_name_location(location : Crystal::Location?, type_name : String) : Crystal::Location?
       return unless location
       filename = location.original_filename
       return unless filename
-      return unless File.file?(filename)
       lines = if @declaration_source_lines.has_key?(filename)
                 @declaration_source_lines[filename]
               else
-                @declaration_source_lines[filename] = File.read_lines(filename)
+                @declaration_source_lines[filename] = File.read_lines(filename) if File.file?(filename)
               end
       line = lines.try(&.[location.line_number - 1]?)
       return unless line

@@ -90,15 +90,25 @@ module Marmennill::Utils
     end
   end
 
-  def self.definition_location(start_location : Crystal::Location, end_location : Crystal::Location) : LSP::Location?
+  def self.definition_location(start_location : Crystal::Location, end_location : Crystal::Location, lines : Array(String)? = nil) : LSP::Location?
     finish = definition_origin(end_location)
     return unless start = definition_origin(start_location) || finish
     finish = start unless finish && finish.filename == start.filename && finish >= start
+    path = File.expand_path(start.filename.as(String))
+    lines ||= File.read_lines(path) rescue nil
+    first = start.line_number - 1
+    last = finish.line_number - 1
+    from = start.column_number - 1
+    to = finish.column_number
+    if lines
+      from = PositionUtils.char_to_utf16_index(lines[first]? || "", from)
+      to = PositionUtils.char_to_utf16_index(lines[last]? || "", to)
+    end
     LSP::Location.new(
-      uri: "file://#{URI.encode_path(File.expand_path(start.filename.as(String)))}",
+      uri: "file://#{URI.encode_path(path)}",
       range: LSP::Range.new(
-        start: LSP::Position.new(line: start.line_number - 1, character: start.column_number - 1),
-        end: LSP::Position.new(line: finish.line_number - 1, character: finish.column_number),
+        start: LSP::Position.new(line: first, character: from),
+        end: LSP::Position.new(line: last, character: to),
       ),
     )
   end
@@ -160,6 +170,33 @@ module Marmennill::Utils
     )
   end
 
+  def self.format_parameters(definition)
+    String.build { |str| append_parameters(str, definition) }
+  end
+
+  private def self.append_parameters(str, d)
+    str << '('
+    printed_arg = false
+    d.args.each_with_index do |arg, i|
+      str << ", " if printed_arg
+      str << '*' if d.splat_index == i
+      str << arg.to_s
+      printed_arg = true
+    end
+    if (double_splat = d.double_splat)
+      str << ", " if printed_arg
+      str << "**"
+      str << double_splat
+      printed_arg = true
+    end
+    if d.block_arg
+      str << ", " if printed_arg
+      str << '&'
+      printed_arg = true
+    end
+    str << ')'
+  end
+
   # Format a method definition or macro.
   def self.format_def(d : Crystal::Def | Crystal::Macro, *, short = false)
     String.build { |str|
@@ -172,26 +209,7 @@ module Marmennill::Utils
       str << ' '
 
       if d.args.size > 0 || d.block_arg || d.double_splat
-        str << '('
-        printed_arg = false
-        d.args.each_with_index do |arg, i|
-          str << ", " if printed_arg
-          str << '*' if d.splat_index == i
-          str << arg.to_s
-          printed_arg = true
-        end
-        if (double_splat = d.double_splat)
-          str << ", " if printed_arg
-          str << "**"
-          str << double_splat
-          printed_arg = true
-        end
-        if d.block_arg
-          str << ", " if printed_arg
-          str << '&'
-          printed_arg = true
-        end
-        str << ')'
+        append_parameters(str, d)
       end
       if d.responds_to?(:return_type) && (return_type = d.return_type)
         str << " : #{return_type}"

@@ -18,7 +18,7 @@ module Marmennill::Lightweight
       @by_target = {} of DetachedSymbolId => Array(Int32)
       @by_site = {} of {String, Int32, Int32} => Array(Int32)
 
-      def initialize(@edges : Array(CompiledEdge), @sources : Hash(String, File::Info))
+      def initialize(@edges : Array(CompiledEdge), @sources : Hash(String, String))
         @edges = @edges.dup
         @sources = @sources.dup
         @edges.each_with_index do |edge, i|
@@ -32,8 +32,15 @@ module Marmennill::Lightweight
         @edges.dup
       end
 
-      def source_info(file)
-        @sources[file]?
+      def source_digests
+        @sources.dup
+      end
+
+      def current?(file) : Bool
+        return false unless digest = @sources[file]?
+        Digest::SHA256.hexdigest(File.read(file)) == digest
+      rescue IO::Error
+        false
       end
 
       def each_for_target(id, &)
@@ -60,9 +67,9 @@ module Marmennill::Lightweight
     @cache_lock = Mutex.new
 
     def self.extract_compiled_edges(program : Crystal::Program, root_path : String, top_node : Crystal::ASTNode) : CompiledEdges
-      extractor = CompiledEdgeExtractor.new(root_path)
+      extractor = CompiledEdgeExtractor.new(root_path, program.file_overrides)
       extractor.collect(program, top_node)
-      CompiledEdges.new(extractor.edges, extractor.sources)
+      CompiledEdges.new(extractor.edges, program.source_digests.select { |file, _| extractor.sources.includes?(file) })
     end
 
     def load_edges(compiled : CompiledEdges?) : Nil
@@ -77,9 +84,7 @@ module Marmennill::Lightweight
         compiled.each_for_target(key) do |edge|
           file = edge.from_file
           fresh = current.fetch(file) do
-            info = File.info?(file)
-            stamp = compiled.source_info(file)
-            current[file] = !!(info && stamp && same_source?(info, stamp))
+            current[file] = compiled.current?(file)
           end
           out << edge if fresh
         end
@@ -89,7 +94,7 @@ module Marmennill::Lightweight
 
     def targets_at(compiled : CompiledEdges, file : String, line : Int32, col : Int32)
       return unless targets = compiled.targets_at(file, line, col)
-      return unless (stamp = compiled.source_info(file)) && (info = File.info?(file)) && same_source?(info, stamp)
+      return unless compiled.current?(file)
       targets
     end
 
@@ -166,7 +171,7 @@ module Marmennill::Lightweight
 
     private class CompiledEdgeExtractor < Crystal::Visitor
       getter edges = [] of ResolvedEdge
-      getter sources = {} of String => File::Info
+      getter sources = Set(String).new
       @visited_defs = Set(Crystal::Def).new.compare_by_identity
       @visited_types = Set(Crystal::Type).new.compare_by_identity
       @visited_ast_nodes = Set(UInt64).new
@@ -174,7 +179,7 @@ module Marmennill::Lightweight
       @seen_edges = Set({DetachedSpan, DetachedSymbolId}).new
       @file_lines = Hash(String, Array(String)).new
 
-      def initialize(root_path : String)
+      def initialize(root_path : String, @overrides : Hash(String, String)?)
         @root_prefix = root_path.ends_with?('/') ? root_path : "#{root_path}/"
         @lib_prefix = "#{@root_prefix}lib/"
       end
@@ -310,8 +315,11 @@ module Marmennill::Lightweight
 
       private def lines_for(file : String) : Array(String)
         @file_lines[file] ||= begin
-          if (info = File.info?(file)) && info.file?
-            @sources[file] = info
+          if bytes = @overrides.try(&.[file]?)
+            @sources << file
+            bytes.lines(chomp: false)
+          elsif (info = File.info?(file)) && info.file?
+            @sources << file
             File.read_lines(file, chomp: false)
           else
             [] of String

@@ -7,8 +7,14 @@ module Crystal
 
     private def new_program(sources)
       program = previous_def
-      program.file_overrides = @file_overrides
-      sources.each { |input| program.source_digests[input.filename] = ::Digest::SHA256.hexdigest(input.code) }
+      # Entry sources can be supplied from memory, just like require
+      # overrides. Preserve their bytes for physical span extraction.
+      inputs = @file_overrides.try(&.dup) || {} of String => String
+      sources.each do |input|
+        inputs[input.filename] = input.code
+        program.source_digests[input.filename] = ::Digest::SHA256.hexdigest(input.code)
+      end
+      program.file_overrides = inputs
       program
     end
   end
@@ -58,6 +64,22 @@ module Crystal
       previous_def
     end
 
+    # Capture the exact macro input, including a computed filename. Keep
+    # Crystal's argument diagnostics for malformed calls.
+    def interpret_read_file(node, nilable = false)
+      return previous_def unless node.args.size == 1 && !node.named_args && !node.block
+      node.args.first.accept self
+      path = File.expand_path(@last.to_macro_id)
+      begin
+        bytes = File.read(path)
+      rescue ex
+        node.raise ex.to_s unless nilable
+        return @last = NilLiteral.new
+      end
+      @program.source_digests[path] = ::Digest::SHA256.hexdigest(bytes)
+      @last = StringLiteral.new(bytes)
+    end
+
     private def prelude_file?(node, relative_path)
       return false unless prelude = @program.resolved_requires.first?.try(&.first?)
       node.location.try(&.original_filename) == File.join(File.dirname(prelude), relative_path)
@@ -70,6 +92,12 @@ module Crystal
         parts[1].to_s == "pkg_config_name" &&
         parts[2].as?(StringLiteral).try(&.value) == %( --silence-errors --modversion || printf "0.0.0")
     end
+  end
+
+  class Def
+    # Retain free variable substitutions per typed instance during extraction.
+    # An aggregate MethodBody alone cannot distinguish overload specializations.
+    property snapshot_free_vars : String?
   end
 
   class MethodBodyInstances
@@ -90,6 +118,9 @@ module Crystal
         receivers << receiver if owner && !receiver.metaclass? && !receiver.unbound?
         free_vars = context.bound_free_vars
         free_vars = nil if free_vars.try(&.empty?)
+        if free_vars
+          instance.snapshot_free_vars = free_vars.join(", ") { |key, value| "#{key}=#{value}" }
+        end
         unless bindings.includes?({owner, free_vars})
           bindings << {owner, free_vars.try(&.dup)}
         end
