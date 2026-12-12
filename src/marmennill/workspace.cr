@@ -1142,7 +1142,12 @@ class Marmennill::Workspace
       source = lines.join("\n")
     end
     cursor_dot = completion_context.analysis_column if completion_context.trigger_character == "."
-    source = fix_source(source, cursor_line: position.line, cursor_dot: cursor_dot)
+    trailing_dot = cursor_dot && line[cursor_dot]? == '.' && line[cursor_dot + 1..].strip.empty?
+    source = if trailing_dot
+               BrokenSourceFixer.fix(source, cursor_line: position.line, cursor_dot: cursor_dot)
+             else
+               fix_source(source, cursor_line: position.line, cursor_dot: cursor_dot)
+             end
 
     trigger_character = completion_context.trigger_character
 

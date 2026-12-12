@@ -110,8 +110,10 @@ module Marmennill::Lightweight::YieldBody
          Crystal::StringLiteral, Crystal::NumberLiteral, Crystal::CharLiteral,
          Crystal::SymbolLiteral, Crystal::BoolLiteral, Crystal::NilLiteral
       true
+    when Crystal::StringInterpolation
+      node.expressions.all? { |expr| simple_value?(expr) }
     when Crystal::Call
-      !node.block && simple_call_arguments?(node)
+      simple_call_arguments?(node) && (!node.block || !contains_yield?(node.block.not_nil!.body))
     else
       false
     end

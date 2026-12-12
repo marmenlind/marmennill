@@ -379,4 +379,83 @@ describe "query lookup caching and delegation" do
     query.subtype_of?("Other::Child", "App::Base").should be_false
     query.type_family(["App::Base"]).should eq(Set{"App::Base", "App::Child"})
   end
+
+  it "narrows an abstract class through a single abstract subclass and keeps class-method contracts separate" do
+    source = <<-CRYSTAL
+      abstract class BaseExchange
+      end
+
+      abstract class ProtocolExchange < BaseExchange
+        def default_exchange? : Bool
+          false
+        end
+      end
+
+      class DirectExchange < ProtocolExchange
+      end
+
+      class TopicExchange < ProtocolExchange
+      end
+
+      abstract class BranchRoot
+      end
+
+      class BranchA < BranchRoot
+      end
+
+      class BranchB < BranchRoot
+      end
+    CRYSTAL
+
+    index = index_from_source(source)
+    query = Marmennill::Lightweight::Query.new(index)
+    query.unique_concrete_subclass("BaseExchange").should eq("ProtocolExchange")
+    query.unique_concrete_subclass("BranchRoot").should be_nil
+
+    Marmennill::EnvironmentConfig.run
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    file_query = Marmennill::Lightweight::Query.new(prelude)
+    types, class_method = Marmennill::Lightweight::Resolver.receiver_types("File.read(\"a\").", 0, 14, "File.read", file_query)
+    types.should eq(["String"])
+    class_method.should be_false
+  end
+
+  it "captures yield bodies containing non-yielding block calls and interpolated strings" do
+    Marmennill::EnvironmentConfig.run
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    source = <<-CRYSTAL
+      class Item
+      end
+
+      class Controller
+        private def items : Array(Item)
+          [] of Item
+        end
+
+        private def halt(msg : String)
+          msg
+        end
+
+        private def with_item(target : String, &)
+          found = items.find { |entry| entry.to_s == target }
+          halt("Missing \#{target}") unless found
+          yield found
+        end
+
+        def handle(io : IO)
+          with_item("a") do |entry|
+            entry.to_json(io)
+          end
+        end
+      end
+    CRYSTAL
+
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/yield_capture.cr").not_nil!
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
+    lines = source.lines
+    row = lines.index!(&.includes?("entry.to_json(io)"))
+    hover = Marmennill::Lightweight::Hover.hover(source, row, lines[row].index!("to_json"), query, filename: "/tmp/yield_capture.cr")
+    hover.should_not be_nil
+    hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain(": Nil")
+  end
 end

@@ -789,7 +789,7 @@ module Marmennill::Lightweight
         return {type_names.select { |type_name| receiver_type_known?(type_name, query) }.uniq, true}
       end
 
-      special_types = type_names.flat_map { |type_name| special_return_type_names(type_name, method_name, query) }.uniq
+      special_types = type_names.flat_map { |type_name| special_return_type_names(type_name, method_name, query, class_method: class_method) }.uniq
       return {special_types, false} unless special_types.empty?
 
       return_types = type_names.flat_map do |type_name|
@@ -849,76 +849,69 @@ module Marmennill::Lightweight
       end
     end
 
-    private def special_return_type_names(type_name : String, method_name : String, query : Query) : Array(String)
-      case method_name
-      when "not_nil!"
-        return TypeUtils.expand_type_names(type_name).reject(&.==("Nil"))
-      when "tap", "each", "each_with_index", "select", "reject", "reverse_each"
-        # `reverse_each` chains on the enumerator; the indexed overload is
-        # the block form (`: Nil`), so treat it as identity like `each`.
-        return [type_name]
-      when "compact_map"
-        # The indexed overload's return (`Array(U)` with U from the block)
-        # is unresolvable: the chain still flows through an array, so keep
-        # the receiver's array shape.
-        return [type_name] if TypeUtils.array_element_types(type_name)
-      when "flat_map"
-        # `Enumerable#flat_map(& : T -> _)` declares no return restriction
-        # (`Array(U)` is compiler-inferred), so the index records none:
-        # the chain still flows through an array of the block's flattened
-        # results, so approximate with an array of the receiver's elements.
-        if element_types = TypeUtils.enumerable_element_types(type_name)
-          return ["Array(#{resolve_types(element_types, type_name, query).join(" | ")})"]
-        end
-      when "flatten"
-        if TypeUtils.array_element_types(type_name)
-          # `arr.flatten` is still the array.
+    private def special_return_type_names(type_name : String, method_name : String, query : Query, *, class_method : Bool = false) : Array(String)
+      unless class_method
+        case method_name
+        when "not_nil!"
+          return TypeUtils.expand_type_names(type_name).reject(&.==("Nil"))
+        when "tap", "each", "each_with_index", "select", "reject", "reverse_each"
           return [type_name]
-        elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-          # `tuple.flatten` becomes an array of the elements' union.
-          return ["Array(#{resolve_types(tuple_types.flatten.uniq, type_name, query).join(" | ")})"]
-        end
-      when "first", "last", "[]", "find!", "reduce"
-        if element_types = TypeUtils.array_element_types(type_name)
-          return resolve_types(element_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
-        elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-          if method_name == "first"
-            return resolve_types(tuple_types.first? || [] of String, type_name, query)
-          elsif method_name == "last"
-            return resolve_types(tuple_types.last? || [] of String, type_name, query)
+        when "merge", "reverse_merge"
+          return ["NamedTuple"] if type_name == "NamedTuple" || TypeUtils.named_tuple_type?(type_name)
+        when "compact_map"
+          return [type_name] if TypeUtils.array_element_types(type_name)
+        when "flat_map"
+          if element_types = TypeUtils.enumerable_element_types(type_name)
+            return ["Array(#{resolve_types(element_types, type_name, query).join(" | ")})"]
           end
-          return resolve_types(tuple_types.flatten.uniq, type_name, query)
-        elsif value_types = TypeUtils.hash_value_types(type_name)
-          return resolve_types(value_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
-        end
-      when "first?", "last?", "[]?", "find", "dig"
-        if element_types = TypeUtils.array_element_types(type_name)
-          return (resolve_types(element_types, type_name, query) + ["Nil"]).uniq
-        elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-          selected = if method_name == "first?"
-                       tuple_types.first? || [] of String
-                     elsif method_name == "last?"
-                       tuple_types.last? || [] of String
-                     else
-                       tuple_types.flatten.uniq
-                     end
-          return (resolve_types(selected, type_name, query) + ["Nil"]).uniq
-        elsif value_types = TypeUtils.hash_value_types(type_name)
-          return (resolve_types(value_types, type_name, query) + ["Nil"]).uniq
-        elsif value_types = TypeUtils.named_tuple_all_value_types(type_name)
-          return (resolve_types(value_types, type_name, query) + ["Nil"]).uniq
-        end
-      when "fetch"
-        if value_types = TypeUtils.hash_value_types(type_name)
-          return resolve_types(value_types, type_name, query)
-        end
-      else
-        if value_types = TypeUtils.named_tuple_value_types(type_name, method_name)
-          return resolve_types(value_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
+        when "flatten"
+          if TypeUtils.array_element_types(type_name)
+            return [type_name]
+          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
+            return ["Array(#{resolve_types(tuple_types.flatten.uniq, type_name, query).join(" | ")})"]
+          end
+        when "first", "last", "[]", "find!", "reduce"
+          if element_types = TypeUtils.array_element_types(type_name)
+            return resolve_types(element_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
+          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
+            if method_name == "first"
+              return resolve_types(tuple_types.first? || [] of String, type_name, query)
+            elsif method_name == "last"
+              return resolve_types(tuple_types.last? || [] of String, type_name, query)
+            end
+            return resolve_types(tuple_types.flatten.uniq, type_name, query)
+          elsif value_types = TypeUtils.hash_value_types(type_name)
+            return resolve_types(value_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
+          end
+        when "first?", "last?", "[]?", "find", "dig"
+          if element_types = TypeUtils.array_element_types(type_name)
+            return (resolve_types(element_types, type_name, query) + ["Nil"]).uniq
+          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
+            selected = if method_name == "first?"
+                         tuple_types.first? || [] of String
+                       elsif method_name == "last?"
+                         tuple_types.last? || [] of String
+                       else
+                         tuple_types.flatten.uniq
+                       end
+            return (resolve_types(selected, type_name, query) + ["Nil"]).uniq
+          elsif value_types = TypeUtils.hash_value_types(type_name)
+            return (resolve_types(value_types, type_name, query) + ["Nil"]).uniq
+          elsif value_types = TypeUtils.named_tuple_all_value_types(type_name)
+            return (resolve_types(value_types, type_name, query) + ["Nil"]).uniq
+          end
+        when "fetch"
+          if value_types = TypeUtils.hash_value_types(type_name)
+            return resolve_types(value_types, type_name, query)
+          end
+        else
+          if value_types = TypeUtils.named_tuple_value_types(type_name, method_name)
+            return resolve_types(value_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
+          end
         end
       end
 
-      if contracts = query.method_contracts_for(type_name, method_name)
+      if contracts = query.method_contracts_for(type_name, method_name, class_method: class_method)
         contract_types = [] of String
         contracts.each do |contract|
           case contract.kind

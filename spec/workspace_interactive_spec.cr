@@ -2771,4 +2771,64 @@ describe Marmennill::Workspace do
       FileUtils.rm_rf(dir)
     end
   end
+
+  it "completes macro-generated ivars, compiled untyped parameters, and trailing dots before rescue on dirty buffers" do
+    source = <<-CRYSTAL
+      require "atomic"
+
+      module CounterMacro
+        macro counter(name)
+          @{{ name.id }}_count = Atomic(UInt64).new(0_u64)
+        end
+      end
+
+      class Worker
+        include CounterMacro
+        counter deliver
+
+        def tick(reason)
+          @deliver_count.add(1)
+          reason.to_s
+          begin
+            return File.read("/tmp/x").to_i64?
+          rescue File::NotFoundError
+          end
+        end
+      end
+
+      Worker.new.tick(:ok)
+    CRYSTAL
+
+    with_workspace_document(source) do |server, workspace, uri|
+      project = workspace.projects.first
+      result = Marmennill::Analysis.compile(server, uri, lib_path: project.default_lib_path, ignore_diagnostics: true).not_nil!
+      workspace.publish_compiler_result_for_test(server, project, result)
+      document = workspace.opened_documents[uri.to_s]
+      version = 1
+
+      ivar_dirty = source.sub("@deliver_count.add(1)", "@deliver_count.")
+      version += 1
+      mark_workspace_document_dirty(document, ivar_dirty, version)
+      ivar_row = ivar_dirty.lines.index!(&.includes?("@deliver_count."))
+      ivar_col = ivar_dirty.lines[ivar_row].size
+      ivar_list = workspace.completion(server, uri, LSP::Position.new(line: ivar_row, character: ivar_col), nil).not_nil!
+      ivar_list.items.map(&.insert_text).should contain("add")
+
+      param_dirty = source.sub("reason.to_s", "reason.")
+      version += 1
+      mark_workspace_document_dirty(document, param_dirty, version)
+      param_row = param_dirty.lines.index!(&.includes?("reason."))
+      param_col = param_dirty.lines[param_row].size
+      param_list = workspace.completion(server, uri, LSP::Position.new(line: param_row, character: param_col), nil).not_nil!
+      param_list.items.map(&.insert_text).should contain("to_s")
+
+      rescue_dirty = source.sub("return File.read(\"/tmp/x\").to_i64?", "return File.read(\"/tmp/x\").")
+      version += 1
+      mark_workspace_document_dirty(document, rescue_dirty, version)
+      rescue_row = rescue_dirty.lines.index!(&.includes?("File.read(\"/tmp/x\")."))
+      rescue_col = rescue_dirty.lines[rescue_row].size
+      rescue_list = workspace.completion(server, uri, LSP::Position.new(line: rescue_row, character: rescue_col), nil).not_nil!
+      rescue_list.items.map(&.insert_text).should contain("to_i64?")
+    end
+  end
 end

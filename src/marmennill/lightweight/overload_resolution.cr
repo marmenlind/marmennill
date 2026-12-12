@@ -181,7 +181,12 @@ module Marmennill::Lightweight
         end
       end
       best = candidates.max_of(&.[1])
-      candidates.compact_map { |method, score| method if score == best }
+      best_methods = candidates.compact_map { |method, score| method if score == best }
+      if best_methods.size > 1
+        best_methods.reject!(&.double_splat) if best_methods.any? { |method| !method.double_splat }
+        best_methods.reject!(&.args.any?(&.splat)) if best_methods.any? { |method| method.args.none?(&.splat) }
+      end
+      best_methods
     end
 
     private def narrower_restriction?(restriction : String?, other_restriction : String?, method : MethodInfo, other : MethodInfo) : Bool

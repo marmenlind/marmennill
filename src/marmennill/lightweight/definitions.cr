@@ -157,23 +157,24 @@ module Marmennill::Lightweight
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query, filename: @filename)
       return if type_names.empty?
 
-      exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, method_name, call, inference, query)
+      effective_name = !method_name.ends_with?("=") && call.try(&.name) == "#{method_name}=" ? "#{method_name}=" : method_name
+      exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, effective_name, call, inference, query)
       enclosing_name = receiver == "self" ? inference.try(&.current_def).try(&.name) : nil
       method_infos = type_names.flat_map do |type_name|
         virtual = !exact_types.includes?(type_name)
         found = query.dispatch_methods(
           type_name,
-          method_name,
+          effective_name,
           class_method: class_method,
           virtual: virtual,
           enclosing_def_name: enclosing_name,
         ) do |candidates, owner|
-          call && inference && call.name == method_name ? inference.applicable_methods(candidates, owner, call) : candidates
+          call && inference && call.name == effective_name ? inference.applicable_methods(candidates, owner, call) : candidates
         end
-        if found.empty? && !method_name.ends_with?("=")
+        if found.empty? && !effective_name.ends_with?("=")
           found = query.dispatch_methods(
             type_name,
-            "#{method_name}=",
+            "#{effective_name}=",
             class_method: class_method,
             virtual: virtual,
             enclosing_def_name: enclosing_name,
@@ -185,7 +186,7 @@ module Marmennill::Lightweight
       return locations if locations
 
       matches = def_infos.select do |info|
-        type_names.includes?(info.owner) && info.class_method == class_method && info.definition.name == method_name
+        type_names.includes?(info.owner) && info.class_method == class_method && info.definition.name == effective_name
       end
       build_locations(matches.map(&.definition))
     end
@@ -386,6 +387,8 @@ module Marmennill::Lightweight
         methods = query.top_level_methods.select(&.name.==(method_name))
         if method_name == "raise" && inference && (overload = stdlib_raise_overload(methods, inference, column, query))
           methods = [overload]
+        elsif inference && methods.size > 1 && (call = Resolver.call_at(inference, @line_number + 1, column + 1)) && call.name == method_name
+          methods = inference.applicable_methods(methods, "::", call)
         end
         method_locations = build_locations(methods)
         return method_locations if method_locations

@@ -157,8 +157,22 @@ module Marmennill::Lightweight
 
     def class_receiver?(node : Crystal::ASTNode?) : Bool
       return class_method_context? if !node || (node.is_a?(Crystal::Var) && node.name == "self")
+      return true if metaclass_call?(node)
       return false unless name = type_expression_name(node)
       @query.find_type_info(name).try(&.kind) != TypeKind::Constant
+    end
+
+    private def metaclass_call?(node : Crystal::ASTNode) : Bool
+      node.is_a?(Crystal::Call) && node.name == "class" &&
+        node.args.empty? && node.named_args.nil? && node.block.nil? && node.block_arg.nil? && !node.obj.nil?
+    end
+
+    private def metaclass_receiver_types(node : Crystal::ASTNode) : Array(String)?
+      return unless metaclass_call?(node)
+      obj = node.as(Crystal::Call).obj
+      return unless obj
+      types = receiver_types(obj)
+      types.empty? ? nil : types
     end
 
     private def set_local_types(name : String, types : Array(String), exact : Set(String)? = nil)
@@ -236,10 +250,17 @@ module Marmennill::Lightweight
         exact = target.is_a?(Crystal::Var | Crystal::Path) ? exact_types(value) : nil
         record_assignment_types(target, assigned_types(value), exact)
       when Crystal::And, Crystal::Or
-        # `cond && (x = expr)` assigns inside the condition: process both
-        # operands so the assignment is recorded like any other statement.
-        # (Parenthesized expressions are plain `Expressions` nodes.)
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
+
+        if apply_cursor_bounds && contains_cursor?(node.left)
+          process_node(node.left, apply_cursor_bounds: true)
+          return
+        elsif apply_cursor_bounds && contains_cursor?(node.right)
+          process_node(node.left, apply_cursor_bounds: false)
+          apply_condition_refinement(node.left, truthy: node.is_a?(Crystal::And))
+          process_node(node.right, apply_cursor_bounds: true)
+          return
+        end
 
         process_node(node.left, apply_cursor_bounds: apply_cursor_bounds)
         process_node(node.right, apply_cursor_bounds: apply_cursor_bounds)
@@ -1034,6 +1055,8 @@ module Marmennill::Lightweight
       if node.name == "new"
         targets = if (object = node.obj).is_a?(Crystal::Path | Crystal::Generic)
                     specialized_body_types(object.to_s) || [type_expression_name(object)].compact
+                  elsif object && (meta = metaclass_receiver_types(object))
+                    meta
                   elsif !object && class_method_context?
                     [@yield_receiver || @current_type_name].compact
                   end
@@ -1061,10 +1084,18 @@ module Marmennill::Lightweight
         return block_types.uniq unless block_types.empty?
       end
 
-      if node.name != "new" && (object = node.obj) && (resolved = type_expression_name(object))
-        found = @query.methods_named(resolved, node.name, class_method: true)
-        types = applicable_methods(found, resolved, node).flat_map { |method| method_return_types(method, node, resolved) }
-        return types.uniq unless types.empty?
+      if node.name != "new" && (object = node.obj)
+        if resolved = type_expression_name(object)
+          found = @query.methods_named(resolved, node.name, class_method: true)
+          types = applicable_methods(found, resolved, node).flat_map { |method| method_return_types(method, node, resolved) }
+          return types.uniq unless types.empty?
+        elsif meta_targets = metaclass_receiver_types(object)
+          types = meta_targets.flat_map do |target|
+            found = @query.methods_named(target, node.name, class_method: true)
+            applicable_methods(found, target, node).flat_map { |method| method_return_types(method, node, target) }
+          end
+          return types.uniq unless types.empty?
+        end
       end
 
       if object = node.obj
@@ -1326,6 +1357,10 @@ module Marmennill::Lightweight
 
       return_types = [] of String
       object_types.each do |type_name|
+        if node.name.in?("merge", "reverse_merge") && (type_name == "NamedTuple" || TypeUtils.named_tuple_type?(type_name))
+          return_types << "NamedTuple"
+          next
+        end
         key = node.args.first?
         if node.name.in?("[]", "[]?") && node.args.size == 1 && key.is_a?(Crystal::SymbolLiteral | Crystal::StringLiteral) && TypeUtils.named_tuple_type?(type_name)
           if field = TypeUtils.named_tuple_value_types(type_name, key.value)

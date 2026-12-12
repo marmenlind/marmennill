@@ -518,10 +518,21 @@ module Marmennill::Lightweight
       cmp_ops = %w(== != < <= > >=)
       int_ops = %w(+ - * &+ &- &* | & ^)
       float_ops = %w(+ - *)
+      conversions = {
+        "to_i" => "Int32", "to_u" => "UInt32", "to_f" => "Float64",
+        "to_i8" => "Int8", "to_i16" => "Int16", "to_i32" => "Int32", "to_i64" => "Int64", "to_i128" => "Int128",
+        "to_u8" => "UInt8", "to_u16" => "UInt16", "to_u32" => "UInt32", "to_u64" => "UInt64", "to_u128" => "UInt128",
+        "to_f32" => "Float32", "to_f64" => "Float64",
+      }
 
       nums.each do |num|
         type_info = (@types[num] ||= TypeInfo.new(num, TypeKind::Struct))
         type_info.add_declaration(macro_loc, macro_loc)
+        conversions.each do |conv_name, target|
+          type_info.methods << MethodInfo.new(conv_name, num, [] of ArgInfo, target, location: macro_loc, name_location: macro_loc, name_size: conv_name.size)
+          unchecked = "#{conv_name}!"
+          type_info.methods << MethodInfo.new(unchecked, num, [] of ArgInfo, target, location: macro_loc, name_location: macro_loc, name_size: unchecked.size)
+        end
         nums.each do |other|
           cmp_ops.each do |op|
             type_info.methods << MethodInfo.new(op, num, [ArgInfo.new("other", other)], "Bool", location: macro_loc, name_location: macro_loc, name_size: op.size)

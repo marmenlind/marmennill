@@ -187,6 +187,16 @@ module Marmennill::Lightweight
           seed_inherited_arguments(seed, missing) if seed.types.empty? && !collector.saw_call?
         end
       end
+      if summary_body = @query.summary_method_arguments(definition, @filename)
+        untyped.each do |arg|
+          next if @local_types.has_key?(arg.name) || seed.types.has_key?(arg.name)
+          next unless types = summary_body.arguments[arg.name]?
+          append_arg_types(seed.types, arg.name, types)
+          virtual = summary_body.virtual_arguments[arg.name]?
+          exact = types.reject { |type| virtual.try(&.includes?(TypeUtils.lookup_name(type))) }.to_set
+          seed.exact_map[arg.name] = exact unless exact.empty?
+        end
+      end
 
       seed.exact_map.each do |name, exact|
         seed.virtual_map[name]?.try { |virtual| exact.subtract(virtual) }

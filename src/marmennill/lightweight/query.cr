@@ -396,24 +396,49 @@ module Marmennill::Lightweight
       type = find_type_info(type_name)
       return nil unless type && type.kind.class? && type.abstract_type
       concrete = nil.as(String?)
+      multiple_concrete = false
       visited = Set{type.name}
       queue = [type.name]
       while current = queue.shift?
-        [current, current.split("::").last?].compact.uniq.each do |key|
-          subtypes_index[key]?.try &.each do |sub_name|
-            next unless visited.add?(sub_name)
-            next unless (sub = find_type_info(sub_name)) && sub.kind.class?
-            next unless parent_types_for(sub.name).any? { |p| resolve_parent_name(p, sub.name) == current }
-            if sub.abstract_type
-              queue << sub.name
-            else
-              return nil if concrete && concrete != sub.name
-              concrete = sub.name
+        direct_class_subtypes(current).each do |sub|
+          next unless visited.add?(sub.name)
+          if sub.abstract_type
+            queue << sub.name
+          else
+            if concrete && concrete != sub.name
+              multiple_concrete = true
+              break
             end
+            concrete = sub.name
           end
         end
+        break if multiple_concrete
       end
-      concrete
+      return concrete unless multiple_concrete
+
+      current = type.name
+      seen = Set{current}
+      loop do
+        children = direct_class_subtypes(current)
+        break unless children.size == 1 && seen.add?(children.first.name)
+        current = children.first.name
+        break unless children.first.abstract_type
+      end
+      current == type.name ? nil : current
+    end
+
+    private def direct_class_subtypes(type_name : String) : Array(TypeInfo)
+      result = [] of TypeInfo
+      seen = Set(String).new
+      [type_name, type_name.split("::").last?].compact.uniq.each do |key|
+        subtypes_index[key]?.try &.each do |sub_name|
+          next unless seen.add?(sub_name)
+          next unless (sub = find_type_info(sub_name)) && sub.kind.class?
+          next unless parent_types_for(sub.name).any? { |p| resolve_parent_name(p, sub.name) == type_name }
+          result << sub
+        end
+      end
+      result
     end
 
     def parent_types_for(name : String) : Array(String)
@@ -1077,6 +1102,13 @@ module Marmennill::Lightweight
       end
     end
 
+    def summary_method_arguments(definition : Crystal::Def, filename : String?) : Summary::MethodBody?
+      return unless filename && @overlay && (summary = @summary)
+      if site = MethodSite.for(definition, filename)
+        summary.method_bodies[site]?
+      end
+    end
+
     def generic_bindings_for(owner : String) : Hash(String, String)
       generic_template_for(owner).try(&.[1]) || {} of String => String
     end
@@ -1112,6 +1144,21 @@ module Marmennill::Lightweight
         type.ivar_initializers.try(&.each_key do |name|
           result[name] = backing_ivar_types(type_name, name)
         end)
+      end
+      if @summary && type_overlaid?(type_name)
+        overlay = overlay_type(type_name)
+        summary_types_for(type_name).each do |summary_type|
+          summary_vars = class_var ? summary_type.class_vars : summary_type.instance_vars
+          next if summary_vars.empty?
+          normalize_ivar_keys(summary_vars, class_var: class_var).each do |name, types|
+            next if result.has_key?(name)
+            next if !class_var && overlay && (overlay.unverified_ivars.try(&.includes?(name)) ||
+                                              overlay.declared_ivars.try(&.has_key?(name)) ||
+                                              overlay.shorthand_ivars.try(&.has_key?(name)) ||
+                                              overlay.ivar_initializers.try(&.has_key?(name)))
+            result[name] = types
+          end
+        end
       end
       result
     end

@@ -32,10 +32,31 @@ module Marmennill::Lightweight
       else_state = current_state
 
       restore_state(base_state)
-      @local_types = merge_branch_types(base_state[0], then_state[0], else_state[0])
-      @instance_var_types = merge_branch_types(base_state[1], then_state[1], else_state[1])
-      @class_var_types = merge_branch_types(base_state[2], then_state[2], else_state[2])
-      @exact_locals = merge_branch_exact_types(base_state[0], then_state[0], else_state[0], base_state[3], then_state[3], else_state[3])
+      then_exits = branch_exits?(then_branch)
+      else_exits = branch_exits?(else_branch)
+      if then_exits && !else_exits
+        restore_state(else_state)
+      elsif else_exits && !then_exits
+        restore_state(then_state)
+      else
+        @local_types = merge_branch_types(base_state[0], then_state[0], else_state[0])
+        @instance_var_types = merge_branch_types(base_state[1], then_state[1], else_state[1])
+        @class_var_types = merge_branch_types(base_state[2], then_state[2], else_state[2])
+        @exact_locals = merge_branch_exact_types(base_state[0], then_state[0], else_state[0], base_state[3], then_state[3], else_state[3])
+      end
+    end
+
+    private def branch_exits?(node : Crystal::ASTNode) : Bool
+      case node
+      when Crystal::Return, Crystal::Next, Crystal::Break
+        true
+      when Crystal::Expressions
+        node.expressions.any? { |expr| branch_exits?(expr) }
+      when Crystal::Call
+        !node.obj && node.name == "raise"
+      else
+        false
+      end
     end
 
     private def apply_condition_refinement(node : Crystal::ASTNode, *, truthy : Bool)

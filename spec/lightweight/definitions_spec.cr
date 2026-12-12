@@ -1729,4 +1729,85 @@ describe "indexed call dispatch" do
       raise_locs.not_nil!.first.uri.should end_with("/raise.cr")
     end
   end
+
+  it "narrows setters, non-splat overloads, top-level overloads, metaclass numeric ops, NamedTuple#merge, and flow guards" do
+    Marmennill::EnvironmentConfig.run
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    source = <<-CRYSTAL
+      class Buffer
+        def pos : Int32
+          0
+        end
+
+        def pos=(value : Int32)
+          value
+        end
+      end
+
+      class Runner
+        def self.delay : Time::Span
+          1.second
+        end
+
+        def details
+          {count: 1}
+        end
+
+        def run(buf : Buffer, items : Array(Int32), raw : Array(Int32) | String, maybe : String?)
+          buf.pos = 4
+          table = Hash(String, Int32).new
+          items.push(1)
+          sleep(self.class.delay)
+          total = 1_i64 + self.class.delay.total_nanoseconds.to_i64
+          details.merge({extra: 2}).to_json
+          raise "bad" unless raw.is_a?(Array)
+          raw.size
+          if maybe.nil? || maybe.empty?
+            total
+          end
+        end
+      end
+    CRYSTAL
+    file = "/tmp/overload_and_flow.cr"
+    uri = URI.parse("file://#{file}")
+    index = Marmennill::Lightweight::Index.from_source(source, file).not_nil!
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
+    lines = source.lines
+
+    pos_line = lines.index!(&.includes?("buf.pos = 4"))
+    pos_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, pos_line, lines[pos_line].index!("pos"), query).not_nil!
+    pos_locs.map(&.range.start.line).should eq([lines.index!(&.includes?("def pos="))])
+
+    hash_line = lines.index!(&.includes?("Hash(String, Int32).new"))
+    hash_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, hash_line, lines[hash_line].index!("new"), query).not_nil!
+    hash_locs.size.should eq(1)
+    hash_locs.first.uri.should end_with("/hash.cr")
+
+    push_line = lines.index!(&.includes?("items.push(1)"))
+    push_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, push_line, lines[push_line].index!("push"), query).not_nil!
+    push_locs.size.should eq(1)
+    File.read_lines(URI.parse(push_locs.first.uri).decoded_path)[push_locs.first.range.start.line].should contain("def push(value : T)")
+
+    sleep_line = lines.index!(&.includes?("sleep(self.class.delay)"))
+    sleep_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, sleep_line, lines[sleep_line].index!("sleep"), query).not_nil!
+    sleep_locs.size.should eq(1)
+    File.read_lines(URI.parse(sleep_locs.first.uri).decoded_path)[sleep_locs.first.range.start.line].should contain("Time::Span")
+
+    plus_line = lines.index!(&.includes?("1_i64 + self.class.delay"))
+    plus_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, plus_line, lines[plus_line].index!("+"), query).not_nil!
+    plus_locs.map(&.uri).uniq.should eq(plus_locs.map(&.uri).uniq.select(&.ends_with?("/primitives.cr")))
+
+    json_line = lines.index!(&.includes?("details.merge({extra: 2}).to_json"))
+    json_locs = Marmennill::Lightweight::Definitions.definitions_and_reason(source, uri, json_line, lines[json_line].index!("to_json"), query, filename: file)[0].not_nil!
+    json_locs.first.uri.should end_with("/json/to_json.cr")
+
+    size_line = lines.index!(&.includes?("raw.size"))
+    size_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, size_line, lines[size_line].index!("size"), query).not_nil!
+    size_locs.map(&.uri).uniq.size.should eq(1)
+    size_locs.first.uri.should end_with("/array.cr")
+
+    empty_line = lines.index!(&.includes?("maybe.empty?"))
+    empty_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, empty_line, lines[empty_line].index!("empty?"), query).not_nil!
+    empty_locs.first.uri.should end_with("/string.cr")
+  end
 end

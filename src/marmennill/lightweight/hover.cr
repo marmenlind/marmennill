@@ -124,29 +124,32 @@ module Marmennill::Lightweight
 
     private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, @query, filename: @filename, read_source: @read_source)
-      block_call = call && call.name == method_name && (call.block || call.block_arg)
-      type_names = ["::"] if call && call.name == method_name && !call.obj && (call.global? || type_names.empty?)
+      effective_name = !method_name.ends_with?("=") && call.try(&.name) == "#{method_name}=" ? "#{method_name}=" : method_name
+      block_call = call && call.name == effective_name && (call.block || call.block_arg)
+      type_names = ["::"] if call && call.name == effective_name && !call.obj && (call.global? || type_names.empty?)
       arm_results = [] of Array(String)
       matches = type_names.map do |type_name|
         methods = if block_call && call && inference
                     @query.applicable_block_methods(type_name, call, class_method: class_method) { |arg| inference.infer_types(arg) }
                   else
                     found = if type_name == "::"
-                              @query.top_level_methods.select { |method| method.name == method_name }
+                              @query.top_level_methods.select { |method| method.name == effective_name }
+                            elsif effective_name != method_name
+                              @query.methods_named(type_name, effective_name, class_method: class_method)
                             else
                               @query.methods_named(type_name, method_name, class_method: class_method) +
                                 @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
                             end
-                    if call && inference && call.name == method_name
+                    if call && inference && call.name == effective_name
                       inference.applicable_methods(found, type_name, call)
                     else
                       found
                     end
                   end
-        single_target = !!(call && inference && call.name == method_name && type_names.size > 1 && methods.size == 1 && methods.first.name == method_name)
+        single_target = !!(call && inference && call.name == effective_name && type_names.size > 1 && methods.size == 1 && methods.first.name == effective_name)
         entries = methods.map do |method|
           inferred_return = nil.as(String?)
-          if call && inference && call.name == method_name
+          if call && inference && call.name == effective_name
             specialize = inference.specialize_call_return?(method, call, type_name)
             source_result = methods.size == 1 && method.return_type.nil?
             if specialize || single_target || source_result
