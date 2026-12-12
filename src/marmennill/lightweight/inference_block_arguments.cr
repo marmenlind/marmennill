@@ -1,58 +1,54 @@
 module Marmennill::Lightweight
   class Inference
-    private def seed_block_arg_types(node : Crystal::Call, block : Crystal::Block, object_types : Array(String)? = nil, method : MethodInfo? = nil, *, inputs : Array(Array(String))? = nil) : Array(String)
-      return [] of String if block.args.empty?
+    private def with_call_block(node : Crystal::Call, &)
+      if block = node.block
+        yield block, block.body
+      elsif proc_lit = node.block_arg.as?(Crystal::ProcLiteral)
+        yield proc_lit, proc_lit.def.body
+      end
+    end
+
+    private def seed_block_arg_types(node : Crystal::Call, block, object_types : Array(String)? = nil, method : MethodInfo? = nil, *, inputs : Array(Array(String))? = nil) : Array(String)
+      case block
+      when Crystal::ProcLiteral
+        seed_declared_arg_types(block.def)
+        params = block.def.args.map { |arg| {arg.name, !arg.restriction.nil?} }
+        splat_index = block.def.splat_index
+        unpacks = nil
+      when Crystal::Block
+        params = block.args.map { |arg| {arg.name, false} }
+        splat_index = block.splat_index
+        unpacks = block.unpacks
+      else
+        return [] of String
+      end
+      return [] of String if params.empty?
 
       arg_types = inputs || block_argument_types(node, object_types, method)
-      self_exact = if (node.name == "tap" || node.name == "try") && (obj = node.obj)
-                     exact_types(obj).reject(&.==("Nil")).to_set
-                   else
-                     Set(String).new
-                   end
-
-      if block.args.size > 1 && arg_types.size == 1 && !block.splat_index
+      if params.size > 1 && arg_types.size == 1 && !splat_index
         arg_types = tuple_block_inputs(arg_types.first) || arg_types
       end
+      self_exact = if (node.name == "tap" || node.name == "try") && (obj = node.obj)
+                     exact_types(obj).reject(&.==("Nil")).to_set
+                   end
 
       names = [] of String
-      block.args.each_with_index do |arg, index|
+      params.each_with_index do |(param_name, restricted), index|
         types = arg_types[index]? || [] of String
-        if arg.name.empty?
-          if unpacked = block.unpacks.try(&.[index]?)
-            sub_names = unpacked.expressions.compact_map { |exp| exp.as?(Crystal::Var).try(&.name) }
+        if param_name.empty?
+          if unpacked = unpacks.try(&.[index]?)
             element_types = tuple_block_inputs(types) || [] of Array(String)
-            sub_names.each_with_index do |sub_name, sub_index|
+            unpacked.expressions.each_with_index do |exp, sub_index|
+              next unless sub_name = exp.as?(Crystal::Var).try(&.name)
               set_local_types(sub_name, element_types[sub_index]? || [] of String)
               names << sub_name
             end
           end
         else
-          set_local_types(arg.name, types, index == 0 ? self_exact : nil)
-          names << arg.name
+          names << param_name
+          next if restricted
+          set_local_types(param_name, types, index == 0 ? self_exact : nil)
         end
-      end
-      names
-    end
-
-    private def seed_proc_block_arg_types(node : Crystal::Call, proc_node : Crystal::ProcLiteral, object_types : Array(String)? = nil, method : MethodInfo? = nil) : Array(String)
-      proc_def = proc_node.def
-      seed_declared_arg_types(proc_def)
-      return [] of String if proc_def.args.empty?
-
-      arg_types = block_argument_types(node, object_types, method)
-      self_exact = if (node.name == "tap" || node.name == "try") && (obj = node.obj)
-                     exact_types(obj).reject(&.==("Nil")).to_set
-                   else
-                     Set(String).new
-                   end
-
-      names = [] of String
-      proc_def.args.each_with_index do |arg, index|
-        next if arg.name.empty?
-        names << arg.name
-        next if arg.restriction
-        types = arg_types[index]? || [] of String
-        set_local_types(arg.name, types, index == 0 ? self_exact : nil)
       end
       names
     end

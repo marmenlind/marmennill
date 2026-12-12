@@ -224,7 +224,7 @@ module Marmennill::Lightweight
       is_cvar = Resolver.class_var_name?(var_name)
       inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
       owner = inference.try(&.current_type_name).try(&.partition('(').first)
-      owners = owner ? collect_owner_family(owner, var_name, is_cvar, query) : nil
+      owners = owner ? query.var_owner_family(owner, var_name, class_var: is_cvar) : nil
 
       decl_spans = [] of DetachedSpan
       assign_spans = [] of DetachedSpan
@@ -260,26 +260,6 @@ module Marmennill::Lightweight
         decl_spans.each { |sp| add_span(result, sp) }
       end
       sort_locations(result)
-    end
-
-    private def collect_owner_family(owner : String, var_name : String, is_cvar : Bool, query : Query) : Set(String)
-      owner_is_module = query.find_type(owner).try(&.kind.module?) == true
-      follow_ancestor = ->(info : TypeInfo) { owner_is_module && type_defines_var?(info, var_name, is_cvar) }
-      query.type_family([owner], follow_ancestor: follow_ancestor)
-    end
-
-    private def type_defines_var?(info : TypeInfo, var_name : String, is_cvar : Bool) : Bool
-      if is_cvar
-        info.class_vars.has_key?(var_name) ||
-          info.unverified_ivars.try(&.includes?(var_name)) == true ||
-          info.methods.any? { |m| m.class_method && m.backing_ivar == var_name }
-      else
-        info.ivars.has_key?(var_name) ||
-          info.shorthand_ivars.try(&.has_key?(var_name)) == true ||
-          info.declared_ivars.try(&.has_key?(var_name)) == true ||
-          info.unverified_ivars.try(&.includes?(var_name)) == true ||
-          info.methods.any? { |m| !m.class_method && m.backing_ivar == var_name }
-      end
     end
 
     private class VarRefCollector < Crystal::Visitor
@@ -368,7 +348,6 @@ module Marmennill::Lightweight
       end
 
       private def arg_matches_var?(loc : Crystal::Location) : Bool
-        stripped = @var_name.lchop("@@").lchop('@')
         line = @lines[loc.line_number - 1]? || return false
         col0 = loc.column_number - 1
         return false if col0 < 0 || col0 >= line.size
@@ -779,7 +758,6 @@ module Marmennill::Lightweight
       return [] of LSP::Location if target_keys.empty?
 
       result = {} of SpanKey => LSP::Location
-      decl_line_keys = decl_spans.map { |d| {d.file, d.start_line} }.to_set
 
       # Seed with compiled DetachedSnapshot edges when buffer & saved state are clean,
       # then supplement via cached lightweight scan so uncompiled methods, macro

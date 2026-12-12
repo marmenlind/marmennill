@@ -134,7 +134,9 @@ module Marmennill::Lightweight
       call.obj.try { |obj| process_node(obj, apply_cursor_bounds: false) }
       call.args.each { |arg| process_node(arg, apply_cursor_bounds: false) }
       call.named_args.try &.each { |arg| process_node(arg.value, apply_cursor_bounds: false) }
-      call.block_arg.try { |arg| process_node(arg, apply_cursor_bounds: false) }
+      if (block_arg = call.block_arg) && !block_arg.is_a?(Crystal::ProcLiteral)
+        process_node(block_arg, apply_cursor_bounds: false)
+      end
       if (replay = @call_replay) && replay.calls.delete(call.object_id)
         without_pending_calls { record_call_site_arguments(call, replay.seed, replay.site) }
       end

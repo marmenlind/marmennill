@@ -579,4 +579,70 @@ describe "query lookup caching and delegation" do
     inf_multiline.not_nil!.types_for("value").should eq(["String"])
     caller_lookups.should be > 0
   end
+
+  it "resolves variable owner families and seeds &-> proc block arguments into callees" do
+    source = <<-CRYSTAL
+      module Mixin
+        def touch
+          @shared
+          @mixin_only = 1
+        end
+      end
+
+      class DefiningBase
+        @shared : String = "ok"
+      end
+
+      class FirstChild < DefiningBase
+        include Mixin
+      end
+
+      class SiblingChild < DefiningBase
+      end
+
+      class PlainBase
+      end
+
+      class PlainFirst < PlainBase
+        include Mixin
+      end
+
+      class PlainSibling < PlainBase
+      end
+
+      class Parcel
+      end
+
+      class Runner
+        def with_parcel(&)
+          yield Parcel.new
+        end
+
+        def inspect_item(value)
+          value
+        end
+
+        def run
+          with_parcel &->(item) { inspect_item(item) }
+        end
+      end
+    CRYSTAL
+
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/family.cr").not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
+
+    shared_family = query.var_owner_family("Mixin", "@shared", class_var: false)
+    shared_family.should contain("DefiningBase")
+    shared_family.should contain("SiblingChild")
+
+    mixin_only_family = query.var_owner_family("Mixin", "@mixin_only", class_var: false)
+    mixin_only_family.should contain("PlainFirst")
+    mixin_only_family.should_not contain("PlainSibling")
+
+    lines = source.lines
+    row = lines.index!(&.strip.==("value"))
+    inf = Marmennill::Lightweight::Inference.for(source, row + 1, lines[row].index!("value") + 1, query, filename: "/tmp/family.cr")
+    inf.should_not be_nil
+    inf.not_nil!.types_for("value").should eq(["Parcel"])
+  end
 end

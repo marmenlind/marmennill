@@ -1,4 +1,5 @@
 require "lsp/server"
+require "../broken_source_fixer"
 require "../completion_context"
 require "../source_mask"
 require "./inference"
@@ -83,31 +84,7 @@ module Marmennill::Lightweight
       seen = Set(String).new
 
       if @context.trigger_character == "@"
-        # The replace range now includes the sigil, so the fragment does
-        # too: strip it before matching against the bare ivar names.
-        fragment = fragment.lchop('@').lchop('@')
-        inference = Inference.for(@source, @line_number + 1, @context.analysis_column + 1, @query, filename: @filename, ast: @parsed_ast)
-        if inference
-          inference.instance_var_types.each_key do |name|
-            next unless name.lchop('@').starts_with?(fragment)
-            next if seen.includes?(name)
-            seen << name
-            items << variable_completion_item(name, kind: LSP::CompletionItemKind::Field, detail: "#{name} : #{inference.types_for_instance_var(name).uniq.join(" | ")}", insert_text: name)
-          end
-
-          inference.class_var_types.each_key do |name|
-            next unless name.lchop("@@").starts_with?(fragment)
-            next if seen.includes?(name)
-            seen << name
-            items << variable_completion_item(name, kind: LSP::CompletionItemKind::Field, detail: "#{name} : #{inference.types_for_class_var(name).uniq.join(" | ")}", insert_text: name)
-          end
-
-          return items
-        end
-
-        # A lone `@` does not parse (the buffer may be mid-edit): fall back
-        # to scanning ivar/class-var names in the source.
-        return ivar_names_from_source(fragment)
+        return complete_fields(fragment)
       end
 
       if @context.trigger_character == ":" || fragment[0]?.try(&.ascii_uppercase?)
@@ -125,7 +102,7 @@ module Marmennill::Lightweight
               next if seen.includes?(type_name)
               seen << type_name
               if type = @query.find_type(type_name)
-                items << scoped_type_completion_item(type)
+                items << type_completion_item(type, scoped: true)
               else
                 # Enum members and other constants are subtypes without
                 # their own TypeInfo: offer a plain constant item.
@@ -252,39 +229,18 @@ module Marmennill::Lightweight
       )
     end
 
-    private def scoped_type_completion_item(type : TypeInfo) : LSP::CompletionItem
-      short_name = type.name.split("::").last
+    private def type_completion_item(type : TypeInfo, *, scoped : Bool = false) : LSP::CompletionItem
+      insert = scoped ? type.name.split("::").last : type.name
       LSP::CompletionItem.new(
         label: type.name,
-        insert_text: short_name,
-        filter_text: short_name,
+        insert_text: insert,
+        filter_text: insert,
         detail: type.kind.to_s,
         kind: type_completion_kind(type.kind),
-        sort_text: short_name,
+        sort_text: insert,
         text_edit: LSP::TextEdit.new(
           range: @context.completion_range(@line_number),
-          new_text: short_name,
-        ),
-        documentation: type.doc.try { |doc|
-          LSP::MarkupContent.new(
-            kind: LSP::MarkupKind::MarkDown,
-            value: doc,
-          )
-        },
-      )
-    end
-
-    private def type_completion_item(type : TypeInfo) : LSP::CompletionItem
-      LSP::CompletionItem.new(
-        label: type.name,
-        insert_text: type.name,
-        filter_text: type.name,
-        detail: type.kind.to_s,
-        kind: type_completion_kind(type.kind),
-        sort_text: type.name,
-        text_edit: LSP::TextEdit.new(
-          range: @context.completion_range(@line_number),
-          new_text: type.name,
+          new_text: insert,
         ),
         documentation: type.doc.try { |doc|
           LSP::MarkupContent.new(
@@ -304,18 +260,48 @@ module Marmennill::Lightweight
       class_method ? "self : #{type_names.uniq.join(" | ")}.class" : "self : #{type_names.uniq.join(" | ")}"
     end
 
-    # Best-effort ivar/class-var completion when the buffer does not parse.
-    private def ivar_names_from_source(fragment : String) : Array(LSP::CompletionItem)
-      items = [] of LSP::CompletionItem
-      seen = Set(String).new
-      @source.scan(/@@?[a-zA-Z_]\w*/).each do |match|
-        name = match[0]
-        next unless name.lchop('@').starts_with?(fragment) || name.lchop("@@").starts_with?(fragment)
-        next if seen.includes?(name)
-        seen << name
-        items << variable_completion_item(name, kind: LSP::CompletionItemKind::Field, detail: name, insert_text: name)
+    private def complete_fields(raw_fragment : String) : Array(LSP::CompletionItem)
+      class_var_only = raw_fragment.starts_with?("@@")
+      fragment = raw_fragment.lchop('@').lchop('@')
+      inference = Inference.for(@source, @line_number + 1, @context.analysis_column + 1, @query, filename: @filename, ast: @parsed_ast)
+      unless inference
+        lines = @source.lines(chomp: false)
+        line = lines[@line_number]? || return [] of LSP::CompletionItem
+        prefix = lines.first(@line_number).join + line[0...@context.replace_start] + (class_var_only ? "@@placeholder" : "@placeholder")
+        fixed_prefix = Marmennill::BrokenSourceFixer.fix(prefix, cursor_line: @line_number)
+        inference = Inference.for(fixed_prefix, @line_number + 1, @context.analysis_column + 1, @query, filename: @filename)
       end
-      items
+      return [] of LSP::CompletionItem unless inference
+
+      include_ivars = !class_var_only && !inference.class_method_context?
+      owner = inference.current_type_name
+      if path = inference.current_def.try(&.receiver).as?(Crystal::Path)
+        owner = @query.resolve_type_name(path.to_s, namespace: owner) || path.to_s.lchop("::")
+      end
+
+      fields = {} of String => Array(String)
+      if owner
+        fields.merge!(@query.visible_fields_for(owner, class_var: false)) if include_ivars
+        fields.merge!(@query.visible_fields_for(owner, class_var: true))
+      end
+      if owner == inference.current_type_name
+        if include_ivars
+          inference.instance_var_types.each do |name, types|
+            fields[name] = types unless types.empty? && fields.has_key?(name)
+          end
+        end
+        inference.class_var_types.each do |name, types|
+          fields[name] = types unless types.empty? && fields.has_key?(name)
+        end
+      end
+
+      fields.compact_map do |name, types|
+        next unless name.starts_with?("@@") || include_ivars
+        next unless name.lchop('@').lchop('@').starts_with?(fragment)
+        normalized = types.flat_map { |type| TypeUtils.expand_type_names(type) }.map(&.lchop("::")).uniq
+        detail = normalized.empty? ? name : "#{name} : #{normalized.join(" | ")}"
+        variable_completion_item(name, kind: LSP::CompletionItemKind::Field, detail: detail, insert_text: name)
+      end
     end
 
     private def current_fragment : String

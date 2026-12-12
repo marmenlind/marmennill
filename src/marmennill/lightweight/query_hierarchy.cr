@@ -153,6 +153,11 @@ module Marmennill::Lightweight
       end
     end
 
+    def var_owner_family(owner : String, var_name : String, *, class_var : Bool) : Set(String)
+      from_module = find_type(owner).try(&.kind.module?) || false
+      type_family([owner], follow_ancestor: ->(info : TypeInfo) { from_module && info.defines_var?(var_name, class_var: class_var) })
+    end
+
     def class_method_receiver_short_names(owners : Array(String)) : Set(String)
       type_family(owners, include_aliases: true).to_set { |name| name.rpartition("::").last }
     end

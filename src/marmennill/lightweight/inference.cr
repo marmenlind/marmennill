@@ -617,11 +617,9 @@ module Marmennill::Lightweight
 
     private def process_call(node : Crystal::Call, *, apply_cursor_bounds : Bool)
       if apply_cursor_bounds
-        if object = node.obj
-          if contains_cursor?(object)
-            process_node(object, apply_cursor_bounds: true)
-            return
-          end
+        if (object = node.obj) && contains_cursor?(object)
+          process_node(object, apply_cursor_bounds: true)
+          return
         end
 
         (node.args + (node.named_args || [] of Crystal::NamedArgument)).each do |arg|
@@ -631,34 +629,28 @@ module Marmennill::Lightweight
           end
         end
 
-        if (block_arg = node.block_arg) && contains_cursor?(block_arg)
-          if proc_lit = block_arg.as?(Crystal::ProcLiteral)
-            without_pending_calls { seed_proc_block_arg_types(node, proc_lit) }
-            process_node(proc_lit.def.body, apply_cursor_bounds: true)
-            return
-          end
+        if (block_arg = node.block_arg) && !block_arg.is_a?(Crystal::ProcLiteral) && contains_cursor?(block_arg)
           process_node(block_arg, apply_cursor_bounds: true)
           return
         end
       end
 
-      block = node.block
-      return unless block
-      # A block before the cursor still assigns locals/ivars the cursor can
-      # see; only a block *after* the cursor is out of scope.
-      return unless !apply_cursor_bounds || block_contains_cursor?(block) || before_cursor?(node)
+      with_call_block(node) do |block, body|
+        in_block = block.is_a?(Crystal::Block) ? block_contains_cursor?(block) : contains_cursor?(block)
+        return unless !apply_cursor_bounds || in_block || before_cursor?(node)
 
-      saved_local_types = @local_types.dup
-      saved_exact_locals = @exact_locals.dup
-      seeded_arg_names = without_pending_calls { seed_block_arg_types(node, block) }
-      process_node(block.body, apply_cursor_bounds: apply_cursor_bounds)
-      unless apply_cursor_bounds && block_contains_cursor?(block)
-        seeded_arg_names.each do |name|
-          @local_types.delete(name)
-          @exact_locals.delete(name)
+        saved_local_types = @local_types.dup
+        saved_exact_locals = @exact_locals.dup
+        seeded_arg_names = without_pending_calls { seed_block_arg_types(node, block) }
+        process_node(body, apply_cursor_bounds: apply_cursor_bounds)
+        unless apply_cursor_bounds && in_block
+          seeded_arg_names.each do |name|
+            @local_types.delete(name)
+            @exact_locals.delete(name)
+          end
+          @exact_locals = merge_branch_exact_types(saved_local_types, saved_local_types, @local_types, saved_exact_locals, saved_exact_locals, @exact_locals)
+          @local_types = saved_local_types.merge(@local_types) { |_, old_value, new_value| old_value | new_value }
         end
-        @exact_locals = merge_branch_exact_types(saved_local_types, saved_local_types, @local_types, saved_exact_locals, saved_exact_locals, @exact_locals)
-        @local_types = saved_local_types.merge(@local_types) { |_, old_value, new_value| old_value | new_value }
       end
     end
 
@@ -780,19 +772,22 @@ module Marmennill::Lightweight
       bindings.transform_values { |types| join_union_types(types) }
     end
 
+    def call_site_return_types(method : MethodInfo, call : Crystal::Call, receiver : String, read_source : Proc(String, String?)?, *, single_method : Bool, include_declared : Bool = false) : Array(String)
+      specialize = specialize_call_return?(method, call, receiver)
+      source_result = single_method && method.return_type.nil?
+      return [] of String unless specialize || include_declared || source_result
+      types = specialize || include_declared ? method_return_types(method, call, receiver) : [] of String
+      if types.empty? && source_result && !method.abstract_def
+        types = source_call_return_types(method, call, receiver, read_source)
+      end
+      types
+    end
+
     private def block_output_types(call : Crystal::Call, receiver : String, method : MethodInfo) : Array(String)
-      if block = call.block
-        return infer_block_result_types(call, block, [receiver], method)
+      with_call_block(call) do |block, body|
+        return infer_block_result_types(call, block, body, [receiver], method)
       end
       case arg = call.block_arg
-      when Crystal::ProcLiteral
-        saved_state = current_state
-        begin
-          seed_proc_block_arg_types(call, arg, [receiver], method)
-          infer_expression_result_types(arg.def.body)
-        ensure
-          restore_state(saved_state)
-        end
       when Crystal::ProcPointer
         infer_types(arg)
       when Crystal::ASTNode
@@ -935,11 +930,7 @@ module Marmennill::Lightweight
       if node.name != "new" && (object = node.obj)
         if resolved = type_expression_name(object)
           found = @query.methods_named(resolved, node.name, class_method: true)
-          applicable = applicable_methods(found, resolved, node)
-          types = applicable.flat_map { |method| method_return_types(method, node, resolved) }
-          if types.empty? && applicable.size == 1
-            types = inferred_unannotated_return_types(applicable.first, node, resolved)
-          end
+          types = resolved_call_return_types(applicable_methods(found, resolved, node), node, resolved)
           return types.uniq unless types.empty?
         elsif meta_targets = metaclass_receiver_types(object)
           types = meta_targets.flat_map do |target|
@@ -969,26 +960,9 @@ module Marmennill::Lightweight
                               @query.methods_named(type_name, node.name, class_method: true)
                       applicable_methods(found, type_name, node)
                     end
-          type_returns = [] of String
-          methods.each do |method|
-            type_returns.concat(method_return_types(method, node, type_name))
-          end
-          if type_returns.empty? && !binary_arg_types && methods.size == 1
-            type_returns.concat(inferred_unannotated_return_types(methods.first, node, type_name))
-          end
-          if type_returns.empty? && !binary_arg_types && @query.abstract_or_module?(type_name)
-            dispatched = @query.dispatch_methods(type_name, node.name, class_method: false) do |candidates, owner|
-              applicable_methods(candidates, owner, node)
-            end
-            dispatched.group_by(&.owner).each do |owner, owner_methods|
-              owner_methods.each do |method|
-                m_types = method_return_types(method, node, owner)
-                if m_types.empty? && owner_methods.size == 1
-                  m_types = inferred_unannotated_return_types(method, node, owner)
-                end
-                type_returns.concat(m_types)
-              end
-            end
+          type_returns = resolved_call_return_types(methods, node, type_name, allow_unannotated: !binary_arg_types)
+          if type_returns.empty? && !binary_arg_types
+            type_returns = dispatched_call_return_types(type_name, node)
           end
           return_types.concat(type_returns)
         end
@@ -998,25 +972,9 @@ module Marmennill::Lightweight
           found = @query.methods_named(type_name, node.name, class_method: class_method_context?)
           applicable = applicable_methods(found, type_name, node)
           local_method = applicable.first if applicable.size == 1
-          applicable.each do |method|
-            return_types.concat(method_return_types(method, node, type_name))
-          end
-          if return_types.empty? && local_method
-            return_types.concat(inferred_unannotated_return_types(local_method, node, type_name))
-          end
-          if return_types.empty? && !class_method_context? && @query.abstract_or_module?(type_name)
-            dispatched = @query.dispatch_methods(type_name, node.name, class_method: false) do |candidates, owner|
-              applicable_methods(candidates, owner, node)
-            end
-            dispatched.group_by(&.owner).each do |owner, methods|
-              methods.each do |method|
-                types = method_return_types(method, node, owner)
-                if types.empty? && methods.size == 1
-                  types = inferred_unannotated_return_types(method, node, owner)
-                end
-                return_types.concat(types)
-              end
-            end
+          return_types.concat(resolved_call_return_types(applicable, node, type_name))
+          if return_types.empty? && !class_method_context?
+            return_types.concat(dispatched_call_return_types(type_name, node))
           end
         end
 
@@ -1048,11 +1006,31 @@ module Marmennill::Lightweight
       # Unknown block-taking method (`@mutex.synchronize { ... }`): Crystal
       # yields return the block's value, so when the index records no
       # return type at all, fall back to the block's inferred result.
-      if return_types.empty? && (block = node.block)
-        return_types.concat(infer_block_result_types(node, block))
+      if return_types.empty?
+        with_call_block(node) do |block, body|
+          return_types.concat(infer_block_result_types(node, block, body))
+        end
       end
 
       return_types.uniq
+    end
+
+    private def resolved_call_return_types(methods : Array(MethodInfo), call : Crystal::Call, receiver : String, *, allow_unannotated : Bool = true) : Array(String)
+      types = methods.flat_map { |method| method_return_types(method, call, receiver) }
+      if types.empty? && allow_unannotated && methods.size == 1
+        types = inferred_unannotated_return_types(methods.first, call, receiver)
+      end
+      types
+    end
+
+    private def dispatched_call_return_types(type_name : String, call : Crystal::Call) : Array(String)
+      return [] of String unless @query.abstract_or_module?(type_name)
+      dispatched = @query.dispatch_methods(type_name, call.name, class_method: false) do |candidates, owner|
+        applicable_methods(candidates, owner, call)
+      end
+      dispatched.group_by(&.owner).flat_map do |owner, methods|
+        resolved_call_return_types(methods, call, owner)
+      end
     end
 
     private def inferred_unannotated_return_types(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
@@ -1168,11 +1146,11 @@ module Marmennill::Lightweight
       end
     end
 
-    private def infer_block_result_types(node : Crystal::Call, block : Crystal::Block, object_types : Array(String)? = nil, method : MethodInfo? = nil) : Array(String)
+    private def infer_block_result_types(node : Crystal::Call, block, body : Crystal::ASTNode = block.body, object_types : Array(String)? = nil, method : MethodInfo? = nil) : Array(String)
       saved_state = current_state
       begin
         seed_block_arg_types(node, block, object_types, method)
-        infer_expression_result_types(block.body)
+        infer_expression_result_types(body)
       ensure
         restore_state(saved_state)
       end
@@ -1817,12 +1795,12 @@ module Marmennill::Lightweight
           @instance_var_types[name] ||= @query.backing_ivar_types(type_name, name)
         end
         type.ivars.each do |name, type_names|
-          next if @instance_var_types.has_key?(name)
+          next if (existing = @instance_var_types[name]?) && !existing.empty?
           @instance_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(type_name) }.uniq
         end
       end
       type.class_vars.each do |name, type_names|
-        next if @class_var_types.has_key?(name)
+        next if (existing = @class_var_types[name]?) && !existing.empty?
         @class_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(type_name) }.uniq
       end
     end

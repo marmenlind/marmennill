@@ -863,13 +863,23 @@ module Marmennill::Lightweight
       return true unless positional = initializer.positional
       name = resolve_type_name_deep(initializer.type_name, owner, bindings: mapping)
       return false if !initializer.type_name.includes?('(') && name.includes?('(')
-      constructors = effective_constructors(name)
-      return false unless constructors
-      args = Array(Crystal::ASTNode).new(positional) { Crystal::Nop.new }
-      keywords = initializer.keywords.try(&.map { |key| Crystal::NamedArgument.new(key, Crystal::Nop.new) })
-      call = Crystal::Call.new(nil, "new", args, named_args: keywords)
-      matches = constructors.select(&.accepts?(call))
-      !matches.empty? && matches.all?(&.generated_new)
+      if constructors = effective_constructors(name)
+        args = Array(Crystal::ASTNode).new(positional) { Crystal::Nop.new }
+        keywords = initializer.keywords.try(&.map { |key| Crystal::NamedArgument.new(key, Crystal::Nop.new) })
+        call = Crystal::Call.new(nil, "new", args, named_args: keywords)
+        matches = constructors.select(&.accepts?(call))
+        !matches.empty? && matches.all?(&.generated_new)
+      else
+        positional.zero? && !initializer.keywords && unindexed_stdlib_container?(name)
+      end
+    end
+
+    private def unindexed_stdlib_container?(type_name : String) : Bool
+      return false if @secondary || @index.types.has_key?("Object")
+      base = type_name.partition('(').first
+      return false if resolve_type_entry(type_name) || resolve_type_entry(base)
+      return false unless base.in?("Array", "Deque", "Hash", "Set")
+      !TypeUtils.generic_type_arguments(type_name, base, base == "Hash" ? 2 : 1).nil?
     end
 
     private def type_overlaid?(type_name : String) : Bool
@@ -1100,7 +1110,7 @@ module Marmennill::Lightweight
 
     def instance_var_types_for(type_name : String, var_name : String) : Array(String)
       type_hierarchy_depths(type_name).each_key do |owner|
-        if types = vars_for(owner, class_var: false)[var_name]?
+        if (types = vars_for(owner, class_var: false)[var_name]?) && !types.empty?
           return types
         end
       end
@@ -1147,6 +1157,24 @@ module Marmennill::Lightweight
       vars_for(type_name, class_var: true)
     end
 
+    def visible_fields_for(type_name : String, *, class_var : Bool) : Hash(String, Array(String))
+      fields = {} of String => Array(String)
+      type_hierarchy_depths(type_name).each_key do |owner|
+        vars_for(owner, class_var: class_var).each do |name, types|
+          existing = fields[name]?
+          fields[name] = types if existing.nil? || (existing.empty? && !types.empty?)
+        end
+        template_owner = resolve_type_entry(owner).try(&.[1]) || owner
+        {@overlay, @index, @secondary}.each do |layer|
+          next unless layer && (info = layer.types[template_owner]?)
+          info.each_defined_var(class_var: class_var, include_readers: false) do |name|
+            fields[name] ||= [] of String
+          end
+        end
+      end
+      fields
+    end
+
     private def vars_for(type_name : String, *, class_var : Bool) : Hash(String, Array(String))
       if @summary && !type_overlaid?(type_name)
         summary_types_for(type_name).each do |summary_type|
@@ -1155,8 +1183,10 @@ module Marmennill::Lightweight
         end
       end
 
-      type = overlay_type(type_name) || @index.types[type_name]? || @secondary.try(&.types[type_name]?)
-      return {} of String => Array(String) unless type
+      entry = resolve_type_entry(type_name)
+      return {} of String => Array(String) unless entry
+      type, template_owner, mapping = entry
+      type = overlay_type(template_owner) || type
 
       vars = class_var ? type.class_vars : type.ivars
       result = vars.to_h do |name, types|
@@ -1164,7 +1194,11 @@ module Marmennill::Lightweight
           backed = backing_ivar_types(type_name, name)
           next {name, backed} if backed.any?(&.ends_with?('+'))
         end
-        {name, types.map { |t| resolve_type_name(t, namespace: type_name) || t }.uniq}
+        mapped = types.map do |raw|
+          substituted = mapping ? (substitute_type_vars(raw, mapping) || raw) : raw
+          resolve_type_name(substituted, namespace: template_owner) || substituted
+        end.uniq
+        {name, mapped}
       end
       unless class_var
         type.ivar_initializers.try(&.each_key do |name|
@@ -1177,7 +1211,7 @@ module Marmennill::Lightweight
           summary_vars = class_var ? summary_type.class_vars : summary_type.instance_vars
           next if summary_vars.empty?
           normalize_ivar_keys(summary_vars, class_var: class_var).each do |name, types|
-            next if result.has_key?(name)
+            next if (existing = result[name]?) && !existing.empty?
             next if !class_var && overlay && (overlay.unverified_ivars.try(&.includes?(name)) ||
                                               overlay.declared_ivars.try(&.has_key?(name)) ||
                                               overlay.shorthand_ivars.try(&.has_key?(name)) ||
@@ -1425,15 +1459,13 @@ module Marmennill::Lightweight
     end
 
     private def known_type_bases : Set(String)
-      @known_type_bases_cache ||= if (cache = @base_hierarchy) && (overlay = @overlay)
+      @known_type_bases_cache ||= if cache = @base_hierarchy
                                     base_bases, _ = cached_base_hierarchy(cache)
-                                    if overlay.types.each_key.all? { |name| base_bases.includes?(name.partition('(').first) }
+                                    if (overlay = @overlay).nil? || overlay.types.each_key.all? { |name| base_bases.includes?(name.partition('(').first) }
                                       base_bases
                                     else
                                       compute_known_type_bases(include_overlay: true)
                                     end
-                                  elsif (cache = @base_hierarchy) && @overlay.nil?
-                                    cached_base_hierarchy(cache)[0]
                                   else
                                     compute_known_type_bases(include_overlay: true)
                                   end
@@ -1481,7 +1513,7 @@ module Marmennill::Lightweight
           return false unless info.parent_types == base_info.parent_types
         when .class?, .struct?, .module?, .enum?
           if sup = info.superclass
-            base_sup = @index.types[name]?.try(&.superclass) || @secondary.try(&.types[name]?.try(&.superclass))
+            base_sup = base_info.superclass || @secondary.try(&.types[name]?.try(&.superclass))
             resolved_sup = resolve_reverse_parent_base(sup, name, base_bases, compiled_program, include_overlay: false)
             if base_sup
               resolved_base_sup = resolve_reverse_parent_base(base_sup, name, base_bases, compiled_program, include_overlay: false)

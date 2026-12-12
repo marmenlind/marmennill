@@ -228,37 +228,45 @@ module Marmennill::Lightweight
                     found
                   end
 
-        methods.each do |method|
-          if method.name == "new" && method.class_method && method.return_type.nil?
-            collected << type_name unless collected.includes?(type_name)
-            next
-          end
-          inferred = [] of String
-          if call && inference && call.name == method_name
-            specialize = inference.specialize_call_return?(method, call, type_name)
-            source_res = methods.size == 1 && method.return_type.nil?
-            if specialize || source_res
-              inferred = specialize ? inference.method_return_types(method, call, type_name) : [] of String
-              if inferred.empty? && source_res
-                inferred = inference.source_call_return_types(method, call, type_name, @read_source)
-              end
-            end
-          end
-          if !inferred.empty?
-            inferred.each { |t| collected << t unless collected.includes?(t) }
-          elsif rt = method.return_type
-            ns = method.original_owner || method.owner
-            TypeUtils.expand_type_names(rt).each do |part|
-              resolved_part = (part == "self" ? type_name : query.resolve_type_name_deep(part, ns, method.free_vars, preserve_root: true))
-              collected << resolved_part unless collected.includes?(resolved_part)
-            end
-          end
-        end
+        active_call = call if call && call.name == method_name
+        collect_method_return_types(collected, methods, type_name, active_call, inference, query, include_untyped_new: true)
       end
 
       return nil if collected.empty?
       ns = inference.try(&.current_type_name)
       locations_for_type_names(collected, query, namespace: ns, expand_aliases: true)
+    end
+
+    private def collect_method_return_types(
+      collected : Array(String),
+      methods : Array(MethodInfo),
+      receiver_type : String,
+      call : Crystal::Call?,
+      inference : Inference?,
+      query : Query,
+      *,
+      include_untyped_new : Bool = false,
+    ) : Nil
+      methods.each do |method|
+        if include_untyped_new && method.name == "new" && method.class_method && method.return_type.nil?
+          collected << receiver_type unless collected.includes?(receiver_type)
+          next
+        end
+        inferred = if call && inference
+                     inference.call_site_return_types(method, call, receiver_type, @read_source, single_method: methods.size == 1)
+                   else
+                     [] of String
+                   end
+        if !inferred.empty?
+          inferred.each { |type_name| collected << type_name unless collected.includes?(type_name) }
+        elsif return_type = method.return_type
+          ns = method.original_owner || method.owner
+          TypeUtils.expand_type_names(return_type).each do |part|
+            resolved_part = part == "self" ? receiver_type : query.resolve_type_name_deep(part, ns, method.free_vars, preserve_root: true)
+            collected << resolved_part unless collected.includes?(resolved_part)
+          end
+        end
+      end
     end
 
     private def top_level_return_types(method_name : String, query : Query) : Array(String)
@@ -275,28 +283,7 @@ module Marmennill::Lightweight
       inference = op_call.inference
       call = op_call.index_call || Crystal::Call.new(op_call.receiver, op_call.name, [op_call.argument]).at(op_call.location)
       matches.each do |receiver_type, methods|
-        methods.each do |m|
-          inferred = [] of String
-          if inference
-            specialize = inference.specialize_call_return?(m, call, receiver_type)
-            source_res = methods.size == 1 && m.return_type.nil?
-            if specialize || source_res
-              inferred = specialize ? inference.method_return_types(m, call, receiver_type) : [] of String
-              if inferred.empty? && source_res
-                inferred = inference.source_call_return_types(m, call, receiver_type, @read_source)
-              end
-            end
-          end
-          if !inferred.empty?
-            inferred.each { |t| collected << t unless collected.includes?(t) }
-          elsif rt = m.return_type
-            ns = m.original_owner || m.owner
-            TypeUtils.expand_type_names(rt).each do |part|
-              resolved_part = (part == "self" ? receiver_type : query.resolve_type_name_deep(part, ns, m.free_vars, preserve_root: true))
-              collected << resolved_part unless collected.includes?(resolved_part)
-            end
-          end
-        end
+        collect_method_return_types(collected, methods, receiver_type, call, inference, query)
       end
       return {nil, "unresolved binary operator return"} if collected.empty?
       ns = inference.try(&.current_type_name)

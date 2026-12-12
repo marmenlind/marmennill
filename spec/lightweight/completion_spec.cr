@@ -1484,10 +1484,13 @@ describe Marmennill::Lightweight::Completion do
       line_number = source.lines.index!(&.includes?("with_channel frame, &."))
       line = source.lines[line_number]
       fixed = Marmennill::BrokenSourceFixer.fix(source, cursor_line: line_number)
-      query = build_syntax_query(fixed)
+      index = Marmennill::Lightweight::Index.from_source(fixed).not_nil!
       context = Marmennill::CompletionContext.detect(line, line.size, prefix.empty? ? "." : "a").not_nil!
-      items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
-      items.map(&.insert_text).compact.should contain("basic_recover")
+      [nil, prelude_index].each do |prelude|
+        query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
+        items = Marmennill::Lightweight::Completion.complete(fixed, line_number, context, query).not_nil!
+        items.map(&.insert_text).compact.should contain("basic_recover")
+      end
     end
   end
 
@@ -1672,5 +1675,139 @@ describe Marmennill::Lightweight::Completion do
     multi_names.should contain("running?")
     multi_names.should_not contain("basic_recover")
     multi_names.should_not contain("other_only")
+  end
+
+  it "offers owner and ancestor fields while excluding unrelated classes, cursor tokens, and unverified factories" do
+    source = <<-CRYSTAL
+      class Vault
+        @local_secret : String = "secret"
+      end
+
+      class Ledger
+        @local_record : Int32 = 1
+
+        def read
+          @loc
+        end
+      end
+    CRYSTAL
+
+    query = build_syntax_query(source)
+    lines = source.lines(chomp: false)
+    line_number = lines.index! { |item| item.strip == "@loc" }
+    cursor = lines[line_number].index("@loc").not_nil! + 4
+    context = Marmennill::CompletionContext.detect(lines[line_number], cursor, "@").not_nil!
+    items = Marmennill::Lightweight::Completion.complete(source, line_number, context, query).not_nil!
+    items.map(&.insert_text).compact.should eq(["@local_record"])
+    item = items.first
+    item.detail.should eq("@local_record : Int32")
+    edit = item.text_edit.not_nil!
+    edit.new_text.should eq("@local_record")
+    lines[line_number][edit.range.start.character...edit.range.end.character].should eq("@loc")
+
+    inherited_source = <<-CRYSTAL
+      module Auditable
+        @local_audit = "ok"
+
+        def record_hit(key : String)
+          @local_hits[key] = 1
+        end
+      end
+
+      class BaseLedger
+        @local_base : String = "base"
+      end
+
+      class Vault
+        @local_secret : String = "secret"
+
+        def lock_key(key : String)
+          @local_locks[key] = 1
+        end
+      end
+
+      class ChildLedger < BaseLedger
+        include Auditable
+        @local_record : Int32 = 1
+
+        def read
+          @loc
+        end
+      end
+    CRYSTAL
+
+    inherited_query = build_syntax_query(inherited_source)
+    inherited_lines = inherited_source.lines(chomp: false)
+    inherited_line = inherited_lines.index! { |item| item.strip == "@loc" }
+    inherited_cursor = inherited_lines[inherited_line].index("@loc").not_nil! + 4
+    inherited_ctx = Marmennill::CompletionContext.detect(inherited_lines[inherited_line], inherited_cursor, "@").not_nil!
+    inherited_items = Marmennill::Lightweight::Completion.complete(inherited_source, inherited_line, inherited_ctx, inherited_query).not_nil!
+    inherited_names = inherited_items.map(&.insert_text).compact
+    inherited_names.should contain("@local_record")
+    inherited_names.should contain("@local_base")
+    inherited_names.should contain("@local_audit")
+    inherited_names.should contain("@local_hits")
+    inherited_names.should_not contain("@local_secret")
+    inherited_names.should_not contain("@local_locks")
+
+    cursor_only_source = <<-CRYSTAL
+      class Greeter
+        def demo
+          @zzz
+        end
+      end
+    CRYSTAL
+
+    cursor_only_query = build_syntax_query(cursor_only_source)
+    cursor_only_lines = cursor_only_source.lines(chomp: false)
+    cursor_only_line = cursor_only_lines.index! { |entry| entry.strip == "@zzz" }
+    cursor_only_ctx = Marmennill::CompletionContext.detect(cursor_only_lines[cursor_only_line], cursor_only_lines[cursor_only_line].size - 1, "@").not_nil!
+    Marmennill::Lightweight::Completion.complete(cursor_only_source, cursor_only_line, cursor_only_ctx, cursor_only_query).not_nil!.should be_empty
+
+    unverified_factory_source = <<-CRYSTAL
+      class Shelf
+        getter parcel
+
+        def initialize
+          @parcel = UnindexedFactory.new
+        end
+      end
+
+      Shelf.new.parcel.
+    CRYSTAL
+
+    fixed_factory = Marmennill::BrokenSourceFixer.fix(unverified_factory_source)
+    factory_query = build_syntax_query(fixed_factory)
+    factory_line = unverified_factory_source.lines.size - 1
+    factory_ctx = Marmennill::CompletionContext.detect(unverified_factory_source.lines[factory_line], unverified_factory_source.lines[factory_line].size, ".").not_nil!
+    Marmennill::Lightweight::Completion.complete(fixed_factory, factory_line, factory_ctx, factory_query).should be_nil
+  end
+
+  it "keeps class variable completion in the receiver hierarchy when the buffer is incomplete" do
+    source = <<-CRYSTAL
+      class Base
+        @@local_limit : Int32 = 1
+      end
+
+      class Unrelated
+        @@local_secret : String = "hidden"
+      end
+
+      class Worker < Base
+        @local_item : Int32 = 1
+        @@local_count : Int32 = 0
+
+        def self.read
+          @@loc
+        end
+      end
+    CRYSTAL
+
+    query = build_syntax_query(source)
+    line_number = source.lines.index! { |line| line.strip == "@@loc" }
+    line = source.lines[line_number]
+    context = Marmennill::CompletionContext.detect(line, line.size, "@").not_nil!
+    items = Marmennill::Lightweight::Completion.complete(source + "\n\"unfinished", line_number, context, query).not_nil!
+    items.map(&.insert_text).compact.sort.should eq(["@@local_count", "@@local_limit"])
   end
 end

@@ -134,33 +134,21 @@ module Marmennill::Lightweight
     end
 
     private def result_block_types(method, call, receiver) : Array(String)?
-      return unless call.block || call.block_arg
-      if block = call.block
+      with_call_block(call) do |block, body|
         state = current_state
         begin
           seed_block_arg_types(call, block, [receiver], method)
-          return unless ResultEffects.safe?(block.body)
-          return result_expression(block.body, [] of String)
+          return result_expression(body, [] of String) if ResultEffects.safe?(body)
         ensure
           restore_state(state)
         end
-      elsif proc_lit = call.block_arg.as?(Crystal::ProcLiteral)
-        state = current_state
-        begin
-          seed_proc_block_arg_types(call, proc_lit, [receiver], method)
-          return unless ResultEffects.safe?(proc_lit.def.body)
-          return result_expression(proc_lit.def.body, [] of String)
-        ensure
-          restore_state(state)
-        end
-      elsif arg = call.block_arg.as?(Crystal::Var)
-        if instantiated_block?(arg) && @result_yield_types
-          return @result_yield_types
-        end
+        return
+      end
+      if arg = call.block_arg.as?(Crystal::Var)
+        return @result_yield_types if instantiated_block?(arg) && @result_yield_types
         outputs = block_output_types(call, receiver, method)
         return outputs unless outputs.empty? || outputs.includes?("_")
       end
-      nil
     end
 
     private def instantiated_block?(arg : Crystal::Var) : Bool
@@ -294,10 +282,8 @@ module Marmennill::Lightweight
                    case target
                    when Crystal::Var
                      types_for(target.name)
-                   when Crystal::InstanceVar
-                     (@instance_var_types[target.name]? || @current_type_name.try { |n| @query.instance_var_types_for(n, target.name) }).try { |t| normalized_types(t) }
-                   when Crystal::ClassVar
-                     (@class_var_types[target.name]? || @current_type_name.try { |n| @query.class_var_types_for(n, target.name) }).try { |t| normalized_types(t) }
+                   when Crystal::InstanceVar, Crystal::ClassVar
+                     result_field_types(target)
                    end
                  else
                    cond_types
@@ -326,21 +312,16 @@ module Marmennill::Lightweight
         end
       end
 
-      if else_branch = node.else
-        if !target || !remaining || !remaining.empty?
-          restore_state(base)
-          set_reference_types(target, remaining) if target && remaining
-          else_types = result_expression(else_branch, returns, used: used) || return
-          if else_types != ["NoReturn"]
-            out_types |= else_types
-            live_states << current_state
-          end
-        end
-      elsif !node.exhaustive?
-        if !target || !remaining || !remaining.empty?
-          restore_state(base)
-          set_reference_types(target, remaining) if target && remaining
-          out_types |= ["Nil"]
+      if (node.else || !node.exhaustive?) && (!target || !remaining || !remaining.empty?)
+        restore_state(base)
+        set_reference_types(target, remaining) if target && remaining
+        else_types = if else_branch = node.else
+                       result_expression(else_branch, returns, used: used) || return
+                     else
+                       ["Nil"]
+                     end
+        if else_types != ["NoReturn"]
+          out_types |= else_types
           live_states << current_state
         end
       end
@@ -538,12 +519,8 @@ module Marmennill::Lightweight
       when Crystal::Var
         types = node.name == "self" ? result_self_types : types_for(node.name)
         types unless types.empty?
-      when Crystal::InstanceVar
-        types = @instance_var_types[node.name]? || @current_type_name.try { |name| @query.instance_var_types_for(name, node.name) }
-        normalized_types(types) if types && !types.empty?
-      when Crystal::ClassVar
-        types = @class_var_types[node.name]? || @current_type_name.try { |name| @query.class_var_types_for(name, node.name) }
-        normalized_types(types) if types && !types.empty?
+      when Crystal::InstanceVar, Crystal::ClassVar
+        result_field_types(node)
       when Crystal::Not, Crystal::IsA, Crystal::RespondsTo
         ["Bool"]
       when Crystal::SizeOf, Crystal::InstanceSizeOf, Crystal::AlignOf, Crystal::InstanceAlignOf, Crystal::OffsetOf
@@ -561,6 +538,14 @@ module Marmennill::Lightweight
         types = normalized_types(infer_types(node))
         types unless types.empty?
       end
+    end
+
+    private def result_field_types(node : Crystal::InstanceVar | Crystal::ClassVar) : Array(String)?
+      types = node.is_a?(Crystal::InstanceVar) ? @instance_var_types[node.name]? : @class_var_types[node.name]?
+      if (types.nil? || types.empty?) && (name = @current_type_name)
+        types = node.is_a?(Crystal::InstanceVar) ? @query.instance_var_types_for(name, node.name) : @query.class_var_types_for(name, node.name)
+      end
+      normalized_types(types) if types && !types.empty?
     end
 
     private def result_self_types

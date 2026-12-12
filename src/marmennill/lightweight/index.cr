@@ -296,6 +296,10 @@ module Marmennill::Lightweight
       @delegates = @delegates.dup
     end
 
+    def add_var_name(name : String, *, class_var : Bool = false) : Nil
+      (class_var ? @class_vars : @ivars)[name] ||= [] of String
+    end
+
     def add_var_type(name : String, type_name : String, *, class_var : Bool = false) : Nil
       append_unique_var(class_var ? @class_vars : @ivars, name, type_name)
     end
@@ -321,6 +325,27 @@ module Marmennill::Lightweight
 
     def mark_unverified_ivar(name : String) : Nil
       (@unverified_ivars ||= Set(String).new) << name
+    end
+
+    def each_defined_var(*, class_var : Bool, include_readers : Bool = true, & : String ->) : Nil
+      (class_var ? @class_vars : @ivars).each_key { |name| yield name }
+      {@declared_ivars, @shorthand_ivars}.each do |map|
+        map.try(&.each_key { |name| yield name if name.starts_with?("@@") == class_var })
+      end
+      @ivar_initializers.try(&.each_key { |name| yield name }) unless class_var
+      @unverified_ivars.try(&.each { |name| yield name if name.starts_with?("@@") == class_var })
+      if include_readers
+        @methods.each do |method|
+          yield method.backing_ivar.not_nil! if method.class_method == class_var && method.backing_ivar
+        end
+      end
+    end
+
+    def defines_var?(var_name : String, *, class_var : Bool) : Bool
+      each_defined_var(class_var: class_var) do |name|
+        return true if name == var_name
+      end
+      false
     end
 
     def add_declaration(location : Crystal::Location?, name_location : Crystal::Location?, name_end_location : Crystal::Location? = nil)
@@ -1085,6 +1110,14 @@ module Marmennill::Lightweight
 
       def visit(node : Crystal::Assign | Crystal::OpAssign)
         @index.index_ivar_assignment(node, @type)
+        if node.is_a?(Crystal::OpAssign) && (call = node.target.as?(Crystal::Call)) && call.name == "[]"
+          record_indexed_write(call.obj)
+        end
+        true
+      end
+
+      def visit(node : Crystal::Call)
+        record_indexed_write(node.obj) if node.name == "[]="
         true
       end
 
@@ -1129,6 +1162,12 @@ module Marmennill::Lightweight
       private def mark(target)
         if target.is_a?(Crystal::InstanceVar) || target.is_a?(Crystal::ClassVar)
           @type.mark_unverified_ivar(target.name)
+        end
+      end
+
+      private def record_indexed_write(target)
+        if target.is_a?(Crystal::InstanceVar) || target.is_a?(Crystal::ClassVar)
+          @type.add_var_name(target.name, class_var: target.is_a?(Crystal::ClassVar))
         end
       end
     end
@@ -1246,6 +1285,8 @@ module Marmennill::Lightweight
         if restriction
           record_info.add_var_type("@#{field_name}", restriction)
           record_info.add_declared_ivar("@#{field_name}", restriction)
+        else
+          record_info.add_var_name("@#{field_name}")
         end
         next if record_info.methods.any? { |m| m.name == field_name }
         record_info.methods << MethodInfo.new(
@@ -1292,10 +1333,11 @@ module Marmennill::Lightweight
       call.args.each do |arg|
         name, restriction = accessor_arg_info(arg)
         next unless name
+        field_name = class_method ? "@@#{name}" : "@#{name}"
+        type_info.add_var_name(field_name, class_var: class_method)
 
         if kind == "getter" || kind == "property"
           method_name = predicate ? "#{name}?" : name
-          field_name = class_method ? "@@#{name}" : "@#{name}"
           backing_ivar = call.block.nil? && !arg.is_a?(Crystal::Assign) ? field_name : nil
           backing_non_nil = !backing_ivar.nil? && base_name.ends_with?('!')
           method = MethodInfo.new(
