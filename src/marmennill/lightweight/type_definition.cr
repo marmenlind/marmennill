@@ -63,7 +63,7 @@ module Marmennill::Lightweight
       query = @query
       span = DocumentFacts.token_span(line, @column_number)
 
-      if query && (op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, query, mask, allow_preceding: span.nil?, filename: @filename))
+      if query && (op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, query, mask, allow_preceding: span.nil?, filename: @filename, read_source: @read_source))
         return type_defs_for_binary_operator(op_result[0], op_result[1], query)
       end
 
@@ -90,7 +90,7 @@ module Marmennill::Lightweight
 
       # `self`
       if token == "self"
-        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
+        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
           type_names, _ = inference.self_types
           unless type_names.empty?
             locs = locations_for_type_names(type_names, query, namespace: inference.current_type_name, expand_aliases: true)
@@ -126,7 +126,7 @@ module Marmennill::Lightweight
 
       # Instance var or class var
       if Resolver.instance_var_name?(token) || Resolver.class_var_name?(token)
-        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
+        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
           type_names = Resolver.class_var_name?(token) ? inference.types_for_class_var(token) : inference.types_for_instance_var(token)
           unless type_names.empty?
             locs = locations_for_type_names(type_names, query, namespace: inference.current_type_name, expand_aliases: true)
@@ -138,7 +138,7 @@ module Marmennill::Lightweight
 
       # Local, parameter, self-call, or top-level call
       if Resolver.local_name?(token)
-        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
+        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
           local_types = inference.types_for(token, at_cursor: true)
           unless local_types.empty?
             locs = locations_for_type_names(local_types, query, namespace: inference.current_type_name, expand_aliases: true)
@@ -160,7 +160,7 @@ module Marmennill::Lightweight
     end
 
     private def resolve_type_or_constant(type_token : String, start_index : Int32, query : Query) : {Array(LSP::Location)?, String}
-      inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
+      inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
       namespace = inference.try(&.current_type_name)
       resolved = query.resolve_type_name(type_token, namespace: namespace)
       return {nil, "unknown type '#{type_token}'"} unless resolved
@@ -272,15 +272,35 @@ module Marmennill::Lightweight
 
     private def type_defs_for_binary_operator(op_call : Resolver::OperatorCall, matches : Array({String, Array(MethodInfo)}), query : Query) : {Array(LSP::Location)?, String}
       collected = [] of String
-      matches.each do |_, methods|
+      inference = op_call.inference
+      call = op_call.index_call || Crystal::Call.new(op_call.receiver, op_call.name, [op_call.argument]).at(op_call.location)
+      matches.each do |receiver_type, methods|
         methods.each do |m|
-          if rt = m.return_type
-            TypeUtils.expand_type_names(rt).each { |t| collected << (t == "self" ? m.owner : t) }
+          inferred = [] of String
+          if inference
+            specialize = inference.specialize_call_return?(m, call, receiver_type)
+            source_res = methods.size == 1 && m.return_type.nil?
+            if specialize || source_res
+              inferred = specialize ? inference.method_return_types(m, call, receiver_type) : [] of String
+              if inferred.empty? && source_res
+                inferred = inference.source_call_return_types(m, call, receiver_type, @read_source)
+              end
+            end
+          end
+          if !inferred.empty?
+            inferred.each { |t| collected << t unless collected.includes?(t) }
+          elsif rt = m.return_type
+            ns = m.original_owner || m.owner
+            TypeUtils.expand_type_names(rt).each do |part|
+              resolved_part = (part == "self" ? receiver_type : query.resolve_type_name_deep(part, ns, m.free_vars, preserve_root: true))
+              collected << resolved_part unless collected.includes?(resolved_part)
+            end
           end
         end
       end
       return {nil, "unresolved binary operator return"} if collected.empty?
-      locs = locations_for_type_names(collected, query, expand_aliases: true)
+      ns = inference.try(&.current_type_name)
+      locs = locations_for_type_names(collected, query, namespace: ns, expand_aliases: true)
       {locs, locs ? "resolved operator typeDefinition" : "no operator return declarations"}
     end
 

@@ -50,9 +50,9 @@ module Marmennill::Lightweight
     end
 
     def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query, *, filename : String? = nil, read_source : Proc(String, String?)? = nil, ast : Crystal::ASTNode? = nil)
-      inference = Inference.for(source, line + 1, column + 2, query, filename: filename, ast: ast)
+      inference = Inference.for(source, line + 1, column + 2, query, filename: filename, ast: ast, read_source: read_source)
       call = call_at(inference, line + 1, column + 2)
-      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral))
+      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || (obj.is_a?(Crystal::Var) && obj.name.starts_with?("__arg")) || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral))
         types = inference.receiver_types(obj)
         return {types, inference.class_receiver?(obj.single_expression), call, inference} unless types.empty?
       end
@@ -539,7 +539,7 @@ module Marmennill::Lightweight
 
     OPERATOR_CHARS = {'<', '>', '=', '!', '+', '-', '*', '/', '%', '&', '|', '^', '~'}
 
-    record OperatorCall, receiver : Crystal::ASTNode, name : String, argument : Crystal::ASTNode, location : Crystal::Location, index_call : Crystal::Call? = nil
+    record OperatorCall, receiver : Crystal::ASTNode, name : String, argument : Crystal::ASTNode, location : Crystal::Location, index_call : Crystal::Call? = nil, inference : Inference? = nil
 
     class OperatorCallFinder < Crystal::Visitor
       getter call : OperatorCall?
@@ -572,7 +572,7 @@ module Marmennill::Lightweight
       end
     end
 
-    def binary_operator_at_cursor(source : String, line : String, line_number : Int32, column_number : Int32, query : Query, mask : SourceMask, *, allow_preceding : Bool = false, filename : String? = nil, ast : Crystal::ASTNode? = nil) : {OperatorCall, Array({String, Array(MethodInfo)})}?
+    def binary_operator_at_cursor(source : String, line : String, line_number : Int32, column_number : Int32, query : Query, mask : SourceMask, *, allow_preceding : Bool = false, filename : String? = nil, ast : Crystal::ASTNode? = nil, read_source : Proc(String, String?)? = nil) : {OperatorCall, Array({String, Array(MethodInfo)})}?
       return if line.empty?
       index = PositionUtils.utf16_to_char_index(line, column_number)
       op_index = if line[index]? == '[' || line[index]?.try(&.in?(OPERATOR_CHARS))
@@ -582,12 +582,13 @@ module Marmennill::Lightweight
                  end
       return unless op_index && !mask.comment_or_string?(line_number, op_index)
 
-      inference = Inference.for(source, line_number + 1, op_index + 1, query, filename: filename, ast: ast)
+      inference = Inference.for(source, line_number + 1, op_index + 1, query, filename: filename, ast: ast, read_source: read_source)
       return unless inference && (ast = inference.ast)
 
       finder = OperatorCallFinder.new(line_number + 1, op_index + 1)
       ast.accept(finder)
-      return unless op_call = finder.call
+      return unless found_call = finder.call
+      op_call = OperatorCall.new(found_call.receiver, found_call.name, found_call.argument, found_call.location, found_call.index_call, inference)
 
       receiver_types = inference.infer_types(op_call.receiver)
       matches = [] of {String, Array(MethodInfo)}

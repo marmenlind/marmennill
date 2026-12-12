@@ -85,6 +85,11 @@ module Marmennill::Lightweight
           collect_yield_inputs(node.else, collected)
           restore_state(base_state)
         end
+        if branch_exits?(node.then) && !branch_exits?(node.else)
+          apply_yield_condition(node.cond, truthy: !then_truthy)
+        elsif branch_exits?(node.else) && !branch_exits?(node.then)
+          apply_yield_condition(node.cond, truthy: then_truthy)
+        end
       when Crystal::Call
         if block = node.block
           saved_locals = @local_types.dup

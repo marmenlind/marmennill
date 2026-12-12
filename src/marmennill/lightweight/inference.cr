@@ -21,12 +21,14 @@ module Marmennill::Lightweight
     getter ast : Crystal::ASTNode? = nil
     @assignment_at_cursor : {String, Array(String)}? = nil
     @visiting_same_file_defs = Set(UInt64).new
+    @read_source : Proc(String, String?)? = nil
+    @implicit_obj_types : Array(String)? = nil
 
-    def self.for(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil, ast : Crystal::ASTNode? = nil) : self?
-      new(source, line, column, query, filename).run(ast)
+    def self.for(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil, ast : Crystal::ASTNode? = nil, read_source : Proc(String, String?)? = nil) : self?
+      new(source, line, column, query, filename, read_source).run(ast)
     end
 
-    def initialize(@source : String, @line : Int32, @column : Int32, @query : Query, @filename : String? = nil)
+    def initialize(@source : String, @line : Int32, @column : Int32, @query : Query, @filename : String? = nil, @read_source : Proc(String, String?)? = nil)
     end
 
     def run(ast : Crystal::ASTNode? = nil) : self?
@@ -250,7 +252,15 @@ module Marmennill::Lightweight
           process_node(value, apply_cursor_bounds: apply_cursor_bounds)
         end
         exact = target.is_a?(Crystal::Var | Crystal::Path) ? exact_types(value) : nil
-        record_assignment_types(target, assigned_types(value), exact)
+        assigned = assigned_types(value)
+        if @call_replay && (unseeded = @unseeded_caller_args) && target.is_a?(Crystal::Var)
+          if assigned.empty?
+            unseeded << target.name if uses_unseeded_var?(value, unseeded)
+          else
+            unseeded.delete(target.name)
+          end
+        end
+        record_assignment_types(target, assigned, exact)
       when Crystal::And, Crystal::Or
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
@@ -492,6 +502,12 @@ module Marmennill::Lightweight
         else
           infer_hash_literal_types(node)
         end
+      when Crystal::Not, Crystal::IsA, Crystal::RespondsTo
+        ["Bool"]
+      when Crystal::SizeOf, Crystal::InstanceSizeOf, Crystal::AlignOf, Crystal::InstanceAlignOf, Crystal::OffsetOf
+        ["Int32"]
+      when Crystal::ImplicitObj
+        @implicit_obj_types || [] of String
       when Crystal::NamedTupleLiteral
         infer_named_tuple_literal_types(node)
       when Crystal::Call
@@ -614,6 +630,16 @@ module Marmennill::Lightweight
             return
           end
         end
+
+        if (block_arg = node.block_arg) && contains_cursor?(block_arg)
+          if proc_lit = block_arg.as?(Crystal::ProcLiteral)
+            without_pending_calls { seed_proc_block_arg_types(node, proc_lit) }
+            process_node(proc_lit.def.body, apply_cursor_bounds: true)
+            return
+          end
+          process_node(block_arg, apply_cursor_bounds: true)
+          return
+        end
       end
 
       block = node.block
@@ -673,6 +699,7 @@ module Marmennill::Lightweight
     def specialize_call_return?(method : MethodInfo, call : Crystal::Call, receiver : String) : Bool
       has_block = !!(call.block || call.block_arg)
       return true if has_block && (method.returns_block || enumerable_block_method?(method))
+      return true if method.return_type.nil? && method.returned_arg
       !unbound_call_type_vars(method, call, receiver).empty?
     end
 
@@ -684,6 +711,10 @@ module Marmennill::Lightweight
         if types = enumerable_block_result(method, call, receiver)
           return types
         end
+      end
+      if method.return_type.nil? && (arg = method.returned_argument(call))
+        types = argument_value_types(arg)
+        return types unless types.empty?
       end
       return_type = method.return_type
       return [] of String unless return_type
@@ -755,7 +786,13 @@ module Marmennill::Lightweight
       end
       case arg = call.block_arg
       when Crystal::ProcLiteral
-        proc_literal_output_types(arg)
+        saved_state = current_state
+        begin
+          seed_proc_block_arg_types(call, arg, [receiver], method)
+          infer_expression_result_types(arg.def.body)
+        ensure
+          restore_state(saved_state)
+        end
       when Crystal::ProcPointer
         infer_types(arg)
       when Crystal::ASTNode
@@ -898,7 +935,11 @@ module Marmennill::Lightweight
       if node.name != "new" && (object = node.obj)
         if resolved = type_expression_name(object)
           found = @query.methods_named(resolved, node.name, class_method: true)
-          types = applicable_methods(found, resolved, node).flat_map { |method| method_return_types(method, node, resolved) }
+          applicable = applicable_methods(found, resolved, node)
+          types = applicable.flat_map { |method| method_return_types(method, node, resolved) }
+          if types.empty? && applicable.size == 1
+            types = inferred_unannotated_return_types(applicable.first, node, resolved)
+          end
           return types.uniq unless types.empty?
         elsif meta_targets = metaclass_receiver_types(object)
           types = meta_targets.flat_map do |target|
@@ -932,12 +973,21 @@ module Marmennill::Lightweight
           methods.each do |method|
             type_returns.concat(method_return_types(method, node, type_name))
           end
+          if type_returns.empty? && !binary_arg_types && methods.size == 1
+            type_returns.concat(inferred_unannotated_return_types(methods.first, node, type_name))
+          end
           if type_returns.empty? && !binary_arg_types && @query.abstract_or_module?(type_name)
             dispatched = @query.dispatch_methods(type_name, node.name, class_method: false) do |candidates, owner|
               applicable_methods(candidates, owner, node)
             end
-            dispatched.each do |method|
-              type_returns.concat(method_return_types(method, node, method.owner))
+            dispatched.group_by(&.owner).each do |owner, owner_methods|
+              owner_methods.each do |method|
+                m_types = method_return_types(method, node, owner)
+                if m_types.empty? && owner_methods.size == 1
+                  m_types = inferred_unannotated_return_types(method, node, owner)
+                end
+                type_returns.concat(m_types)
+              end
             end
           end
           return_types.concat(type_returns)
@@ -951,6 +1001,9 @@ module Marmennill::Lightweight
           applicable.each do |method|
             return_types.concat(method_return_types(method, node, type_name))
           end
+          if return_types.empty? && local_method
+            return_types.concat(inferred_unannotated_return_types(local_method, node, type_name))
+          end
           if return_types.empty? && !class_method_context? && @query.abstract_or_module?(type_name)
             dispatched = @query.dispatch_methods(type_name, node.name, class_method: false) do |candidates, owner|
               applicable_methods(candidates, owner, node)
@@ -958,8 +1011,8 @@ module Marmennill::Lightweight
             dispatched.group_by(&.owner).each do |owner, methods|
               methods.each do |method|
                 types = method_return_types(method, node, owner)
-                if types.empty? && methods.size == 1 && @filename && method.location.try(&.original_filename) == @filename
-                  types = same_file_call_return_types(method, node, owner)
+                if types.empty? && methods.size == 1
+                  types = inferred_unannotated_return_types(method, node, owner)
                 end
                 return_types.concat(types)
               end
@@ -1000,6 +1053,17 @@ module Marmennill::Lightweight
       end
 
       return_types.uniq
+    end
+
+    private def inferred_unannotated_return_types(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
+      return [] of String if call.block || call.block_arg || method.return_type || method.abstract_def || method.macro
+      if @read_source
+        source_call_return_types(method, call, receiver, @read_source)
+      elsif @filename && method.location.try(&.original_filename) == @filename
+        same_file_call_return_types(method, call, receiver)
+      else
+        [] of String
+      end
     end
 
     private def constructor_types(target : String, call : Crystal::Call) : Array(String)
@@ -1499,6 +1563,15 @@ module Marmennill::Lightweight
         process_node(subject)
         return
       end
+      if apply_cursor_bounds
+        node.whens.each do |arm|
+          if cond = arm.conds.find { |c| contains_cursor?(c) }
+            @implicit_obj_types = subject ? infer_types(subject) : nil
+            process_node(cond, apply_cursor_bounds: true)
+            return
+          end
+        end
+      end
 
       # `case target = node.target` executes the subject assignment once
       # before any branch: record it so the when-branch narrowing has
@@ -1788,10 +1861,16 @@ module Marmennill::Lightweight
         end
       elsif node.is_a?(Crystal::NamedArgument)
         return contains_cursor?(node.value)
+      elsif node.is_a?(Crystal::ProcLiteral)
+        return true if contains_cursor?(node.def.body)
       end
 
       start_loc = node.location
-      end_loc = node.end_location || start_loc
+      end_loc = node.end_location
+      if !end_loc && node.is_a?(Crystal::Call) && (nloc = node.name_location)
+        end_loc = Crystal::Location.new(nloc.filename, nloc.line_number, nloc.column_number + node.name.size)
+      end
+      end_loc ||= start_loc
       return false unless start_loc && end_loc
 
       compare_position(start_loc.line_number, start_loc.column_number, @line, @column) <= 0 &&

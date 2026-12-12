@@ -2855,4 +2855,210 @@ describe Marmennill::Workspace do
       rescue_list.items.map(&.insert_text).should contain("to_i64?")
     end
   end
+
+  it "propagates verified call exits, short-block receivers, enum base values, and multi-hop formal witnesses while preserving intentional_unknown" do
+    helper_source = <<-CRYSTAL
+      enum ReplyCode : UInt16
+        NotFound = 404_u16
+        Internal = 500_u16
+      end
+
+      abstract class AbstractSink
+        abstract def settle(tag : UInt64)
+        abstract def ambiguous(tag : UInt64)
+      end
+
+      class MemorySink < AbstractSink
+        def settle(tag : UInt64)
+          @last = tag
+          nil
+        end
+
+        def ambiguous(tag : UInt64)
+          external_unknown(tag)
+        end
+      end
+
+      struct RawSample
+        getter ticks : Int64
+
+        def initialize(@ticks : Int64)
+        end
+      end
+
+      struct SampleUsage
+        getter span : Int64
+
+        def initialize(raw)
+          @span = RawSample.scale(raw.ticks)
+        end
+      end
+
+      struct RawSample
+        def self.scale(ticks)
+          ticks * 1000_i64
+        end
+      end
+
+      class EntryItem
+        getter label : String
+        property limit : Int64?
+
+        def initialize(@label : String, @active : Bool = true)
+        end
+
+        def active? : Bool
+          @active
+        end
+      end
+
+      class VerifiedPipeline
+        def initialize(@sink : AbstractSink, @items : Array(EntryItem), @payload : String | Array(String) | Nil)
+        end
+
+        def items_list
+          case @payload
+          in String
+            [@payload]
+          in Array(String)
+            @payload
+          in Nil
+            nil
+          end
+        end
+
+        def non_exhaustive_tag(input : Int32 | String)
+          case input
+          when Int32
+            "num"
+          end
+        end
+
+        def close_with_ensure(code : ReplyCode)
+          case code
+          in ReplyCode::NotFound
+            @closed = true
+          in ReplyCode::Internal
+            @closed = false
+          end
+          nil
+        ensure
+          @cleaned = true
+        end
+
+        def check_code(code : ReplyCode) : Bool
+          case code
+          in .not_found?
+            true
+          in .internal?
+            false
+          end
+        end
+
+        def run_entry(entry : EntryItem)
+          step_one(entry)
+        end
+
+        private def step_one(entry)
+          label = entry.label
+          step_two(label)
+        end
+
+        private def step_two(label)
+          step_three(label)
+        end
+
+        private def step_three(text)
+          text.rindex(':')
+        end
+
+        def orphan_untyped(mystery)
+          mystery
+        end
+
+        def settle_sink
+          @sink.settle(1_u64)
+          @sink.ambiguous(1_u64)
+        end
+      end
+    CRYSTAL
+
+    main_source = <<-CRYSTAL
+      require "./verified_helper"
+
+      raw = RawSample.new(5_i64)
+      usage = SampleUsage.new(raw)
+      item = EntryItem.new("alpha:1")
+      item.limit = "12".to_i64?
+      pipe = VerifiedPipeline.new(MemorySink.new, [item], "aud")
+      list = pipe.items_list
+      if list
+        has_aud = list.includes?("aud")
+      end
+      choice = [1, "str"].first
+      maybe_tag = pipe.non_exhaustive_tag(choice)
+      pipe.close_with_ensure(ReplyCode::NotFound)
+      sink : AbstractSink = MemorySink.new
+      sink.settle(1_u64)
+      sink.ambiguous(1_u64)
+      items = [item]
+      picked = items.find(&.active?).try(&.label.split(":"))
+      code = ReplyCode::NotFound
+      raw_code = code.value
+      prefix = 16_u8
+      quotient = prefix // 8
+      bytes_len = sizeof(Int32) + 4
+      left = [1]
+      right = ["two"]
+      combined = left + right
+    CRYSTAL
+
+    with_workspace_document(main_source) do |server, workspace, main_uri|
+      helper_path = File.join(File.dirname(main_uri.decoded_path), "verified_helper.cr")
+      helper_uri = URI.parse("file://#{helper_path}")
+      File.write(helper_path, helper_source)
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(
+          uri: helper_uri.to_s,
+          language_id: "crystal",
+          version: 1,
+          text: helper_source,
+        ),
+      ))
+
+      hover_line = ->(u : URI, src : String, needle : String, token : String) do
+        row = src.lines.index!(&.includes?(needle))
+        col = src.lines[row].index!(token)
+        workspace.hover(server, u, LSP::Position.new(line: row, character: col)).try(&.contents.as(LSP::MarkupContent).value.lines[1])
+      end
+
+      tdef_lines = ->(u : URI, src : String, needle : String, token : String) do
+        row = src.lines.index!(&.includes?(needle))
+        col = src.lines[row].index!(token)
+        locs = workspace.type_definitions(server, u, LSP::Position.new(line: row, character: col)).as(Array(LSP::Location))
+        locs.map { |loc| File.basename(URI.parse(loc.uri).decoded_path) }.uniq.sort
+      end
+
+      hover_line.call(helper_uri, helper_source, "text.rindex(':')", "text").should eq("text : String")
+      hover_line.call(helper_uri, helper_source, "ticks * 1000_i64", "ticks").should eq("ticks : Int64")
+      hover_line.call(helper_uri, helper_source, "in .not_found?", "not_found?").not_nil!.should contain(": Bool")
+      hover_line.call(helper_uri, helper_source, "def orphan_untyped(mystery)", "mystery").should be_nil
+
+      hover_line.call(main_uri, main_source, "item.limit =", "limit").not_nil!.should contain(": Int64 | Nil")
+      hover_line.call(main_uri, main_source, "has_aud = list.includes?", "includes?").not_nil!.should contain(": Bool")
+      hover_line.call(main_uri, main_source, "maybe_tag = pipe.non_exhaustive_tag", "maybe_tag").should eq("maybe_tag : String | Nil")
+      hover_line.call(main_uri, main_source, "pipe.close_with_ensure", "close_with_ensure").not_nil!.should contain(": Nil")
+      hover_line.call(helper_uri, helper_source, "@sink.settle(1_u64)", "settle").should eq("AbstractSink#settle(tag : UInt64) : Nil")
+      hover_line.call(helper_uri, helper_source, "@sink.ambiguous(1_u64)", "ambiguous").should eq("AbstractSink#ambiguous(tag : UInt64)")
+      hover_line.call(main_uri, main_source, "picked = items.find(&.active?)", "active?").not_nil!.should contain(": Bool")
+      hover_line.call(main_uri, main_source, "picked = items.find(&.active?)", "picked").should eq("picked : Array(String) | Nil")
+      hover_line.call(main_uri, main_source, "raw_code = code.value", "raw_code").should eq("raw_code : UInt16")
+      hover_line.call(main_uri, main_source, "bytes_len = sizeof(Int32) + 4", "bytes_len").should eq("bytes_len : Int32")
+      hover_line.call(main_uri, main_source, "combined = left + right", "+").not_nil!.should contain(": Array(Int32 | String)")
+
+      tdef_lines.call(main_uri, main_source, "raw_code = code.value", "value").should contain("int.cr")
+      tdef_lines.call(main_uri, main_source, "quotient = prefix // 8", "//").should contain("int.cr")
+      tdef_lines.call(main_uri, main_source, "bytes_len = sizeof(Int32) + 4", "+").should contain("int.cr")
+    end
+  end
 end

@@ -1,6 +1,6 @@
 module Marmennill::Lightweight
   module ArgumentSeeding
-    MAX_WITNESS_DEPTH = 2
+    MAX_WITNESS_DEPTH = 4
     MAX_WITNESS_FILES = 12
     MAX_WITNESS_SITES = 24
 
@@ -46,10 +46,17 @@ module Marmennill::Lightweight
       end
 
       def visit(node : Crystal::Call)
-        return true unless node.name == @seed.definition.name && node.has_any_args? && @seed.method.accepts?(node)
+        target_name = @seed.definition.name
+        is_ctor = target_name == "initialize" && @seed.owner && !@seed.definition.receiver && node.name == "new"
+        return true unless (node.name == target_name || is_ctor) && node.has_any_args? && @seed.method.accepts?(node)
         @saw_call = true
-        return true if @seed.owner ? node.global? : node.obj
-        return true if @external && !node.obj && @namespace != @seed.owner
+        if is_ctor
+          return true if node.global?
+          return true if @external && !node.obj
+        else
+          return true if @seed.owner ? node.global? : node.obj
+          return true if @external && !node.obj && @namespace != @seed.owner
+        end
         scope = @scopes[@scope.object_id] ||= CallScope.new(@scope, @namespace)
         scope.calls << node.object_id
         true
@@ -219,7 +226,7 @@ module Marmennill::Lightweight
       ast.accept(collector)
       collector.scopes.each_value do |scope|
         break if search.sites_left <= 0
-        caller = Inference.new(source, @line, @column, @query, filename)
+        caller = Inference.new(source, @line, @column, @query, filename, @read_source)
         caller.replay_calls(ast, scope, seed, search, site)
       end
       collector
@@ -317,26 +324,32 @@ module Marmennill::Lightweight
 
       receiver = call.obj.try(&.single_expression)
       on_class = class_receiver?(receiver)
-      target_class_method = !seed.definition.receiver.nil?
+      is_ctor = seed.definition.name == "initialize" && !seed.definition.receiver && call.name == "new"
+      target_class_method = is_ctor || !seed.definition.receiver.nil?
       types = receiver ? receiver_types(receiver) : self_types[0]
       if site
         return false if call.args.any? { |arg| arg.is_a?(Crystal::Splat | Crystal::DoubleSplat) }
+        expected_site = is_ctor ? site.copy_with(name: "new") : site
         return !types.empty? && types.all? do |type|
           class_method = on_class || type.ends_with?(".class")
           type = type.rchop(".class")
-          virtual = !receiver || !exact_types(receiver).includes?(type)
+          virtual = !class_method && (!receiver || !exact_types(receiver).includes?(type))
           methods = @query.dispatch_methods(type, call.name, class_method: class_method, virtual: virtual) do |candidates, dispatch_type|
             @query.applicable_methods(candidates, dispatch_type, call, strict: true) { |arg| argument_value_types(arg) }
           end
           next false unless methods.size == 1
           method = methods.first
-          next false unless method.class_method == target_class_method && MethodSite.for(method) == site
+          next false unless method.class_method == target_class_method && MethodSite.for(method) == expected_site
           restricted_args_single_type?(method, call)
         end
       end
       types.any? do |type|
         class_method = on_class || type.ends_with?(".class")
         type = type.rchop(".class")
+        if is_ctor
+          next false unless class_method && type.partition('(').first == owner
+          next matching_constructor_methods?(type, call, seed)
+        end
         if class_method == target_class_method
           next true if type.partition('(').first == owner
           next false unless @query.type_hierarchy_depths(type).any? { |ancestor, _| ancestor.partition('(').first == owner }
@@ -347,6 +360,18 @@ module Marmennill::Lightweight
           method.class_method == target_class_method && method.owner.partition('(').first == owner
         end
       end
+    end
+
+    private def matching_constructor_methods?(type : String, call : Crystal::Call, seed : CallSiteSeed) : Bool
+      ctors = @query.methods_named(type, "new", class_method: true)
+      matched = @query.applicable_methods(ctors, type, call, strict: true) { |arg| argument_value_types(arg) }
+      return false unless matched.size == 1
+      ctor = matched.first
+      return false unless ctor.generated_new
+      if (def_loc = seed.definition.name_location) && (ctor_loc = ctor.name_location)
+        return def_loc.line_number == ctor_loc.line_number && def_loc.column_number == ctor_loc.column_number
+      end
+      ctor.args.size == seed.method.args.size
     end
 
     private def restricted_args_single_type?(method : MethodInfo, call : Crystal::Call) : Bool
@@ -405,7 +430,23 @@ module Marmennill::Lightweight
       when Crystal::Var
         names.includes?(node.name) && types_for(node.name).empty?
       when Crystal::Call
-        (obj = node.obj) ? uses_unseeded_var?(obj, names) : false
+        if (obj = node.obj) && uses_unseeded_var?(obj, names)
+          return true
+        end
+        return true if node.args.any? { |arg| uses_unseeded_var?(arg, names) }
+        node.named_args.try(&.any? { |arg| uses_unseeded_var?(arg.value, names) }) || false
+      when Crystal::Expressions
+        node.expressions.any? { |exp| uses_unseeded_var?(exp, names) }
+      when Crystal::Assign
+        uses_unseeded_var?(node.value, names)
+      when Crystal::If, Crystal::Unless
+        uses_unseeded_var?(node.cond, names) || uses_unseeded_var?(node.then, names) || (node.else ? uses_unseeded_var?(node.else.not_nil!, names) : false)
+      when Crystal::And, Crystal::Or
+        uses_unseeded_var?(node.left, names) || uses_unseeded_var?(node.right, names)
+      when Crystal::Cast, Crystal::NilableCast
+        uses_unseeded_var?(node.obj, names)
+      when Crystal::Not
+        uses_unseeded_var?(node.exp, names)
       else
         false
       end

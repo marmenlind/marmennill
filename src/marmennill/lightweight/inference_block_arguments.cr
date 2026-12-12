@@ -34,6 +34,29 @@ module Marmennill::Lightweight
       names
     end
 
+    private def seed_proc_block_arg_types(node : Crystal::Call, proc_node : Crystal::ProcLiteral, object_types : Array(String)? = nil, method : MethodInfo? = nil) : Array(String)
+      proc_def = proc_node.def
+      seed_declared_arg_types(proc_def)
+      return [] of String if proc_def.args.empty?
+
+      arg_types = block_argument_types(node, object_types, method)
+      self_exact = if (node.name == "tap" || node.name == "try") && (obj = node.obj)
+                     exact_types(obj).reject(&.==("Nil")).to_set
+                   else
+                     Set(String).new
+                   end
+
+      names = [] of String
+      proc_def.args.each_with_index do |arg, index|
+        next if arg.name.empty?
+        names << arg.name
+        next if arg.restriction
+        types = arg_types[index]? || [] of String
+        set_local_types(arg.name, types, index == 0 ? self_exact : nil)
+      end
+      names
+    end
+
     private def tuple_block_inputs(types : Array(String)) : Array(Array(String))?
       tuples = types.map { |type| TypeUtils.tuple_element_types(type) || return }
       size = tuples.min_of?(&.size) || return

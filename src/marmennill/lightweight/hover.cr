@@ -27,7 +27,7 @@ module Marmennill::Lightweight
 
       span = Resolver.token_span(line, @column_number)
       mask = SourceMask.new(@source)
-      if op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, @query, mask, allow_preceding: span.nil?, filename: @filename)
+      if op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, @query, mask, allow_preceding: span.nil?, filename: @filename, read_source: @read_source)
         return binary_operator_hover(op_result[0], op_result[1])
       end
 
@@ -118,7 +118,27 @@ module Marmennill::Lightweight
     end
 
     private def binary_operator_hover(op_call : Resolver::OperatorCall, matches : Array({String, Array(MethodInfo)})) : {LSP::Hover?, String}
-      hover = build_method_hover(matches.map { |receiver_type, methods| {receiver_type, methods.map { |method| {method, nil.as(String?)} }} })
+      inference = op_call.inference
+      call = op_call.index_call || Crystal::Call.new(op_call.receiver, op_call.name, [op_call.argument]).at(op_call.location)
+      entries = matches.map do |receiver_type, methods|
+        mapped = methods.map do |method|
+          inferred_return = nil.as(String?)
+          if inference
+            specialize = inference.specialize_call_return?(method, call, receiver_type)
+            source_res = methods.size == 1 && method.return_type.nil?
+            if specialize || source_res
+              types = specialize ? inference.method_return_types(method, call, receiver_type) : [] of String
+              if types.empty? && source_res
+                types = inference.source_call_return_types(method, call, receiver_type, @read_source)
+              end
+              inferred_return = types.join(" | ") unless types.empty?
+            end
+          end
+          {method, inferred_return}
+        end
+        {receiver_type, mapped}
+      end
+      hover = build_method_hover(entries)
       {hover, hover ? "resolved" : "no lightweight binary operator hover for '#{op_call.name}'"}
     end
 
@@ -155,7 +175,11 @@ module Marmennill::Lightweight
             if specialize || single_target || source_result
               types = specialize || single_target ? inference.method_return_types(method, call, type_name) : [] of String
               if types.empty? && source_result
-                types = inference.source_call_return_types(method, call, type_name, @read_source)
+                if method.abstract_def
+                  types = dispatched_abstract_return_types(type_name, effective_name, class_method, call, inference)
+                else
+                  types = inference.source_call_return_types(method, call, type_name, @read_source)
+                end
               end
               arm_results << types if single_target
               inferred_return = types.join(" | ") if (specialize || source_result) && !types.empty?
@@ -170,6 +194,26 @@ module Marmennill::Lightweight
         call_result = "#{method_name} : #{types.join(" | ")}" if types.size > 1
       end
       build_method_hover(matches, call_result) || SPECIAL_METHOD_HOVERS[method_name]?.try { |signature| build_hover([signature], nil) }
+    end
+
+    private def dispatched_abstract_return_types(type_name : String, method_name : String, class_method : Bool, call : Crystal::Call, inference : Inference) : Array(String)
+      dispatched = @query.dispatch_methods(type_name, method_name, class_method: class_method) do |candidates, owner|
+        inference.applicable_methods(candidates, owner, call)
+      end
+      return [] of String if dispatched.empty?
+      collected = [] of String
+      dispatched.group_by(&.owner).each do |owner, owner_methods|
+        owner_methods.each do |dm|
+          return [] of String if dm.abstract_def
+          dm_types = inference.method_return_types(dm, call, owner)
+          if dm_types.empty? && owner_methods.size == 1 && dm.return_type.nil?
+            dm_types = inference.source_call_return_types(dm, call, owner, @read_source)
+          end
+          return [] of String if dm_types.empty?
+          dm_types.each { |t| collected << t unless collected.includes?(t) }
+        end
+      end
+      collected
     end
 
     private class PathContext < Crystal::Visitor
@@ -521,7 +565,7 @@ module Marmennill::Lightweight
       end
 
       col = analysis_column >= 0 ? analysis_column : PositionUtils.utf16_to_char_index(@source.lines(chomp: false)[@line_number]? || "", @column_number)
-      if inference = Inference.for(@source, @line_number + 1, col + 1, @query)
+      if inference = Inference.for(@source, @line_number + 1, col + 1, @query, filename: @filename, read_source: @read_source)
         types = inference.types_for(raw_name.lchop("::"))
         return types.uniq.join(" | ") unless types.empty?
       end
@@ -559,7 +603,7 @@ module Marmennill::Lightweight
     end
 
     private def hover_for_self(analysis_column : Int32) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename)
+      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename, read_source: @read_source)
       return unless inference
 
       type_names, class_method = inference.self_types
@@ -571,7 +615,7 @@ module Marmennill::Lightweight
     end
 
     private def hover_for_local(name : String, start_index : Int32) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, start_index + 1, @query, filename: @filename)
+      inference = Inference.for(@source, @line_number + 1, start_index + 1, @query, filename: @filename, read_source: @read_source)
       return unless inference
 
       type_names = inference.types_for(name, at_cursor: true)
@@ -582,7 +626,7 @@ module Marmennill::Lightweight
     end
 
     private def hover_for_instance_var(name : String, analysis_column : Int32) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename)
+      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename, read_source: @read_source)
       return unless inference
 
       type_names = inference.types_for_instance_var(name)
@@ -593,7 +637,7 @@ module Marmennill::Lightweight
     end
 
     private def hover_for_class_var(name : String, analysis_column : Int32) : LSP::Hover?
-      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename)
+      inference = Inference.for(@source, @line_number + 1, analysis_column + 1, @query, filename: @filename, read_source: @read_source)
       return unless inference
 
       type_names = inference.types_for_class_var(name)
@@ -672,9 +716,7 @@ module Marmennill::Lightweight
     end
 
     private def format_return_type(return_type : String) : String
-      parts = TypeUtils.split_top_level(return_type, '|')
-      return return_type unless parts.includes?("::Nil")
-      parts.map { |part| part == "::Nil" ? "Nil" : part }.join(" | ")
+      TypeUtils.split_top_level(return_type, '|').map { |part| part.lchop("::") }.join(" | ")
     end
   end
 end

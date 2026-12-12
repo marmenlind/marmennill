@@ -10,8 +10,8 @@ module Marmennill::Lightweight::YieldBody
     end
     body = definition.body
     if body.is_a?(Crystal::ExceptionHandler)
-      return if body.rescues || body.else || body.ensure.try { |cleanup| contains_yield?(cleanup) }
-      body = body.body
+      return unless unwrapped = unwrap_exception_handler(body)
+      body = unwrapped
     end
     return unless body = extract_body(body)
     Crystal::Def.new(definition.name, definition.args, body, splat_index: definition.splat_index).to_s
@@ -31,6 +31,12 @@ module Marmennill::Lightweight::YieldBody
         elsif contains_yield?(statement)
           return nil
         elsif statement.is_a?(Crystal::Assign) && statement.target.is_a?(Crystal::Var) && simple_value?(statement.value)
+          kept << statement
+        elsif statement.is_a?(Crystal::Assign) && statement.target.is_a?(Crystal::Var) &&
+              (eh = statement.value.as?(Crystal::ExceptionHandler)) &&
+              (unwrapped = unwrap_exception_handler(eh)) && simple_value?(unwrapped)
+          kept << Crystal::Assign.new(statement.target, unwrapped)
+        elsif guard_statement?(statement)
           kept << statement
         elsif discarded_value?(statement)
           next
@@ -52,6 +58,8 @@ module Marmennill::Lightweight::YieldBody
       node.is_a?(Crystal::If) ? Crystal::If.new(node.cond, then_body || Crystal::Nop.new, else_body || Crystal::Nop.new) : Crystal::Unless.new(node.cond, then_body || Crystal::Nop.new, else_body || Crystal::Nop.new)
     when Crystal::Yield
       yield_site?(node) ? node : nil
+    when Crystal::ExceptionHandler
+      unwrap_exception_handler(node).try { |inner| extract_body(inner) }
     when Crystal::Call
       block = node.block
       return nil unless block && !block.unpacks && !block.splat_index && simple_call_arguments?(node)
@@ -86,6 +94,36 @@ module Marmennill::Lightweight::YieldBody
     when Crystal::IsA             then simple_value?(node.obj)
     when Crystal::And, Crystal::Or then simple_condition?(node.left) && simple_condition?(node.right)
     else                               simple_value?(node)
+    end
+  end
+
+  private def unwrap_exception_handler(node : Crystal::ExceptionHandler) : Crystal::ASTNode?
+    return nil if node.else || node.ensure.try { |cleanup| contains_yield?(cleanup) }
+    if rescues = node.rescues
+      return nil unless rescues.all? { |r| !contains_yield?(r.body) && exit_statement?(r.body) }
+    end
+    node.body
+  end
+
+  private def guard_statement?(node : Crystal::ASTNode) : Bool
+    return false unless node.is_a?(Crystal::If | Crystal::Unless)
+    return false unless simple_condition?(node.cond)
+    (exit_statement?(node.then) && discarded_value?(node.else)) ||
+      (discarded_value?(node.then) && exit_statement?(node.else))
+  end
+
+  private def exit_statement?(node : Crystal::ASTNode) : Bool
+    case node
+    when Crystal::Return, Crystal::Next, Crystal::Break
+      true
+    when Crystal::Call
+      !node.obj && node.name == "raise"
+    when Crystal::Expressions
+      !node.expressions.empty? && exit_statement?(node.expressions.last)
+    when Crystal::If, Crystal::Unless
+      exit_statement?(node.then) && exit_statement?(node.else)
+    else
+      false
     end
   end
 

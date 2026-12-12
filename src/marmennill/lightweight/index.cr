@@ -521,7 +521,7 @@ module Marmennill::Lightweight
       floats = %w(Float32 Float64)
       nums = ints + floats
       cmp_ops = %w(== != < <= > >=)
-      int_ops = %w(+ - * &+ &- &* | & ^)
+      int_ops = %w(+ - * &+ &- &* | & ^ unsafe_shl unsafe_shr unsafe_div unsafe_mod)
       float_ops = %w(+ - *)
       conversions = {
         "to_i" => "Int32", "to_u" => "UInt32", "to_f" => "Float64",
@@ -601,6 +601,15 @@ module Marmennill::Lightweight
         # An enum without an explicit superclass implicitly extends Enum
         # (and thus Value/Object): record it so `to_s`, `try`, ... resolve.
         type_info.parent_types << "Enum" unless type_info.parent_types.includes?("Enum")
+        enum_base = node.base_type.try(&.to_s) || "Int32"
+        unless type_info.methods.any? { |m| m.name == "value" && !m.class_method && m.args.empty? }
+          type_info.methods << MethodInfo.new(
+            name: "value",
+            owner: type_name,
+            args: [] of ArgInfo,
+            return_type: enum_base,
+          )
+        end
         # Enum members are constants: record them as subtypes so
         # `Enum::` completion offers the members. Crystal's `enum` macro
         # also generates a `member?` predicate for every member (e.g.
@@ -1488,7 +1497,13 @@ module Marmennill::Lightweight
       if defs = type.defs
         defs.each_value do |items|
           items.each do |item|
-            type_info.methods << method_info_for(item.def, owner: type_name)
+            info = method_info_for(item.def, owner: type_name)
+            if type.is_a?(Crystal::EnumType) && info.return_type.nil? && info.args.empty? && info.name.ends_with?('?')
+              if (pred_call = item.def.body.as?(Crystal::Call)) && pred_call.obj.nil? && pred_call.name == "includes?"
+                info = info.copy_with(return_type: "Bool")
+              end
+            end
+            type_info.methods << info
             # `delegate` macro-expanded defs are passthroughs
             # (`def shift(*args, **kwargs); @array.shift(*args, **kwargs); end`)
             # carrying no return type: record them as delegates so the
@@ -1618,6 +1633,11 @@ module Marmennill::Lightweight
         return_type ||= owner
       elsif return_type.nil? && !backing_ivar && definition.is_a?(Crystal::Def)
         return_type = syntax_return_type_name(definition.body, ivars_for(owner), owner, class_method)
+        if !return_type && owner == "Int" && !class_method && args.size == 1 &&
+           definition.name.in?("//", "%", "tdiv", "remainder", "<<", ">>") &&
+           Lightweight.stdlib_source?(definition.location.try(&.original_filename), "int.cr")
+          return_type = "self"
+        end
         if !return_type && (value = returned_local_value(definition.body))
           if value.is_a?(Crystal::Var)
             returned_arg = value.name if args.any? { |arg| !arg.splat && arg.name == value.name }
@@ -1790,6 +1810,12 @@ module Marmennill::Lightweight
         else
           "Array"
         end
+      when Crystal::Primitive
+        node.type?.try(&.to_s)
+      when Crystal::Not, Crystal::IsA, Crystal::RespondsTo
+        "Bool"
+      when Crystal::SizeOf, Crystal::InstanceSizeOf, Crystal::AlignOf, Crystal::InstanceAlignOf, Crystal::OffsetOf
+        "Int32"
       when Crystal::InstanceVar
         ivars[node.name]?.try(&.first?)
       when Crystal::Call
