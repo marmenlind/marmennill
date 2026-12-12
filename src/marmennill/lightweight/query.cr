@@ -1624,6 +1624,10 @@ module Marmennill::Lightweight
       end
     end
 
+    def inheritance_subtypes(type_name : String) : Array(String)
+      direct_subtypes_for(type_name) || [] of String
+    end
+
     def class_method_receiver_short_names(owners : Array(String)) : Set(String)
       visited = Set(String).new
       queue = [] of String
@@ -1637,10 +1641,6 @@ module Marmennill::Lightweight
 
       while cur = queue.shift?
         direct_subtypes_for(cur).try &.each do |sub|
-          bare = sub.partition('(').first
-          queue << bare if !bare.empty? && visited.add?(bare)
-        end
-        find_type(cur).try(&.subtypes).try &.each do |sub|
           bare = sub.partition('(').first
           queue << bare if !bare.empty? && visited.add?(bare)
         end

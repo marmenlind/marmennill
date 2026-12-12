@@ -270,14 +270,26 @@ module Marmennill::Lightweight
       family = Set(String).new
       family << owner
       query.type_hierarchy_depths(owner).each_key { |anc| family << anc.partition('(').first }
+      owner_is_module = query.find_type(owner).try(&.kind.module?) || false
 
       queue = [owner]
       while current = queue.shift?
-        if info = query.find_type(current)
-          info.subtypes.each do |sub|
-            bare = sub.partition('(').first
-            if family.add?(bare)
-              queue << bare
+        query.inheritance_subtypes(current).each do |sub|
+          bare = sub.partition('(').first
+          next if bare.empty?
+          if family.add?(bare)
+            queue << bare
+            query.type_hierarchy_depths(bare).each_key do |anc|
+              anc_bare = anc.partition('(').first
+              next if anc_bare.empty? || family.includes?(anc_bare)
+              next if anc_bare == "Object" || anc_bare == "Reference" || anc_bare == "Struct" || anc_bare == "Value" || anc_bare == "Class"
+              anc_kind = query.find_type(anc_bare).try(&.kind)
+              if anc_kind.try(&.module?)
+                family << anc_bare
+              elsif owner_is_module && anc_kind
+                family << anc_bare
+                queue << anc_bare
+              end
             end
           end
         end

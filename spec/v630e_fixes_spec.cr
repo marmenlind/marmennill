@@ -250,4 +250,62 @@ describe "v6.3.0e fixes" do
       FileUtils.rm_rf(dir)
     end
   end
+
+  it "collects ivar references across subclasses and included mixin modules without leaking to unrelated classes" do
+    dir = File.join(Dir.tempdir, "marmennill_ivar_family_#{Random::Secure.hex(4)}")
+    FileUtils.mkdir_p(File.join(dir, "src"))
+    begin
+      File.write(File.join(dir, "shard.yml"), "name: ivar_fam\ntargets:\n  ivar_fam:\n    main: src/main.cr\n")
+      main_path = File.join(dir, "src", "main.cr")
+      main_src = <<-CRYSTAL
+        module SharedUtil
+        end
+
+        abstract class CtrlBase
+          def initialize(@srv : Int32)
+          end
+        end
+
+        module CtrlHelper
+          def read_srv
+            @srv
+          end
+        end
+
+        class UsersCtrl < CtrlBase
+          include SharedUtil
+          include CtrlHelper
+
+          def direct
+            @srv
+          end
+        end
+
+        class Unrelated
+          include SharedUtil
+
+          def initialize(@srv : Int32)
+          end
+        end
+        CRYSTAL
+      File.write(main_path, main_src)
+
+      Marmennill::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
+      main_uri = URI.parse("file://#{main_path}")
+
+      base_refs = workspace.references(server, main_uri, LSP::Position.new(line: 4, character: 18), include_declaration: true)
+      base_lines = base_refs.select { |l| URI.parse(l.uri).decoded_path == main_path }.map(&.range.start.line).sort
+      base_lines.should eq([4, 10, 19])
+      base_lines.should_not contain(26)
+
+      helper_refs = workspace.references(server, main_uri, LSP::Position.new(line: 10, character: 5), include_declaration: true)
+      helper_lines = helper_refs.select { |l| URI.parse(l.uri).decoded_path == main_path }.map(&.range.start.line).sort
+      helper_lines.should eq([4, 10, 19])
+      helper_lines.should_not contain(26)
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
 end
