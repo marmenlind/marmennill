@@ -660,7 +660,8 @@ module Marmennill::Lightweight
           namespace = method.original_owner || method.owner
           qualified_return = TypeUtils.expand_type_names(return_type).map do |part|
             next receiver_type if receiver_type && part == "self"
-            @query.resolve_type_name_deep(part, namespace, method.free_vars, preserve_root: true)
+            resolved = @query.resolve_type_name_deep(part, namespace, method.free_vars, preserve_root: true)
+            method.generated_new ? resolved : @query.virtual_type_name(resolved, abstract_only: true)
           end.join(" | ")
           str << " : #{format_return_type(qualified_return)}"
         end

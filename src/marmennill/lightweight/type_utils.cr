@@ -45,14 +45,16 @@ module Marmennill::Lightweight::TypeUtils
     name.rchop('+')
   end
 
-  def semantic_type_name(type : Crystal::Type, nested : Bool = false) : String
+  def semantic_type_name(type : Crystal::Type, nested : Bool = false, *, field : Bool = false) : String
     case type
     when Crystal::UnionType
       nil_types, members = type.union_types.partition(&.nil_type?)
-      name = (members + nil_types).join(" | ") { |member| semantic_type_name(member, nested: true) }
+      name = (members + nil_types).join(" | ") { |member| semantic_type_name(member, nested: true, field: field) }
       nested ? name : "(#{name})"
     when Crystal::VirtualType
-      "#{semantic_type_name(type.base_type)}+"
+      base = type.base_type
+      name = semantic_type_name(base)
+      field && base.is_a?(Crystal::GenericClassInstanceType) && base.leaf? ? name : "#{name}+"
     when Crystal::VirtualMetaclassType
       "#{semantic_type_name(type.instance_type)}.class"
     when Crystal::TupleInstanceType

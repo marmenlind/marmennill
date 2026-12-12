@@ -727,13 +727,24 @@ module Marmennill::Lightweight
     end
 
     private def fill_backing_ivar_returns(methods : Array(MethodInfo)) : Array(MethodInfo)
-      return methods unless methods.any? { |m| m.return_type.nil? && m.backing_ivar }
+      return methods unless methods.any?(&.backing_ivar)
 
       methods.map do |method|
-        next method unless method.return_type.nil? && (var_name = method.backing_ivar)
+        next method unless var_name = method.backing_ivar
         types = backing_ivar_types(method.owner, var_name)
         types = types.reject { |t| t == "Nil" || t == "::Nil" } if method.backing_non_nil
         next method if types.empty?
+        if declared = method.return_type
+          next method unless types.any?(&.ends_with?('+'))
+          namespace = method.original_owner || method.owner
+          parts = TypeUtils.expand_type_names(declared).map do |part|
+            resolved = resolve_type_name_deep(part, namespace, method.free_vars)
+            marked = "#{resolved}+"
+            types.includes?(marked) ? marked : part
+          end
+          next method unless parts.any?(&.ends_with?('+'))
+          types = parts
+        end
         method.copy_with(return_type: types.uniq.join(" | "))
       end
     end
@@ -767,12 +778,13 @@ module Marmennill::Lightweight
                end
       return [] of String if layers.empty?
 
-      declared = layers.flat_map { |layer| layer.declared_ivars.try(&.[var_name]?) || [] of String }
-      raw_types = declared
-      if declared.empty?
+      annotations = layers.flat_map { |layer| layer.declared_ivars.try(&.[var_name]?) || [] of String }
+      raw_types = annotations
+      if annotations.empty?
         return [] of String if layers.any? { |layer| layer.unverified_ivars.try(&.includes?(var_name)) }
-        raw_types = layers.flat_map { |layer| layer.shorthand_ivars.try(&.[var_name]?) || [] of String }
+        annotations = layers.flat_map { |layer| layer.shorthand_ivars.try(&.[var_name]?) || [] of String }
         initializers = layers.flat_map { |layer| layer.ivar_initializers.try(&.[var_name]?) || [] of IvarInitializer }.uniq
+        raw_types = annotations
         unless initializers.empty?
           if overlaid && @index.types[template_owner]?.try(&.declaration_locations.any? { |loc| !@overlay.not_nil!.source_files.includes?(loc.location.original_filename) })
             return [] of String
@@ -781,17 +793,18 @@ module Marmennill::Lightweight
             count = layers.sum { |layer| layer.methods_named("initialize").count { |method| !method.class_method && !method.macro } }
             return [] of String unless count == 1
           end
-          initializers.each do |initializer|
-            return [] of String unless valid_ivar_initializer?(initializer, template_owner, mapping)
-            raw_types << initializer.type_name
-          end
-          return [] of String unless raw_types.uniq.size == 1
+          return [] of String unless initializers.all? { |initializer| valid_ivar_initializer?(initializer, template_owner, mapping) }
+          raw_types = (annotations + initializers.map(&.type_name)).uniq
+          return [] of String unless raw_types.size == 1
         end
       end
 
       raw_types.uniq.flat_map do |raw|
         substituted = mapping ? (substitute_type_vars(raw, mapping) || raw) : raw
-        TypeUtils.expand_type_names(substituted).map { |part| resolve_type_name_deep(part, template_owner) }
+        TypeUtils.expand_type_names(substituted).map do |part|
+          resolved = resolve_type_name_deep(part, template_owner)
+          annotations.includes?(raw) ? virtual_type_name(resolved) : resolved
+        end
       end.uniq
     end
 
@@ -1085,12 +1098,18 @@ module Marmennill::Lightweight
       end
 
       type = overlay_type(type_name) || @index.types[type_name]? || @secondary.try(&.types[type_name]?)
-      vars = type.try { |entry| class_var ? entry.class_vars : entry.ivars }
-      return {} of String => Array(String) unless vars
+      return {} of String => Array(String) unless type
 
-      result = vars.transform_values { |types| types.map { |t| resolve_type_name(t, namespace: type_name) || t }.uniq }
+      vars = class_var ? type.class_vars : type.ivars
+      result = vars.to_h do |name, types|
+        if type.declared_ivars.try(&.has_key?(name)) || type.shorthand_ivars.try(&.has_key?(name))
+          backed = backing_ivar_types(type_name, name)
+          next {name, backed} if backed.any?(&.ends_with?('+'))
+        end
+        {name, types.map { |t| resolve_type_name(t, namespace: type_name) || t }.uniq}
+      end
       unless class_var
-        type.try(&.ivar_initializers).try(&.each_key do |name|
+        type.ivar_initializers.try(&.each_key do |name|
           result[name] = backing_ivar_types(type_name, name)
         end)
       end

@@ -20,7 +20,7 @@ module Marmennill::Lightweight
     MAGIC          = "CPLI"
     FORMAT_VERSION = 26_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr concurrent.cr dir.cr enumerable.cr exception.cr fiber.cr file.cr file_utils.cr hash.cr http.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr named_tuple.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
+    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr concurrent.cr dir.cr enumerable.cr exception.cr fiber.cr file.cr file_utils.cr hash.cr http.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr named_tuple.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/error.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
 
     def self.get : Index?
       snapshot[0]

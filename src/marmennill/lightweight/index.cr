@@ -1228,6 +1228,7 @@ module Marmennill::Lightweight
           owner: record_name,
           args: [] of ArgInfo,
           return_type: restriction,
+          backing_ivar: restriction ? "@#{field_name}" : nil,
           class_method: false,
           doc: nil,
           location: call.location,
@@ -1270,7 +1271,7 @@ module Marmennill::Lightweight
         if kind == "getter" || kind == "property"
           method_name = predicate ? "#{name}?" : name
           field_name = class_method ? "@@#{name}" : "@#{name}"
-          backing_ivar = restriction.nil? && call.block.nil? && !arg.is_a?(Crystal::Assign) ? field_name : nil
+          backing_ivar = call.block.nil? && !arg.is_a?(Crystal::Assign) ? field_name : nil
           backing_non_nil = !backing_ivar.nil? && base_name.ends_with?('!')
           method = MethodInfo.new(
             name: method_name,
@@ -1594,7 +1595,7 @@ module Marmennill::Lightweight
       yields = definition.is_a?(Crystal::Def) && !!definition.block_arity
       backing_ivar = nil.as(String?)
       backing_non_nil = false
-      if return_type.nil? && definition.is_a?(Crystal::Def) && args.empty? && !yields && !definition.abstract?
+      if definition.is_a?(Crystal::Def) && args.empty? && !yields && !definition.abstract?
         backing_ivar, backing_non_nil = simple_backing_ivar_body(definition.body)
       end
       if generated_new

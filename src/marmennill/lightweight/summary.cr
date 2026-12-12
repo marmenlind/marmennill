@@ -168,7 +168,7 @@ module Marmennill::Lightweight
       type.all_instance_vars.each do |name, ivar|
         if ivar_type = ivar.type?
           key = name.starts_with?('@') ? name : "@#{name}"
-          fields[key] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(ivar_type))
+          fields[key] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(ivar_type, field: true))
         end
       end
     rescue
@@ -181,12 +181,11 @@ module Marmennill::Lightweight
 
       read_instance_vars(type, summary_type.instance_vars)
 
-      metaclass = type.metaclass
-      if metaclass.is_a?(Crystal::MetaclassType)
+      if type.is_a?(Crystal::ClassVarContainer) && type.class_var_owner.same?(type)
         begin
-          metaclass.all_class_vars.each do |name, cvar|
+          type.all_class_vars.each do |name, cvar|
             if cvar_type = cvar.type?
-              summary_type.class_vars[name] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(cvar_type))
+              summary_type.class_vars[name] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(cvar_type, field: true))
             end
           end
         rescue

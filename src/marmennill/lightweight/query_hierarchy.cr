@@ -49,6 +49,44 @@ module Marmennill::Lightweight
       type_hierarchy_depths(candidate).has_key?(ancestor)
     end
 
+    def virtual_type_name(type_name : String, *, abstract_only : Bool = false) : String
+      return type_name if type_name.ends_with?('+')
+      name = type_name.lchop("::")
+      info = find_type_info(name)
+      return type_name unless info && info.kind.class? && (!abstract_only || info.abstract_type)
+
+      if direct_subtypes_for(name).try(&.any? { |subclass| !@overlay || reference_type_name(subclass) })
+        "#{type_name}+"
+      else
+        type_name
+      end
+    end
+
+    def rescue_binding_types(types : Array(String)) : Array(String)
+      merged = [] of String
+      types.each do |type|
+        if target = resolve_alias_target(type)
+          type = resolve_type_name_deep(target[0], target[1])
+        end
+        type = TypeUtils.lookup_name(type)
+        next if merged.includes?(type)
+        if find_type_info(type).try(&.kind.class?) && !merged.empty?
+          ancestors = type_hierarchy_depths(type)
+          index = merged.index do |other|
+            next false unless find_type_info(other).try(&.kind.class?)
+            common = type_hierarchy_depths(other).each_key.find do |candidate|
+              ancestors.has_key?(candidate) && !NON_VIRTUAL_ROOT_TYPES.includes?(candidate) && find_type_info(candidate).try(&.kind.class?)
+            end
+            type = common if common
+            !common.nil?
+          end
+          merged.delete_at(index) if index
+        end
+        merged << type
+      end
+      merged.map { |type| virtual_type_name(type) }
+    end
+
     private def direct_subtypes_for(type_name : String) : Array(String)?
       base = type_name.partition('(').first
       candidates = reverse_parents.subtypes[base]?

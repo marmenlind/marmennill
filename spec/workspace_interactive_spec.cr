@@ -118,6 +118,155 @@ private def wait_for_workspace_notification(& : -> Bool)
 end
 
 describe Marmennill::Workspace do
+  it "hovers rescue bindings with Crystal's merged exception types" do
+    source = <<-CRYSTAL
+      class BaseError < Exception
+        def code
+          1
+        end
+      end
+
+      class LeafError < BaseError
+        def code
+          2
+        end
+      end
+
+      class OtherError < Exception
+      end
+
+      module Checks
+        class Exception
+        end
+
+        def self.untyped
+          raise LeafError.new
+        rescue untyped_error
+          untyped_error.message
+        end
+      end
+
+      def typed
+        raise LeafError.new
+      rescue typed_error : LeafError | BaseError
+        typed_error.code
+      end
+
+      def leaf
+        raise LeafError.new
+      rescue leaf_error : LeafError
+        leaf_error.code
+      end
+
+      def siblings
+        raise OtherError.new
+      rescue sibling_error : LeafError | OtherError
+        sibling_error.message
+      end
+
+      exact = BaseError.new
+      exact.code
+      CRYSTAL
+
+    with_workspace_document(source, library: true) do |server, workspace, uri|
+      lines = source.lines
+      {
+        {"rescue untyped_error", "untyped_error", "Exception+"},
+        {"untyped_error.message", "untyped_error", "Exception+"},
+        {"rescue typed_error", "typed_error", "BaseError+"},
+        {"typed_error.code", "typed_error", "BaseError+"},
+        {"leaf_error.code", "leaf_error", "LeafError"},
+        {"sibling_error.message", "sibling_error", "Exception+"},
+        {"exact.code", "exact", "BaseError"},
+      }.each do |fragment, name, type|
+        row = lines.index!(&.includes?(fragment))
+        position = LSP::Position.new(line: row, character: lines[row].index!(name))
+        hover = workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent)
+        hover.value.lines[1].should eq("#{name} : #{type}")
+      end
+
+      {"typed_error.code" => [1, 7], "leaf_error.code" => [7], "exact.code" => [1]}.each do |fragment, targets|
+        row = lines.index! { |line| line.strip == fragment }
+        position = LSP::Position.new(line: row, character: lines[row].index!("code"))
+        workspace.definitions(server, uri, position).as(Array(LSP::Location)).map(&.range.start.line).sort.should eq(targets)
+      end
+    end
+  end
+
+  it "hovers typed fields and getters with virtual markers before and after compilation" do
+    source = <<-CRYSTAL
+      class Queue
+      end
+      class FastQueue < Queue
+      end
+
+      class StreamSocket
+      end
+      class ListeningSocket < StreamSocket
+      end
+
+      class Mailbox(T)
+      end
+      class SignalMailbox < Mailbox(Nil)
+      end
+
+      record Unack, queue : Queue
+
+      class Reader
+        getter typed_queue : Queue = Queue.new
+        @@shared : Queue = Queue.new
+        @mailbox : Mailbox(String)?
+        @signals : Mailbox(Nil)?
+
+        def initialize(@socket : StreamSocket)
+          @socket
+        end
+
+        def values
+          {@typed_queue, @@shared, @mailbox, @signals}
+        end
+
+        def exact_queue : Queue
+          Queue.new
+        end
+      end
+
+      reader = Reader.new(ListeningSocket.new)
+      reader.values
+      reader.typed_queue
+      reader.exact_queue
+      unack = Unack.new(Queue.new)
+      unack.queue
+      CRYSTAL
+
+    with_workspace_document(source) do |server, workspace, uri|
+      lines = source.lines
+      check = ->(phase : String) do
+        {
+          {"    @socket", "@socket", "@socket : StreamSocket+"},
+          {"{@typed_queue,", "@typed_queue", "@typed_queue : Queue+"},
+          {"{@typed_queue,", "@@shared", "@@shared : Queue+"},
+          {"{@typed_queue,", "@mailbox", "@mailbox : Mailbox(String) | Nil"},
+          {"{@typed_queue,", "@signals", "@signals : Mailbox(Nil)+ | Nil"},
+          {"reader.typed_queue", "typed_queue", "Reader#typed_queue() : Queue+"},
+          {"reader.exact_queue", "exact_queue", "Reader#exact_queue() : Queue"},
+          {"unack.queue", "queue", "Unack#queue() : Queue+"},
+        }.each do |fragment, name, signature|
+          row = lines.index!(&.includes?(fragment))
+          position = LSP::Position.new(line: row, character: lines[row].index!(name))
+          hover = workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent)
+          actual = hover.value.lines[1]
+          actual.should eq(signature), "Expected #{signature.inspect} in the #{phase} query, got #{actual.inspect}"
+        end
+      end
+
+      check.call("source")
+      result = Marmennill::Analysis.compile(server, uri, lib_path: File.join(Dir.current, "lib"), ignore_diagnostics: true).not_nil!
+      workspace.publish_compiler_result_for_test(server, workspace.projects.first, result)
+      check.call("compiled")
+    end
+  end
+
   it "resolves constructor-backed collection receivers in a library and after an edit" do
     source = <<-CRYSTAL
       class Entry

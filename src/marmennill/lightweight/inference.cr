@@ -183,10 +183,19 @@ module Marmennill::Lightweight
       when Crystal::Path
         set_local_types(target.to_s, types, exact)
       when Crystal::InstanceVar
-        @instance_var_types[target.name] = types
+        @instance_var_types[target.name] = preserve_virtual_field_types(types, @instance_var_types[target.name]?)
       when Crystal::ClassVar
-        @class_var_types[target.name] = types
+        @class_var_types[target.name] = preserve_virtual_field_types(types, @class_var_types[target.name]?)
       end
+    end
+
+    private def preserve_virtual_field_types(types : Array(String), previous : Array(String)?) : Array(String)
+      return types unless previous && previous.any?(&.ends_with?('+'))
+      types.map do |type|
+        previous.find do |candidate|
+          candidate.ends_with?('+') && (TypeUtils.lookup_name(candidate) == TypeUtils.lookup_name(type) || @query.subtype_of?(type, candidate))
+        end || type
+      end.uniq
     end
 
     private def process_node(node : Crystal::ASTNode, *, apply_cursor_bounds = true)
@@ -1591,7 +1600,12 @@ module Marmennill::Lightweight
       end
 
       node.rescues.try &.each do |rescue_clause|
-        next unless !apply_cursor_bounds || contains_cursor?(rescue_clause.body)
+        if apply_cursor_bounds
+          next unless contains_cursor?(rescue_clause)
+          seed_rescue_types(rescue_clause)
+          process_node(rescue_clause.body)
+          return
+        end
 
         saved_local_types = @local_types.dup
         saved_exact_locals = @exact_locals.dup
@@ -1602,7 +1616,6 @@ module Marmennill::Lightweight
           @exact_locals = merge_branch_exact_types(saved_local_types, saved_local_types, @local_types, saved_exact_locals, saved_exact_locals, @exact_locals)
           @local_types = saved_local_types.merge(@local_types) { |_, old_value, new_value| (old_value + new_value).uniq }
         end
-        return if apply_cursor_bounds
       end
 
       if rescue_else = node.else
@@ -1623,9 +1636,9 @@ module Marmennill::Lightweight
       return unless name = rescue_clause.name
 
       type_names = if types = rescue_clause.types
-                     types.flat_map { |type| resolve_type_names(type.to_s) }.uniq
+                     @query.rescue_binding_types(types.flat_map { |type| resolve_type_names(type.to_s) })
                    else
-                     [@query.resolve_type_name("Exception", namespace: @current_type_name) || "Exception"]
+                     ["Exception+"]
                    end
       set_local_types(name, type_names) unless type_names.empty?
     end
