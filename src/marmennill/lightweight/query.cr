@@ -35,8 +35,8 @@ module Marmennill::Lightweight
     @hierarchy_depths_cache : Hash(String, Hash(String, Int32))? = nil
     @subtype_methods_cache : Hash(String, Array(MethodInfo))? = nil
     @subtypes_index : Hash(String, Array(String))? = nil
-    @direct_subtypes_cache : Hash(String, Array(String))? = nil
-    @alias_targets_cache : Hash(String, Array(String))? = nil
+    private record ReverseParents, subtypes : Hash(String, Array(String)), aliases : Hash(String, Array(String))
+    @reverse_parents : ReverseParents? = nil
     @known_type_bases_cache : Set(String)? = nil
     @parsed_yield_defs : Hash(String, Crystal::Def?)? = nil
     alias UntypedArgKey = {String, String?, Int32, Int32}
@@ -1508,7 +1508,7 @@ module Marmennill::Lightweight
 
     private def direct_subtypes_for(type_name : String) : Array(String)?
       base = type_name.partition('(').first
-      candidates = direct_subtypes_index[base]?
+      candidates = reverse_parents.subtypes[base]?
       return candidates unless candidates && type_name.includes?('(')
 
       candidates.select { |sub| compatible_generic_subtype?(sub, type_name, base) }
@@ -1557,102 +1557,97 @@ module Marmennill::Lightweight
       normalized
     end
 
-    private def direct_subtypes_index : Hash(String, Array(String))
-      @direct_subtypes_cache ||= begin
-        index = {} of String => Array(String)
+    private def reverse_parents : ReverseParents
+      @reverse_parents ||= begin
+        subtypes = {} of String => Array(String)
+        aliases = {} of String => Array(String)
         compiled_program = @index.types.has_key?("Object")
         known_bases = known_type_bases
         seen = Set(String).new
 
-        record_type = ->(name : String, type_info : TypeInfo, from_secondary : Bool) do
-          return unless seen.add?(name)
-          return unless type_info.kind.class? || type_info.kind.struct? || type_info.kind.module? || type_info.kind.enum?
-
-          parents, explicit_count = parent_types_with_explicit_count(name)
-          explicit_count.times do |i|
-            resolved = resolve_indexed_parent_name(parents[i], name, known_bases)
-            base = resolved.partition('(').first
-            if (alias_info = @overlay.try(&.types[base]?) || @index.types[base]? || (!compiled_program ? @secondary.try(&.types[base]?) : nil)) && alias_info.kind == TypeKind::Alias
-              if alias_target = resolve_alias_target(resolved)
-                resolved = resolve_indexed_parent_name(alias_target[0], alias_target[1] || "", known_bases)
+        { {@overlay, false}, {@index, false}, {@secondary, true} }.each do |layer, from_secondary|
+          next unless layer
+          layer.types.each do |name, info|
+            next unless seen.add?(name)
+            case info.kind
+            when .alias?
+              parent_types_for(name).each do |target|
+                TypeUtils.expand_type_names(target).each do |part|
+                  base = resolve_indexed_parent_name(part, name, known_bases).partition('(').first
+                  next if base.empty?
+                  list = (aliases[base] ||= [] of String)
+                  list << name unless list.includes?(name)
+                end
+              end
+            when .class?, .struct?, .module?, .enum?
+              next if from_secondary && compiled_program
+              parents, explicit_count = parent_types_with_explicit_count(name)
+              explicit_count.times do |i|
+                resolved = resolve_indexed_parent_name(parents[i], name, known_bases)
                 base = resolved.partition('(').first
+                alias_info = @overlay.try(&.types[base]?) || @index.types[base]?
+                alias_info ||= @secondary.try(&.types[base]?) unless compiled_program
+                if alias_info.try(&.kind.alias?) && (target = resolve_alias_target(resolved))
+                  base = resolve_indexed_parent_name(target[0], target[1] || "", known_bases).partition('(').first
+                end
+                next if NON_VIRTUAL_ROOT_TYPES.includes?(base)
+                next if from_secondary && name.starts_with?("Crystal::") && !base.starts_with?("Crystal::")
+                list = (subtypes[base] ||= [] of String)
+                list << name unless list.includes?(name)
               end
             end
-            next if NON_VIRTUAL_ROOT_TYPES.includes?(base)
-            next if from_secondary && name.starts_with?("Crystal::") && !base.starts_with?("Crystal::")
-            list = (index[base] ||= [] of String)
-            list << name unless list.includes?(name)
           end
         end
 
-        @overlay.try(&.types.each { |name, type_info| record_type.call(name, type_info, false) })
-        @index.types.each { |name, type_info| record_type.call(name, type_info, false) }
-        if !compiled_program && (secondary = @secondary)
-          secondary.types.each { |name, type_info| record_type.call(name, type_info, true) }
-        end
-
-        index
+        ReverseParents.new(subtypes, aliases)
       end
     end
 
-    private def alias_targets_index : Hash(String, Array(String))
-      @alias_targets_cache ||= begin
-        index = {} of String => Array(String)
-        known_bases = known_type_bases
-        seen = Set(String).new
+    def type_family(owners : Array(String), *, include_aliases : Bool = false, follow_ancestor : Proc(TypeInfo, Bool)? = nil) : Set(String)
+      family = Set(String).new
+      queue = owners.compact_map do |owner|
+        bare = owner.partition('(').first
+        bare if !bare.empty? && family.add?(bare)
+      end
+      return family if queue.empty?
 
-        record_alias = ->(name : String, type_info : TypeInfo) do
-          return unless seen.add?(name)
-          return unless type_info.kind == TypeKind::Alias
+      if follow_ancestor
+        queue.each do |owner|
+          type_hierarchy_depths(owner).each_key { |ancestor| family << ancestor.partition('(').first }
+        end
+      end
 
-          parent_types_for(name).each do |p|
-            TypeUtils.expand_type_names(p).each do |part|
-              resolved = resolve_indexed_parent_name(part, name, known_bases)
-              base = resolved.partition('(').first
-              next if base.empty?
-              list = (index[base] ||= [] of String)
-              list << name unless list.includes?(name)
-            end
+      parents = reverse_parents
+      while current = queue.shift?
+        alias_children = include_aliases ? parents.aliases[current]? : nil
+        {parents.subtypes[current]?, alias_children}.each do |children|
+          next unless children
+          children.each do |child|
+            bare = child.partition('(').first
+            next if bare.empty? || !family.add?(bare)
+            queue << bare
+            add_family_ancestors(bare, family, queue, follow_ancestor) if follow_ancestor
           end
         end
-
-        @overlay.try(&.types.each { |name, type_info| record_alias.call(name, type_info) })
-        @index.types.each { |name, type_info| record_alias.call(name, type_info) }
-        @secondary.try(&.types.each { |name, type_info| record_alias.call(name, type_info) })
-
-        index
       end
+      family
     end
 
-    def inheritance_subtypes(type_name : String) : Array(String)
-      direct_subtypes_for(type_name) || [] of String
+    private def add_family_ancestors(type_name : String, family : Set(String), queue : Array(String), follow_ancestor : Proc(TypeInfo, Bool)) : Nil
+      type_hierarchy_depths(type_name).each_key do |ancestor|
+        bare = ancestor.partition('(').first
+        next if bare.empty? || family.includes?(bare) || NON_VIRTUAL_ROOT_TYPES.includes?(bare) || bare == "Class"
+        next unless info = find_type(bare)
+        unless info.kind.module?
+          next unless follow_ancestor.call(info)
+          queue << bare
+        end
+        family << bare
+      end
     end
 
     def class_method_receiver_short_names(owners : Array(String)) : Set(String)
-      visited = Set(String).new
-      queue = [] of String
-      owners.each do |o|
-        bare = o.partition('(').first
-        next if bare.empty?
-        if visited.add?(bare)
-          queue << bare
-        end
-      end
-
-      while cur = queue.shift?
-        direct_subtypes_for(cur).try &.each do |sub|
-          bare = sub.partition('(').first
-          queue << bare if !bare.empty? && visited.add?(bare)
-        end
-        alias_targets_index[cur]?.try &.each do |al|
-          bare = al.partition('(').first
-          queue << bare if !bare.empty? && visited.add?(bare)
-        end
-      end
-
-      short_names = Set(String).new(visited.size)
-      visited.each { |name| short_names << name.rpartition("::").last }
-      short_names
+      type_family(owners, include_aliases: true).to_set { |name| name.rpartition("::").last }
     end
 
     private def defines_concrete_method_with_modules?(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool, visited : Set(String) = Set(String).new) : Bool

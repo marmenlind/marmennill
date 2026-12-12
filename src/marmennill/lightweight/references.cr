@@ -13,6 +13,7 @@ require "./reference_index"
 module Marmennill::Lightweight
   class References
     alias SpanKey = Tuple(String, Int32, Int32, Int32, Int32)
+    private FALLBACK_INDEX = ReferenceIndex.new
 
     def self.references(
       source : String,
@@ -62,6 +63,7 @@ module Marmennill::Lightweight
       @fallback_files : Hash(String, String)? = nil,
       @has_unsaved : Bool = false,
     )
+      @reference_index = @project.try(&.reference_index) || FALLBACK_INDEX
       @lines_cache = {} of String => Array(String)
       @lines_cache[@file_uri.decoded_path] = @source.lines(chomp: false)
     end
@@ -137,7 +139,7 @@ module Marmennill::Lightweight
 
       # 6. Def header or bare self-call / top-level call
       if Resolver.local_name?(token)
-        if def_target = resolve_def_header_or_self_call(token, start_index, lines, query)
+        if def_target = resolve_def_header_or_self_call(token, start_index, query)
           return method_references_for(def_target, query)
         end
       end
@@ -179,12 +181,11 @@ module Marmennill::Lightweight
       elsif project = @project
         root_prefix = project.root_uri.decoded_path
         root_prefix = "#{root_prefix}/" unless root_prefix.ends_with?('/')
-        ridx = ref_index
         src_dir = Path[project.root_uri.decoded_path, "src"]
         if Dir.exists?(src_dir)
           Dir.glob(Path[src_dir, "**", "*.cr"]).sort.each do |path|
             next unless File.file?(path)
-            content = @open_buffers[path]? || ridx.read_disk_source(path)
+            content = @open_buffers[path]? || @reference_index.read_disk_source(path)
             files[path] = content if content
           end
         end
@@ -192,7 +193,7 @@ module Marmennill::Lightweight
           next if files.has_key?(path)
           next unless path.starts_with?(root_prefix) && !path.starts_with?("#{root_prefix}lib/")
           next unless File.file?(path)
-          content = @open_buffers[path]? || ridx.read_disk_source(path)
+          content = @open_buffers[path]? || @reference_index.read_disk_source(path)
           files[path] = content if content
         end
       end
@@ -215,10 +216,6 @@ module Marmennill::Lightweight
       false
     end
 
-    private def ref_index : ReferenceIndex
-      @project.try(&.reference_index) || ReferenceIndex.new
-    end
-
     # ========================================================================
     # Instance & Class Variables (@x, @@x)
     # ========================================================================
@@ -234,11 +231,10 @@ module Marmennill::Lightweight
       use_spans = [] of DetachedSpan
       shorthand_coords = Set({String, Int32, Int32}).new
 
-      ridx = ref_index
       workspace_files.each do |path, content|
         check_cancelled!
         next unless content.includes?(var_name)
-        next unless entry = ridx.parsed_file(path, content)
+        next unless entry = @reference_index.parsed_file(path, content)
 
         collector = VarRefCollector.new(path, var_name, is_cvar, owners, entry.lines)
         entry.ast.accept(collector)
@@ -267,34 +263,9 @@ module Marmennill::Lightweight
     end
 
     private def collect_owner_family(owner : String, var_name : String, is_cvar : Bool, query : Query) : Set(String)
-      family = Set(String).new
-      family << owner
-      query.type_hierarchy_depths(owner).each_key { |anc| family << anc.partition('(').first }
-      owner_is_module = query.find_type(owner).try(&.kind.module?) || false
-
-      queue = [owner]
-      while current = queue.shift?
-        query.inheritance_subtypes(current).each do |sub|
-          bare = sub.partition('(').first
-          next if bare.empty?
-          if family.add?(bare)
-            queue << bare
-            query.type_hierarchy_depths(bare).each_key do |anc|
-              anc_bare = anc.partition('(').first
-              next if anc_bare.empty? || family.includes?(anc_bare)
-              next if anc_bare == "Object" || anc_bare == "Reference" || anc_bare == "Struct" || anc_bare == "Value" || anc_bare == "Class"
-              anc_info = query.find_type(anc_bare)
-              if anc_info && anc_info.kind.module?
-                family << anc_bare
-              elsif owner_is_module && anc_info && type_defines_var?(anc_info, var_name, is_cvar)
-                family << anc_bare
-                queue << anc_bare
-              end
-            end
-          end
-        end
-      end
-      family
+      owner_is_module = query.find_type(owner).try(&.kind.module?) == true
+      follow_ancestor = ->(info : TypeInfo) { owner_is_module && type_defines_var?(info, var_name, is_cvar) }
+      query.type_family([owner], follow_ancestor: follow_ancestor)
     end
 
     private def type_defines_var?(info : TypeInfo, var_name : String, is_cvar : Bool) : Bool
@@ -439,8 +410,7 @@ module Marmennill::Lightweight
 
     private def type_references_for(short_name : String, end_index : Int32, query : Query) : Array(LSP::Location)
       path = @file_uri.decoded_path
-      ridx = ref_index
-      entry = ridx.parsed_file(path, @source)
+      entry = @reference_index.parsed_file(path, @source)
       return [] of LSP::Location unless entry
 
       target : String? = nil
@@ -460,7 +430,7 @@ module Marmennill::Lightweight
         lib_prefix = "#{root}lib/"
         indexed_declarations.try &.each do |entry|
           if (file = entry.location.original_filename) && file.starts_with?(root) && !file.starts_with?(lib_prefix) && !files.has_key?(file)
-            content = @open_buffers[file]? || ridx.read_disk_source(file)
+            content = @open_buffers[file]? || @reference_index.read_disk_source(file)
             files[file] = content if content
           end
         end
@@ -468,7 +438,7 @@ module Marmennill::Lightweight
       files.each do |file, content|
         check_cancelled!
         next unless content.includes?(short_name)
-        next unless parsed = ridx.parsed_file(file, content)
+        next unless parsed = @reference_index.parsed_file(file, content)
 
         parsed.ast.accept(TypeRefCollector.new(file, short_name, query, parsed.lines) do |name, span, declaration|
           if name == selected
@@ -680,9 +650,9 @@ module Marmennill::Lightweight
       results
     end
 
-    private def resolve_def_header_or_self_call(token : String, start_index : Int32, lines : Array(String), query : Query) : Array(MethodInfo)?
+    private def resolve_def_header_or_self_call(token : String, start_index : Int32, query : Query) : Array(MethodInfo)?
       # Check if cursor sits on a `def` header declaration
-      if entry = ref_index.parsed_file(@file_uri.decoded_path, @source)
+      if entry = @reference_index.parsed_file(@file_uri.decoded_path, @source)
         def_finder = DefAtCursor.new(@line_number + 1, start_index + 1, token)
         entry.ast.accept(def_finder)
         if found_def = def_finder.found_def
@@ -808,7 +778,6 @@ module Marmennill::Lightweight
 
       return [] of LSP::Location if target_keys.empty?
 
-      ridx = ref_index
       result = {} of SpanKey => LSP::Location
       decl_line_keys = decl_spans.map { |d| {d.file, d.start_line} }.to_set
 
@@ -818,7 +787,7 @@ module Marmennill::Lightweight
       compiled_coords = Set({String, Int32, Int32}).new
       use_compiled_fast_path = !has_unsaved_buffers? && !@project.try(&.library_mode?) && !@project.try(&.detached_snapshot).nil?
       if use_compiled_fast_path
-        compiled_edges = ridx.edges_for_targets(target_keys, SymbolKind::Method)
+        compiled_edges = @reference_index.edges_for_targets(target_keys, SymbolKind::Method)
         compiled_edges.each do |edge|
           next if decl_spans.any? { |d| d.file == edge.from_file && d.start_line == edge.from_span.start_line && d.start_col == edge.from_span.start_col }
           add_span(result, edge.from_span)
@@ -833,7 +802,7 @@ module Marmennill::Lightweight
       workspace_files.each do |path, content|
         check_cancelled!
         next unless search_list.any? { |nm| content.includes?(nm) } || (target_names.any? { |n| n == "initialize" || n == "new" } && content.includes?("super"))
-        next unless entry = ridx.parsed_file(path, content)
+        next unless entry = @reference_index.parsed_file(path, content)
 
         collector = CallCandidateCollector.new(search_names, methods.any? { |m| m.name == "new" || m.name == "initialize" }, entry.lines, allowed_receivers)
         entry.ast.accept(collector)
@@ -863,11 +832,10 @@ module Marmennill::Lightweight
     private def allowed_class_method_receivers(methods : Array(MethodInfo), query : Query) : Set(String)?
       return nil unless methods.all?(&.class_method)
 
-      owners = methods.map { |m| m.owner.partition('(').first }.reject(&.empty?).uniq
-      return nil if owners.empty? || owners.any? { |o| o == "::" || o == "Object" || o == "Reference" || o == "Struct" || o == "Value" || o == "Class" }
+      owners = methods.map { |m| m.owner.partition('(').first }.reject(&.empty?)
+      return nil if owners.empty? || owners.any? { |o| o == "::" || o == "Class" || Query::NON_VIRTUAL_ROOT_TYPES.includes?(o) }
 
-      allowed = query.class_method_receiver_short_names(owners)
-      allowed.empty? ? nil : allowed
+      query.class_method_receiver_short_names(owners)
     end
 
     private record CallCandidate, line0 : Int32, col0 : Int32, len : Int32, operator : Bool = false

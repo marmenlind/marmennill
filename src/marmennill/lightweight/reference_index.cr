@@ -26,13 +26,6 @@ module Marmennill::Lightweight
     @disk_cache = Hash(String, DiskEntry).new
     @cache_lock = Mutex.new
 
-    def self.build_from_program(program : Crystal::Program, root_path : String, top_node : Crystal::ASTNode) : {Array(ResolvedEdge), self}
-      edges = extract_compiled_edges(program, root_path, top_node)
-      idx = new
-      idx.load_edges(edges)
-      {edges, idx}
-    end
-
     def self.extract_compiled_edges(program : Crystal::Program, root_path : String, top_node : Crystal::ASTNode) : Array(ResolvedEdge)
       extractor = CompiledEdgeExtractor.new(root_path)
       extractor.collect(program, top_node)

@@ -147,6 +147,30 @@ describe Marmennill::Lightweight::Query do
     query.resolve_type_name("Side").should eq("Side")
   end
 
+  it "follows secondary aliases without adding secondary subtypes to a compiled hierarchy" do
+    base = index_from_source(<<-CRYSTAL)
+      class Object
+      end
+
+      class Parent
+      end
+
+      class Child < Parent
+      end
+      CRYSTAL
+    secondary = index_from_source(<<-CRYSTAL)
+      alias ChildAlias = Child
+      alias ChainedAlias = ChildAlias
+
+      class SecondaryChild < Parent
+      end
+      CRYSTAL
+
+    query = Marmennill::Lightweight::Query.new(base, secondary: secondary)
+    query.type_family(["Parent"]).should eq(Set{"Parent", "Child"})
+    query.class_method_receiver_short_names(["Parent"]).should eq(Set{"Parent", "Child", "ChildAlias", "ChainedAlias"})
+  end
+
   it "resolves methods through overlay-redefined parent types" do
     # Parent/child relationships are only recorded by the compiled program
     # index, so the base index comes from a top-level semantic pass.

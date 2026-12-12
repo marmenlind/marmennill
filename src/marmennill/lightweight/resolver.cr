@@ -225,10 +225,10 @@ module Marmennill::Lightweight
         # `if`/`case`, not a `do` block: undo its depth contribution.
         else_seen = false
         while index >= 0 && depth > 0
-          if token_char?(chars[index])
+          if DocumentFacts.token_char?(chars[index])
             token_end = index + 1
             token_start = index
-            while token_start > 0 && token_char?(chars[token_start - 1])
+            while token_start > 0 && DocumentFacts.token_char?(chars[token_start - 1])
               token_start -= 1
             end
             # `String#[](start, count)` is O(start): build the token from
@@ -290,7 +290,7 @@ module Marmennill::Lightweight
     end
 
     def receiver_expression_char?(char : Char)
-      token_char?(char) || char == '.'
+      DocumentFacts.token_char?(char) || char == '.'
     end
 
     private def scan_receiver_start(text : String, from : Int32) : Int32
@@ -325,7 +325,7 @@ module Marmennill::Lightweight
 
     private def generic_type_before?(text : String, open_index : Int32) : Bool
       name_start = open_index
-      while name_start > 0 && token_char?(text[name_start - 1])
+      while name_start > 0 && DocumentFacts.token_char?(text[name_start - 1])
         name_start -= 1
       end
       return false if name_start == open_index
@@ -437,7 +437,7 @@ module Marmennill::Lightweight
                 while chars[index]? == ' '
                   index += 1
                 end
-                while chars[index]? && token_char?(chars[index])
+                while chars[index]? && DocumentFacts.token_char?(chars[index])
                   index += 1
                 end
               end
@@ -485,7 +485,7 @@ module Marmennill::Lightweight
             else
               method_end = group_start
               method_start = method_end
-              while method_start > 0 && token_char?(chars[method_start - 1])
+              while method_start > 0 && DocumentFacts.token_char?(chars[method_start - 1])
                 method_start -= 1
               end
               # `String#[](start, count)` is O(start) (a character-index
@@ -535,10 +535,6 @@ module Marmennill::Lightweight
       end
 
       result
-    end
-
-    def token_char?(char : Char)
-      char.ascii_alphanumeric? || char.in?('_', '?', '!', '@', ':')
     end
 
     OPERATOR_CHARS = {'<', '>', '=', '!', '+', '-', '*', '/', '%', '&', '|', '^', '~'}
@@ -616,22 +612,6 @@ module Marmennill::Lightweight
     # when the cursor is not on a token.
     def token_span(line : String, column_number : Int32) : {Int32, Int32}?
       DocumentFacts.token_span(line, column_number)
-    end
-
-    # The character index under the cursor, snapping to the token when the
-    # cursor sits just past it (end-of-token hovers), or nil when the
-    # cursor is on whitespace/punctuation.
-    def normalized_column(line : String, column_number : Int32) : Int32?
-      return if line.empty?
-
-      index = PositionUtils.utf16_to_char_index(line, column_number)
-      index = line.size - 1 if index >= line.size
-      return if index < 0
-
-      return index if token_char?(line[index])
-      return index - 1 if index > 0 && token_char?(line[index - 1])
-
-      nil
     end
 
     def instance_var_name?(name : String)

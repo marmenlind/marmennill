@@ -4,6 +4,17 @@ require "../../src/marmennill/requires"
 require "../../src/marmennill/main"
 
 describe Marmennill::Lightweight::DocumentFacts do
+  it "normalizes UTF-16 columns inside surrogate pairs and at token ends" do
+    line = "\u{1F680} token!  "
+    facts = Marmennill::Lightweight::DocumentFacts
+
+    facts.normalized_column(line, 1).should be_nil
+    facts.normalized_column(line, 3).should eq(2)
+    facts.normalized_column(line, 9).should eq(7)
+    facts.normalized_column(line, 10).should be_nil
+    facts.normalized_column(line.rstrip, 9).should eq(7)
+  end
+
   it "splits leading ! prefix from ivar/cvar/local while preserving method bangs and !=" do
     line = "  if !@ready && !@@global_ok && !local_ok && save! && a != b"
 

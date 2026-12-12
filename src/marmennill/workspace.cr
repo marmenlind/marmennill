@@ -538,7 +538,8 @@ class Marmennill::Workspace
     refresh_project_call_diagnostics(server, project)
   end
 
-  private def lightweight_query_for(document : TextDocument, completion_source : String? = nil) : Marmennill::Lightweight::Query?
+  private def lightweight_query_for(document : TextDocument, completion_source : String? = nil, *, cache : Bool = true) : Lightweight::Query?
+    cache_document = cache && completion_source.nil?
     cache_key = document.uri.to_s
     version = document.version_number
     project = document.project? || project_for_file(document.uri, require_dependency: false)
@@ -547,27 +548,25 @@ class Marmennill::Workspace
     end
     prelude, prelude_generation = Marmennill::Lightweight::PreludeIndex.available
     project_generation, cached = @query_cache_lock.synchronize do
-      {@project_generation, @query_cache[cache_key]?}
+      {@project_generation, cache_document ? @query_cache[cache_key]? : nil}
     end
-    if !completion_source && cached && cached[0] == version && cached[1] == prelude_generation && cached[2] == project_generation
+    if cached && cached[0] == version && cached[1] == prelude_generation && cached[2] == project_generation
       return cached[3]
     end
 
-    query = if project_index = project.try(&.lightweight_index)
-              overlay = project_overlay(document, completion_source, project.not_nil!)
+    query = if project && (project_index = project.lightweight_index)
+              overlay = project_overlay(document, completion_source, project)
               if overlay.nil? && !completion_source
-                shared_clean_query(project.not_nil!, project_index, prelude, prelude_generation, project_generation)
+                shared_clean_query(project, project_index, prelude, prelude_generation, project_generation)
               else
-                Marmennill::Lightweight::Query.new(project_index, project.not_nil!.semantic_summary, overlay: overlay, secondary: prelude)
+                Lightweight::Query.new(project_index, project.semantic_summary, overlay: overlay, secondary: prelude)
               end
             else
               base, overlay = relative_require_indexes(document, completion_source, project.try(&.source_snapshot))
               if base
                 Lightweight::Query.new(base, overlay: overlay, secondary: prelude)
-              elsif prelude
+              elsif overlay || prelude
                 Lightweight::Query.new(overlay || Lightweight::Index.new, secondary: prelude)
-              elsif overlay
-                Lightweight::Query.new(overlay)
               end
             end
 
@@ -585,7 +584,7 @@ class Marmennill::Workspace
         project.sources_calling(filename, method, source_changes.call, prelude.try(&.imports))
       end
     end
-    return query if completion_source
+    return query unless cache_document
     @query_cache_lock.synchronize do
       if @project_generation == project_generation && document.version_number == version
         if query
@@ -593,47 +592,6 @@ class Marmennill::Workspace
         else
           @query_cache.delete(cache_key)
         end
-      end
-    end
-    query
-  end
-
-  private def lightweight_query_for_unopened(document : TextDocument, project : Project) : Marmennill::Lightweight::Query?
-    if !project.lightweight_index && !Lightweight::PreludeIndex.get
-      project.source_snapshot
-    end
-    prelude, prelude_generation = Marmennill::Lightweight::PreludeIndex.available
-    project_generation = @query_cache_lock.synchronize { @project_generation }
-
-    query = if project_index = project.lightweight_index
-              overlay = project_overlay(document, nil, project)
-              if overlay.nil?
-                shared_clean_query(project, project_index, prelude, prelude_generation, project_generation)
-              else
-                Marmennill::Lightweight::Query.new(project_index, project.semantic_summary, overlay: overlay, secondary: prelude)
-              end
-            else
-              base, overlay = relative_require_indexes(document, nil, project.source_snapshot)
-              if base
-                Lightweight::Query.new(base, overlay: overlay, secondary: prelude)
-              elsif prelude
-                Lightweight::Query.new(overlay || Lightweight::Index.new, secondary: prelude)
-              elsif overlay
-                Lightweight::Query.new(overlay)
-              end
-            end
-
-    if query && !query.source_member_body && (query.overlay? || project.library_mode? || !@semantic_cache.has_key?(project.entry_point?.to_s))
-      source_changes = ->{
-        changed_dependencies(project, include_uncompiled: true).to_h do |doc|
-          {doc.uri.decoded_path, doc.contents}
-        end
-      }
-      query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
-        project.member_body(definition, filename, owner, source_changes.call, prelude)
-      end
-      query.source_callers = ->(filename : String, method : String) do
-        project.sources_calling(filename, method, source_changes.call, prelude.try(&.imports))
       end
     end
     query
@@ -1067,7 +1025,7 @@ class Marmennill::Workspace
       return [] of LSP::Location unless project
       raw_source = File.read(disk_path)
       transient = TextDocument.new(file_uri, project, raw_source)
-      query = lightweight_query_for_unopened(transient, project)
+      query = lightweight_query_for(transient, cache: false)
     end
 
     source = fix_source(raw_source)
