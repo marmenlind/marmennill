@@ -76,13 +76,24 @@ class Marmennill::Workspace
       end
     end
 
-    if document && (project = project_for_file(parsed_uri, require_dependency: false))
-      if snap = project.detached_snapshot
-        snap.replace_file_facts(parsed_uri.decoded_path, document.contents)
+    parsed_ast : Crystal::ASTNode? = nil
+    syntax_error : Crystal::SyntaxException? = nil
+    if document
+      snap = project_for_file(parsed_uri, require_dependency: false).try(&.detached_snapshot)
+      needs_diags = !server.client_capabilities?.try(&.ignore_diagnostics?)
+      if snap || needs_diags
+        parser = Crystal::Parser.new(document.contents)
+        parser.filename = parsed_uri.decoded_path
+        begin
+          parsed_ast = parser.parse
+        rescue error : Crystal::SyntaxException
+          syntax_error = error
+        end
       end
+      snap.try(&.replace_file_facts(parsed_uri.decoded_path, document.contents, ast: parsed_ast, syntax_error: !syntax_error.nil?))
     end
     invalidate_document_caches(file_uri, parsed_uri, document)
-    publish_document_diagnostics(server, file_uri, document) if document
+    publish_document_diagnostics(server, file_uri, document, parsed_ast: parsed_ast, syntax_error: syntax_error) if document
   end
 
   def close_document(server : LSP::Server, params : LSP::DidCloseTextDocumentParams)
@@ -333,26 +344,35 @@ class Marmennill::Workspace
     end
   end
 
-  private def publish_document_diagnostics(server : LSP::Server, file_uri : String, document : TextDocument)
+  private def publish_syntax_diagnostic(server : LSP::Server, file_uri : String, document : TextDocument, key : String, error : Crystal::SyntaxException)
+    uri = document.uri
+    diagnostics = Diagnostics.new({uri.decoded_path => document.contents})
+    diagnostics.append_from_exception(error)
+    @documents_mutex.synchronize do
+      @diagnostic_store.set_syntax(key, diagnostics["file://#{error.true_filename}"])
+      Diagnostics.publish(server, file_uri, @diagnostic_store.effective_diagnostics(key, open_token: document.open_token, version: document.version?), version: document.version?)
+    end
+    if project = project_for_diagnostics(uri)
+      refresh_project_call_diagnostics(server, project, except: file_uri)
+    end
+  end
+
+  private def publish_document_diagnostics(server : LSP::Server, file_uri : String, document : TextDocument, *, parsed_ast : Crystal::ASTNode? = nil, syntax_error : Crystal::SyntaxException? = nil)
     return if server.client_capabilities?.try(&.ignore_diagnostics?)
 
     uri = document.uri
     contents = document.contents
     key = diagnostic_key(file_uri, uri)
-    parser = Crystal::Parser.new(contents)
-    parser.filename = uri.decoded_path
-    ast = begin
+    if syntax_error
+      publish_syntax_diagnostic(server, file_uri, document, key, syntax_error)
+      return
+    end
+    ast = parsed_ast || begin
+      parser = Crystal::Parser.new(contents)
+      parser.filename = uri.decoded_path
       parser.parse
     rescue error : Crystal::SyntaxException
-      diagnostics = Diagnostics.new({uri.decoded_path => document.contents})
-      diagnostics.append_from_exception(error)
-      @documents_mutex.synchronize do
-        @diagnostic_store.set_syntax(key, diagnostics["file://#{error.true_filename}"])
-        Diagnostics.publish(server, file_uri, @diagnostic_store.effective_diagnostics(key, open_token: document.open_token, version: document.version?), version: document.version?)
-      end
-      if project = project_for_diagnostics(uri)
-        refresh_project_call_diagnostics(server, project, except: file_uri)
-      end
+      publish_syntax_diagnostic(server, file_uri, document, key, error)
       return
     end
 
@@ -463,7 +483,7 @@ class Marmennill::Workspace
     project = project_for_file(uri)
     return project if project && project.entry_point? && project.dependencies.includes?(path)
     project = project_for_file(uri, require_dependency: false)
-    return unless project && project.entry_point? && project.dependencies.size <= 1
+    return unless project && project.entry_point?
 
     first_part = Path[path].relative_to?(project.root_uri.decoded_path).try(&.parts.first?)
     project if first_part == "src" || first_part == "lib"
@@ -538,7 +558,7 @@ class Marmennill::Workspace
     refresh_project_call_diagnostics(server, project)
   end
 
-  private def lightweight_query_for(document : TextDocument, completion_source : String? = nil, *, cache : Bool = true) : Lightweight::Query?
+  private def lightweight_query_for(document : TextDocument, completion_source : String? = nil, *, cache : Bool = true, parsed_ast : Crystal::ASTNode? = nil) : Lightweight::Query?
     cache_document = cache && completion_source.nil?
     cache_key = document.uri.to_s
     version = document.version_number
@@ -555,16 +575,16 @@ class Marmennill::Workspace
     end
 
     query = if project && (project_index = project.lightweight_index)
-              overlay = project_overlay(document, completion_source, project)
+              overlay = project_overlay(document, completion_source, project, parsed_ast: parsed_ast)
               if overlay.nil? && !completion_source
                 shared_clean_query(project, project_index, prelude, prelude_generation, project_generation)
               else
-                Lightweight::Query.new(project_index, project.semantic_summary, overlay: overlay, secondary: prelude)
+                Lightweight::Query.new(project_index, project.semantic_summary, overlay: overlay, secondary: prelude, base_hierarchy: project.base_hierarchy_cache)
               end
             else
               base, overlay = relative_require_indexes(document, completion_source, project.try(&.source_snapshot))
               if base
-                Lightweight::Query.new(base, overlay: overlay, secondary: prelude)
+                Lightweight::Query.new(base, overlay: overlay, secondary: prelude, base_hierarchy: project.try(&.base_hierarchy_cache))
               elsif overlay || prelude
                 Lightweight::Query.new(overlay || Lightweight::Index.new, secondary: prelude)
               end
@@ -609,7 +629,7 @@ class Marmennill::Workspace
       if cached = @clean_project_queries[key]?
         return cached[2] if cached[0] == prelude_generation && cached[1] == project_generation
       end
-      query = Marmennill::Lightweight::Query.new(project_index, project.semantic_summary, secondary: prelude)
+      query = Marmennill::Lightweight::Query.new(project_index, project.semantic_summary, secondary: prelude, base_hierarchy: project.base_hierarchy_cache)
       if project.library_mode?
         empty_changes = {} of String => String
         query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
@@ -691,14 +711,19 @@ class Marmennill::Workspace
     !!(compiled_mtime && saved_mtime && saved_mtime != compiled_mtime)
   end
 
-  private def project_overlay(document : TextDocument, completion_source : String?, project : Project) : Lightweight::Index?
+  private def project_overlay(document : TextDocument, completion_source : String?, project : Project, *, parsed_ast : Crystal::ASTNode? = nil) : Lightweight::Index?
     path = document.uri.decoded_path
     sources = changed_dependencies(project).to_h { |opened| {opened.uri.decoded_path, opened.contents} }
     if document.dirty? || completion_source || !project.dependencies.includes?(path)
       sources[path] = completion_source || document.contents
     end
     indexes = sources.map do |file, contents|
-      Lightweight::Index.from_source(fix_source(contents), file) || Lightweight::Index.new.tap(&.source_files.add(file))
+      if file == path && parsed_ast
+        Lightweight::Index.from_source(contents, file, ast: parsed_ast) || Lightweight::Index.new.tap(&.source_files.add(file))
+      else
+        fixed_contents = (file == path && completion_source) ? contents : fix_source(contents)
+        Lightweight::Index.from_source(fixed_contents, file) || Lightweight::Index.new.tap(&.source_files.add(file))
+      end
     end
     indexes.size <= 1 ? indexes.first? : Lightweight::Index.merge(indexes)
   end
@@ -1075,8 +1100,8 @@ class Marmennill::Workspace
 
   def definitions(server : LSP::Server, file_uri : URI, position : LSP::Position)
     if text_document = @opened_documents[file_uri.to_s]?
-      source = fix_source(text_document.contents)
-      query = lightweight_query_for(text_document)
+      source, parsed_ast = fix_source_with_ast(text_document.contents, filename: file_uri.decoded_path, wants_doc: true)
+      query = lightweight_query_for(text_document, parsed_ast: parsed_ast)
       if project = text_document.project? || project_for_file(file_uri, require_dependency: false)
         scope = ->{
           sources = @documents_mutex.synchronize do
@@ -1086,7 +1111,7 @@ class Marmennill::Workspace
         }
       end
       filename = body_filename(file_uri, query) if query
-      locations, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, file_uri, position.line, position.character, query, scope, filename: filename, read_source: ->hover_source(String))
+      locations, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, file_uri, position.line, position.character, query, scope, filename: filename, read_source: ->hover_source(String), ast: parsed_ast)
       if locations
         LSP::Log.info { "[definitions] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
         return locations
@@ -1147,16 +1172,17 @@ class Marmennill::Workspace
     end
     cursor_dot = completion_context.analysis_column if completion_context.trigger_character == "."
     trailing_dot = cursor_dot && line[cursor_dot]? == '.' && line[cursor_dot + 1..].strip.empty?
-    source = if trailing_dot
-               BrokenSourceFixer.fix(source, cursor_line: position.line, cursor_dot: cursor_dot)
-             else
-               fix_source(source, cursor_line: position.line, cursor_dot: cursor_dot)
-             end
+    source, parsed_ast = if trailing_dot
+                           fixed = BrokenSourceFixer.fix(source, cursor_line: position.line, cursor_dot: cursor_dot)
+                           {fixed, parse_source_ast(fixed, file_uri.decoded_path, wants_doc: true)}
+                         else
+                           fix_source_with_ast(source, filename: file_uri.decoded_path, cursor_line: position.line, cursor_dot: cursor_dot, wants_doc: true)
+                         end
 
     trigger_character = completion_context.trigger_character
 
-    if query = lightweight_query_for(text_document, source != text_document.contents ? source : nil)
-      completion_items, reason = Marmennill::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query, filename: body_filename(file_uri, query))
+    if query = lightweight_query_for(text_document, source != text_document.contents ? source : nil, parsed_ast: parsed_ast)
+      completion_items, reason = Marmennill::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query, filename: body_filename(file_uri, query), ast: parsed_ast)
       if completion_items
         # A resolved completion may legitimately be empty (e.g. no ivars
         # match a fragment): only a miss (nil) falls through to the
@@ -1393,6 +1419,23 @@ class Marmennill::Workspace
         [] of LSP::SymbolInformation
       end
     }.uniq
+  end
+
+  private def parse_source_ast(source : String, filename : String? = nil, *, wants_doc : Bool = false) : Crystal::ASTNode?
+    parser = Crystal::Parser.new(source)
+    parser.wants_doc = wants_doc
+    parser.filename = filename if filename
+    parser.parse
+  rescue
+    nil
+  end
+
+  private def fix_source_with_ast(source : String, *, filename : String? = nil, cursor_line : Int32? = nil, cursor_dot : Int32? = nil, wants_doc : Bool = false) : {String, Crystal::ASTNode?}
+    if ast = parse_source_ast(source, filename, wants_doc: wants_doc)
+      return {source, ast}
+    end
+    fixed = BrokenSourceFixer.fix(source, cursor_line: cursor_line, cursor_dot: cursor_dot)
+    {fixed, parse_source_ast(fixed, filename, wants_doc: wants_doc)}
   end
 
   private def fix_source(source : String, cursor_line : Int32? = nil, cursor_dot : Int32? = nil) : String

@@ -3061,4 +3061,34 @@ describe Marmennill::Workspace do
       tdef_lines.call(main_uri, main_source, "bytes_len = sizeof(Int32) + 4", "+").should contain("int.cr")
     end
   end
+
+  it "routes sibling-target src files through project diagnostics instead of standalone compiles" do
+    root = File.tempname("marmennill-multitarget-")
+    main_path = File.join(root, "src", "app.cr")
+    helper_path = File.join(root, "src", "helper.cr")
+    cli_path = File.join(root, "src", "appctl", "cli.cr")
+    Dir.mkdir_p(File.dirname(cli_path))
+    File.write(File.join(root, "shard.yml"), "name: app\ntargets:\n  app:\n    main: src/app.cr\n  appctl:\n    main: src/appctl/cli.cr\n")
+    File.write(helper_path, "class Helper\nend\n")
+    File.write(main_path, "require \"./helper\"\nHelper.new\n")
+    cli_source = "class CLI\n  def run\n    1\n  end\nend\n"
+    File.write(cli_path, cli_source)
+    begin
+      Marmennill::EnvironmentConfig.run
+      output = IO::Memory.new
+      server = LSP::Server.new(IO::Memory.new, output)
+      workspace = Marmennill::Workspace.new(server, "file://#{root}")
+      workspace.recalculate_dependencies(server, workspace.projects.first)
+      workspace.projects.first.dependencies.size.should be > 1
+
+      cli_uri = "file://#{cli_path}"
+      open_diagnostics_document(server, workspace, cli_uri, cli_source)
+      change_diagnostics_document(server, workspace, cli_uri, "class CLI\n  def run\n    1.missing_call_target\n  end\nend\n", 2)
+      reports = diagnostic_reports(output, cli_uri)
+      reports.should_not be_empty
+      reports.last.any?(&.message.includes?("missing_call_target")).should be_true
+    ensure
+      FileUtils.rm_rf(root)
+    end
+  end
 end

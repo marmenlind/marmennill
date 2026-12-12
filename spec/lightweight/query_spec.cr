@@ -458,4 +458,125 @@ describe "query lookup caching and delegation" do
     hover.should_not be_nil
     hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain(": Nil")
   end
+
+  it "reuses cached base hierarchy on body-only overlays and refreshes on hierarchy edits" do
+    base_source = <<-CRYSTAL
+      class Base
+        def run
+          1
+        end
+      end
+
+      class ExistingSub < Base
+        def run
+          2
+        end
+      end
+    CRYSTAL
+
+    body_edit = <<-CRYSTAL
+      class Base
+        def run
+          10
+        end
+      end
+
+      class ExistingSub < Base
+        def run
+          2
+        end
+      end
+    CRYSTAL
+
+    hierarchy_edit = <<-CRYSTAL
+      class Base
+        def run
+          1
+        end
+      end
+
+      class NewSub < Base
+        def run
+          3
+        end
+      end
+    CRYSTAL
+
+    base_index = Marmennill::Lightweight::Index.from_source(base_source, "/tmp/base.cr").not_nil!
+    cache = Marmennill::Lightweight::Query::BaseHierarchyCache.new
+
+    clean_query = Marmennill::Lightweight::Query.new(base_index, base_hierarchy: cache)
+    clean_query.virtual_type_name("Base").should eq("Base+")
+
+    body_overlay = Marmennill::Lightweight::Index.from_source(body_edit, "/tmp/base.cr").not_nil!
+    body_query = Marmennill::Lightweight::Query.new(base_index, overlay: body_overlay, base_hierarchy: cache)
+    body_query.virtual_type_name("Base").should eq("Base+")
+    body_query.dispatch_methods("Base", "run", class_method: false) { |c, _| c }.map(&.owner).sort.should eq(["Base", "ExistingSub"])
+
+    hierarchy_overlay = Marmennill::Lightweight::Index.from_source(hierarchy_edit, "/tmp/new_sub.cr").not_nil!
+    hierarchy_query = Marmennill::Lightweight::Query.new(base_index, overlay: hierarchy_overlay, base_hierarchy: cache)
+    hierarchy_query.dispatch_methods("Base", "run", class_method: false) { |c, _| c }.map(&.owner).sort.should eq(["Base", "ExistingSub", "NewSub"])
+  end
+
+  it "skips caller-witness seeding when untyped parameters are unused at the cursor" do
+    source = <<-CRYSTAL
+      class Worker
+        @count : Int32 = 0
+
+        def ack(sp)
+          unacked = @count
+          unacked == 1
+          sp
+        end
+
+        def forward(value)
+          pick(
+            value
+          )
+        end
+
+        def pick(item : String)
+          item.size
+        end
+      end
+    CRYSTAL
+
+    caller_source = <<-CRYSTAL
+      Worker.new.ack("token")
+      Worker.new.forward("hello")
+    CRYSTAL
+
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/worker.cr").not_nil!
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    caller_lookups = 0
+
+    make_query = ->do
+      q = Marmennill::Lightweight::Query.new(index, secondary: prelude)
+      q.source_callers = ->(_filename : String, _method : String) do
+        caller_lookups += 1
+        {"/tmp/caller.cr" => caller_source}
+      end
+      q
+    end
+
+    lines = source.lines
+    eq_row = lines.index!(&.includes?("unacked == 1"))
+    eq_col = lines[eq_row].index!("==")
+    inf_unused = Marmennill::Lightweight::Inference.for(source, eq_row + 1, eq_col + 1, make_query.call, filename: "/tmp/worker.cr")
+    inf_unused.should_not be_nil
+    caller_lookups.should eq(0)
+
+    sp_row = lines.index!(&.strip.==("sp"))
+    inf_used = Marmennill::Lightweight::Inference.for(source, sp_row + 1, lines[sp_row].index!("sp") + 1, make_query.call, filename: "/tmp/worker.cr")
+    inf_used.should_not be_nil
+    inf_used.not_nil!.types_for("sp").should eq(["String"])
+    caller_lookups.should be > 0
+
+    caller_lookups = 0
+    pick_row = lines.index!(&.includes?("pick("))
+    inf_multiline = Marmennill::Lightweight::Inference.for(source, pick_row + 1, lines[pick_row].index!("pick") + 1, make_query.call, filename: "/tmp/worker.cr")
+    inf_multiline.should_not be_nil
+    inf_multiline.not_nil!.types_for("value").should eq(["String"])
+    caller_lookups.should be > 0
+  end
 end

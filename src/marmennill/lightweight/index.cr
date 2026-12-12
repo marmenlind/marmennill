@@ -473,13 +473,13 @@ module Marmennill::Lightweight
       end
     end
 
-    def self.from_source(source : String, filename : String? = nil, requires : Array(String)? = nil, flags : Set(String)? = nil, members : MemberSources? = nil) : self?
-      parser = Crystal::Parser.new(source)
-      parser.wants_doc = true
-      # The parser defaults locations to an empty filename: leave it alone
-      # unless a real one is given, so same-source locations stay comparable.
-      parser.filename = filename if filename
-      ast = parser.parse
+    def self.from_source(source : String, filename : String? = nil, requires : Array(String)? = nil, flags : Set(String)? = nil, members : MemberSources? = nil, *, ast : Crystal::ASTNode? = nil) : self?
+      ast ||= begin
+        parser = Crystal::Parser.new(source)
+        parser.wants_doc = true
+        parser.filename = filename if filename
+        parser.parse
+      end
       members.try(&.add(filename, source, ast)) if filename
 
       new.tap do |index|

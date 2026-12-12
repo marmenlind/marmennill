@@ -51,20 +51,24 @@ module Marmennill::Lightweight
     declarations : Array(DetachedSymbolId),
     declaration_spans : Array(DetachedSpan),
     candidates : Array(LexicalCandidate) do
-    def self.from_source(file : String, source : String) : FileLexicalFacts
+    def self.from_source(file : String, source : String, *, ast : Crystal::ASTNode? = nil, syntax_error : Bool = false) : FileLexicalFacts
       content_hash = Digest::SHA256.hexdigest(source)
       declarations = [] of DetachedSymbolId
       declaration_spans = [] of DetachedSpan
       candidates = [] of LexicalCandidate
 
-      begin
-        parser = Crystal::Parser.new(source)
-        parser.filename = file
-        parser.wants_doc = false
-        ast = parser.parse
-        collector = LexicalCollector.new(file, declarations, declaration_spans, candidates)
-        ast.accept(collector)
-      rescue Crystal::SyntaxException
+      unless syntax_error
+        begin
+          parsed = ast || begin
+            parser = Crystal::Parser.new(source)
+            parser.filename = file
+            parser.wants_doc = false
+            parser.parse
+          end
+          collector = LexicalCollector.new(file, declarations, declaration_spans, candidates)
+          parsed.accept(collector)
+        rescue Crystal::SyntaxException
+        end
       end
 
       new(
@@ -279,12 +283,12 @@ module Marmennill::Lightweight
       new(generation: generation, symbols: symbols, file_facts: facts)
     end
 
-    def replace_file_facts(file : String, source : String) : Bool
+    def replace_file_facts(file : String, source : String, *, ast : Crystal::ASTNode? = nil, syntax_error : Bool = false) : Bool
       new_hash = Digest::SHA256.hexdigest(source)
       if existing = @file_facts[file]?
         return false if existing.content_hash == new_hash
       end
-      @file_facts[file] = FileLexicalFacts.from_source(file, source)
+      @file_facts[file] = FileLexicalFacts.from_source(file, source, ast: ast, syntax_error: syntax_error)
       true
     end
 

@@ -18,6 +18,7 @@ class Marmennill::Project
   property call_diagnostics : ProjectCallDiagnostics?
   property detached_snapshot : Marmennill::Lightweight::DetachedSnapshot?
   getter reference_index : Marmennill::Lightweight::ReferenceIndex = Marmennill::Lightweight::ReferenceIndex.new
+  getter base_hierarchy_cache : Marmennill::Lightweight::Query::BaseHierarchyCache = Marmennill::Lightweight::Query::BaseHierarchyCache.new
   getter entry_point_kind : Symbol = :none
   # The dependencies of the project, meaning the list of files required by the compilation target (entry point).
   property dependencies : Set(String) = Set(String).new

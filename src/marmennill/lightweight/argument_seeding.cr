@@ -141,7 +141,58 @@ module Marmennill::Lightweight
       process_call(call, apply_cursor_bounds: false) unless pending_calls_resolved?
     end
 
-    private def seed_arg_types(definition : Crystal::Def, ast : Crystal::ASTNode, body : Summary::MethodBody? = nil)
+    private class UntypedArgUseFinder < Crystal::Visitor
+      getter? found = false
+      @inside_cursor_expr = 0
+
+      def initialize(@names : Set(String), @line : Int32)
+      end
+
+      def visit_any(node)
+        return false if @found
+        if @inside_cursor_expr == 0 && (start = node.location) && start.line_number > @line
+          return false
+        end
+        true
+      end
+
+      def visit(node : Crystal::Call | Crystal::OpAssign | Crystal::Assign | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral | Crystal::BinaryOp)
+        if (loc = node.location) && (end_loc = node.end_location) && loc.line_number <= @line && end_loc.line_number >= @line
+          @inside_cursor_expr += 1
+          node.accept_children(self)
+          @inside_cursor_expr -= 1
+          return false
+        end
+        true
+      end
+
+      def visit(node : Crystal::Var)
+        if @names.includes?(node.name)
+          @found = true
+          return false
+        end
+        true
+      end
+
+      def visit(node : Crystal::ASTNode)
+        !@found
+      end
+    end
+
+    private def untyped_args_used_at_cursor?(definition : Crystal::Def, untyped : Array(Crystal::Arg)) : Bool
+      body = definition.body
+      return true if body.is_a?(Crystal::Nop)
+      body_loc = body.location
+      return true unless body_loc
+      return true if @line < body_loc.line_number || (@line == body_loc.line_number && @column < body_loc.column_number)
+
+      names = untyped.map(&.name).to_set
+      finder = UntypedArgUseFinder.new(names, @line)
+      body.accept(finder)
+      finder.found?
+    end
+
+    private def seed_arg_types(definition : Crystal::Def, ast : Crystal::ASTNode, body : Summary::MethodBody? = nil, *, respect_cursor : Bool = false)
       seed_declared_arg_types(definition, body)
 
       untyped = definition.args.select { |arg| arg.restriction.nil? && !arg.name.empty? && !body.try(&.arguments.has_key?(arg.name)) }
@@ -154,6 +205,8 @@ module Marmennill::Lightweight
           return
         end
       end
+
+      return if respect_cursor && !untyped_args_used_at_cursor?(definition, untyped)
 
       owner = definition_owner(definition, @current_type_name).try(&.partition('(').first)
       method = MethodInfo.new(

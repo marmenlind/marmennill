@@ -20,8 +20,8 @@ module Marmennill::Lightweight
 
     # Computes the definitions and their miss reason in a single pass, so
     # that workspace logging does not double the cost of a miss.
-    def self.definitions_and_reason(source : String, file_uri : URI, line_number : Int32, column_number : Int32, query : Query?, scope : Proc(Set(String))? = nil, *, filename : String? = nil, read_source : Proc(String, String?)? = nil) : {Array(LSP::Location)?, String}
-      new(source, file_uri, query, scope, filename, read_source: read_source).definitions_or_reason(line_number, column_number)
+    def self.definitions_and_reason(source : String, file_uri : URI, line_number : Int32, column_number : Int32, query : Query?, scope : Proc(Set(String))? = nil, *, filename : String? = nil, read_source : Proc(String, String?)? = nil, ast : Crystal::ASTNode? = nil) : {Array(LSP::Location)?, String}
+      new(source, file_uri, query, scope, filename, parsed_ast: ast, read_source: read_source).definitions_or_reason(line_number, column_number)
     end
 
     @line_number = 0

@@ -24,11 +24,11 @@ module Marmennill::Lightweight
     @read_source : Proc(String, String?)? = nil
     @implicit_obj_types : Array(String)? = nil
 
-    def self.for(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil, ast : Crystal::ASTNode? = nil, read_source : Proc(String, String?)? = nil) : self?
-      new(source, line, column, query, filename, read_source).run(ast)
+    def self.for(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil, ast : Crystal::ASTNode? = nil, read_source : Proc(String, String?)? = nil, eager_args : Bool = false) : self?
+      new(source, line, column, query, filename, read_source, eager_args: eager_args).run(ast)
     end
 
-    def initialize(@source : String, @line : Int32, @column : Int32, @query : Query, @filename : String? = nil, @read_source : Proc(String, String?)? = nil)
+    def initialize(@source : String, @line : Int32, @column : Int32, @query : Query, @filename : String? = nil, @read_source : Proc(String, String?)? = nil, *, @eager_args : Bool = false)
     end
 
     def run(ast : Crystal::ASTNode? = nil) : self?
@@ -42,7 +42,7 @@ module Marmennill::Lightweight
       locate_context(ast)
       if current_def = @current_def
         @method_body = body = @query.method_body(current_def, @filename, @current_type_name)
-        seed_arg_types(current_def, ast, body)
+        seed_arg_types(current_def, ast, body, respect_cursor: !@eager_args)
         @method_body = nil
         seed_type_vars_from_summary
         seed_indexed_ivar_types
