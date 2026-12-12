@@ -1,4 +1,5 @@
 require "spec"
+require "./progress_client"
 require "file_utils"
 require "../src/marmennill/requires"
 require "../src/marmennill/main"
@@ -1024,7 +1025,7 @@ describe Marmennill::Workspace do
       targets.call.should eq((base + [File.join(stdlib, "uri/yaml.cr")]).sort)
       change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri/json\"", 5)
       File.write(shard, "require \"uri/json\"")
-      workspace.save_document(server, LSP::DidSaveTextDocumentParams.new(text_document: LSP::TextDocumentIdentifier.new(uri: "file://#{shard}")))
+      workspace.handle_save(server, LSP::DidSaveTextDocumentParams.new(text_document: LSP::TextDocumentIdentifier.new(uri: "file://#{shard}")))
       workspace.recalculate_dependencies(server, workspace.projects.first)
       change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri\"", 6)
       targets.call.should eq(base.sort)
@@ -1083,15 +1084,9 @@ describe Marmennill::Workspace do
     with_workspace_document(source) do |server, workspace, uri, output|
       file_uri = uri.to_s
       workspace.recalculate_dependencies(server, workspace.projects.first)
-      compiled = Channel(Nil).new
-      spawn do
-        workspace.compile(server, uri, ignore_diagnostics: false)
-      ensure
-        compiled.send(nil)
-      end
-      wait_for_workspace_notification { !server.requests_sent.empty? }
-      server.requests_sent.values.first.as(LSP::WorkDoneProgressCreateRequest).on_response(nil, nil)
-      compiled.receive
+      server.enable_progress_for_test
+      workspace.compile(server, uri, ignore_diagnostics: false)
+      server.pending_sent_count.should eq(0)
       startup_reports = diagnostic_reports(output, file_uri)
       startup_reports.size.should eq(1)
       semantic = startup_reports.first.first
@@ -1251,15 +1246,9 @@ describe Marmennill::Workspace do
     with_workspace_document(source) do |server, workspace, uri, output|
       file_uri = uri.to_s
       workspace.recalculate_dependencies(server, workspace.projects.first)
-      compiled = Channel(Nil).new
-      spawn do
-        workspace.compile(server, uri, ignore_diagnostics: false)
-      ensure
-        compiled.send(nil)
-      end
-      wait_for_workspace_notification { !server.requests_sent.empty? }
-      server.requests_sent.values.first.as(LSP::WorkDoneProgressCreateRequest).on_response(nil, nil)
-      compiled.receive
+      server.enable_progress_for_test
+      workspace.compile(server, uri, ignore_diagnostics: false)
+      server.pending_sent_count.should eq(0)
       diagnostic_reports(output, file_uri).last.first.message.should contain("restricted_call")
 
       open_diagnostics_document(server, workspace, file_uri, source)
@@ -1690,15 +1679,9 @@ describe Marmennill::Workspace do
         hover_type.call(uri, "|shared,", "value").should eq(["UInt8"])
         check_receivers.call("Shelf::Key")
 
-        compiled = Channel(Nil).new
-        spawn do
-          workspace.compile(server, uri, ignore_diagnostics: true)
-        ensure
-          compiled.send(nil)
-        end
-        wait_for_workspace_notification { !server.requests_sent.empty? }
-        server.requests_sent.values.first.as(LSP::WorkDoneProgressCreateRequest).on_response(nil, nil)
-        compiled.receive
+        server.enable_progress_for_test
+        workspace.compile(server, uri, ignore_diagnostics: true)
+        server.pending_sent_count.should eq(0)
         2.times { shared.call.should eq(expected) }
         check_receivers.call("Shelf::Key")
 
@@ -2333,7 +2316,7 @@ describe Marmennill::Workspace do
 
       extra_path = File.join(File.dirname(uri.decoded_path), "extra.cr")
       File.write(extra_path, "class SavedProjectType\nend\n")
-      workspace.save_document(
+      workspace.handle_save(
         server,
         LSP::DidSaveTextDocumentParams.new(
           text_document: LSP::TextDocumentIdentifier.new(uri: uri.to_s),
@@ -2389,7 +2372,7 @@ describe Marmennill::Workspace do
 
       project.dependencies = Set{entry_point.decoded_path}
 
-      workspace.save_document(
+      workspace.handle_save(
         server,
         LSP::DidSaveTextDocumentParams.new(
           text_document: LSP::TextDocumentIdentifier.new(uri: uri.to_s),
@@ -2440,7 +2423,8 @@ describe Marmennill::Workspace do
           ],
         ),
       )
-      workspace.save_document(
+      File.write(uri.decoded_path, workspace.opened_documents[uri.to_s].contents)
+      workspace.handle_save(
         server,
         LSP::DidSaveTextDocumentParams.new(
           text_document: LSP::TextDocumentIdentifier.new(uri: uri.to_s),

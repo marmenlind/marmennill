@@ -88,10 +88,17 @@ class Marmennill::TextDocument
     @dirty = (saved = @saved_contents) ? (contents != saved) : true
   end
 
-  def mark_saved
-    @dirty = false
-    @saved_contents = contents
-    @saved_mtime = File.info?(@uri.decoded_path).try(&.modification_time)
+  record SaveSnapshot, open_token : UInt64, version : Int32?, dirty : Bool,
+    unsaved : Bool, saved_contents : String?, contents : String
+
+  def save_snapshot : SaveSnapshot
+    SaveSnapshot.new(open_token, version?, dirty?, unsaved?, saved_contents, contents)
+  end
+
+  def mark_saved(saved : String? = contents, mtime : Time? = File.info?(@uri.decoded_path).try(&.modification_time))
+    @saved_contents = saved
+    @saved_mtime = mtime
+    @dirty = contents != saved
   end
 
   private def update_contents(contents : String, range : LSP::Range? = nil, version : Int32? = nil)

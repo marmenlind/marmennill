@@ -1,4 +1,5 @@
 require "spec"
+require "./progress_client"
 require "file_utils"
 require "../src/marmennill/requires"
 require "../src/marmennill/main"
@@ -122,15 +123,8 @@ describe "v6.3.0e fixes" do
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(uri: main_uri.to_s, language_id: "crystal", version: 1, text: main_src),
       ))
-      result = Channel(Crystal::Compiler::Result?).new(1)
-      spawn { result.send(workspace.compile(server, main_uri, ignore_diagnostics: true)) }
-      deadline = Time.instant + 10.seconds
-      while server.requests_sent.empty?
-        raise "Timed out waiting for compilation progress" if Time.instant >= deadline
-        sleep 10.milliseconds
-      end
-      server.requests_sent.values.first.as(LSP::WorkDoneProgressCreateRequest).on_response(nil, nil)
-      result.receive.should_not be_nil
+      server.enable_progress_for_test
+      workspace.compile(server, main_uri, ignore_diagnostics: true).should_not be_nil
 
       post_refs = workspace.references(server, item_uri, LSP::Position.new(line: 6, character: 11), include_declaration: true)
       post_lines = post_refs.map { |l| {URI.parse(l.uri).decoded_path, l.range.start.line} }

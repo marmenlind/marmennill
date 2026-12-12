@@ -1,3 +1,5 @@
+require "digest/sha256"
+
 module Crystal
   class Compiler
     # Make it possible to compile in-memory.
@@ -13,7 +15,60 @@ module Crystal
   class Program < NonGenericModuleType
     # Make it possible to compile in-memory.
     property file_overrides : Hash(String, String)? = nil
+    # Capture the actual inputs before parsing. Rereading files after semantic
+    # analysis could fingerprint different bytes or a newer wildcard expansion.
+    getter source_digests = {} of String => String
+    getter resolved_requires = [] of Array(String)
+    property has_opaque_macros = false
+    getter macro_env = {} of String => String?
+    property gc_version_probe : String?
+    getter semantic_failure : ::Exception?
     getter(method_body_instances) { Hash(Def, MethodBodyInstances).new.compare_by_identity }
+  end
+
+  class MacroInterpreter
+    def interpret_top_level_call?(node)
+      case node.name
+      when "`"
+        # Crystal's prelude always queries the Boehm version on Unix. Only
+        # this fixed stdlib probe can be independently verified on save.
+        if gc_version_probe?(node)
+          result = previous_def
+          if result.is_a?(MacroId)
+            @program.gc_version_probe = result.value
+          else
+            @program.has_opaque_macros = true
+          end
+          return result
+        end
+        @program.has_opaque_macros = true
+      when "run", "system", "read_file", "read_file?", "file_exists?"
+        @program.has_opaque_macros = true
+      when "env"
+        # The standard prelude selects its regex engine via USE_PCRE1.
+        # Track the observed value so it doesn't disable every clean skip.
+        if prelude_file?(node, "regex/engine.cr") && node.args.first?.as?(StringLiteral).try(&.value) == "USE_PCRE1"
+          result = previous_def
+          @program.macro_env["USE_PCRE1"] = result.as?(StringLiteral).try(&.value)
+          return result
+        end
+        @program.has_opaque_macros = true
+      end
+      previous_def
+    end
+
+    private def prelude_file?(node, relative_path)
+      return false unless prelude = @program.resolved_requires.first?.try(&.first?)
+      node.location.try(&.original_filename) == File.join(File.dirname(prelude), relative_path)
+    end
+
+    private def gc_version_probe?(node)
+      return false unless prelude_file?(node, "gc/boehm.cr")
+      parts = node.args.first?.as?(StringInterpolation).try(&.expressions)
+      parts && parts.size == 3 && parts[0].as?(StringLiteral).try(&.value) == "pkg-config " &&
+        parts[1].to_s == "pkg_config_name" &&
+        parts[2].as?(StringLiteral).try(&.value) == %( --silence-errors --modversion || printf "0.0.0")
+    end
   end
 
   class MethodBodyInstances
@@ -77,11 +132,15 @@ module Crystal
 
       filenames = @program.find_in_path(filename, relative_to)
       if filenames
+        @program.resolved_requires << filenames unless @program.source_digests.empty?
         nodes = Array(ASTNode).new(filenames.size)
         filenames.each do |filename|
           if @program.requires.add?(filename)
             # Use file_overrides is needed to load files from memory.
             file_contents = @program.file_overrides.try(&.[filename]?) || File.read(filename)
+            unless @program.source_digests.empty?
+              @program.source_digests[filename] = ::Digest::SHA256.hexdigest(file_contents)
+            end
             parser = Parser.new file_contents, @program.string_pool
             parser.filename = filename
             parser.wants_doc = @program.wants_doc?
@@ -131,6 +190,7 @@ module Crystal
     def error_tolerant_compile(source : Source | Array(Source), output_filename : String) : Result
       source = [source] unless source.is_a?(Array)
       program = new_program(source)
+      source.each { |input| program.source_digests[input.filename] = ::Digest::SHA256.hexdigest(input.code) }
       node = parse program, source
       node = program.error_tolerant_semantic node, cleanup: !no_cleanup?
       Result.new(program, node)
@@ -162,7 +222,7 @@ module Crystal
         # give an error otherwise
         processor.check_non_nilable_class_vars_without_initializers
 
-        result = @progress_tracker.stage("Semantic (main)") do
+        @progress_tracker.stage("Semantic (main)") do
           visit_main(node, process_finished_hooks: true, cleanup: cleanup)
         end
 
@@ -174,15 +234,10 @@ module Crystal
         @progress_tracker.stage("Semantic (recursive struct check)") do
           RecursiveStructChecker.new(self).run
         end
-
-        {result, self.error_stack.to_a}
       rescue e : Crystal::CodeError
-        program.error_stack << e
-        # Returns a partially typed ast.
-        node
-      rescue
-        # Returns a partially typed ast.
-        node
+        error_stack << e
+      rescue e
+        @semantic_failure = e
       end
 
       node
@@ -231,8 +286,11 @@ module Crystal
   end
 
   struct CrystalPath
-    # Adds functionality to get the CRYSTAL_PATH value, but without the default
-    # library directory.
+    # Use the same search order for compilation and save verification.
+    def self.for_project(lib_path : String)
+      new(default_path_without_lib.split(Process::PATH_DELIMITER).unshift(lib_path))
+    end
+
     def self.default_path_without_lib
       parts = self.default_path.split(Process::PATH_DELIMITER)
       parts.select(&.!=(DEFAULT_LIB_PATH)).join(Process::PATH_DELIMITER)

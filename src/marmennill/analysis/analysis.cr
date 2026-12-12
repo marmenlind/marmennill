@@ -93,7 +93,7 @@ module Marmennill::Analysis
     reports = diagnostics || Diagnostics.new
     LSP::Log.info { "compiler_flags: #{compiler_flags}" }
 
-    reports.completed = true
+    reports.outcome = CompileOutcome::IncompleteAnalysis
     result = begin
       dev_null = File.open(File::NULL, "w")
       compiler = Crystal::Compiler.new
@@ -107,9 +107,7 @@ module Marmennill::Analysis
       compiler.flags = compiler_flags
 
       if (lib_path_override = lib_path)
-        path = Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER)
-        path.insert(0, lib_path_override)
-        compiler.crystal_path = Crystal::CrystalPath.new(path)
+        compiler.crystal_path = Crystal::CrystalPath.for_project(lib_path_override)
       end
 
       reply = begin
@@ -129,6 +127,11 @@ module Marmennill::Analysis
       dev_null.try &.close
     end
 
+    if failure = result.program.semantic_failure
+      reports.outcome = CompileOutcome::InternalFailure
+      LSP::Log.warn(exception: failure) { "Semantic analysis failed" }
+      return nil
+    end
     unless ignore_diagnostics
       result.program.requires.each do |path|
         reports.init_value("file://#{path}")
@@ -145,8 +148,16 @@ module Marmennill::Analysis
       end
     end
 
+    reports.outcome = if !result.program.error_stack.empty?
+                        CompileOutcome::RecoverableSourceErrors
+                      elsif top_level
+                        CompileOutcome::IncompleteAnalysis
+                      else
+                        CompileOutcome::CompleteSemantic
+                      end
     result
   rescue e : Exception
+    reports.try &.outcome = e.is_a?(Crystal::CodeError) ? CompileOutcome::RecoverableSourceErrors : CompileOutcome::InternalFailure
     if e.is_a?(Crystal::TypeException) || e.is_a?(Crystal::SyntaxException)
       LSP::Log.debug(exception: e) { "#{e}" }
       reports.try &.append_from_exception(e) unless ignore_diagnostics

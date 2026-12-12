@@ -27,7 +27,6 @@ class Marmennill::Workspace
   # on the compile execution context while the main context mutates the map.
   @documents_mutex = Mutex.new
   @diagnostic_store = DiagnosticStore.new
-  @project_epoch = 0_u64
   # The workspace filesystem uri.
   getter root_uri : URI?
   # A list of documents that are openened in the text editor.
@@ -101,7 +100,9 @@ class Marmennill::Workspace
     parsed_uri = URI.parse(file_uri)
     document = @documents_mutex.synchronize do
       closed_document = @opened_documents.delete(file_uri)
-      @project_epoch += 1_u64 if closed_document.try(&.unsaved?)
+      if closed_document.try(&.unsaved?) && (project = project_for_diagnostics(parsed_uri))
+        project.epoch += 1_u64
+      end
       key = diagnostic_key(file_uri, parsed_uri)
       cleared = @diagnostic_store.clear_on_close(key)
       if cleared || !project_for_diagnostics(parsed_uri)
@@ -125,22 +126,65 @@ class Marmennill::Workspace
     end
   end
 
-  def save_document(server : LSP::Server, params : LSP::DidSaveTextDocumentParams)
-    file_uri = params.text_document.uri
-    parsed_uri = URI.parse(file_uri)
-    document = @opened_documents[file_uri]?
+  # Return true only when the controller must dispatch a new compile.
+  def handle_save(server : LSP::Server, params : LSP::DidSaveTextDocumentParams) : Bool
+    raw_uri = params.text_document.uri
+    uri = URI.parse(raw_uri)
+    path = uri.decoded_path
+    key = diagnostic_key(raw_uri, uri)
+    project = project_for_diagnostics(uri) || project_for_file(uri, require_dependency: false)
+    document, before, fingerprint, epoch = @documents_mutex.synchronize do
+      doc = @opened_documents[raw_uri]?
+      {doc, doc.try(&.save_snapshot), project.try(&.compile_fingerprint), project.try(&.epoch)}
+    end
 
-    @documents_mutex.synchronize do
-      @project_epoch += 1_u64
+    # Never trust the optional editor text as evidence of what is on disk.
+    disk, mtime = begin
+      if uri.scheme == "file" && (info = File.info?(path)) && info.file?
+        {File.read(path), info.modification_time}
+      else
+        {nil, nil}
+      end
+    rescue File::Error | IO::Error
+      {nil, nil}
+    end
+    config = project.try(&.read_configuration)
+    unchanged = before && disk && (params.text || before.contents) == disk &&
+                config && fingerprint && fingerprint.matches?(config, path, disk)
+
+    skip = @documents_mutex.synchronize do
+      current = @opened_documents[raw_uri]?
+      # A close/reopen or newer edit owns its own overlays and saved state.
+      return true unless current.same?(document) && current.try(&.save_snapshot) == before
       if document
-        if document.unsaved? && (project = project_for_diagnostics(parsed_uri))
-          project.call_diagnostics = nil
-          @diagnostic_store.clear_on_save(diagnostic_key(file_uri, parsed_uri))
+        params.text.try { |text| document.contents = text }
+        document.mark_saved(disk, mtime)
+      end
+      if unchanged && project && project.epoch == epoch && project.compile_fingerprint.same?(fingerprint)
+        # A byte-identical save can still advance mtime. Keep the existing
+        # semantic cache eligible after verifying the compiled bytes.
+        @compiled_source_mtimes[path] = mtime if mtime
+        if @diagnostic_store.clear_on_close(key)
+          Diagnostics.publish(server, raw_uri, @diagnostic_store.saved_compiler(key), version: document.try(&.version?))
         end
-        document.mark_saved
+        true
+      else
+        if project && config
+          project.entry_point?.try { |entry| @result_cache.invalidate(entry.to_s) }
+          project.apply_configuration(config)
+          project.entry_point?.try { |entry| @result_cache.invalidate(entry.to_s) }
+          project.epoch += 1_u64
+          project.compile_fingerprint = nil
+          project.call_diagnostics = nil
+        end
+        @diagnostic_store.clear_on_save(key)
+        false
       end
     end
-    invalidate_document_caches(file_uri, parsed_uri, document, clear_source_index: true)
+    unless skip
+      invalidate_document_caches(raw_uri, uri, document, clear_source_index: true)
+    end
+    !skip
   end
 
   def format_document(params : LSP::DocumentFormattingParams) : {String, TextDocument}?
@@ -167,13 +211,16 @@ class Marmennill::Workspace
   def recalculate_dependencies(server, project)
     return unless (target = project.entry_point?)
 
+    epoch = project.epoch
     Analysis.run_dedicated { project.prepare_member_bindings }
     LSP::Log.info { "[compile] dependency recalculation: #{target.decoded_path}" }
     lib_path = project.default_lib_path
     Analysis.compile(server, target, lib_path: lib_path, ignore_diagnostics: true, wants_doc: true, top_level: true, compiler_flags: project.flags, priority: CompilerQueue::Priority::Dependency).try { |result|
+      next if project.epoch != epoch || project.compile_fingerprint.try(&.outcome.complete_semantic?)
       project.record_dependencies(result.program)
       Analysis.run_dedicated { project.prepare_member_bindings }
       summary, index, calls = build_lightweight_snapshot(result)
+      next if project.epoch != epoch || project.compile_fingerprint.try(&.outcome.complete_semantic?)
       publish_project_snapshot(server, project, summary, index, calls)
     }
   rescue
@@ -188,7 +235,7 @@ class Marmennill::Workspace
     server : LSP::Server,
     file_uri : URI,
     *,
-    ignore_diagnostics = server.client_capabilities.ignore_diagnostics?,
+    ignore_diagnostics = server.client_capabilities?.try(&.ignore_diagnostics?) || false,
     ignore_cached_result = false,
     wants_doc = false,
     top_level = false,
@@ -202,8 +249,9 @@ class Marmennill::Workspace
       recalculate_dependencies(server, project) if project.dependencies.size < 2
     end
 
-    project = Project.best_fit_for_file(@projects, file_uri)
+    project = Project.best_fit_for_file(@projects, file_uri) || project_for_diagnostics(file_uri)
     entry_point = project.try(&.entry_point?)
+    epoch = project.try(&.epoch)
     target = entry_point || file_uri
     progress = Progress.new(
       token: "workspace/compile",
@@ -229,6 +277,7 @@ class Marmennill::Workspace
 
     # Wait for pending compilations to finish…
     @@compilation_lock.synchronize do
+      return if project && project.epoch != epoch
       # Check again the cache in case some previous compilation that ran while waiting for the mutex to unlock is still valid.
       if !ignore_cached_result && @result_cache.exists?(target_string) && !@result_cache.invalidated?(target_string)
         cached_result = @result_cache.get(target_string)
@@ -236,63 +285,84 @@ class Marmennill::Workspace
         return cached_result unless cached_result.nil? && discard_nil_cached_result
       end
 
-      # Buffered: when the compilation outlives the timeout below, nobody is left
-      # to receive the result and an unbuffered channel would block its fiber forever.
-      sync_channel = Channel(Crystal::Compiler::Result?).new(1)
-
+      compilation_start = @result_cache.monotonic_now
+      config = project.try(&.configuration)
+      flags = config.try(&.flags) || [] of String
+      dispatch = capture_dispatch_snapshot(project, entry_point.try(&.decoded_path), flags)
+      result = nil
       progress.report(server) do
-        # Store the start of the compilation.
-        compilation_start = @result_cache.monotonic_now
-        dispatch = capture_dispatch_snapshot(entry_point.try(&.decoded_path), project.try(&.flags) || [] of String)
-
-        lib_path = project.try(&.default_lib_path)
-        LSP::Log.info { "[compile] analysis start: #{target.decoded_path}" }
-        diagnostics = Diagnostics.new
-        result = Analysis.compile(server, target, lib_path: lib_path, ignore_diagnostics: ignore_diagnostics, wants_doc: wants_doc, top_level: top_level, compiler_flags: project.try(&.flags) || [] of String, diagnostics: diagnostics, priority: priority)
-        publish_compiler_diagnostics(server, diagnostics, project_compile: !entry_point.nil?, dispatch: dispatch)
-        # Store the result in the cache, unless a client event invalided the previous cache.
-        # For instance if a compilation is running, but the user saved the document in the meantime (before completion)
-        # then we discard the result because it is already outdated.
-        @result_cache.set(target_string, result, unless_invalidated_since: compilation_start)
-
-        if result && !top_level && !@result_cache.invalidated?(target_string)
-          if project
-            summary, index, calls = build_lightweight_snapshot(result)
+        prepared = compile_with_timeout(progress) do
+          LSP::Log.info { "[compile] analysis start: #{target.decoded_path}" }
+          diagnostics = Diagnostics.new
+          compiled = Analysis.compile(server, target, lib_path: config.try(&.lib_path), ignore_diagnostics: ignore_diagnostics,
+            wants_doc: wants_doc, top_level: top_level, compiler_flags: flags, diagnostics: diagnostics, priority: priority)
+          if compiled && project && diagnostics.outcome.complete_semantic?
+            snapshot = build_lightweight_snapshot(compiled)
             edges = Analysis.run_dedicated do
-              Lightweight::ReferenceIndex.extract_compiled_edges(result.program, project.root_uri.decoded_path, result.node)
+              Lightweight::ReferenceIndex.extract_compiled_edges(compiled.program, project.root_uri.decoded_path, compiled.node)
             end
-            unless @result_cache.invalidated?(target_string)
-              @semantic_cache[target_string] = result
-              stamp_compiled_sources(result)
-              publish_project_snapshot(server, project, summary, index, calls, resolved_edges: edges)
-            end
-          else
-            @semantic_cache[target_string] = result
-            stamp_compiled_sources(result)
           end
+          {compiled, diagnostics, snapshot, edges}
         end
 
-        if result
-          if project.try(&.entry_point?)
-            # Store the project dependencies.
-            project.not_nil!.record_dependencies(result.program)
-          end
-          "Completed successfully."
+        if prepared.is_a?(CompileOutcome)
+          outcome = prepared
         else
-          "Completed with errors."
+          result, diagnostics, snapshot, edges = prepared
+          outcome = diagnostics.outcome
         end
-      ensure
-        sync_channel.send(result)
-      end
+        next "Superseded." if project && project.epoch != dispatch.project_epoch
 
-      select
-      when result = sync_channel.receive
-        result
-        # Just in case…
-      when timeout 120.seconds
-        progress.send_progress_end(server)
-        nil
+        if diagnostics && diagnostics.completed?
+          publish_compiler_diagnostics(server, diagnostics, project_compile: !entry_point.nil?, dispatch: dispatch, project: project)
+        end
+        if @result_cache.invalidated?(target_string, since: compilation_start)
+          outcome = CompileOutcome::IncompleteAnalysis
+        elsif result && outcome.complete_semantic?
+          @result_cache.set(target_string, result, unless_invalidated_since: compilation_start)
+          @semantic_cache[target_string] = result
+          stamp_compiled_sources(result)
+          if project && snapshot
+            project.record_dependencies(result.program) if entry_point
+            summary, index, calls = snapshot
+            publish_project_snapshot(server, project, summary, index, calls, resolved_edges: edges)
+          end
+        end
+
+        if project && config
+          fingerprint = Project::CompileFingerprint.new(outcome, config, result.try(&.program))
+          @documents_mutex.synchronize do
+            project.compile_fingerprint = fingerprint if project.epoch == dispatch.project_epoch
+          end
+        end
+        outcome.complete_semantic? ? "Completed successfully." : outcome.to_s
       end
+      result
+    end
+  end
+
+  # Only the receiving fiber can publish. An in-process compiler that outlives
+  # cancellation or timeout can finish into the buffer without touching caches.
+  private def compile_with_timeout(progress : Progress, limit : Time::Span = 120.seconds, &work : -> T) : T | CompileOutcome forall T
+    replies = Channel(T | Exception).new(1)
+    spawn do
+      replies.send(work.call)
+    rescue ex
+      replies.send(ex)
+    end
+    select
+    when reply = replies.receive
+      return CompileOutcome::Cancelled if progress.cancelled?
+      if reply.is_a?(Exception)
+        LSP::Log.warn(exception: reply) { "Compilation failed" }
+        CompileOutcome::InternalFailure
+      else
+        reply
+      end
+    when progress.cancellation.receive?
+      CompileOutcome::Cancelled
+    when timeout limit
+      CompileOutcome::TimedOut
     end
   end
 
@@ -300,10 +370,10 @@ class Marmennill::Workspace
     Project.best_fit_for_file(@projects, file_uri, require_dependency: require_dependency)
   end
 
-  private def capture_dispatch_snapshot(entry_point : String?, flags : Array(String)) : DiagnosticStore::DispatchSnapshot
+  private def capture_dispatch_snapshot(project : Project?, entry_point : String?, flags : Array(String)) : DiagnosticStore::DispatchSnapshot
     @documents_mutex.synchronize do
       DiagnosticStore::DispatchSnapshot.new(
-        @project_epoch,
+        project.try(&.epoch) || 0_u64,
         entry_point,
         flags,
         current_doc_versions_locked,
@@ -320,8 +390,10 @@ class Marmennill::Workspace
     versions
   end
 
-  private def publish_compiler_diagnostics(server : LSP::Server, diagnostics : Diagnostics, *, project_compile : Bool, dispatch : DiagnosticStore::DispatchSnapshot? = nil)
+  private def publish_compiler_diagnostics(server : LSP::Server, diagnostics : Diagnostics, *, project_compile : Bool, dispatch : DiagnosticStore::DispatchSnapshot? = nil, project : Project? = nil)
     @documents_mutex.synchronize do
+      epoch = project.try(&.epoch) || 0_u64
+      return if dispatch && dispatch.project_epoch != epoch
       open_uris = @opened_documents.to_h { |raw_uri, document| {diagnostic_key(raw_uri, document.uri), raw_uri} }
       current_docs = current_doc_versions_locked
       diagnostics.each do |compiler_uri, reports|
@@ -331,15 +403,15 @@ class Marmennill::Workspace
         end
         uri = open_uris[compiler_uri]? || "file://#{URI.encode_path(compiler_uri.lchop("file://"))}"
         opened = @opened_documents[uri]?
-        next if dispatch && !@diagnostic_store.snapshot_valid?(dispatch, @project_epoch, current_docs, compiler_uri)
+        next if dispatch && !@diagnostic_store.snapshot_valid?(dispatch, epoch, current_docs, compiler_uri)
         unless @diagnostic_store.has_syntax?(compiler_uri) || (project_compile && opened.try(&.unsaved?))
           Diagnostics.publish(server, uri, reports, version: opened.try(&.version?))
         end
       end
     end
     if project_compile
-      @projects.each do |project|
-        refresh_project_call_diagnostics(server, project, force_publish: true)
+      (project ? [project] : @projects).each do |owner|
+        refresh_project_call_diagnostics(server, owner, force_publish: true)
       end
     end
   end
@@ -521,7 +593,7 @@ class Marmennill::Workspace
       require_closure_hash: closure_hash,
       dependency_versions: dep_versions,
       compiler_version: Crystal::VERSION,
-      epoch: @documents_mutex.synchronize { @project_epoch },
+      epoch: @documents_mutex.synchronize { project.epoch },
     )
   end
 

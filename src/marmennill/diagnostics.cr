@@ -1,12 +1,27 @@
 require "lsp/base/diagnostic"
 require "./utils"
 
+enum Marmennill::CompileOutcome
+  CompleteSemantic
+  RecoverableSourceErrors
+  IncompleteAnalysis
+  InternalFailure
+  Cancelled
+  TimedOut
+end
+
 class Marmennill::Diagnostics
   alias DiagnosticsHash = Hash(String, Array(LSP::Diagnostic))
 
   @diagnostics : DiagnosticsHash = {} of String => Array(LSP::Diagnostic)
   @syntax_diagnostics = Set(LSP::Diagnostic).new
-  property? completed = false
+  property outcome : CompileOutcome = CompileOutcome::IncompleteAnalysis
+
+  # Both clean and source-error runs can publish diagnostics.
+  def completed? : Bool
+    outcome.complete_semantic? || outcome.recoverable_source_errors?
+  end
+
   forward_missing_to(@diagnostics)
 
   def initialize(@sources : Hash(String, String)? = nil, @clamp_disk : Bool = true)

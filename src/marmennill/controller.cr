@@ -43,6 +43,10 @@ class Marmennill::Controller
     end
   end
 
+  private def check_cancelled(cancelled : -> Bool)
+    raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.call
+  end
+
   # The compiler unfortunately prevents declaring the following signature for the time being:
   # def on_request(message : LSP::RequestMessage(T)) : T forall T
   def on_request(message : LSP::RequestMessage)
@@ -56,7 +60,7 @@ class Marmennill::Controller
     end
     raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if pre_cancelled
 
-    cancelled = ->{ @requests_lock.synchronize { !@pending_requests.includes?(message.id) } }
+    cancelled = -> { @requests_lock.synchronize { !@pending_requests.includes?(message.id) } }
     case message
     when LSP::DocumentFormattingRequest
       @documents_lock.synchronize {
@@ -85,23 +89,23 @@ class Marmennill::Controller
         }
       }
     when LSP::HoverRequest
-      return nil unless @pending_requests.includes? message.id
+      check_cancelled(cancelled)
       file_uri = URI.parse message.params.text_document.uri
       workspace.hover(@server, file_uri, message.params.position)
     when LSP::DefinitionRequest
-      raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.call
+      check_cancelled(cancelled)
       file_uri = URI.parse message.params.text_document.uri
       workspace.definitions(@server, file_uri, message.params.position)
     when LSP::TypeDefinitionRequest
-      raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.call
+      check_cancelled(cancelled)
       file_uri = URI.parse message.params.text_document.uri
       workspace.type_definitions(@server, file_uri, message.params.position, cancelled: cancelled)
     when LSP::ReferencesRequest
-      raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.call
+      check_cancelled(cancelled)
       file_uri = URI.parse message.params.text_document.uri
       workspace.references(@server, file_uri, message.params.position, include_declaration: message.params.context.include_declaration, cancelled: cancelled)
     when LSP::CompletionRequest
-      return nil unless @pending_requests.includes? message.id
+      check_cancelled(cancelled)
       file_uri = URI.parse message.params.text_document.uri
       workspace.completion(@server, file_uri, message.params.position, message.params.context.try &.trigger_character)
     when LSP::DocumentSymbolsRequest
@@ -118,35 +122,35 @@ class Marmennill::Controller
         end
       end
     when LSP::SemanticTokensRequest
-      return nil unless @pending_requests.includes? message.id
+      check_cancelled(cancelled)
       @documents_lock.synchronize do
         file_uri = URI.parse message.params.text_document.uri
         workspace.semantic_tokens(file_uri)
       end
     when LSP::FoldingRangeRequest
-      return nil unless @pending_requests.includes? message.id
+      check_cancelled(cancelled)
       @documents_lock.synchronize do
         file_uri = URI.parse message.params.text_document.uri
         workspace.folding_ranges(file_uri)
       end
     when LSP::SelectionRangeRequest
-      return nil unless @pending_requests.includes? message.id
+      check_cancelled(cancelled)
       @documents_lock.synchronize do
         file_uri = URI.parse message.params.text_document.uri
         workspace.selection_ranges(file_uri, message.params.positions)
       end
     when LSP::DocumentHighlightRequest
-      return nil unless @pending_requests.includes? message.id
+      check_cancelled(cancelled)
       @documents_lock.synchronize do
         file_uri = URI.parse message.params.text_document.uri
         workspace.document_highlights(file_uri, message.params.position)
       end
     when LSP::SignatureHelpRequest
-      return nil unless @pending_requests.includes? message.id
+      check_cancelled(cancelled)
       file_uri = URI.parse message.params.text_document.uri
       workspace.signature_help(file_uri, message.params.position)
     when LSP::WorkspaceSymbolRequest
-      return nil unless @pending_requests.includes? message.id
+      check_cancelled(cancelled)
       workspace.workspace_symbols(message.params.query)
     else
       nil
@@ -179,9 +183,7 @@ class Marmennill::Controller
         workspace.close_document(@server, message.params)
       }
     when LSP::DidSaveNotification
-      @documents_lock.synchronize {
-        workspace.save_document(@server, message.params)
-      }
+      return unless @documents_lock.synchronize { workspace.handle_save(@server, message.params) }
       file_uri = message.params.text_document.uri
       spawn do
         parsed_uri = URI.parse(file_uri)
@@ -189,11 +191,13 @@ class Marmennill::Controller
         workspace.compile(
           @server,
           parsed_uri,
-          discard_nil_cached_result: true,
+          ignore_cached_result: true,
           wants_doc: true,
           priority: CompilerQueue::Priority::Save,
         )
       end
+    when LSP::WorkDoneProgressCancelNotification
+      @server.progress_registry.cancel(message.params.token)
     when LSP::CancelNotification
       @requests_lock.synchronize do
         unless @pending_requests.delete(message.params.id)

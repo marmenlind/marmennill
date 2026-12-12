@@ -1,60 +1,96 @@
-require "uuid"
-
 class Marmennill::Progress
+  class Registry
+    @lock = Mutex.new
+    @active = {} of LSP::ProgressToken => Progress
+
+    def register(progress : Progress)
+      @lock.synchronize { @active[progress.token] = progress }
+    end
+
+    def cancel(token : LSP::ProgressToken)
+      @lock.synchronize { @active[token]? }.try(&.cancel)
+    end
+
+    def remove(token : LSP::ProgressToken)
+      @lock.synchronize { @active.delete(token) }
+    end
+  end
+
   @@token_id = Atomic(Int64).new(0)
+  getter token : String
+  getter cancellation = Channel(Nil).new
+  @lock = Mutex.new
+  @pending_create : Int64?
+  @begun = false
+  @terminal = false
+  @cancelled = false
 
   def initialize(token : String, @title : String, @message : String? = nil)
     @token = "#{token}/#{@@token_id.add(1)}"
   end
 
-  def report(server, *, async = false, &cb : Proc(String?))
-    create_request = LSP::WorkDoneProgressCreateRequest.new(
-      id: 0,
-      params: LSP::WorkDoneProgressCreateParams.new(
-        token: @token,
-      ),
-    )
+  def cancelled? : Bool
+    @lock.synchronize { @cancelled }
+  end
 
-    create_request.on_response {
-      if async
-        spawn {
-          report_callback(server, &cb)
-        }
-      else
-        report_callback(server, &cb)
+  def cancel
+    @lock.synchronize do
+      return if @terminal || @cancelled
+      @cancelled = true
+      @cancellation.close
+    end
+  end
+
+  def report(server : LSP::Server, & : -> String?)
+    return yield unless server.client_capabilities?.try(&.window).try(&.work_done_progress) == true
+
+    server.progress_registry.register(self)
+    begin
+      create(server)
+      message = yield
+    ensure
+      finish(server, message)
+      server.progress_registry.remove(@token)
+    end
+  end
+
+  private def create(server)
+    id = server.next_request_id
+    request = LSP::WorkDoneProgressCreateRequest.new(
+      id: id, params: LSP::WorkDoneProgressCreateParams.new(token: @token))
+    @lock.synchronize { @pending_create = id }
+    request.on_response do |_, error|
+      @lock.synchronize do
+        next unless @pending_create == id
+        @pending_create = nil
+        next if error || @terminal || @cancelled
+        notify(server, LSP::WorkDoneProgressBegin.new(title: @title, message: @message, cancellable: true))
+        @begun = true
       end
-    }
-
-    server.send(create_request)
+    end
+    server.send(request)
+  rescue ex
+    @lock.synchronize { @pending_create = nil }
+    LSP::Log.debug(exception: ex) { "Could not create compilation progress" }
   end
 
-  def send_progress_start(server)
-    server.send(LSP::ProgressNotification.new(
-      params: LSP::ProgressParams.new(
-        token: @token,
-        value: LSP::WorkDoneProgressBegin.new(
-          title: @title,
-          message: @message,
-        ),
-      ),
-    ))
+  # Serialize both notifications under the same lock so an acknowledgement
+  # racing completion can never put a begin after the end.
+  private def finish(server, message)
+    @lock.synchronize do
+      return if @terminal
+      @terminal = true
+      if id = @pending_create
+        server.unregister_sent_request(id)
+        @pending_create = nil
+      end
+      notify(server, LSP::WorkDoneProgressEnd.new(message: message)) if @begun
+    end
+  rescue ex
+    LSP::Log.debug(exception: ex) { "Could not end compilation progress" }
   end
 
-  def send_progress_end(server, end_message = nil)
-    server.send(LSP::ProgressNotification.new(
-      params: LSP::ProgressParams.new(
-        token: @token,
-        value: LSP::WorkDoneProgressEnd.new(
-          message: end_message,
-        ),
-      ),
-    ))
-  end
-
-  private def report_callback(server, &cb : Proc(String?))
-    send_progress_start(server)
-    end_message = cb.call
-  ensure
-    send_progress_end(server, end_message)
+  private def notify(server, value)
+    server.send(LSP::ProgressNotification.new(params: LSP::ProgressParams.new(token: @token, value: value)))
   end
 end

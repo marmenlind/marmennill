@@ -1,3 +1,4 @@
+require "digest/sha256"
 require "yaml"
 require "uri"
 require "./ext/uri"
@@ -19,7 +20,6 @@ class Marmennill::Project
   property detached_snapshot : Marmennill::Lightweight::DetachedSnapshot?
   getter reference_index : Marmennill::Lightweight::ReferenceIndex = Marmennill::Lightweight::ReferenceIndex.new
   getter base_hierarchy_cache : Marmennill::Lightweight::Query::BaseHierarchyCache = Marmennill::Lightweight::Query::BaseHierarchyCache.new
-  getter entry_point_kind : Symbol = :none
   # The dependencies of the project, meaning the list of files required by the compilation target (entry point).
   property dependencies : Set(String) = Set(String).new
 
@@ -78,59 +78,122 @@ class Marmennill::Project
     end
   end
 
-  # True when the project fell back to a targetless conventional `src/<shard>.cr` library root.
-  def library_mode? : Bool
-    entry_point?
-    @entry_point_kind == :library_root
+  # The manifest and the derived settings must come from the same read.
+  record Configuration, entry_point : URI?, kind : Symbol, flags : Array(String),
+    lib_path : String, shard_yaml_sha256 : String?, shard_lock_sha256 : String?
+
+  property epoch = 0_u64
+  property compile_fingerprint : CompileFingerprint?
+  @configuration : Configuration?
+
+  class CompileFingerprint
+    getter outcome : CompileOutcome
+    getter configuration : Configuration
+    delegate entry_point, flags, lib_path, shard_yaml_sha256, shard_lock_sha256, to: @configuration
+    getter recorded_requires = [] of {String, String?}
+    getter resolved_requires = [] of Array(String)
+    getter dependencies = [] of String
+    getter digests = {} of String => String
+    getter has_opaque_macros = false
+    @macro_env = {} of String => String?
+    @search_paths = [] of String
+    @gc_version_probe : String?
+
+    def initialize(@outcome, @configuration, program : Crystal::Program? = nil)
+      return unless program
+      @recorded_requires = program.recorded_requires.map { |edge| {edge.filename, edge.relative_to} }
+      @resolved_requires = program.resolved_requires.dup
+      @dependencies = program.requires.to_a
+      @digests = program.source_digests.dup
+      @has_opaque_macros = program.has_opaque_macros
+      @macro_env = program.macro_env.dup
+      @gc_version_probe = program.gc_version_probe
+      @search_paths = program.crystal_path.entries.dup
+    end
+
+    def matches?(current : Configuration, path : String, contents : String) : Bool
+      return false unless outcome.complete_semantic? && !has_opaque_macros
+      return false unless shard_yaml_sha256 && configuration == current
+      return false unless entry = entry_point
+      return false unless digests.has_key?(path) && digests.has_key?(entry.decoded_path)
+      return false unless dependencies == digests.keys && recorded_requires.size == resolved_requires.size
+      return false unless @macro_env.all? { |key, value| ENV[key]? == value }
+
+      if version = @gc_version_probe
+        output = IO::Memory.new
+        status = Process.run("pkg-config", ["bdw-gc", "--silence-errors", "--modversion"], output: output)
+        return false unless status.success? && output.to_s == version
+      end
+
+      resolver = Crystal::CrystalPath.for_project(lib_path)
+      return false unless resolver.entries == @search_paths
+      recorded_requires.each_with_index do |(name, relative_to), index|
+        return false unless resolver.find(name, relative_to) == resolved_requires[index]
+      end
+      digests.all? do |file, digest|
+        bytes = file == path ? contents : File.read(file)
+        Digest::SHA256.hexdigest(bytes) == digest
+      end
+    rescue File::Error | IO::Error | Crystal::CrystalPath::NotFoundError
+      false
+    end
   end
 
-  # Determines the project entry point using strict 3-tier precedence:
-  # 1. Explicit target (`marmennill/main`, `crystalline/main`, or `targets/<shard>/main`)
-  # 2. Targetless library conventional root (`src/<shard>.cr` or `src/<shard_underscored>.cr`)
-  # 3. `nil` (standalone open-document closure)
-  getter? entry_point : URI? do
-    shard_name = shard_yaml["name"].as_s
-    relative_main = (shard_yaml.dig?("marmennill", "main") || shard_yaml.dig?("crystalline", "main")).try &.as_s
-    relative_main ||= shard_yaml.dig?("targets", shard_name, "main").try &.as_s
-    if relative_main && File.exists?(Path[root_uri.decoded_path, relative_main])
-      main_path = Path[root_uri.decoded_path, relative_main]
-      @entry_point_kind = :target
-      dependencies << main_path.to_s
-      URI.parse("file://#{main_path}")
-    elsif shard_yaml.dig?("targets", shard_name).nil?
-      candidates = ["src/#{shard_name}.cr"]
-      underscored = shard_name.tr("-", "_")
-      candidates << "src/#{underscored}.cr" if underscored != shard_name
-      lib_main = candidates.find { |rel| File.file?(Path[root_uri.decoded_path, rel]) }
-      if lib_main
-        main_path = Path[root_uri.decoded_path, lib_main]
-        @entry_point_kind = :library_root
-        dependencies << main_path.to_s
-        URI.parse("file://#{main_path}")
-      else
-        @entry_point_kind = :none
-        nil
-      end
-    else
-      @entry_point_kind = :none
+  def configuration : Configuration
+    @configuration || apply_configuration(read_configuration)
+  end
+
+  def apply_configuration(config : Configuration) : Configuration
+    if entry = config.entry_point
+      dependencies << entry.decoded_path
+    end
+    @configuration = config
+  end
+
+  def entry_point? : URI?
+    configuration.entry_point
+  end
+
+  def entry_point_kind : Symbol
+    configuration.kind
+  end
+
+  def flags : Array(String)
+    configuration.flags
+  end
+
+  def library_mode? : Bool
+    entry_point_kind == :library_root
+  end
+
+  def read_configuration : Configuration
+    manifest = File.read(Path[root_uri.decoded_path, "shard.yml"])
+    yaml = YAML.parse(manifest)
+    entry, kind = resolve_target(yaml)
+    flags = (yaml.dig?("marmennill", "flags") || yaml.dig?("crystalline", "flags")).try(&.as_a.map(&.as_s)) || [] of String
+    lock_digest = begin
+      Digest::SHA256.hexdigest(File.read(Path[root_uri.decoded_path, "shard.lock"]))
+    rescue File::NotFoundError
       nil
     end
-  rescue e
-    @entry_point_kind = :none
-    nil
-  end
-  # Flags to pass to the underlying compiler (e.g. -Dexecution_context).
-  getter flags : Array(String) do
-    ((shard_yaml.dig?("marmennill", "flags") || shard_yaml.dig?("crystalline", "flags")).try(&.as_a.map(&.as_s)) || [] of String).tap do |flags|
-      LSP::Log.info { "Flags for project #{root_uri}: #{flags}" }
-    end
+    Configuration.new(entry, kind, flags, default_lib_path, Digest::SHA256.hexdigest(manifest), lock_digest)
+  rescue ex
+    LSP::Log.debug(exception: ex) { "Could not read configuration for #{root_uri}" }
+    Configuration.new(nil, :none, [] of String, default_lib_path, nil, nil)
   end
 
-  private getter shard_yaml : YAML::Any do
-    path = Path[root_uri.decoded_path, "shard.yml"]
-    shards_yaml = File.open(path) do |file|
-      YAML.parse(file)
+  private def resolve_target(yaml)
+    name = yaml["name"].as_s
+    main = (yaml.dig?("marmennill", "main") || yaml.dig?("crystalline", "main") || yaml.dig?("targets", name, "main")).try(&.as_s)
+    if main && File.file?(path = Path[root_uri.decoded_path, main])
+      return {URI.parse("file://#{URI.encode_path(path.to_s)}"), :target}
+    elsif yaml.dig?("targets", name).nil?
+      [name, name.tr("-", "_")].uniq.each do |candidate|
+        path = Path[root_uri.decoded_path, "src", "#{candidate}.cr"]
+        return {URI.parse("file://#{URI.encode_path(path.to_s)}"), :library_root} if File.file?(path)
+      end
     end
+    {nil, :none}
   end
 
   @startup_files : Set(String)?
