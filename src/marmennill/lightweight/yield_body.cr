@@ -32,8 +32,8 @@ module Marmennill::Lightweight::YieldBody
           return nil
         elsif statement.is_a?(Crystal::Assign) && statement.target.is_a?(Crystal::Var) && simple_value?(statement.value)
           kept << statement
-        elsif simple_value?(statement)
-          kept << statement
+        elsif discarded_value?(statement)
+          next
         else
           return nil if last_yield_index.nil?
           unsupported_after_yield = true
@@ -86,6 +86,17 @@ module Marmennill::Lightweight::YieldBody
     when Crystal::IsA             then simple_value?(node.obj)
     when Crystal::And, Crystal::Or then simple_condition?(node.left) && simple_condition?(node.right)
     else                               simple_value?(node)
+    end
+  end
+
+  private def discarded_value?(node : Crystal::ASTNode) : Bool
+    case node
+    when Crystal::If, Crystal::Unless
+      simple_value?(node.cond) && discarded_value?(node.then) && discarded_value?(node.else)
+    when Crystal::Nop
+      true
+    else
+      simple_value?(node)
     end
   end
 

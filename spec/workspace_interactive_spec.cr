@@ -118,6 +118,248 @@ private def wait_for_workspace_notification(& : -> Bool)
 end
 
 describe Marmennill::Workspace do
+  it "resolves constructor-backed collection receivers in a library and after an edit" do
+    source = <<-CRYSTAL
+      class Entry
+        def display : String
+          "entry"
+        end
+      end
+
+      abstract class EntryStore
+      end
+
+      class Store < EntryStore
+        include Enumerable({String, Entry})
+        getter entries
+
+        def initialize(@entries = {} of String => Entry)
+        end
+
+        def add(key : String, entry : Entry)
+          @entries[key] = entry
+          @entries.size
+        end
+
+        def each(&)
+          @entries.each { |item| yield item }
+        end
+      end
+
+      class Application
+        getter store
+
+        def initialize
+          @store = Store.new
+        end
+
+        def entry_source : EntryStore
+          store
+        end
+      end
+
+      report = {
+        entry: Application.new.entry_source.each { |key, entry| entry.display },
+      }
+      CRYSTAL
+
+    with_workspace_document(source, library: true) do |server, workspace, uri|
+      lines = source.lines
+      at = ->(fragment : String, name : String) do
+        line = lines.index!(&.includes?(fragment))
+        LSP::Position.new(line: line, character: lines[line].rindex!(name))
+      end
+      hover_at = ->(fragment : String, name : String) do
+        workspace.hover(server, uri, at.call(fragment, name)).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
+      end
+      header = at.call("def initialize(@entries", "@entries")
+      hover_at.call("def initialize(@entries", "@entries").should eq("@entries : Hash(String, Entry)")
+      workspace.type_definitions(server, uri, header).any?(&.uri.ends_with?("/hash.cr")).should be_true
+      hover_at.call("@entries.size", "@entries").should eq("@entries : Hash(String, Entry)")
+      member = at.call("entry.display", "display")
+      document = workspace.opened_documents[uri.to_s]
+      query = workspace.send_lightweight_query_for_test(document).not_nil!
+      query.methods_named("Application", "store", class_method: false).map(&.return_type).should eq(["Store"])
+      hover_at.call("entry.display", "entry").should eq("entry : Entry")
+      workspace.definitions(server, uri, member).as(Array(LSP::Location)).map(&.range.start.line).should eq([1])
+      workspace.type_definitions(server, uri, at.call("entry.display", "entry")).map(&.range.start.line).should eq([0])
+
+      mark_workspace_document_dirty(document, source.sub("entry.display", "entry.dis"))
+      prefix = LSP::Position.new(line: member.line, character: member.character + 3)
+      workspace.completion(server, uri, prefix, "s").not_nil!.items.map(&.insert_text).should contain("display")
+
+      conflicting = source.sub("@entries.size", "consume((@entries = entry))")
+      mark_workspace_document_dirty(document, conflicting, 2)
+      query = workspace.send_lightweight_query_for_test(document).not_nil!
+      query.backing_ivar_types("Store", "@entries").should be_empty
+      query.methods_named("Store", "entries", class_method: false).map(&.return_type).should eq([nil])
+      mark_workspace_document_dirty(document, source.sub("  def initialize\n    @store = Store.new", "  def initialize\n    @store = Store.new\n    @store = Entry.new"), 3)
+      query = workspace.send_lightweight_query_for_test(document).not_nil!
+      query.methods_named("Application", "store", class_method: false).map(&.return_type).should eq([nil])
+    end
+  end
+
+  it "uses typed yield results and leaves an unconstrained yield unknown" do
+    source = <<-CRYSTAL
+      alias Formatter = Proc(Int32, String)
+
+      def format_one(&block : Int32 -> String)
+        formatted = yield 1
+        formatted
+      end
+
+      def format_alias(&block : Formatter)
+        aliased = yield 2
+        aliased
+      end
+
+      def defer_result(&)
+        unknown_result = yield 1
+        unknown_result
+      end
+      CRYSTAL
+
+    with_workspace_document(source, library: true) do |server, workspace, uri|
+      [3, 8].each do |line|
+        position = LSP::Position.new(line: line, character: 2)
+        workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1].should end_with(" : String")
+        workspace.type_definitions(server, uri, position).any?(&.uri.ends_with?("/string.cr")).should be_true
+      end
+      position = LSP::Position.new(line: 13, character: 2)
+      workspace.type_definitions(server, uri, position).should be_empty
+    end
+  end
+
+  it "keeps the existing local field evidence for a scalar compound assignment" do
+    source = <<-CRYSTAL
+      class Counter
+        def initialize
+          @count = 1
+        end
+
+        def increase(value : Int32)
+          @count += value
+        end
+      end
+      CRYSTAL
+
+    with_workspace_document(source, library: true) do |server, workspace, uri|
+      [2, 6].each do |line|
+        position = LSP::Position.new(line: line, character: 4)
+        workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1].should eq("@count : Int32")
+        workspace.type_definitions(server, uri, position).any?(&.uri.ends_with?("/int.cr")).should be_true
+      end
+      operator = LSP::Position.new(line: 6, character: 11)
+      workspace.definitions(server, uri, operator).as(Array(LSP::Location)).any?(&.uri.ends_with?("/primitives.cr")).should be_true
+    end
+  end
+
+  it "projects a standard builder's yielded receiver through a same-file caller" do
+    source = <<-CRYSTAL
+      require "json"
+
+      class Report
+        def write(io : IO)
+          JSON.build(io, 2) do |builder|
+            builder.object do
+              builder.field("name") { export(builder) }
+            end
+          end
+        end
+
+        private def export(writer)
+          writer.string("entry")
+        end
+
+        private def unused(raw)
+          raw
+        end
+      end
+      CRYSTAL
+
+    with_workspace_document(source, library: true) do |server, workspace, uri|
+      type = LSP::Position.new(line: 11, character: 21)
+      workspace.type_definitions(server, uri, type).map(&.uri).any?(&.ends_with?("/json/builder.cr")).should be_true
+      workspace.type_definitions(server, uri, LSP::Position.new(line: 16, character: 4)).should be_empty
+      field_column = source.lines[6].index!("field")
+      field = LSP::Position.new(line: 6, character: field_column)
+      workspace.definitions(server, uri, field).as(Array(LSP::Location)).any? do |target|
+        target.uri.ends_with?("/json/builder.cr") && target.range.start.line == 287
+      end.should be_true
+
+      edited = source.sub(/field\("name"\).*/, "fi")
+      mark_workspace_document_dirty(workspace.opened_documents[uri.to_s], edited)
+      prefix = LSP::Position.new(line: 6, character: field_column + 2)
+      workspace.completion(server, uri, prefix, "i").not_nil!.items.map(&.insert_text).should contain("field")
+    end
+  end
+
+  it "keeps the Fiber result and early nil exit of a selected source helper" do
+    source = <<-CRYSTAL
+      class Worker
+        def schedule(skip : Bool)
+          return if skip
+          spawn perform, name: "worker"
+        end
+
+        def perform : Nil
+          nil
+        end
+      end
+
+      Worker.new.schedule(false)
+      CRYSTAL
+
+    with_workspace_document(source, library: true) do |server, workspace, uri|
+      call = LSP::Position.new(line: 11, character: "Worker.new.".size)
+      workspace.hover(server, uri, call).not_nil!.contents.as(LSP::MarkupContent).value.lines[1].should end_with(" : Fiber | Nil")
+      workspace.type_definitions(server, uri, call).any?(&.uri.ends_with?("/fiber.cr")).should be_true
+
+      shadowed = source.sub("class Worker\n", "class Worker\n  macro spawn(call, *, name = nil)\n    :other\n  end\n")
+      mark_workspace_document_dirty(workspace.opened_documents[uri.to_s], shadowed)
+      edited_call = LSP::Position.new(line: 14, character: call.character)
+      workspace.type_definitions(server, uri, edited_call).should be_empty
+    end
+  end
+
+  it "merges verified results from same-file implementations of an abstract call" do
+    source = <<-CRYSTAL
+      abstract class Lookup
+        abstract def find(input)
+
+        def inspect_result(input)
+          result = find(input)
+          result
+        end
+      end
+
+      class FixedLookup < Lookup
+        def find(input) : String
+          "fixed"
+        end
+      end
+
+      class OptionalLookup < Lookup
+        def find(input)
+          if input
+            result = fallback
+            result
+          end
+        end
+
+        def fallback : String
+          "optional"
+        end
+      end
+      CRYSTAL
+
+    with_workspace_document(source, library: true) do |server, workspace, uri|
+      position = LSP::Position.new(line: 4, character: 4)
+      workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1].should eq("result : String | Nil")
+      workspace.type_definitions(server, uri, LSP::Position.new(line: 3, character: 21)).should be_empty
+    end
+  end
+
   it "preserves a virtual alias member through a named tuple field projection" do
     source = <<-CRYSTAL
       class ProjectionBase

@@ -41,8 +41,8 @@ module Marmennill::Lightweight
         seed_arg_types(current_def, ast, body)
         @method_body = nil
         seed_type_vars_from_summary
-        virtual_fields = @instance_var_types.select { |_, types| types.any?(&.includes?('+')) }
         seed_indexed_ivar_types
+        preserved_fields = indexed_instance_var_evidence
         process_initialize_defs(ast) unless class_method_context? || current_def.name == "initialize"
         # Class-level statements before the cursor's def (constants like
         # `ACCESSOR_MACROS = %w[...]`, ivar assignments) also seed the
@@ -50,7 +50,7 @@ module Marmennill::Lightweight
         if type_body = @current_type_body
           process_node(type_body, apply_cursor_bounds: true)
         end
-        @instance_var_types.merge!(virtual_fields)
+        @instance_var_types.merge!(preserved_fields)
         @method_body = body
         if body && !body.bindings.empty? && body.fields.empty?
           @instance_var_types.transform_values! { |types| types.flat_map { |type| specialized_body_types(type) || [type] }.uniq }
@@ -64,8 +64,10 @@ module Marmennill::Lightweight
         # ivar types from the index (and from initialize arguments) so
         # `@ivar.` receivers resolve before any method is entered.
         seed_type_vars_from_summary
+        preserved_fields = indexed_instance_var_evidence
         process_initialize_defs(ast) unless class_method_context?
         process_node(@current_type_body.not_nil!, apply_cursor_bounds: true)
+        @instance_var_types.merge!(preserved_fields)
       else
         # Top-level code with no enclosing def: infer from the expressions
         # that appear before the cursor.
@@ -272,13 +274,14 @@ module Marmennill::Lightweight
         end
 
         assign_multi_types(node)
-      when Crystal::TupleLiteral
+      when Crystal::TupleLiteral, Crystal::NamedTupleLiteral
         # A tuple literal as a statement (`{ query.top_level_methods.select
         # {...}.flat_map {...}, false }`): descend into the elements so a
         # cursor inside a chain nested in the tuple still seeds block args.
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
-        node.elements.each do |element|
+        elements = node.is_a?(Crystal::TupleLiteral) ? node.elements : node.entries.map(&.value)
+        elements.each do |element|
           break if apply_cursor_bounds && !starts_before_or_at_cursor?(element)
           process_node(element, apply_cursor_bounds: apply_cursor_bounds)
         end
@@ -424,6 +427,8 @@ module Marmennill::Lightweight
         self_types[0]
       when Crystal::Assign
         infer_types(node.value)
+      when Crystal::Yield
+        yield_result_types
       when Crystal::Path, Crystal::Generic
         if specialized = specialized_body_types(node.to_s)
           return specialized
@@ -567,15 +572,6 @@ module Marmennill::Lightweight
     end
 
     private def process_call(node : Crystal::Call, *, apply_cursor_bounds : Bool)
-      # Indexed ivar assignment (`@cache[key] = value`) parses as a `[]=`
-      # call: the ivar itself is still typed by the assigned value.
-      if node.name == "[]=" && (obj = node.obj).is_a?(Crystal::InstanceVar)
-        if value = node.args.last?
-          types = infer_types(value)
-          @instance_var_types[obj.name] = types unless types.empty?
-        end
-      end
-
       if apply_cursor_bounds
         if object = node.obj
           if contains_cursor?(object)
@@ -622,14 +618,8 @@ module Marmennill::Lightweight
                      Set(String).new
                    end
 
-      if block.args.size > arg_types.size
-        if first = arg_types.first?
-          if first.size == 1
-            if tuple_parts = TypeUtils.tuple_element_types(first.first)
-              arg_types = tuple_parts
-            end
-          end
-        end
+      if block.args.size > 1 && arg_types.size == 1 && !block.splat_index
+        arg_types = tuple_block_inputs(arg_types.first) || arg_types
       end
 
       names = [] of String
@@ -638,7 +628,7 @@ module Marmennill::Lightweight
         if arg.name.empty?
           if unpacked = block.unpacks.try(&.[index]?)
             sub_names = unpacked.expressions.compact_map { |exp| exp.as?(Crystal::Var).try(&.name) }
-            element_types = types.flat_map { |type_name| TypeUtils.tuple_element_types(type_name) || [] of Array(String) }
+            element_types = tuple_block_inputs(types) || [] of Array(String)
             sub_names.each_with_index do |sub_name, sub_index|
               set_local_types(sub_name, element_types[sub_index]? || [] of String)
               names << sub_name
@@ -650,6 +640,12 @@ module Marmennill::Lightweight
         end
       end
       names
+    end
+
+    private def tuple_block_inputs(types : Array(String)) : Array(Array(String))?
+      tuples = types.map { |type| TypeUtils.tuple_element_types(type) || return }
+      size = tuples.min_of?(&.size) || return
+      Array(Array(String)).new(size) { |i| tuples.flat_map(&.[i]).uniq }
     end
 
     private def block_argument_types(node : Crystal::Call, object_types : Array(String)? = nil, selected_method : MethodInfo? = nil) : Array(Array(String))
@@ -737,9 +733,15 @@ module Marmennill::Lightweight
         end
       end
 
-      if (restriction = effective_method.block_restriction) && !method.free_vars.empty? && (signature = Contracts.split_proc_restriction(restriction))
-        bindings = infer_free_var_bindings(method, call, method.free_vars)
-        return signature[0].map { |input| instantiate_type(input, receiver, input_namespace, method.free_vars, bindings) }
+      if (restriction = effective_method.block_restriction) && (signature = Contracts.split_proc_restriction(restriction))
+        inputs = signature[0]
+        unless method.free_vars.empty?
+          bindings = infer_free_var_bindings(method, call, method.free_vars)
+          return inputs.map { |input| instantiate_type(input, receiver, input_namespace, method.free_vars, bindings) }
+        end
+        if inputs.size == 1 && TypeUtils.tuple_element_types(inputs.first)
+          return [expanded_return_types(inputs.first, receiver, input_namespace)]
+        end
       end
       Contracts.derive(receiver, effective_method).each do |contract|
         case contract.kind
@@ -1102,8 +1104,14 @@ module Marmennill::Lightweight
             dispatched = @query.dispatch_methods(type_name, node.name, class_method: false) do |candidates, owner|
               applicable_methods(candidates, owner, node)
             end
-            dispatched.each do |method|
-              return_types.concat(method_return_types(method, node, method.owner))
+            dispatched.group_by(&.owner).each do |owner, methods|
+              methods.each do |method|
+                types = method_return_types(method, node, owner)
+                if types.empty? && methods.size == 1 && @filename && method.location.try(&.original_filename) == @filename
+                  types = same_file_call_return_types(method, node, owner)
+                end
+                return_types.concat(types)
+              end
             end
           end
         end
@@ -1174,7 +1182,7 @@ module Marmennill::Lightweight
         end
         selected = candidates.first if candidates.size == 1
       end
-      return unless selected && selected.accepts?(call) && (site = MethodSite.for(selected))
+      return unless selected && !selected.backing_ivar && selected.accepts?(call) && (site = MethodSite.for(selected))
       site.definition_in(ast) if site.filename == (@filename || "")
     end
 
@@ -1857,6 +1865,13 @@ module Marmennill::Lightweight
       @class_var_types = merge_branch_types(@class_var_types, @class_var_types, @query.class_vars_for(type_name))
     end
 
+    private def indexed_instance_var_evidence : Hash(String, Array(String))
+      initializers = @current_type_name.try { |name| @query.find_type_info(name).try(&.ivar_initializers) }
+      @instance_var_types.select do |name, types|
+        initializers.try(&.has_key?(name)) || types.any?(&.includes?('+'))
+      end
+    end
+
     # Seeds ivar types from the enclosing type's indexed declarations
     # (`@x : T` class-body lines and `@x = value` assignments), which the
     # def-body walk never sees.
@@ -1865,9 +1880,14 @@ module Marmennill::Lightweight
       return unless type_name
       return unless type = @query.find_type_info(type_name)
 
-      type.ivars.each do |name, type_names|
-        next if @instance_var_types.has_key?(name)
-        @instance_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(type_name) }.uniq
+      unless class_method_context?
+        type.ivar_initializers.try &.each_key do |name|
+          @instance_var_types[name] ||= @query.backing_ivar_types(type_name, name)
+        end
+        type.ivars.each do |name, type_names|
+          next if @instance_var_types.has_key?(name)
+          @instance_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(type_name) }.uniq
+        end
       end
       type.class_vars.each do |name, type_names|
         next if @class_var_types.has_key?(name)

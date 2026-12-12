@@ -4,6 +4,29 @@ module Marmennill::Lightweight
     alias YieldSite = Tuple(Crystal::Location?, String)
     @active_yield_bodies : Set(YieldSite)?
 
+    private def yield_result_types : Array(String)
+      return @result_yield_types.not_nil! if @result_yield_types
+      restriction = @current_def.try(&.block_arg.try(&.restriction))
+      return [] of String unless restriction
+      namespace = @current_type_name
+      if restriction.is_a?(Crystal::ProcNotation)
+        output = restriction.output.try(&.to_s)
+      else
+        template = restriction.to_s
+        if expanded = @query.resolve_alias_target(template, namespace: namespace)
+          template, namespace = expanded
+        end
+        output = if template.includes?(" ->") || template.starts_with?("->")
+                   Contracts.split_proc_restriction(template).try(&.[1])
+                 else
+                   TypeUtils.generic_type_arguments(template, "Proc", nil).try(&.last?)
+                 end
+      end
+      return [] of String unless output && !output.empty? && output != "_"
+      return ["Nil"] if output.in?("Void", "::Void")
+      specialized_body_types(output) || resolve_type_names(TypeUtils.expand_type_names(output), namespace)
+    end
+
     private def inferred_yield_inputs(body : String, receiver : String, method : MethodInfo, call : Crystal::Call, class_method : Bool) : Array(Array(String))
       active = @active_yield_bodies ||= Set(YieldSite).new
       return [] of Array(String) unless active.add?(site = {method.location, body})

@@ -8,24 +8,13 @@ class Marmennill::BrokenSourceFixer
 
   # Try to fix a broken source code by adding missing "end" and "}"
   # according to indentation.
-  def self.fix(source : String, cursor_line : Int32? = nil) : String
+  def self.fix(source : String, cursor_line : Int32? = nil, cursor_dot : Int32? = nil) : String
     # A trailing dot (mid-typing `foo.`) is a syntax error the parser cannot
     # recover from: append a placeholder identifier so the rest of the source
     # still parses (and completion on the receiver keeps working).
     lines = source.lines.map do |line|
       if !line.lstrip.starts_with?("#") && (dot_index = trailing_dot_index(line))
-        prefix_stack = [] of Char
-        in_comment = scan_line_delimiters!(prefix_stack, line[0...dot_index])
-        if in_comment || prefix_stack.last?.in?('"', '\'')
-          line
-        else
-          candidate = "#{line[0...dot_index + 1]}placeholder#{line[dot_index + 1..]}"
-          candidate_stack = [] of Char
-          scan_line_delimiters!(candidate_stack, candidate)
-          closers = closers_for_delimiters(candidate_stack)
-          ternary = ternary_else_suffix(candidate)
-          "#{candidate}#{closers}#{ternary}#{line.ends_with?('\n') ? '\n' : ""}"
-        end
+        replace_trailing_dot(line, dot_index)
       elsif !line.lstrip.starts_with?("#") && (sigil_match = line.match(/@+$/))
         prefix_stack = [] of Char
         in_comment = scan_line_delimiters!(prefix_stack, line[0...sigil_match.begin(0)])
@@ -52,6 +41,14 @@ class Marmennill::BrokenSourceFixer
     fixed = lines.join("\n")
     error_line = parse_error_line(fixed)
     return fixed unless error_line
+
+    if cursor_line && cursor_dot && (line = lines[cursor_line]?) && line[cursor_dot]? == '.' &&
+       line[cursor_dot + 1..].matches?(/\A[a-zA-Z_]\w*[?!]?\z/) && !line.ends_with?(".placeholder")
+      lines[cursor_line] = replace_trailing_dot(line[0..cursor_dot], cursor_dot)
+      fixed = lines.join("\n")
+      error_line = parse_error_line(fixed)
+      return fixed unless error_line
+    end
 
     if interpolation_fixed = fix_unclosed_interpolations!(lines)
       return interpolation_fixed
@@ -99,6 +96,17 @@ class Marmennill::BrokenSourceFixer
     return delimiter_fixed if parses?(delimiter_fixed)
 
     lines.join("\n")
+  end
+
+  private def self.replace_trailing_dot(line : String, dot : Int32) : String
+    prefix_stack = [] of Char
+    in_comment = scan_line_delimiters!(prefix_stack, line[0...dot])
+    return line if in_comment || prefix_stack.last?.in?('"', '\'')
+
+    candidate = "#{line[0..dot]}placeholder#{line[dot + 1..]}"
+    stack = [] of Char
+    scan_line_delimiters!(stack, candidate)
+    "#{candidate}#{closers_for_delimiters(stack)}#{ternary_else_suffix(candidate)}#{line.ends_with?('\n') ? '\n' : ""}"
   end
 
   private def self.fix_unclosed_interpolations!(lines : Array(String)) : String?

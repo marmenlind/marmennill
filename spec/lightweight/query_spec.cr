@@ -30,6 +30,37 @@ private def build_lightweight_index(source : String)
 end
 
 describe Marmennill::Lightweight::Query do
+  it "keeps compiled backing unions until the owning type is overlaid" do
+    source = <<-CRYSTAL
+      class Before; end
+      class After; end
+
+      class Application
+        getter entry
+
+        def initialize
+          @entry = Before.new
+        end
+      end
+      CRYSTAL
+    path = "/tmp/backing_union.cr"
+    base = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    summary = Marmennill::Lightweight::Summary.new
+    compiled = Marmennill::Lightweight::SummaryType.new("Application")
+    compiled.instance_vars["@entry"] = ["Before+", "Nil"]
+    getter = base.types["Application"].methods_named("entry").first
+    compiled.methods << getter.copy_with(backing_ivar: nil, return_type: "Before+ | Nil")
+    summary.types[compiled.name] = compiled
+    summary.prepare_lookup_tables
+
+    query = Marmennill::Lightweight::Query.new(base, summary)
+    query.methods_named("Application", "entry", class_method: false).map(&.return_type).should eq(["Before+ | Nil"])
+
+    overlay = Marmennill::Lightweight::Index.from_source(source.sub("Before.new", "After.new"), path).not_nil!
+    query = Marmennill::Lightweight::Query.new(base, summary, overlay: overlay)
+    query.methods_named("Application", "entry", class_method: false).map(&.return_type).should eq(["After"])
+  end
+
   it "overlays a dirty-buffer index on top of the base index" do
     base = index_from_source(<<-CRYSTAL)
       class Greeter

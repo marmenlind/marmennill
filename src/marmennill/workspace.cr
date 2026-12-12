@@ -1141,7 +1141,8 @@ class Marmennill::Workspace
       lines[position.line] = line[0...completion_context.replace_start]
       source = lines.join("\n")
     end
-    source = fix_source(source, cursor_line: position.line)
+    cursor_dot = completion_context.analysis_column if completion_context.trigger_character == "."
+    source = fix_source(source, cursor_line: position.line, cursor_dot: cursor_dot)
 
     trigger_character = completion_context.trigger_character
 
@@ -1385,10 +1386,10 @@ class Marmennill::Workspace
     }.uniq
   end
 
-  private def fix_source(source : String, cursor_line : Int32? = nil) : String
+  private def fix_source(source : String, cursor_line : Int32? = nil, cursor_dot : Int32? = nil) : String
     Crystal::Parser.parse(source)
     source
   rescue
-    BrokenSourceFixer.fix(source, cursor_line: cursor_line)
+    BrokenSourceFixer.fix(source, cursor_line: cursor_line, cursor_dot: cursor_dot)
   end
 end

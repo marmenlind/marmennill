@@ -18,9 +18,9 @@ module Marmennill::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 25_u8
+    FORMAT_VERSION = 26_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr dir.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr named_tuple.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
+    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr concurrent.cr dir.cr enumerable.cr exception.cr fiber.cr file.cr file_utils.cr hash.cr http.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr named_tuple.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
 
     def self.get : Index?
       snapshot[0]
@@ -146,6 +146,11 @@ module Marmennill::Lightweight
         index.top_level_methods << read_method(io, "::", has_macro: false)
       end
 
+      io.read_bytes(UInt32).times do
+        name = read_string(io)
+        io.read_bytes(UInt32).times { index.add_macro_source(name, read_optional_string(io)) }
+      end
+
       imports = {} of String => Array(String)
       io.read_bytes(UInt32).times do
         file = read_string(io)
@@ -198,6 +203,14 @@ module Marmennill::Lightweight
 
       io.write_bytes(index.top_level_methods.size.to_u32)
       index.top_level_methods.each { |method| write_method(io, method, include_macro: false) }
+
+      macros = index.macro_sources
+      io.write_bytes((macros.try(&.size) || 0).to_u32)
+      macros.try &.each do |name, sources|
+        write_string(io, name)
+        io.write_bytes(sources.size.to_u32)
+        sources.each { |file| write_optional_string(io, file) }
+      end
 
       imports = index.imports
       io.write_bytes((imports.try(&.size) || 0).to_u32)

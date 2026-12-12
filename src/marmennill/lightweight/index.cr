@@ -221,6 +221,7 @@ module Marmennill::Lightweight
   end
 
   record TypeLocation, location : Crystal::Location, name_location : Crystal::Location, name_end_location : Crystal::Location? = nil
+  record IvarInitializer, type_name : String, in_initialize : Bool, positional : Int32? = nil, keywords : Array(String)? = nil
 
   module NamedMethods
     getter methods = [] of MethodInfo
@@ -254,6 +255,7 @@ module Marmennill::Lightweight
     getter class_vars = {} of String => Array(String)
     getter declared_ivars : Hash(String, Array(String))? = nil
     getter shorthand_ivars : Hash(String, Array(String))? = nil
+    getter ivar_initializers : Hash(String, Array(IvarInitializer))? = nil
     getter unverified_ivars : Set(String)? = nil
     property constant_factory : {String, String}?
     property abstract_type : Bool = false
@@ -284,6 +286,7 @@ module Marmennill::Lightweight
       @class_vars = @class_vars.transform_values(&.dup)
       @declared_ivars = @declared_ivars.try(&.transform_values(&.dup))
       @shorthand_ivars = @shorthand_ivars.try(&.transform_values(&.dup))
+      @ivar_initializers = @ivar_initializers.try(&.transform_values(&.dup))
       @unverified_ivars = @unverified_ivars.try(&.dup)
       @delegates = @delegates.dup
     end
@@ -298,6 +301,12 @@ module Marmennill::Lightweight
 
     def add_shorthand_ivar(name : String, type_name : String) : Nil
       append_unique_var(@shorthand_ivars ||= {} of String => Array(String), name, type_name)
+    end
+
+    def add_ivar_initializer(name : String, initializer : IvarInitializer) : Nil
+      initializers = @ivar_initializers ||= {} of String => Array(IvarInitializer)
+      list = initializers[name] ||= [] of IvarInitializer
+      list << initializer unless list.includes?(initializer)
     end
 
     private def append_unique_var(map : Hash(String, Array(String)), name : String, type_name : String) : Nil
@@ -342,6 +351,7 @@ module Marmennill::Lightweight
     property imports : Hash(String, Array(String))?
     getter types = {} of String => TypeInfo
     getter top_level_methods = [] of MethodInfo
+    getter macro_sources : Hash(String, Set(String?))? = nil
     # Word-list constants (`COLORS = %w(...)`) that `{% for name in COLORS %}`
     # loops iterate: filled while walking this index's own source.
     @constant_word_lists = {} of String => Array(String)
@@ -396,6 +406,7 @@ module Marmennill::Lightweight
             type.class_vars.each { |k, v| (existing.class_vars[k] ||= [] of String).concat(v).uniq! }
             type.declared_ivars.try(&.each { |k, v| v.each { |t| existing.add_declared_ivar(k, t) } })
             type.shorthand_ivars.try(&.each { |k, v| v.each { |t| existing.add_shorthand_ivar(k, t) } })
+            type.ivar_initializers.try(&.each { |k, v| v.each { |initializer| existing.add_ivar_initializer(k, initializer) } })
             type.unverified_ivars.try(&.each { |k| existing.mark_unverified_ivar(k) })
             type.delegates.each { |k, v| existing.delegates[k] = v unless existing.delegates.has_key?(k) }
             existing.forward_missing_to ||= type.forward_missing_to
@@ -404,6 +415,9 @@ module Marmennill::Lightweight
           end
         end
         merged.top_level_methods.concat(index.top_level_methods)
+        index.macro_sources.try &.each do |name, sources|
+          sources.each { |file| merged.add_macro_source(name, file) }
+        end
       end
       merged.prepare_lookup_tables
       merged.prepare_method_lookup
@@ -422,9 +436,22 @@ module Marmennill::Lightweight
       @types.each_value(&.prepare_method_lookup)
     end
 
+    def add_macro_source(name : String, file : String?) : Nil
+      sources = @macro_sources ||= {} of String => Set(String?)
+      (sources[name] ||= Set(String?).new) << file
+    end
+
+    protected def index_macro_sources(type : Crystal::Type)
+      type.macros.try &.each_value do |definitions|
+        definitions.each { |definition| add_macro_source(definition.name, definition.location.try(&.original_filename)) }
+      end
+    end
+
     def self.from_program(program : Crystal::Program) : self
       new.tap do |index|
         index.compiled_files = program.requires
+        index.index_macro_sources(program.metaclass)
+        program.file_modules.each_value { |file| index.index_macro_sources(file.metaclass) }
         program.types.each_value do |type|
           index.index_type(type)
         end
@@ -694,6 +721,7 @@ module Marmennill::Lightweight
     end
 
     private def register_member_macro(definition : Crystal::Macro, owner : String?)
+      add_macro_source(definition.name, definition.location.try(&.original_filename))
       return if @macro_source || %w(finished included extended inherited method_added).includes?(definition.name)
       macros = @member_macros ||= {} of String => Hash(String?, Array(Crystal::Macro))
       owners = macros[definition.name] ||= {} of String? => Array(Crystal::Macro)
@@ -906,7 +934,7 @@ module Marmennill::Lightweight
         index_ivar_declaration(node, type_info)
       when Crystal::Assign
         index_constant(node, type_name)
-        index_ivar_assignment(node, type_info)
+        index_ivar_assignment(node, type_info, initializer: true)
       end
     end
 
@@ -960,12 +988,32 @@ module Marmennill::Lightweight
     # Records class-level ivar assignments (`@x = value`), which are the only
     # declaration form for ivars without a type restriction. `||=` counts too
     # (`@cache ||= {} of ...`).
-    private def index_ivar_assignment(node : Crystal::Assign | Crystal::OpAssign, type_info : TypeInfo)
+    protected def index_ivar_assignment(node : Crystal::Assign | Crystal::OpAssign, type_info : TypeInfo, *, initializer = false, in_initialize = false)
       target = node.target
       return unless target.is_a?(Crystal::InstanceVar) || target.is_a?(Crystal::ClassVar)
-      type_info.mark_unverified_ivar(target.name)
+      if initializer && node.is_a?(Crystal::Assign) && target.is_a?(Crystal::InstanceVar) && (fact = ivar_initializer(node.value, in_initialize))
+        type_info.add_ivar_initializer(target.name, fact)
+      else
+        type_info.mark_unverified_ivar(target.name)
+      end
       return unless (value_type = syntax_value_type_name(node.value))
       type_info.add_var_type(target.name, value_type, class_var: target.is_a?(Crystal::ClassVar))
+    end
+
+    private def ivar_initializer(value : Crystal::ASTNode, in_initialize : Bool) : IvarInitializer?
+      type_name = case value
+                  when Crystal::ArrayLiteral, Crystal::HashLiteral
+                    accessor_initializer_type(value) unless value.name
+                  when Crystal::Call
+                    constant_value_type_name(value)
+                  end
+      return unless type_name
+      if value.is_a?(Crystal::Call)
+        return if value.block || value.block_arg || value.args.any? { |arg| arg.is_a?(Crystal::Splat | Crystal::DoubleSplat) }
+        IvarInitializer.new(type_name, in_initialize, value.args.size, value.named_args.try(&.map(&.name)))
+      else
+        IvarInitializer.new("::#{type_name}", in_initialize)
+      end
     end
 
     # Best-effort type name for a class-level ivar initializer (`Mutex.new` →
@@ -1004,28 +1052,59 @@ module Marmennill::Lightweight
 
     # Collects ivar assignments inside method bodies (`@x = value`), so ivars
     # initialized in a method resolve as receivers from any other method too.
-    private def index_ivar_assignments(node : Crystal::ASTNode, type_info : TypeInfo)
-      case node
-      when Crystal::Expressions
-        node.expressions.each { |expression| index_ivar_assignments(expression, type_info) }
-      when Crystal::Assign, Crystal::OpAssign
-        index_ivar_assignment(node, type_info)
-      when Crystal::Call
-        # A block-carrying call statement (`@items.each do |item| ... end`):
-        # descend into the block so ivars assigned inside it are indexed.
-        node.block.try { |block| index_ivar_assignments(block, type_info) }
-      when Crystal::ExceptionHandler
-        index_ivar_assignments(node.body, type_info)
-        node.rescues.try { |rescues| rescues.each { |rescue_clause| index_ivar_assignments(rescue_clause.body, type_info) } }
-        node.else.try { |else_node| index_ivar_assignments(else_node, type_info) }
-      when Crystal::If, Crystal::Unless
-        index_ivar_assignments(node.then, type_info)
-        index_ivar_assignments(node.else, type_info)
-      when Crystal::Case
-        node.whens.each { |a_when| index_ivar_assignments(a_when.body, type_info) }
-        index_ivar_assignments(node.else.not_nil!, type_info) if node.else
-      when Crystal::While, Crystal::Until, Crystal::Block
-        index_ivar_assignments(node.body, type_info)
+    private class IvarWrites < Crystal::Visitor
+      getter? interrupted_initializer = false
+
+      def initialize(@index : Index, @type : TypeInfo)
+      end
+
+      def visit(node : Crystal::Assign | Crystal::OpAssign)
+        @index.index_ivar_assignment(node, @type)
+        true
+      end
+
+      def visit(node : Crystal::MultiAssign)
+        node.targets.each { |target| mark(target) }
+        true
+      end
+
+      def visit(node : Crystal::Out)
+        mark(node.exp)
+        true
+      end
+
+      def visit(node : Crystal::UninitializedVar)
+        mark(node.var)
+        true
+      end
+
+      def visit(node : Crystal::TypeDeclaration)
+        mark(node.var)
+        true
+      end
+
+      def visit(node : Crystal::Return)
+        @interrupted_initializer = true
+        true
+      end
+
+      def visit(node : Crystal::Var)
+        @interrupted_initializer = true if node.name == "self"
+        false
+      end
+
+      def visit(node : Crystal::Def | Crystal::Macro | Crystal::ClassDef | Crystal::ModuleDef)
+        false
+      end
+
+      def visit(node : Crystal::ASTNode)
+        true
+      end
+
+      private def mark(target)
+        if target.is_a?(Crystal::InstanceVar) || target.is_a?(Crystal::ClassVar)
+          @type.mark_unverified_ivar(target.name)
+        end
       end
     end
 
@@ -1185,7 +1264,7 @@ module Marmennill::Lightweight
       name_end = macro_name_end(call.name_location)
 
       call.args.each do |arg|
-        name, restriction = accessor_arg_info(arg, type_info)
+        name, restriction = accessor_arg_info(arg)
         next unless name
 
         if kind == "getter" || kind == "property"
@@ -1270,25 +1349,27 @@ module Marmennill::Lightweight
     private def index_def_ivar_assignments(definition : Crystal::Def, type_info : TypeInfo)
       body = definition.body
       args = definition.args
-      return index_ivar_assignments(body, type_info) if args.empty?
-
-      case body
-      when Crystal::Assign
-        index_ivar_assignment(body, type_info) unless index_shorthand_ivar_assign(body, args, type_info)
-      when Crystal::Expressions
-        expressions = body.expressions
-        prefix = 0
-        while prefix < expressions.size && (assign = expressions[prefix].as?(Crystal::Assign)) &&
-              index_shorthand_ivar_assign(assign, args, type_info)
-          prefix += 1
+      writes = IvarWrites.new(self, type_info)
+      args.each { |arg| arg.default_value.try(&.accept(writes)) }
+      initializer = !definition.receiver && definition.name == "initialize"
+      expressions = body.is_a?(Crystal::Expressions) ? body.expressions : {body}
+      prefix = true
+      expressions.each do |expression|
+        if prefix && (assign = expression.as?(Crystal::Assign)) && index_shorthand_ivar_assign(assign, args, type_info, initializer)
+          next
         end
-        (prefix...expressions.size).each { |i| index_ivar_assignments(expressions[i], type_info) }
-      else
-        index_ivar_assignments(body, type_info)
+        prefix = false
+        if initializer && !writes.interrupted_initializer? && expression.is_a?(Crystal::Assign)
+          index_ivar_assignment(expression, type_info, initializer: true, in_initialize: true)
+          expression.value.accept(writes)
+          expression.target.accept(writes)
+        else
+          expression.accept(writes)
+        end
       end
     end
 
-    private def index_shorthand_ivar_assign(assign : Crystal::Assign, args : Array(Crystal::Arg), type_info : TypeInfo) : Bool
+    private def index_shorthand_ivar_assign(assign : Crystal::Assign, args : Array(Crystal::Arg), type_info : TypeInfo, initializer : Bool) : Bool
       return false unless (value = assign.value.as?(Crystal::Var)) &&
                           ((target = assign.target).is_a?(Crystal::InstanceVar) || target.is_a?(Crystal::ClassVar))
       is_cvar = target.is_a?(Crystal::ClassVar)
@@ -1305,13 +1386,15 @@ module Marmennill::Lightweight
         name = restriction.to_s
         type_info.add_var_type(target_name, name, class_var: is_cvar)
         type_info.add_shorthand_ivar(target_name, name)
+      elsif initializer && !is_cvar && (default = arg.default_value) && (fact = ivar_initializer(default, true))
+        type_info.add_ivar_initializer(target_name, fact)
       else
         type_info.mark_unverified_ivar(target_name)
       end
       true
     end
 
-    private def accessor_arg_info(arg : Crystal::ASTNode, type_info : TypeInfo) : {String?, String?}
+    private def accessor_arg_info(arg : Crystal::ASTNode) : {String?, String?}
       case arg
       when Crystal::TypeDeclaration
         {accessor_target_name(arg.var), arg.declared_type.to_s}
@@ -1323,10 +1406,7 @@ module Marmennill::Lightweight
         # A bare name parses as a zero-argument call.
         {arg.obj ? nil : arg.name.to_s, nil}
       when Crystal::SymbolLiteral
-        # `property :priority` — the symbol names the accessor; the return
-        # type falls back to the backing ivar's recorded type (from
-        # `def initialize(@priority : Value, ...)` shorthands).
-        {arg.value, type_info.ivars["@#{arg.value}"]?.try(&.first?)}
+        {arg.value, nil}
       else
         {nil, nil}
       end
@@ -1416,6 +1496,7 @@ module Marmennill::Lightweight
       end
 
       if metaclass = type.metaclass
+        index_macro_sources(metaclass)
         metaclass.parents.try &.each do |parent|
           type_info.extended_modules << parent.to_s if parent.module?
         end
@@ -1510,9 +1591,15 @@ module Marmennill::Lightweight
 
       generated_new = class_method && definition.is_a?(Crystal::Def) && definition.new?
       return_type = definition.responds_to?(:return_type) ? definition.return_type.try(&.to_s) : nil
+      yields = definition.is_a?(Crystal::Def) && !!definition.block_arity
+      backing_ivar = nil.as(String?)
+      backing_non_nil = false
+      if return_type.nil? && definition.is_a?(Crystal::Def) && args.empty? && !yields && !definition.abstract?
+        backing_ivar, backing_non_nil = simple_backing_ivar_body(definition.body)
+      end
       if generated_new
         return_type ||= owner
-      elsif return_type.nil? && definition.is_a?(Crystal::Def)
+      elsif return_type.nil? && !backing_ivar && definition.is_a?(Crystal::Def)
         return_type = syntax_return_type_name(definition.body, ivars_for(owner), owner, class_method)
         if !return_type && (value = returned_local_value(definition.body))
           if value.is_a?(Crystal::Var)
@@ -1528,12 +1615,6 @@ module Marmennill::Lightweight
 
       name_location, name_size = Lightweight.method_name_origin(definition)
 
-      yields = definition.is_a?(Crystal::Def) && !!definition.block_arity
-      backing_ivar = nil.as(String?)
-      backing_non_nil = false
-      if return_type.nil? && definition.is_a?(Crystal::Def) && args.empty? && !yields && !definition.abstract?
-        backing_ivar, backing_non_nil = simple_backing_ivar_body(definition.body)
-      end
       if return_type.nil? && definition.is_a?(Crystal::Def) && definition.location.try(&.filename).is_a?(Crystal::VirtualFile)
         source = definition.to_s
         expanded_source = source if source.bytesize <= 4096

@@ -30,6 +30,21 @@ def it_fixes(from, to, file = __FILE__, line = __LINE__)
 end
 
 describe Marmennill::BrokenSourceFixer do
+  it "repairs a member prefix when the removed call leaves multiline arguments" do
+    source = <<-CRYSTAL
+      def write(target)
+        target.pu
+          1,
+          2
+        )
+      end
+      CRYSTAL
+
+    fixed = Marmennill::BrokenSourceFixer.fix(source, cursor_line: 1, cursor_dot: 8)
+    Crystal::Parser.parse(fixed)
+    fixed.lines[1].should eq("  target.placeholder")
+  end
+
   it_fixes <<-CRYSTAL, <<-CRYSTAL
     # a comment ending with a dot.
     puts 1

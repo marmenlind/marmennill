@@ -6,13 +6,13 @@ module Marmennill::Lightweight
     MAX_FILES =   5
 
     @steps = 0
-    @deadline = Time.instant + 100.milliseconds
     @sources = {} of String => Crystal::ASTNode?
     @definitions = {} of MethodSite => Crystal::Def?
     getter active = Set({MethodSite, String}).new
 
-    def initialize(filename : String?, ast : Crystal::ASTNode?, @read_source : Proc(String, String?)?)
+    def initialize(filename : String?, ast : Crystal::ASTNode?, @read_source : Proc(String, String?)?, *, budget : Time::Span = 100.milliseconds)
       @sources[filename || ""] = ast
+      @deadline = Time.instant + budget
     end
 
     def available? : Bool
@@ -59,6 +59,7 @@ module Marmennill::Lightweight
     private MAX_RESULT_BYTES      = 8192
 
     @call_result_lookup : CallResultLookup?
+    @same_file_result_lookup : CallResultLookup?
     @result_self_type : String?
     @result_yield_types : Array(String)?
 
@@ -80,8 +81,17 @@ module Marmennill::Lightweight
       result
     end
 
+    private def same_file_call_return_types(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
+      lookup = @same_file_result_lookup ||= CallResultLookup.new(@filename, @ast, nil, budget: 25.milliseconds)
+      saved = @call_result_lookup
+      @call_result_lookup = lookup
+      source_call_return_types(method, call, receiver, nil)
+    ensure
+      @call_result_lookup = saved
+    end
+
     private def instantiate_source_result(method : MethodInfo, call : Crystal::Call, receiver : String, arguments = result_arguments(method, call)) : Array(String)?
-      return if method.macro || method.abstract_def || method.double_splat || method.args.any? { |arg| arg.splat && !arg.name.empty? }
+      return if method.macro || method.abstract_def || method.backing_ivar || method.double_splat || method.args.any? { |arg| arg.splat && !arg.name.empty? }
       return if call.args.any? { |arg| arg.is_a?(Crystal::Splat | Crystal::DoubleSplat) }
       return unless (lookup = @call_result_lookup) && lookup.step? && (site = MethodSite.for(method))
       receiver = "::" if method.owner == "::"
@@ -420,6 +430,9 @@ module Marmennill::Lightweight
 
     private def result_call(call, returns) : Array(String)?
       return unless ResultEffects.safe?(call, checking_writes: false)
+      if call.name == "spawn" && stdlib_spawn_call?(call)
+        return ["Fiber"]
+      end
       if call.name == "call" && (block = call.obj.as?(Crystal::Var)) && instantiated_block?(block)
         return @result_yield_types
       end
@@ -462,6 +475,20 @@ module Marmennill::Lightweight
       end
       result.reject!(&.==("NoReturn")) if result.size > 1
       result
+    end
+
+    private def stdlib_spawn_call?(call : Crystal::Call) : Bool
+      return false if call.obj || call.block_arg
+      return false unless call.args.size == 1 && !call.block || call.args.empty? && call.block
+      return false if call.args.first?.is_a?(Crystal::Splat | Crystal::DoubleSplat)
+      return false if call.named_args.try(&.any? { |arg| !arg.name.in?("name", "same_thread") })
+      return false unless @query.stdlib_macro?("spawn", "concurrent.cr")
+      if !call.global? && (owner = @result_self_type || @current_type_name)
+        return false unless @query.methods_named(owner, "spawn", class_method: class_method_context?).empty?
+      end
+      @query.top_level_methods.none? do |method|
+        method.name == "spawn" && !Lightweight.stdlib_source?(method.location.try(&.original_filename), "concurrent.cr")
+      end
     end
 
     private def result_methods(receiver, class_method, call, returns)

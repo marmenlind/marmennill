@@ -64,6 +64,7 @@ describe Marmennill::Lightweight::PreludeIndex do
 
       loaded.types.size.should eq(original.types.size)
       loaded.top_level_methods.size.should eq(original.top_level_methods.size)
+      loaded.macro_sources.should eq(original.macro_sources)
       loaded.types["String"].declaration_locations.should eq(original.types["String"].declaration_locations)
       loaded.imports.should eq(original.imports)
       uri = Crystal::CrystalPath.new.find("uri").first
