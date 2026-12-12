@@ -420,7 +420,7 @@ class Marmennill::Workspace
                    end
                  end
                end
-               checker.check(path, ast, saved, siblings)
+               checker.check(path, ast, saved, siblings, source: contents)
              end
     @documents_mutex.synchronize do
       return unless @opened_documents[file_uri]?.same?(document) && document.version? == version && document.contents == contents

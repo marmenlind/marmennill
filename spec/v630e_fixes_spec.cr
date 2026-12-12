@@ -159,9 +159,12 @@ describe "v6.3.0e fixes" do
 
   it "keeps NamedTuple typeDefinition primary location in named_tuple.cr instead of json/to_json.cr (F8)" do
     index = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
-    index.types["NamedTuple"]?.try(&.location.try(&.original_filename)).should eq(
-      File.join(Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).first, "named_tuple.cr")
-    )
+    expected = Crystal::CrystalPath.default_path_without_lib
+      .split(Process::PATH_DELIMITER)
+      .map { |dir| File.join(dir, "named_tuple.cr") }
+      .find { |path| File.file?(path) }
+    expected.should_not be_nil
+    index.types["NamedTuple"]?.try(&.location.try(&.original_filename)).should eq(expected)
   end
 
   it "seeds untyped args across union-typed peer calls in strict call-site matching (F4)" do
@@ -304,6 +307,77 @@ describe "v6.3.0e fixes" do
       helper_lines = helper_refs.select { |l| URI.parse(l.uri).decoded_path == main_path }.map(&.range.start.line).sort
       helper_lines.should eq([4, 10, 19])
       helper_lines.should_not contain(26)
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+  it "does not leak module-owned ivar references into sibling subclasses without that ivar (M2)" do
+    dir = File.join(Dir.tempdir, "marmennill_m2_sibling_#{Random::Secure.hex(4)}")
+    FileUtils.mkdir_p(dir)
+    begin
+      main_path = File.join(dir, "main.cr")
+      src = <<-CRYSTAL
+        class SharedBase
+        end
+
+        module ModA
+          def read
+            @number
+          end
+        end
+
+        class SubA < SharedBase
+          include ModA
+
+          def initialize(@number : Int32)
+          end
+        end
+
+        class SubB < SharedBase
+          def initialize(@number : String)
+          end
+
+          def other
+            @number
+          end
+        end
+        CRYSTAL
+      File.write(main_path, src)
+
+      Marmennill::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
+      main_uri = URI.parse("file://#{main_path}")
+
+      refs = workspace.references(server, main_uri, LSP::Position.new(line: 5, character: 5), include_declaration: true)
+      lines = refs.select { |l| URI.parse(l.uri).decoded_path == main_path }.map(&.range.start.line).sort
+      lines.should eq([5, 12])
+      lines.should_not contain(17)
+      lines.should_not contain(21)
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "converts local call diagnostics to UTF-16 columns when source contains astral characters (M4)" do
+    dir = File.join(Dir.tempdir, "marmennill_m4_utf16_#{Random::Secure.hex(4)}")
+    FileUtils.mkdir_p(dir)
+    begin
+      path = File.join(dir, "main.cr")
+      saved = "def foo(a)\n  a\nend\nx = \"a\"; foo(1)\n"
+      live = "def foo(a)\n  a\nend\nx = \"\u{1F600}\"; foo(1, 2)\n"
+      parser = Crystal::Parser.new(live)
+      parser.filename = path
+      ast = parser.parse
+
+      prelude = Marmennill::Lightweight::PreludeIndex.available[0].not_nil!
+      checker = Marmennill::ProjectCallDiagnostics.from_indexes(nil, prelude).not_nil!
+      result = checker.check(path, ast, saved, [] of {String, String, String?}, source: live).not_nil!
+      result.diagnostics.size.should be >= 1
+      diag = result.diagnostics.first
+      diag.range.start.line.should eq(3)
+      # Scalar column of `foo` is 9 (x = "\u{1F600}"; ); UTF-16 surrogate pair adds +1 => 10
+      diag.range.start.character.should eq(10)
     ensure
       FileUtils.rm_rf(dir)
     end

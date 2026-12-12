@@ -227,7 +227,7 @@ module Marmennill::Lightweight
       is_cvar = Resolver.class_var_name?(var_name)
       inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
       owner = inference.try(&.current_type_name).try(&.partition('(').first)
-      owners = owner ? collect_owner_family(owner, query) : nil
+      owners = owner ? collect_owner_family(owner, var_name, is_cvar, query) : nil
 
       decl_spans = [] of DetachedSpan
       assign_spans = [] of DetachedSpan
@@ -266,7 +266,7 @@ module Marmennill::Lightweight
       sort_locations(result)
     end
 
-    private def collect_owner_family(owner : String, query : Query) : Set(String)
+    private def collect_owner_family(owner : String, var_name : String, is_cvar : Bool, query : Query) : Set(String)
       family = Set(String).new
       family << owner
       query.type_hierarchy_depths(owner).each_key { |anc| family << anc.partition('(').first }
@@ -283,10 +283,10 @@ module Marmennill::Lightweight
               anc_bare = anc.partition('(').first
               next if anc_bare.empty? || family.includes?(anc_bare)
               next if anc_bare == "Object" || anc_bare == "Reference" || anc_bare == "Struct" || anc_bare == "Value" || anc_bare == "Class"
-              anc_kind = query.find_type(anc_bare).try(&.kind)
-              if anc_kind.try(&.module?)
+              anc_info = query.find_type(anc_bare)
+              if anc_info && anc_info.kind.module?
                 family << anc_bare
-              elsif owner_is_module && anc_kind
+              elsif owner_is_module && anc_info && type_defines_var?(anc_info, var_name, is_cvar)
                 family << anc_bare
                 queue << anc_bare
               end
@@ -295,6 +295,20 @@ module Marmennill::Lightweight
         end
       end
       family
+    end
+
+    private def type_defines_var?(info : TypeInfo, var_name : String, is_cvar : Bool) : Bool
+      if is_cvar
+        info.class_vars.has_key?(var_name) ||
+          info.unverified_ivars.try(&.includes?(var_name)) == true ||
+          info.methods.any? { |m| m.class_method && m.backing_ivar == var_name }
+      else
+        info.ivars.has_key?(var_name) ||
+          info.shorthand_ivars.try(&.has_key?(var_name)) == true ||
+          info.declared_ivars.try(&.has_key?(var_name)) == true ||
+          info.unverified_ivars.try(&.includes?(var_name)) == true ||
+          info.methods.any? { |m| !m.class_method && m.backing_ivar == var_name }
+      end
     end
 
     private class VarRefCollector < Crystal::Visitor

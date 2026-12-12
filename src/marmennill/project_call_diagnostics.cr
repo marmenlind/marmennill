@@ -209,6 +209,7 @@ class Marmennill::ProjectCallDiagnostics
     ast : Crystal::ASTNode,
     saved : String,
     siblings : Array({String, String, String?}),
+    source : String? = nil,
   ) : Result?
     return if saved.bytesize > MAX_SOURCE_BYTES
     current = Source.new(ast, @macros)
@@ -219,7 +220,10 @@ class Marmennill::ProjectCallDiagnostics
     visitor = Crystal::MainVisitor.new(program)
     registered = Set(String).new
     checked = Set({Int32, Int32}).new
-    diagnostics = Diagnostics.new(clamp_disk: false).init_value("file://#{file}")
+    sources = {} of String => String
+    sources[file] = source if source
+    siblings.each { |other_path, other_text, _| sources[other_path] = other_text }
+    diagnostics = Diagnostics.new(sources: sources.empty? ? nil : sources, clamp_disk: false).init_value("file://#{file}")
 
     if current.same_context?(original) && !current.calls.empty? && current.calls.size <= MAX_CALLS
       changed_names = Set(String).new
