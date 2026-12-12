@@ -82,6 +82,11 @@ module Marmennill::Lightweight
     location = definition.location
     name = definition.name
     if location && (file = location.filename.as?(Crystal::VirtualFile)) && (origin = location.expanded_location)
+      if loop = file.macro.body.as?(Crystal::MacroFor)
+        if source_origin = MacroSource.method_name_origin(loop, name.to_s)
+          return {source_origin, name.size}
+        end
+      end
       macro_def = file.macro
       if origin.same?(file.expanded_location) && stdlib_source?(macro_def.location.try(&.original_filename), "object/properties.cr")
         name = macro_def.name

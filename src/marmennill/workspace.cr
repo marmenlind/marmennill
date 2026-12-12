@@ -798,6 +798,8 @@ class Marmennill::Workspace
           return hover
         end
 
+        return if reason == "token inside comment or string"
+
         LSP::Log.info { "[hover] lightweight miss: #{file_uri.decoded_path}:#{position.line}:#{position.character} reason=#{reason}" }
       else
         LSP::Log.info { "[hover] lightweight miss: #{file_uri.decoded_path}:#{position.line}:#{position.character} reason=no lightweight query" }
@@ -820,7 +822,9 @@ class Marmennill::Workspace
       # LSP::Log.info { "Nodes classes: #{nodes.map &.class}" }
       # LSP::Log.info { "Context: #{_context}" }
 
-      if n.is_a? Crystal::Def || n.is_a? Crystal::Macro
+      if n.is_a? Crystal::StringLiteral
+        return
+      elsif n.is_a? Crystal::Def || n.is_a? Crystal::Macro
         contents << code_markdown(Utils.format_def(n), language: "crystal")
         append_markdown_doc contents, n.doc
       elsif (n.is_a? Crystal::MacroExpression || n.is_a? Crystal::MacroIf) && n.expanded

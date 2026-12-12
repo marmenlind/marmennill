@@ -280,6 +280,41 @@ describe Marmennill::Lightweight::Definitions do
     end
   end
 
+  it "maps macro-loop methods to each inner def line before and after compilation" do
+    source = <<-CRYSTAL
+      class Generated
+        {% for name in %w(alpha beta) %}
+          @{{name.id}} : Int32 = 0
+
+          def first_{{name.id}}
+            @{{name.id}}
+          end
+
+          def second_{{name.id}}
+            @{{name.id}}
+          end
+        {% end %}
+      end
+
+      generated = Generated.new
+      generated.first_alpha
+      generated.second_beta
+      CRYSTAL
+    uri = URI.parse("file:///tmp/generated_loop_methods.cr")
+    lines = source.lines
+    first_def = lines.index! { |line| line.includes?("def first_") }
+    second_def = lines.index! { |line| line.includes?("def second_") }
+    first_call = lines.index! { |line| line.strip == "generated.first_alpha" }
+    second_call = lines.index! { |line| line.strip == "generated.second_beta" }
+    first_column = lines[first_def].index!("first_")
+    second_column = lines[second_def].index!("second_")
+
+    each_definition_query(source, uri) do |query|
+      definition_ranges(source, uri, first_call, "first_alpha", query).map { |target_uri, line, column, _, _| {target_uri, line, column} }.should eq([{uri.to_s, first_def, first_column}])
+      definition_ranges(source, uri, second_call, "second_beta", query).map { |target_uri, line, column, _, _| {target_uri, line, column} }.should eq([{uri.to_s, second_def, second_column}])
+    end
+  end
+
   it "replaces only the matching generated declaration when a handwritten method follows it" do
     source = <<-CRYSTAL
       macro label(key)

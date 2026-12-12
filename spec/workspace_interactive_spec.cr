@@ -118,6 +118,30 @@ private def wait_for_workspace_notification(& : -> Bool)
 end
 
 describe Marmennill::Workspace do
+  it "suppresses semantic hover inside comments and string literals while preserving interpolation hover" do
+    comment_start = 35.chr
+    source = <<-CRYSTAL
+      def demo
+        value = 1
+        #{comment_start} comment text
+        plain = "string text"
+        interpolated = "value: \#{value}"
+        value
+      end
+    CRYSTAL
+    with_workspace_document(source) do |server, workspace, uri, _output|
+      position = ->(fragment : String, token : String) do
+        row = source.lines.index!(&.includes?(fragment))
+        LSP::Position.new(line: row, character: source.lines[row].rindex(token).not_nil! + 1)
+      end
+
+      workspace.hover(server, uri, position.call("comment text", "comment")).should be_nil
+      workspace.hover(server, uri, position.call("string text", "string")).should be_nil
+      hover = workspace.hover(server, uri, position.call("value}", "value")).not_nil!
+      hover.contents.as(LSP::MarkupContent).value.should contain("value : Int32")
+    end
+  end
+
   it "hovers rescue bindings with Crystal's merged exception types" do
     source = <<-CRYSTAL
       class BaseError < Exception
