@@ -47,7 +47,7 @@ class Marmennill::Workspace
       if @projects.size > 0
         LSP::Log.info {
           <<-LOG
-          "[workspace] Found projects:
+          [workspace] Found projects:
           #{@projects.map(&.root_path).join('\n')}
           LOG
         }

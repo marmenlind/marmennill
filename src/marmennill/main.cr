@@ -115,6 +115,9 @@ module Marmennill
   end
 
   def self.init(*, input : IO = STDIN, output : IO = STDOUT)
+    {% if flag?(:win32) %}
+      input = Win32NonBlockingStdin.new if input.same?(STDIN)
+    {% end %}
     EnvironmentConfig.run
     default_crystal_flags
     {% if flag?(:debug) %}
