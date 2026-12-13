@@ -18,7 +18,7 @@ SITES = [
   {"src/marmennill/lightweight/completion.cr", "text_edit: LSP::TextEdit.new(", 2, "nested TextEdit cut 2"},
   {"src/marmennill/completion_context.cr", "spans << TokenSpan.new(", 1, "TokenSpan cut"},
   {"src/marmennill/completion_context.cr", "tokens.find do |token|", 1, "do-block header cut"},
-  {"src/marmennill/utils.cr", "start: LSP::Position.new(line: start.line_number - 1, character: start.column_number - 1),", 1, "three-level call cut"},
+  {"src/marmennill/utils.cr", "start: LSP::Position.new(line: first, character: from),", 1, "three-level call cut"},
   {"src/marmennill/controller.cr", "range: message.params.range,", 1, "array-in-blocks cut"},
   {"src/marmennill/lightweight/index.cr", "record_info.methods << MethodInfo.new(", 1, "MethodInfo cut"},
 ]
