@@ -121,7 +121,9 @@ describe Marmennill::WorkerClient do
         result = client.run(req)
         result.error.should be_nil
         result.outcome.should eq(Outcome::CompleteSemantic)
-        File.read(marker).starts_with?(File.join(client.gen_dir.not_nil!, "cache", "")).should be_true
+        gen_dir = client.gen_dir.not_nil!
+        canonical_gen_dir = File.join(File.realpath(File.dirname(gen_dir)), File.basename(gen_dir))
+        File.read(marker).starts_with?(File.join(canonical_gen_dir, "cache", "")).should be_true
         Dir.children(parent).should be_empty
         Dir.exists?(client.gen_dir.not_nil!).should be_false
       ensure
