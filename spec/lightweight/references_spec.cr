@@ -347,4 +347,47 @@ describe Marmennill::Lightweight::References do
       FileUtils.rm_rf(dir)
     end
   end
+
+  it "finds callers when references is invoked on an overloaded generic def header" do
+    source = <<-CRYSTAL
+      module DB
+        class Pool(T)
+          def initialize(@value : T)
+          end
+
+          def checkout : T
+            @value
+          end
+
+          def checkout(&block : T ->)
+            connection = checkout
+            yield connection
+          end
+        end
+      end
+      CRYSTAL
+    dir = File.join(Dir.tempdir, "marmennill_generic_def_refs_#{Random::Secure.hex(6)}")
+    FileUtils.mkdir_p(File.join(dir, "src"))
+    begin
+      File.write(File.join(dir, "shard.yml"), "name: pool_lib\n")
+      file = File.join(dir, "src/pool.cr")
+      File.write(file, source)
+      Marmennill::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
+      uri = URI.parse("file://#{file}")
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source),
+      ))
+      lines = source.lines
+      header_line = lines.index!(&.includes?("def checkout : T"))
+      header_col = lines[header_line].index!("checkout")
+      call_line = lines.index!(&.includes?("connection = checkout"))
+      refs = workspace.references(server, uri, LSP::Position.new(line: header_line, character: header_col), include_declaration: true).not_nil!
+      refs.map(&.range.start.line).sort.should eq([header_line, call_line])
+    ensure
+      workspace.try(&.shutdown)
+      FileUtils.rm_rf(dir)
+    end
+  end
 end

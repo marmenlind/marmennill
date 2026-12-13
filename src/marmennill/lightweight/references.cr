@@ -644,6 +644,7 @@ module Marmennill::Lightweight
         entry.ast.accept(def_finder)
         if found_def = def_finder.found_def
           owner = def_finder.owner || "::"
+          owner = query.find_type(owner).try(&.name) || owner unless owner == "::"
           class_method = !found_def.receiver.nil?
           id = DetachedSymbolId.for_def(found_def, owner, class_method)
           candidates = owner == "::" ? query.top_level_methods.select { |m| m.name == token } : query.methods_named(owner, token, class_method: class_method)
@@ -698,12 +699,18 @@ module Marmennill::Lightweight
         return false if @found_def
         case node
         when Crystal::ClassDef, Crystal::ModuleDef
-          qual = if node.name.global?
+          parent_ns = @namespace_stack.last?.try { |p| TypeUtils.lexical_namespace(p) }
+          base = if node.name.global?
                    node.name.to_s.lchop("::")
-                 elsif p = @namespace_stack.last?
-                   "#{p}::#{node.name}"
+                 elsif parent_ns
+                   "#{parent_ns}::#{node.name}"
                  else
                    node.name.to_s
+                 end
+          qual = if (tv = node.type_vars) && !tv.empty?
+                   "#{base}(#{tv.join(", ")})"
+                 else
+                   base
                  end
           @namespace_stack.push(qual)
           node.body.accept(self)
@@ -725,7 +732,7 @@ module Marmennill::Lightweight
       end
 
       private def qualify(name : String) : String
-        p = @namespace_stack.last?
+        p = @namespace_stack.last?.try { |ns| TypeUtils.lexical_namespace(ns) }
         p ? "#{p}::#{name}" : name
       end
     end
