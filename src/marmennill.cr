@@ -7,7 +7,7 @@ if ARGV.includes?("--analyze")
 end
 
 if ARGV.includes?("--version")
-  puts(Marmennill::VERSION)
+  puts("#{Marmennill::VERSION} (Crystal #{Crystal::VERSION})")
   exit
 end
 
