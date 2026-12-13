@@ -214,7 +214,7 @@ class Marmennill::Workspace
     end
     Analysis.run_background { project.prepare_member_bindings }
     @scheduler.run(gen_id: dispatch.id, priority: :dependency, coalesce_key: key) do |cancel, client|
-      request = project_request(project, target, config, dispatch, true, true, true)
+      request = project_request(project, target, config, dispatch, true, false, true)
       result = client.run(request, cancel: cancel)
       next unless (snapshot = result.snapshot) && (data = result.fingerprint_data)
       inputs = Project::CompileFingerprint.from_data(result.outcome, config, data)

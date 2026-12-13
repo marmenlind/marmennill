@@ -174,11 +174,12 @@ module Marmennill::Lightweight
       calls = ProjectCallDiagnostics.new(program)
       if mode.full_semantic?
         sites, edges = CompiledSiteIndex.from_result_with_edges(result, root, index)
+        detached = DetachedSnapshot.from_index(generation, index, resolved_edges: edges.edges)
       else
         sites = CompiledSiteIndex.new
         edges = nil
+        detached = DetachedSnapshot.new(generation)
       end
-      detached = DetachedSnapshot.from_index(generation, index, resolved_edges: edges.try(&.edges) || [] of ResolvedEdge)
       resolutions = program.recorded_requires.map_with_index do |edge, i|
         # Non-relative requires search the same paths from every file.
         from = edge.relative_to if edge.filename.starts_with?('.')

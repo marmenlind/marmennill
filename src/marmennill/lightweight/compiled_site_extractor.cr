@@ -58,6 +58,7 @@ module Marmennill::Lightweight
       @decl_cache = Hash(Crystal::Type | Crystal::Const, Array(Span)).new.compare_by_identity
       @type_decl_cache = Hash(Crystal::Type, Array(Span)).new.compare_by_identity
       @call_target_meta = Hash(Crystal::Def, CallTargetMeta).new.compare_by_identity
+      @owner_ws_cache = Hash(Crystal::Type, Bool).new.compare_by_identity
       @visited_ast_nodes = Set(UInt64).new
       @edges = [] of ResolvedEdge
       @edge_sources = Set(String).new
@@ -100,7 +101,7 @@ module Marmennill::Lightweight
         until @queue.empty?
           definition = @queue.pop
           unless may_contain_authored?(definition)
-            definition.accept(scanner)
+            definition.accept(scanner) if owner_in_workspace?(definition.owner?)
             next
           end
           @locals.clear
@@ -145,9 +146,24 @@ module Marmennill::Lightweight
         elsif type.is_a?(Crystal::InstanceVarInitializerContainer)
           type.instance_vars_initializers.try &.each { |init| init.value.accept(self) }
         end
+        if type.is_a?(Crystal::ClassType)
+          vt = type.virtual_type
+          collect(vt) if vt != type
+        end
         collect(type.metaclass) if type.metaclass != type
         if type.is_a?(Crystal::DefInstanceContainer)
           type.def_instances.each_value { |definition| enqueue(definition) }
+        end
+      end
+
+      private def owner_in_workspace?(owner : Crystal::Type?) : Bool
+        return false unless owner
+        @owner_ws_cache.fetch(owner) do
+          base = owner.instance_type
+          base = base.base_type if base.is_a?(Crystal::VirtualType)
+          base = base.generic_type.as(Crystal::Type) if base.is_a?(Crystal::GenericInstanceType)
+          in_ws = base.locations.try(&.any? { |loc| (f = loc.filename).is_a?(String) && f.starts_with?(@root) && !f.starts_with?(@lib) }) || false
+          @owner_ws_cache[owner] = in_ws
         end
       end
 

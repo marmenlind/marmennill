@@ -86,16 +86,23 @@ module Marmennill::Lightweight
 
     getter method_bodies = {} of MethodSite => MethodBody
     @visited_types = Set(Crystal::Type).new.compare_by_identity
+    @method_index = {} of {String, String} => Array(Int32)
 
     def self.from_result(result : Crystal::Compiler::Result, *, prepare_lookups : Bool = true) : self
       new.tap do |summary|
         summary.process_type(result.program)
+        summary.clear_extraction_caches
         summary.read_method_bodies(result.program)
         if prepare_lookups
           summary.prepare_lookup_tables
           summary.types.each_value(&.prepare_method_lookup)
         end
       end
+    end
+
+    protected def clear_extraction_caches : Nil
+      @visited_types.clear
+      @method_index.clear
     end
 
     def type(name : String) : SummaryType?
@@ -218,13 +225,13 @@ module Marmennill::Lightweight
         yields: !!typed_def.block_arity,
       )
 
-      existing_index = summary_type.methods.index do |existing|
-        Index.same_method?(existing, method)
-      end
+      indices = (@method_index[{owner_name, method.name}] ||= [] of Int32)
+      existing_index = indices.find { |idx| Index.same_method?(summary_type.methods[idx], method) }
 
       if existing_index
         summary_type.methods[existing_index] = method
       else
+        indices << summary_type.methods.size
         summary_type.methods << method
       end
 
