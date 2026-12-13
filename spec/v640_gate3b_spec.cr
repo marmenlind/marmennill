@@ -142,7 +142,9 @@ describe Marmennill::CompileScheduler do
         reply = gate3b_save(server, workspace, uri, "puts 2")
         gate3b_wait { output.to_s.includes?("publishDiagnostics") }
         pid = workspace.scheduler.active_pid.not_nil!
+{% unless flag?(:win32) %}
         Process.signal(Signal::KILL, pid)
+{% end %}
         reply.receive.should be_nil
         Process.exists?(pid).should be_false
         reports = gate3b_reports(output, uri)
