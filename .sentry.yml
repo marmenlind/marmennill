@@ -11,7 +11,7 @@ info: true
 
 # The command used to compile the application. Setting this option to `nil` or
 # an empty string will act like specifying `--no-build` on the command line.
-build: crystal build ./src/marmennill.cr -o ./bin/marmennill -Dpreview_mt
+build: crystal build ./src/marmennill.cr -o ./bin/marmennill --no-debug
 
 # Any additional arguments to pass to the build command. Build args may only
 # be given if the build command is a single argument.

@@ -47,8 +47,28 @@ jobs:
         with:
           name: marmennill_x86_64-unknown-linux-musl
           path: ./marmennill
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6.0.2
+      - name: Install Crystal
+        uses: crystal-lang/install-crystal@v1.10.0
+      - name: Install dependencies
+        run: shards install --production --ignore-crystal-version
+      - name: Build the binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          crystal build src/marmennill.cr -o bin\marmennill.exe --release --no-debug
+          Get-ChildItem bin
+      - name: Upload a Build Artifact
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: marmennill_x86_64-pc-windows-msvc
+          path: ./bin
   release:
-    needs: [macos, linux]
+    needs: [macos, linux, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
@@ -57,7 +77,8 @@ jobs:
           path: ./artifacts
       - name: Compress and rename artifacts
         run: |
-          gzip -r ./artifacts
+          (cd ./artifacts/marmennill_x86_64-pc-windows-msvc && zip -r ../marmennill_x86_64-pc-windows-msvc.zip .)
+          gzip -r ./artifacts/marmennill_x86_64-unknown-linux-musl ./artifacts/marmennill_arm64-apple-darwin
           mv ./artifacts/marmennill_x86_64-unknown-linux-musl/marmennill.gz ./artifacts/marmennill_x86_64-unknown-linux-musl.gz
           mv ./artifacts/marmennill_arm64-apple-darwin/marmennill.gz ./artifacts/marmennill_arm64-apple-darwin.gz
       - name: Create GitHub release
@@ -66,3 +87,4 @@ jobs:
           files: |
             ./artifacts/marmennill_x86_64-unknown-linux-musl.gz
             ./artifacts/marmennill_arm64-apple-darwin.gz
+            ./artifacts/marmennill_x86_64-pc-windows-msvc.zip

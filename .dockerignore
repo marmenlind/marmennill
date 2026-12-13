@@ -1,5 +1,9 @@
 .vscode
 .github
+.lab-notes
+.shards
 assets
 bin
 lib
+spec
+*.dwarf
