@@ -19,6 +19,7 @@ module Marmennill::Lightweight
 
     @earlier_candidates = Set(String).new
     @dynamic_requires = Resolutions.new
+    @watched_source_digests = [] of {String, String}
 
     getter id : UInt64
     getter generation : AnalysisGeneration
@@ -41,6 +42,7 @@ module Marmennill::Lightweight
       @dependencies = @dependencies.dup
       @compiled_requires = @compiled_requires.transform_values(&.dup)
       prepare_require_checks
+      prepare_watched_source_digests
     end
 
     # The digest pass validates the selected files. For ordinary requires,
@@ -72,17 +74,36 @@ module Marmennill::Lightweight
       end
     end
 
+    private def prepare_watched_source_digests
+      temp_root = File.expand_path(Dir.tempdir)
+      temp_prefix = temp_root.ends_with?(File::SEPARATOR) ? temp_root : "#{temp_root}#{File::SEPARATOR}"
+      target = File.expand_path(@generation.target)
+      stdlib_prefixes = @search_paths.compact_map do |dir|
+        expanded = File.expand_path(dir)
+        next unless File.file?(File.join(expanded, "prelude.cr"))
+        next if expanded == temp_root || expanded.starts_with?(temp_prefix)
+        prefix = expanded.ends_with?(File::SEPARATOR) ? expanded : "#{expanded}#{File::SEPARATOR}"
+        next if target.starts_with?(prefix)
+        prefix
+      end
+      @generation.each_source_digest do |file, digest|
+        next if stdlib_prefixes.any? { |prefix| file.starts_with?(prefix) }
+        @watched_source_digests << {file, digest}
+      end
+    end
+
     # Reuse the read buffer and OpenSSL context across the closure. Allocating
     # a new copy of every source for every cursor is expensive.
     def changed_inputs(external : Hash(String, String)) : Bool
-      scratch = Bytes.new(64 * 1024)
+      scratch = Bytes.new(16 * 1024)
       hex = Bytes.new(64)
       sha = Digest::SHA256.new
       stale = false
-      @generation.each_source_digest do |file, digest|
+      @watched_source_digests.each do |(file, digest)|
         begin
           sha.reset
           File.open(file) do |input|
+            input.read_buffering = false
             while (count = input.read(scratch)) > 0
               sha.update(scratch[0, count])
             end

@@ -1,3 +1,4 @@
+require "digest/sha256"
 require "uri"
 require "./position_utils"
 require "./project"
@@ -6,6 +7,7 @@ class Marmennill::TextDocument
   getter uri : URI
   @inner_contents : Array(String) = [] of String
   @contents : String?
+  @content_sha256 : String? = nil
   getter! version : Int32
 
   # The client-assigned version, or 0 when the client never sent one.
@@ -46,10 +48,15 @@ class Marmennill::TextDocument
   def contents=(contents : String)
     @inner_contents = contents.lines(chomp: false)
     @contents = contents
+    @content_sha256 = nil
   end
 
   def contents : String
     @contents ||= @inner_contents.join
+  end
+
+  def content_sha256 : String
+    @content_sha256 ||= Digest::SHA256.hexdigest(contents)
   end
 
   def lines_nb : Int32
@@ -146,6 +153,7 @@ class Marmennill::TextDocument
     }.lines(chomp: false)
     @inner_contents = (@inner_contents[...range.start.line]? || [] of String) + replacement_lines + (@inner_contents[range.end.line + 1...]? || [] of String)
     @contents = nil
+    @content_sha256 = nil
     @version = version if version
   end
 

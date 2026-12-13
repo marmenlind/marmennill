@@ -794,7 +794,7 @@ class Marmennill::Workspace
     return false unless snap
     path = document.uri.decoded_path
     return snap.includes?(path) unless digest = snap.generation.source_digest(path)
-    Digest::SHA256.hexdigest(document.contents) != digest
+    document.content_sha256 != digest
   end
 
   private def project_overlay(document : TextDocument, completion_source : String?, project : Project, snap, external, *, parsed_ast : Crystal::ASTNode? = nil) : Lightweight::Index?
