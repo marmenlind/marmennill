@@ -284,16 +284,6 @@ module Crystal
     end
   end
 
-  class ContextVisitor < Visitor
-    @visited_types = Set(Crystal::Type).new
-
-    private def process_type(type : Crystal::Type) : Nil
-      return if @visited_types.includes?(type)
-      @visited_types << type
-      super
-    end
-  end
-
   module ErrorFormat
     getter filename
   end

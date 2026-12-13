@@ -38,16 +38,12 @@ class Marmennill::Workspace
     lightweight_query_for(document)
   end
 
-  def semantic_cache_has_key?(key : String) : Bool
-    @semantic_cache.has_key?(key)
+  def compiled_sites_for_test(uri : URI)
+    request_state(@opened_documents[uri.to_s]).sites
   end
 
-  def seed_semantic_result(key : String, result : Crystal::Compiler::Result)
-    @semantic_cache[key] = result
-  end
-
-  def seed_compiled_source_mtime(path : String, time : Time)
-    @compiled_source_mtimes[path] = time
+  def compile_invalidated_for_test?(key : String, since : Time::Instant? = nil)
+    @documents_mutex.synchronize { compile_invalidated?(key, since) }
   end
 
   def publish_compiler_result_for_test(server, project, result)
@@ -59,9 +55,11 @@ class Marmennill::Workspace
 
   def install_indexes_for_test(project, index, summary)
     target = project.entry_point?.not_nil!.decoded_path
-    generation = Lightweight::AnalysisGeneration.new(target, project.flags, "", Hash(String, Int32).new, Crystal::VERSION, project.epoch)
+    digests = index.source_files.to_h { |path| {path, Digest::SHA256.hexdigest(File.read(path))} }
+    generation = Lightweight::AnalysisGeneration.new(target, project.flags, "", Hash(String, Int32).new,
+      Crystal::VERSION, project.epoch, source_digests: digests)
     calls = ProjectCallDiagnostics.new(project_index: index, prelude_index: Lightweight::Index.new)
-    snapshot = Lightweight::ProjectSnapshot.new(generation, Set{target}, Hash(String, Array(String)).new,
+    snapshot = Lightweight::ProjectSnapshot.new(generation, index.source_files, Hash(String, Array(String)).new,
       index, summary, calls, Lightweight::DetachedSnapshot.from_index(generation, index))
     project.install_snapshot(snapshot, project.epoch).should be_true
   end
@@ -69,14 +67,6 @@ class Marmennill::Workspace
   def publish_compiler_diagnostics_for_test(server, diagnostics, project_compile : Bool)
     @documents_mutex.synchronize { publish_compiler_diagnostics_locked(server, diagnostics, project_compile) }
     @projects.each { |owner| refresh_project_call_diagnostics(server, owner, force_publish: true) } if project_compile
-  end
-
-  def seed_result_cache(key : String, result : Crystal::Compiler::Result?)
-    @result_cache.set(key, result)
-  end
-
-  def result_cache_invalidated?(key : String) : Bool
-    @result_cache.invalidated?(key)
   end
 end
 
@@ -1418,7 +1408,7 @@ describe Marmennill::Workspace do
     end
   end
 
-  it "does not compile unsupported completion requests without a semantic cache" do
+  it "does not compile unsupported completion requests before a snapshot is published" do
     source = <<-CRYSTAL
       class Greeter
         def shout : String
@@ -1446,7 +1436,7 @@ describe Marmennill::Workspace do
     end
   end
 
-  it "does not compile unsupported hover requests without a semantic cache" do
+  it "does not compile unsupported hover requests before a snapshot is published" do
     source = <<-CRYSTAL
       class Greeter
         def shout : String
@@ -1499,7 +1489,7 @@ describe Marmennill::Workspace do
     end
   end
 
-  it "uses lightweight definitions without a semantic cache" do
+  it "uses lightweight definitions before a snapshot is published" do
     source = <<-CRYSTAL
       class Greeter
         def shout : String
@@ -1550,7 +1540,7 @@ describe Marmennill::Workspace do
     end
   end
 
-  it "does not use stale semantic cache for dirty buffers" do
+  it "excludes compiled sites for dirty buffers" do
     source = <<-CRYSTAL
       class Greeter
         def shout : String
@@ -1565,16 +1555,9 @@ describe Marmennill::Workspace do
 
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first?.not_nil!
-      result = Marmennill::Analysis.compile(
-        server,
-        uri,
-        lib_path: project.default_lib_path,
-        ignore_diagnostics: true,
-        wants_doc: true,
-        compiler_flags: project.flags,
-      )
-      result.should_not be_nil
-      workspace.seed_semantic_result(project.entry_point?.not_nil!.to_s, result.not_nil!)
+      workspace.compile(server, uri, ignore_diagnostics: true, wants_doc: true).should_not be_nil
+      snapshot = project.snapshot.not_nil!
+      workspace.compiled_sites_for_test(uri).should be(snapshot.compiled_sites)
 
       workspace.opened_documents[uri.to_s].not_nil!.update_contents([
         {"sh", LSP::Range.new(
@@ -1584,11 +1567,11 @@ describe Marmennill::Workspace do
       ], version: 1)
 
       position = LSP::Position.new(line: 6, character: 18)
+      workspace.compiled_sites_for_test(uri).should be_nil
       workspace.hover(server, uri, position).should be_nil
       workspace.definitions(server, uri, position).should be_nil
       # Completion resolves the dirty buffer through the lightweight engine
-      # (the "h" fragment matches nothing in the buffer's `gsh` parameter),
-      # instead of falling back to the stale semantic cache.
+      # (the "h" fragment matches nothing in the buffer's `gsh` parameter).
       completion = workspace.completion(server, uri, position, nil).should_not be_nil
       completion.as(LSP::CompletionList).items.should be_empty
     end
@@ -2352,71 +2335,136 @@ describe Marmennill::Workspace do
     Marmennill::Analysis.stdlib_llvm_error_for_test?(user_error).should be_false
   end
 
-  it "invalidates the result cache on save even when dependency lookup no longer matches" do
-    source = <<-CRYSTAL
-      class Greeter
-        def shout : String
-          "!"
-        end
-      end
-    CRYSTAL
+  it "invalidates the entry on save even when dependency lookup no longer matches" do
+    with_workspace_document("class Greeter; def shout : String; \"!\"; end; end") do |server, workspace, uri|
+      project = workspace.projects.first
+      entry = project.entry_point?.not_nil!
+      project.dependencies.should eq(Set{entry.decoded_path})
+      workspace.compile(server, uri, wants_doc: true).should_not be_nil
+      snapshot = project.snapshot.not_nil!
+      workspace.compile_invalidated_for_test?(entry.to_s).should be_false
+      workspace.compiled_sites_for_test(uri).should be(snapshot.compiled_sites)
 
-    with_workspace_document(source) do |server, workspace, uri|
-      project = workspace.projects.first?.not_nil!
-      entry_point = project.entry_point?.not_nil!
-      result = Marmennill::Analysis.compile(
-        server,
-        entry_point,
-        lib_path: project.default_lib_path,
-        ignore_diagnostics: true,
-        wants_doc: true,
-        compiler_flags: project.flags,
-      )
-      result.should_not be_nil
+      # A document can still remember its original project after leaving the closure.
+      sibling = URI.parse(uri.to_s.sub("main.cr", "old.cr"))
+      File.write(sibling.decoded_path, "OLD = 1")
+      workspace.opened_documents[sibling.to_s] = Marmennill::TextDocument.new(sibling, project, "OLD = 1")
+      project.dependencies.should_not contain(sibling.decoded_path)
+      workspace.handle_save(server, LSP::DidSaveTextDocumentParams.new(
+        text_document: LSP::TextDocumentIdentifier.new(uri: sibling.to_s),
+      )).should be_true
 
-      workspace.seed_result_cache(entry_point.to_s, result)
-      workspace.seed_semantic_result(entry_point.to_s, result.not_nil!)
-      workspace.result_cache_invalidated?(entry_point.to_s).should be_false
-      workspace.semantic_cache_has_key?(entry_point.to_s).should be_true
-
-      project.dependencies.should eq(Set{entry_point.decoded_path})
-
-      workspace.handle_save(
-        server,
-        LSP::DidSaveTextDocumentParams.new(
-          text_document: LSP::TextDocumentIdentifier.new(uri: uri.to_s),
-        ),
-      )
-
-      workspace.result_cache_invalidated?(entry_point.to_s).should be_true
-      # The semantic cache is deliberately kept across edits (it is guarded
-      # by the compiled-source freshness check instead).
-      workspace.semantic_cache_has_key?(entry_point.to_s).should be_true
+      workspace.compile_invalidated_for_test?(entry.to_s).should be_true
+      project.snapshot.should be(snapshot)
+      workspace.compiled_sites_for_test(uri).should be_nil
     end
   end
 
-  it "keeps serving the last successful compile for clean buffers after an edit" do
+  it "keeps dependency discovery across a byte-identical editor resync" do
+    source = "puts 42"
+    with_workspace_document(source) do |server, workspace, uri|
+      project = workspace.projects.first
+      queue = Marmennill::CompilerQueue.instance
+      done = Channel(Nil).new
+      queue.run do
+        spawn do
+          workspace.recalculate_dependencies(server, project)
+          done.send(nil)
+        end
+        wait_for_workspace_notification { queue.pending_count > 0 }
+        change_diagnostics_document(server, workspace, uri.to_s, source, 2)
+      end
+      done.receive
+      snapshot = project.snapshot.not_nil!
+      snapshot.generation.mode.top_level?.should be_true
+      snapshot.generation.source_digest(uri.decoded_path).should eq(Digest::SHA256.hexdigest(source))
+      project.call_diagnostics.should be(snapshot.call_diagnostics)
+      workspace.compiled_sites_for_test(uri).should be_nil
+      workspace.compile_invalidated_for_test?(uri.to_s).should be_true
+    end
+  end
+
+  it "accepts identical bytes for a newly discovered dependency without publishing stale diagnostics" do
+    with_workspace_document(%(require "./providers/*")) do |server, workspace, uri, output|
+      project = workspace.projects.first
+      folder = File.join(File.dirname(uri.decoded_path), "providers")
+      Dir.mkdir(folder)
+      File.write(File.join(folder, "first.cr"), "FIRST = 1")
+      workspace.recalculate_dependencies(server, project)
+      project.snapshot.not_nil!.generation.mode.top_level?.should be_true
+
+      path = File.join(folder, "second.cr")
+      source = "SECOND = 2"
+      File.write(path, source)
+      key = "file://#{path}"
+      open_diagnostics_document(server, workspace, key, source)
+      project.dependencies.should_not contain(path)
+      queue = Marmennill::CompilerQueue.instance
+      reply = Channel(Marmennill::CompileSummary?).new(1)
+      queue.run do
+        spawn { reply.send(workspace.compile(server, uri)) }
+        wait_for_workspace_notification { queue.pending_count > 0 }
+        change_diagnostics_document(server, workspace, key, source, 2)
+      end
+      reply.receive.not_nil!.committed.should be_true
+      snapshot = project.snapshot.not_nil!
+      snapshot.generation.mode.full_semantic?.should be_true
+      snapshot.generation.source_digest(path).should eq(Digest::SHA256.hexdigest(source))
+      diagnostic_notifications(output, key).should be_empty
+    end
+  end
+
+  it "reuses a clean publication and rejects a compile invalidated while waiting for the compiler" do
+    source = "puts 42"
+    with_workspace_document(source) do |server, workspace, uri|
+      project = workspace.projects.first
+      first = workspace.compile(server, uri).not_nil!
+      first.committed.should be_true
+      first.outcome.complete_semantic?.should be_true
+      snapshot = project.snapshot.not_nil!
+      first.snapshot_id.should eq(snapshot.id)
+      workspace.compile_invalidated_for_test?(uri.to_s).should be_false
+      hit = workspace.compile(server, uri).not_nil!
+      hit.should eq(first.copy_with(committed: false))
+      project.snapshot.should be(snapshot)
+
+      queue = Marmennill::CompilerQueue.instance
+      reply = Channel(Marmennill::CompileSummary?).new(1)
+      queue.run do
+        spawn { reply.send(workspace.compile(server, uri, ignore_cached_result: true)) }
+        wait_for_workspace_notification { queue.pending_count > 0 }
+        started = Time.instant
+        change_diagnostics_document(server, workspace, uri.to_s, source, 2)
+        workspace.compile_invalidated_for_test?(uri.to_s, started).should be_true
+        workspace.compile_invalidated_for_test?(uri.to_s, Time.instant).should be_false
+      end
+      reply.receive.should be_nil
+      workspace.compile_invalidated_for_test?(uri.to_s).should be_true
+      project.snapshot.should be(snapshot)
+      fresh = workspace.compile(server, uri).not_nil!
+      fresh.committed.should be_true
+      fresh.snapshot_id.should eq(project.snapshot.not_nil!.id)
+      fresh.snapshot_id.should_not eq(first.snapshot_id)
+      workspace.compile_invalidated_for_test?(uri.to_s).should be_false
+    end
+  end
+
+  it "keeps the previous snapshot and resolves the saved buffer through an overlay after an edit" do
     source = <<-CRYSTAL
-      def demo(message : LSP::NotificationMessage)
+      def demo(message : Message)
         message.params
       end
+      class Message
+        def params; 42; end
+      end
+      demo(Message.new)
     CRYSTAL
 
     with_workspace_document(source) do |server, workspace, uri|
-      project = workspace.projects.first?.not_nil!
-      result = Marmennill::Analysis.compile(
-        server,
-        uri,
-        lib_path: project.default_lib_path,
-        ignore_diagnostics: true,
-        wants_doc: true,
-        compiler_flags: project.flags,
-      )
-      result.should_not be_nil
-      workspace.seed_semantic_result(project.entry_point?.not_nil!.to_s, result.not_nil!)
-
-      # Edit the buffer, then save it: the buffer is clean again and the
-      # last successful compile must still serve the fallback.
+      project = workspace.projects.first
+      workspace.compile(server, uri, wants_doc: true).should_not be_nil
+      snapshot = project.snapshot.not_nil!
+      workspace.compiled_sites_for_test(uri).should be(snapshot.compiled_sites)
       workspace.update_document(
         server,
         LSP::DidChangeTextDocumentParams.new(
@@ -2424,8 +2472,8 @@ describe Marmennill::Workspace do
           content_changes: [
             LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(
               range: LSP::Range.new(
-                start: LSP::Position.new(line: 1, character: 4),
-                end: LSP::Position.new(line: 1, character: 4),
+                start: LSP::Position.new(line: 1, character: 1),
+                end: LSP::Position.new(line: 1, character: 1),
               ),
               text: " ",
             ),
@@ -2438,49 +2486,45 @@ describe Marmennill::Workspace do
         LSP::DidSaveTextDocumentParams.new(
           text_document: LSP::TextDocumentIdentifier.new(uri: uri.to_s),
         ),
-      )
+      ).should be_true
 
+      project.snapshot.should be(snapshot)
+      workspace.opened_documents[uri.to_s].unsaved?.should be_false
+      workspace.compiled_sites_for_test(uri).should be_nil
+      snapshot.generation.source_digest(uri.decoded_path).should eq(Digest::SHA256.hexdigest(source))
       lines = source.lines(chomp: false)
       line_number = lines.index! { |line| line.includes?("message.params") }
       character = lines[line_number].rindex("params").not_nil! + 2
       hover = workspace.hover(server, uri, LSP::Position.new(line: line_number, character: character))
-      hover.should_not be_nil
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("Message#params")
     end
   end
 
-  it "does not serve the semantic cache for files changed on disk after the compile" do
-    source = <<-CRYSTAL
-      def demo(message : LSP::NotificationMessage)
-        message.params
-      end
-    CRYSTAL
-
+  it "accepts identical bytes and rejects a same-mtime rewrite of a closed provider" do
+    source = %(require "./message"\nmessage = Message.new\nmessage.params\n)
     with_workspace_document(source) do |server, workspace, uri|
-      project = workspace.projects.first?.not_nil!
-      result = Marmennill::Analysis.compile(
-        server,
-        uri,
-        lib_path: project.default_lib_path,
-        ignore_diagnostics: true,
-        wants_doc: true,
-        compiler_flags: project.flags,
-      )
-      result.should_not be_nil
-      workspace.seed_semantic_result(project.entry_point?.not_nil!.to_s, result.not_nil!)
-      workspace.seed_compiled_source_mtime(uri.decoded_path, File.info(uri.decoded_path).modification_time)
+      path = File.join(File.dirname(uri.decoded_path), "message.cr")
+      provider = "class Message; def params; 42; end; end"
+      File.write(path, provider)
+      workspace.compile(server, uri, wants_doc: true).should_not be_nil
+      snapshot = workspace.projects.first.snapshot.not_nil!
+      snapshot.generation.source_digest(path).should eq(Digest::SHA256.hexdigest(provider))
+      position = LSP::Position.new(line: 2, character: 10)
+      workspace.hover(server, uri, position).should_not be_nil
 
-      lines = source.lines(chomp: false)
-      line_number = lines.index! { |line| line.includes?("message.params") }
-      character = lines[line_number].rindex("params").not_nil! + 2
-      position = LSP::Position.new(line: line_number, character: character)
-
-      hover = workspace.hover(server, uri, position)
-      hover.should_not be_nil
-
-      # The file changes on disk without a compile: the stale cache must
-      # refuse to serve it.
-      File.touch(uri.decoded_path)
+      File.touch(path)
+      workspace.compiled_sites_for_test(uri).should be(snapshot.compiled_sites)
+      mtime = File.info(path).modification_time
+      File.write(path, provider.sub("params", "others"))
+      File.touch(path, mtime)
+      workspace.compiled_sites_for_test(uri).should be_nil
       workspace.hover(server, uri, position).should be_nil
+      workspace.compile(server, uri).should be_nil
+      workspace.projects.first.snapshot.should be(snapshot)
+      workspace.projects.first.compile_fingerprint.not_nil!.outcome.recoverable_source_errors?.should be_true
+      File.write(path, provider)
+      workspace.compiled_sites_for_test(uri).should be(snapshot.compiled_sites)
+      workspace.hover(server, uri, position).should_not be_nil
     end
   end
 end

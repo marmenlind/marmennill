@@ -72,8 +72,7 @@ module Marmennill::Lightweight
     end
 
     # Reuse the read buffer and OpenSSL context across the closure. Allocating
-    # a new copy of every source for every cursor is especially expensive
-    # while the old compiler result is still retained during shadow testing.
+    # a new copy of every source for every cursor is expensive.
     def changed_inputs(external : Hash(String, String)) : Bool
       scratch = Bytes.new(64 * 1024)
       hex = Bytes.new(64)

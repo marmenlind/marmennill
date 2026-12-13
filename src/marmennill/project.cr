@@ -148,6 +148,7 @@ class Marmennill::Project
       @dependencies = dependencies
       @require_graph = graph
       @reference_index.load_edges(snapshot.compiled_edges)
+      @compile_fingerprint = nil
       @snapshot = snapshot
       true
     end
@@ -200,11 +201,12 @@ class Marmennill::Project
       @search_paths = program.crystal_path.entries.dup
     end
 
-    def matches?(current : Configuration, path : String, contents : String) : Bool
+    def matches?(current : Configuration, path : String? = nil, contents : String? = nil) : Bool
       return false unless outcome.complete_semantic? && !has_opaque_macros
       return false unless shard_yaml_sha256 && configuration == current
       return false unless entry = entry_point
-      return false unless digests.has_key?(path) && digests.has_key?(entry.decoded_path)
+      return false if path && !digests.has_key?(path)
+      return false unless digests.has_key?(entry.decoded_path)
       return false unless @macro_env.all? { |key, value| ENV[key]? == value }
 
       if version = @gc_version_probe

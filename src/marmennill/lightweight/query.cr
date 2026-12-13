@@ -68,7 +68,7 @@ module Marmennill::Lightweight
     property source_member_body : Proc(Crystal::Def, String, String, Summary::MethodBody?)?
     property source_callers : Proc(String, String, Hash(String, String))?
 
-    def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil, @base_hierarchy : BaseHierarchyCache? = nil)
+    def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil, @base_hierarchy : BaseHierarchyCache? = nil, @replaced_files : Set(String)? = nil)
     end
 
     def overlay? : Bool
@@ -643,8 +643,8 @@ module Marmennill::Lightweight
       if secondary = @secondary.try(&.types[owner_name]?)
         merge_methods!(methods, secondary.methods)
       end
-      if replace_overlaid && (overlay = @overlay)
-        methods.reject! { |method| overlay.source_files.includes?(method.location.try(&.original_filename)) }
+      if replaced = replace_overlaid ? @overlay.try(&.source_files) : @replaced_files
+        methods.reject! { |method| replaced.includes?(method.location.try(&.original_filename)) }
       end
       if overlay = @overlay.try(&.types[owner_name]?)
         overlay.methods.each do |method|
@@ -1020,11 +1020,11 @@ module Marmennill::Lightweight
     end
 
     def top_level_methods : Array(MethodInfo)
-      methods = @index.top_level_methods.reject { |method| overlaid_block_method?(method) }
+      methods = @index.top_level_methods.reject { |method| superseded_method?(method) }
       [@secondary, @overlay].each do |layer|
         next unless layer
         layer.top_level_methods.each do |method|
-          next if layer != @overlay && overlaid_block_method?(method)
+          next if layer != @overlay && superseded_method?(method)
           methods << method unless methods.any? { |existing| Index.same_method?(existing, method) }
         end
       end
@@ -1322,7 +1322,7 @@ module Marmennill::Lightweight
         merge_methods!(methods, specialize_methods(select_methods(secondary_type, class_method, include_macros, method_name), type_name, mapping))
       end
 
-      methods.reject! { |method| overlaid_block_method?(method) } if @overlay
+      methods.reject! { |method| superseded_method?(method) } if @overlay
       if overlay = overlay_type(owner)
         specialize_methods(select_methods(overlay, class_method, include_macros, method_name), type_name, mapping).each do |method|
           if existing_index = methods.index { |existing| Index.same_method?(existing, method) }
@@ -1357,7 +1357,7 @@ module Marmennill::Lightweight
       summary_types_for(type_name).each do |summary_type|
         candidates = method_name ? summary_type.methods_named(method_name) : summary_type.methods
         instances = candidates.select do |method|
-          method.class_method == class_method && !(method_name && method.abstract_def) && !overlaid_block_method?(method)
+          method.class_method == class_method && !(method_name && method.abstract_def) && !superseded_method?(method)
         end
         unless instances.empty?
           generic_sites = Set(MethodSite).new
@@ -1622,8 +1622,12 @@ module Marmennill::Lightweight
       end
     end
 
-    private def overlaid_block_method?(method : MethodInfo)
-      method.yields && (overlay = @overlay) && overlay.source_files.includes?(method.location.try(&.original_filename))
+    private def superseded_method?(method : MethodInfo)
+      # A changed disk input replaces all of that file's declarations. A
+      # partial editor overlay only needs to suppress old block signatures.
+      return false unless overlay = @overlay
+      return false unless file = method.location.try(&.original_filename)
+      @replaced_files.try(&.includes?(file)) || (method.yields && overlay.source_files.includes?(file))
     end
 
     # A reverse-parent map built once: parent name (as recorded, plus its

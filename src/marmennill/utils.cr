@@ -1,25 +1,6 @@
 require "./position_utils"
 
 module Marmennill::Utils
-  def self.map_completion_kind(kind, *, default = LSP::CompletionItemKind::Variable)
-    case kind
-    when Crystal::FileModule
-      LSP::CompletionItemKind::File
-    when Crystal::Const
-      LSP::CompletionItemKind::Constant
-    when Crystal::ClassType
-      LSP::CompletionItemKind::Class
-    when Crystal::EnumType
-      LSP::CompletionItemKind::Enum
-    when Crystal::LibType
-      LSP::CompletionItemKind::Interface
-    when Crystal::ModuleType
-      LSP::CompletionItemKind::Module
-    else
-      default
-    end
-  end
-
   def self.path_prefix_at(path : Crystal::Path, cursor_column : Int32?) : Crystal::Path
     return path unless cursor_column && path.names.size > 1
     loc = path.location
@@ -198,13 +179,10 @@ module Marmennill::Utils
   end
 
   # Format a method definition or macro.
-  def self.format_def(d : Crystal::Def | Crystal::Macro, *, short = false)
+  def self.format_def(d : Crystal::Def | Crystal::Macro)
     String.build { |str|
-      unless short
-        str << d.visibility.to_s.downcase
-        str << ' '
-      end
-
+      str << d.visibility.to_s.downcase
+      str << ' '
       str << d.name
       str << ' '
 

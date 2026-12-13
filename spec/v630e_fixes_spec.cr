@@ -176,11 +176,17 @@ describe "v6.3.0e fixes" do
       end
       CRYSTAL
     index = Marmennill::Lightweight::Index.from_source(source, "/tmp/f4.cr").not_nil!
-    query = Marmennill::Lightweight::Query.new(index)
-    col = source.lines[2].index!("1")
-    inf = Marmennill::Lightweight::Inference.for(source, 3, col + 1, query, filename: "/tmp/f4.cr").not_nil!
-    inf.types_for("x").should contain("Int32")
-    inf.types_for("x").should contain("String")
+    # At the parameter declaration, normal cursor inference needs x. At
+    # the literal, request the complete argument scope as completion does.
+    { {1, "x", false}, {2, "1", true} }.each do |row, token, eager|
+      query = Marmennill::Lightweight::Query.new(index)
+      col = source.lines[row].index!(token)
+      inf = Marmennill::Lightweight::Inference.for(source, row + 1, col + 1, query,
+        filename: "/tmp/f4.cr", eager_args: eager).not_nil!
+      inf.from_caller_witness?("x").should be_true
+      inf.types_for("x").should contain("Int32")
+      inf.types_for("x").should contain("String")
+    end
   end
 
   it "finds class-method references through subclasses and type aliases via downward lookup" do

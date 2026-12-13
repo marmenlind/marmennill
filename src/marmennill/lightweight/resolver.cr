@@ -645,7 +645,7 @@ module Marmennill::Lightweight
     end
 
     private def root_receiver_types(source : String, line_number : Int32, analysis_column : Int32, receiver : String, query : Query, inference : Inference? = nil) : {Array(String), Bool}
-      # A negation receiver (`!@result_cache`) resolves like the operand.
+      # A negation receiver (`!@cache_entries`) resolves like the operand.
       receiver = receiver.lchop('!')
 
       if receiver == "__lightweight_index__" || receiver == "[]"

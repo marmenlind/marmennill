@@ -111,7 +111,7 @@ describe Marmennill::Lightweight::DocumentFacts do
     hov_beta.contents.as(LSP::MarkupContent).value.should contain("Alpha::Beta:Module")
   end
 
-  it "slices Crystal::Path prefix in compiler fallback Utils.locations_from_path" do
+  it "slices a Crystal::Path at each prefix during compiled site extraction" do
     path_ast = Crystal::Path.new(["Outer", "Inner", "Leaf"], global: false)
     path_ast.location = Crystal::Location.new("/tmp/test.cr", 10, 5)
 

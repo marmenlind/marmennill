@@ -12,10 +12,6 @@ class Marmennill::Workspace
   def gate2b_sites(uri)
     request_state(@opened_documents[uri.to_s]).sites
   end
-
-  def gate2b_cache_empty?
-    @semantic_cache.empty?
-  end
 end
 
 private def gate2b_open(workspace, uri, source)
@@ -36,8 +32,6 @@ private def gate2b_position(source, row, needle, offset = 0)
 end
 
 private def with_gate2b(source, provider = "", &)
-  old = ENV["MARMENNILL_DISABLE_SEMANTIC_CACHE"]?
-  ENV["MARMENNILL_DISABLE_SEMANTIC_CACHE"] = "1"
   root = File.join(Dir.tempdir, "marmennill-gate2b-#{Random::Secure.hex(8)}")
   Dir.mkdir_p(File.join(root, "src"))
   File.write(File.join(root, "shard.yml"), "name: example\ntargets:\n  example:\n    main: src/main.cr\n")
@@ -49,14 +43,13 @@ private def with_gate2b(source, provider = "", &)
   workspace = Marmennill::Workspace.new(server, "file://#{root}")
   gate2b_open(workspace, uri, source)
   workspace.gate2b_sites(uri).should be_nil
-  workspace.compile(server, uri, wants_doc: true).should_not be_nil
-  workspace.gate2b_cache_empty?.should be_true
+  summary = workspace.compile(server, uri, wants_doc: true).not_nil!
   snapshot = workspace.projects.first.snapshot.not_nil!
+  summary.should eq(Marmennill::CompileSummary.new(Marmennill::CompileOutcome::CompleteSemantic, snapshot.id, true))
   snapshot.generation.mode.full_semantic?.should be_true
   workspace.gate2b_sites(uri).should be(snapshot.compiled_sites)
   yield server, workspace, uri, snapshot, root
 ensure
-  ENV["MARMENNILL_DISABLE_SEMANTIC_CACHE"] = old
   FileUtils.rm_rf(root) if root
 end
 

@@ -21,7 +21,6 @@ class Marmennill::TextDocument
 
   getter? dirty = false
   getter open_token : UInt64 = @@next_open_token.add(1_u64) + 1_u64
-  getter saved_mtime : Time?
   getter saved_contents : String?
 
   def initialize(@uri, @project, contents : String, @version : Int32? = nil)
@@ -35,7 +34,6 @@ class Marmennill::TextDocument
     path = @uri.decoded_path
     return unless (info = File.info?(path)) && info.file?
     saved = File.read(path)
-    @saved_mtime = info.modification_time
     contents == saved ? contents : saved
   rescue File::Error
     nil
@@ -95,9 +93,8 @@ class Marmennill::TextDocument
     SaveSnapshot.new(open_token, version?, dirty?, unsaved?, saved_contents, contents)
   end
 
-  def mark_saved(saved : String? = contents, mtime : Time? = File.info?(@uri.decoded_path).try(&.modification_time))
+  def mark_saved(saved : String? = contents)
     @saved_contents = saved
-    @saved_mtime = mtime
     @dirty = contents != saved
   end
 

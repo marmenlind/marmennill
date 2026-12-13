@@ -6,8 +6,11 @@ require "../../src/marmennill/main"
 
 private def compile_reference_fixture(workspace, server, entry, project)
   server.enable_progress_for_test
-  workspace.compile(server, entry, ignore_diagnostics: true).should_not be_nil
-  project.detached_snapshot.should_not be_nil
+  summary = workspace.compile(server, entry, ignore_diagnostics: true).not_nil!
+  snapshot = project.snapshot.not_nil!
+  summary.snapshot_id.should eq(snapshot.id)
+  snapshot.generation.mode.full_semantic?.should be_true
+  project.detached_snapshot.should be(snapshot.detached_snapshot)
 end
 
 describe Marmennill::Lightweight::References do
