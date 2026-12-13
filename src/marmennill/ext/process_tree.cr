@@ -3,6 +3,7 @@
     fun setpgid(pid : PidT, pgid : PidT) : Int
     fun getpgid(pid : PidT) : PidT
     fun dup(oldfd : Int) : Int
+    fun nice(inc : Int) : Int
     {% if flag?(:linux) %}
       PR_SET_CHILD_SUBREAPER = 36
       fun prctl(option : Int, ...) : Int
@@ -11,8 +12,10 @@
 {% else %}
   lib LibC
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000_u32
+    BELOW_NORMAL_PRIORITY_CLASS        = 0x00004000_u32
     fun TerminateJobObject(job : HANDLE, code : UInt) : BOOL
     fun SetStdHandle(which : DWORD, handle : HANDLE) : BOOL
+    fun SetPriorityClass(hProcess : HANDLE, dwPriorityClass : DWORD) : BOOL
   end
 
   class Process
@@ -31,6 +34,7 @@
           if LibC.AssignProcessToJobObject(worker_job, info.hProcess) == 0
             raise IO::Error.from_winerror("AssignProcessToJobObject")
           end
+          LibC.SetPriorityClass(info.hProcess, LibC::BELOW_NORMAL_PRIORITY_CLASS)
           state = Crystal::System::Process.new(info)
         rescue ex
           LibC.TerminateProcess(info.hProcess, 1)
@@ -76,6 +80,7 @@ module Marmennill::ProcessTree
         end
         raise IO::Error.from_errno("sigaction") if LibC.sigaction(LibC::SIGTERM, pointerof(action), nil) == -1
       {% end %}
+      LibC.nice(10)
       failed ? Process.pid : pgid
     {% end %}
   end

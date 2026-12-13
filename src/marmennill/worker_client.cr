@@ -39,6 +39,7 @@ class Marmennill::WorkerClient
     args = [binary, "--analyze", gen_id.to_s]
     env = {"CRYSTAL_CACHE_DIR" => cache} of String => String?
     env["GC_PRINT_STATS"] = nil unless ENV["MARMENNILL_WORKER_GC_STATS"]? == "1"
+    env["GC_MARKERS"] = "4" unless ENV.has_key?("GC_MARKERS")
     {% if flag?(:win32) %}
       ProcessTree.spawn_worker_in_job(args, env)
     {% else %}
