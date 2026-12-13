@@ -79,7 +79,7 @@ module Marmennill::Lightweight
               false, "", dispatch, {} of String => String, [] of {String, String})
             result = if scheduler
                        scheduler.supersede("prelude", dispatch.id)
-                       scheduler.run(gen_id: dispatch.id, priority: :startup, coalesce_key: "prelude") do |cancel, client|
+                       scheduler.run(gen_id: dispatch.id, priority: :interactive, coalesce_key: "prelude") do |cancel, client|
                          client.run(request, cancel: cancel)
                        end
                      else
