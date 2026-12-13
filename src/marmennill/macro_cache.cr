@@ -1,16 +1,13 @@
 require "file_utils"
 require "json"
 require "random/secure"
+require "./cache_paths"
 
 module Marmennill::MacroCache
   record SnapshotEntry, mtime : Time, size : UInt64
 
   def self.store_dir : String?
-    base = ENV["XDG_CACHE_HOME"]? ||
-           (ENV["HOME"]?.try { |home| File.join(home, ".cache") }) ||
-           ENV["LOCALAPPDATA"]? ||
-           Dir.tempdir
-    File.expand_path(File.join(base, "marmennill", "macro-cache"))
+    CachePaths.root_dir.try { |dir| File.expand_path(File.join(dir, "macro-cache")) }
   rescue
     nil
   end

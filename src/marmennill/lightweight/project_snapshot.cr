@@ -27,7 +27,13 @@ module Marmennill::Lightweight
     getter summary : Summary
     getter call_diagnostics : ProjectCallDiagnostics
     getter detached_snapshot : DetachedSnapshot
-    getter compiled_sites : CompiledSiteIndex
+    @compiled_sites : CompiledSiteIndex | SnapshotCodec::Deferred(CompiledSiteIndex)
+
+    def compiled_sites : CompiledSiteIndex
+      sites = @compiled_sites
+      sites.is_a?(CompiledSiteIndex) ? sites : sites.get
+    end
+
     getter compiled_edges : ReferenceIndex::CompiledEdges?
 
     def initialize(@generation, @dependencies : Set(String), @compiled_requires : Hash(String, Array(String)),
@@ -51,6 +57,7 @@ module Marmennill::Lightweight
     # only a new file earlier in Crystal's search order can supersede them.
     # Cache those candidate names once. Globs still need a directory scan.
     private def prepare_require_checks
+      dir = Dir.current
       resolver = Crystal::CrystalPath.new(@search_paths.dup)
       @resolutions.each_with_index do |edge, i|
         Fiber.yield if (i & 63) == 63
@@ -63,7 +70,7 @@ module Marmennill::Lightweight
         found = false
         roots.each do |root|
           resolver.each_file_expansion(name, root) do |candidate|
-            path = File.expand_path(candidate)
+            path = File.expand_path(candidate, dir: dir)
             if path == paths.first
               found = true
               break

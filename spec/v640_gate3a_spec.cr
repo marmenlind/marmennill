@@ -49,6 +49,7 @@ describe Marmennill::WorkerClient do
       result.diagnostics.values.flatten.should be_empty
       client.stderr_tail.size.should eq(64)
       snap = result.snapshot.not_nil!
+      result.snapshot_bytes.not_nil!.should_not be_empty
       snap.index.types.has_key?("GateWorker").should be_true
       snap.generation.epoch.should eq(17)
       config = Marmennill::Project::Configuration.new(nil, :test, [] of String, "", nil, nil)
@@ -71,6 +72,7 @@ describe Marmennill::WorkerClient do
         file_overrides: {req.target_path => "class FromMemory\nend\n"}))
       result.error.should be_nil
       result.outcome.should eq(Outcome::IncompleteAnalysis)
+      result.snapshot_bytes.should be_nil
       result.snapshot.not_nil!.generation.mode.top_level?.should be_true
       result.snapshot.not_nil!.index.types.has_key?("FromMemory").should be_true
     end

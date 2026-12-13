@@ -236,8 +236,16 @@ module Marmennill::Lightweight
 
     getter generation : AnalysisGeneration
 
+    alias Symbols = Hash(DetachedSymbolId, Array(DetachedSpan))
+    @symbols : Symbols | SnapshotCodec::Deferred(Symbols)
+
+    private def symbol_table
+      table = @symbols
+      table.is_a?(Symbols) ? table : table.get
+    end
+
     def symbols
-      @symbols.transform_values(&.dup)
+      symbol_table.transform_values(&.dup)
     end
 
     def file_facts
@@ -254,14 +262,14 @@ module Marmennill::Lightweight
 
     def initialize(
       @generation : AnalysisGeneration,
-      @symbols : Hash(DetachedSymbolId, Array(DetachedSpan)) = {} of DetachedSymbolId => Array(DetachedSpan),
+      symbols : Symbols | SnapshotCodec::Deferred(Symbols) = Symbols.new,
       @file_facts : Hash(String, FileLexicalFacts) = {} of String => FileLexicalFacts,
       @resolved_edges : Array(ResolvedEdge) = [] of ResolvedEdge,
     )
       @generation = @generation.clone
       @file_facts = @file_facts.clone
       @resolved_edges = @resolved_edges.dup
-      @symbols = @symbols.transform_values(&.dup)
+      @symbols = symbols.is_a?(Symbols) ? symbols.transform_values(&.dup) : symbols
     end
 
     def self.from_index(
@@ -333,8 +341,8 @@ module Marmennill::Lightweight
         write_string(io, digest)
       end
 
-      write_int32(io, @symbols.size)
-      @symbols.each do |sym, spans|
+      write_int32(io, symbol_table.size)
+      symbol_table.each do |sym, spans|
         write_symbol_id(io, sym)
         write_int32(io, spans.size)
         spans.each { |span| write_span(io, span) }

@@ -53,7 +53,27 @@ module Marmennill::Lightweight
   class Summary
     include TypeLookup
     alias FieldTypes = Hash(String, Array(String))
-    getter types = {} of String => SummaryType
+    alias CachedTypes = Hash(String, SnapshotCodec::Deferred(SummaryType))
+    alias CachedBodies = Hash(MethodSite, SnapshotCodec::Deferred(MethodBody))
+
+    # Disk snapshots index the keys eagerly. Individual queries use type and
+    # method_body, while full enumeration and serialization still see all rows.
+    @cached_types : CachedTypes?
+    @cached_bodies : CachedBodies?
+    @types = {} of String => SummaryType
+
+    def type_count
+      lookup_types.size
+    end
+
+    def types
+      @cached_types.try(&.transform_values(&.get)) || @types
+    end
+
+    private def lookup_types
+      @cached_types || @types
+    end
+
     class MethodBody
       getter arguments = FieldTypes.new
       getter virtual_arguments = {} of String => Set(String)
@@ -84,7 +104,16 @@ module Marmennill::Lightweight
       end
     end
 
-    getter method_bodies = {} of MethodSite => MethodBody
+    @method_bodies = {} of MethodSite => MethodBody
+
+    def method_bodies
+      @cached_bodies.try(&.transform_values(&.get)) || @method_bodies
+    end
+
+    def method_body(site)
+      @cached_bodies.try(&.[site]?).try(&.get) || @method_bodies[site]?
+    end
+
     @visited_types = Set(Crystal::Type).new.compare_by_identity
     @method_index = {} of {String, String} => Array(Int32)
 
@@ -106,7 +135,7 @@ module Marmennill::Lightweight
     end
 
     def type(name : String) : SummaryType?
-      @types[name]?
+      @cached_types.try(&.[name]?).try(&.get) || @types[name]?
     end
 
     protected def process_type(type : Crystal::Type)
