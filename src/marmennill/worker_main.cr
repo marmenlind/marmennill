@@ -1,0 +1,91 @@
+require "./worker_protocol"
+
+module Marmennill::WorkerMain
+  include WorkerProtocol
+
+  def self.run(args : Array(String)) : Int32
+    pgid = ProcessTree.enter_worker_process_group
+    input, output = ProcessStreams.isolate_worker_stdio
+    generation = args[args.index!("--analyze") + 1]?.try(&.to_u64) || 0_u64
+    tx = Stream.new(output, generation, true)
+    rx = Stream.new(input, generation, false)
+    tx.write(:worker_ready, WorkerProtocol.encode(WorkerReady.new(Process.pid, pgid)))
+    req = rx.expect(:analyze_request, AnalyzeRequest)
+    ENV["CRYSTAL_CACHE_DIR"] = req.cache_dir
+    EnvironmentConfig.run(preserve_cache_dir: true)
+    unless File.expand_path(Crystal::CacheDir.instance.dir) == File.expand_path(req.cache_dir)
+      raise "Worker cache directory mismatch"
+    end
+    analyze(req, rx, tx)
+    0
+  rescue ex
+    begin
+      tx.try &.write_message(:worker_error, WorkerError.new(:internal_failure, ex.message || ex.class.name))
+    rescue
+      # The parent may have already cancelled and closed the pipes.
+    end
+    1
+  ensure
+    output.try &.close
+    input.try &.close
+  end
+
+  private def self.analyze(req, rx, tx)
+    operation = req.operation
+    top = operation.top_level? || operation.prelude?
+    sources = if operation.prelude?
+                path = File.join(req.cache_dir, "prelude.cr")
+                code = "puts \"hello\"\n"
+                File.write(path, code)
+                [Crystal::Compiler::Source.new(path, code)]
+              elsif operation.standalone_overlay?
+                req.sources.map { |(name, code)| Crystal::Compiler::Source.new(name, code) }
+              else
+                target = req.target_path
+                [Crystal::Compiler::Source.new(target, req.file_overrides[target]? || File.read(target))]
+              end
+    diagnostics = Diagnostics.new(req.file_overrides.merge(req.sources.to_h))
+    result = Analysis.compile_worker(sources, diagnostics, lib_path: req.lib_path,
+      file_overrides: req.file_overrides, ignore_diagnostics: req.ignore_diagnostics,
+      wants_doc: req.wants_doc, fail_fast: req.fail_fast, top_level: top, compiler_flags: req.flags)
+    if !operation.prelude? && !operation.standalone_overlay? && !req.ignore_diagnostics && diagnostics.completed?
+      tx.write_message(:provisional_diagnostics_chunk, diagnostics)
+    end
+    if diagnostics.outcome.internal_failure? || (!result && operation.prelude?)
+      tx.write_message(:worker_error, WorkerError.new(diagnostics.outcome, "Compilation failed", diagnostics))
+      return
+    end
+
+    blob = Bytes.empty
+    if result && operation.prelude?
+      index = Lightweight::Index.from_program(result.program)
+      if source = Lightweight::PreludeIndex.generate_source_index_for_worker
+        index = Lightweight::Index.merge([index, source])
+        index.imports = source.imports
+      end
+      blob = Lightweight::PreludeIndex.write_cache_bytes(index)
+    elsif result && !operation.standalone_overlay?
+      fingerprint = Project::CompileFingerprintData.from_program(result.program)
+      if top || diagnostics.outcome.complete_semantic?
+        mode = top ? Lightweight::SnapshotMode::TopLevel : Lightweight::SnapshotMode::FullSemantic
+        snapshot = Lightweight::ProjectSnapshot.build(result, req.project_root, req.dispatch, mode)
+        io = IO::Memory.new
+        snapshot.serialize(io)
+        blob = io.to_slice
+      end
+    end
+
+    remaining = blob
+    until remaining.empty?
+      n = Math.min(remaining.size, MAX_CHUNK_BYTES.to_i)
+      seq = tx.write(:snapshot_chunk, remaining[0, n])
+      ack = rx.expect(:ack_credit, AckCredit)
+      raise "Invalid snapshot credit" unless ack.acked_seq == seq && ack.credits == 1
+      remaining = remaining[n..]
+    end
+    tx.write_message(:commit_snapshot, CommitSnapshot.new(diagnostics.outcome, blob.size.to_u64,
+      Digest::SHA256.digest(blob), Digest::CRC32.checksum(blob), fingerprint, diagnostics))
+  ensure
+    File.delete?(path) if path
+  end
+end

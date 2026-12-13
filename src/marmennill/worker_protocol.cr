@@ -1,0 +1,234 @@
+require "digest/crc32"
+require "digest/sha256"
+require "./lightweight/snapshot_codec"
+require "./ext/process_tree"
+require "./project"
+
+module Marmennill::ProcessStreams
+  {% if flag?(:win32) %}
+    private def self.duplicate(which)
+      process = LibC.GetCurrentProcess
+      handle = LibC.GetStdHandle(which)
+      if LibC.DuplicateHandle(process, handle, process, out copy, 0, 0, LibC::DUPLICATE_SAME_ACCESS) == 0
+        raise IO::Error.from_winerror("DuplicateHandle")
+      end
+      IO::FileDescriptor.new(handle: copy.address, blocking: true)
+    end
+  {% else %}
+    private def self.duplicate(fd)
+      copy = LibC.dup(fd)
+      raise IO::Error.from_errno("dup") if copy < 0
+      raise IO::Error.from_errno("fcntl") if LibC.fcntl(copy, LibC::F_SETFD, LibC::FD_CLOEXEC) < 0
+      IO::FileDescriptor.set_blocking(copy, false)
+      IO::FileDescriptor.new(handle: copy)
+    end
+  {% end %}
+
+  def self.isolate_worker_stdio : {IO::FileDescriptor, IO::FileDescriptor}
+    {% if flag?(:win32) %}
+      input = duplicate(LibC::STD_INPUT_HANDLE)
+      output = duplicate(LibC::STD_OUTPUT_HANDLE)
+      old_in, old_out = STDIN.fd, STDOUT.fd
+      File.open(File::NULL, "r") { |file| STDIN.reopen(file) }
+      STDOUT.reopen(STDERR)
+      if LibC.SetStdHandle(LibC::STD_INPUT_HANDLE, LibC::HANDLE.new(STDIN.fd)) == 0 ||
+         LibC.SetStdHandle(LibC::STD_OUTPUT_HANDLE, LibC.GetStdHandle(LibC::STD_ERROR_HANDLE)) == 0
+        raise IO::Error.from_winerror("SetStdHandle")
+      end
+      LibC.CloseHandle(LibC::HANDLE.new(old_in))
+      LibC.CloseHandle(LibC::HANDLE.new(old_out))
+      {input, output.tap { |io| io.sync = true }}
+    {% else %}
+      input = duplicate(0)
+      output = duplicate(1)
+      File.open(File::NULL, "r") do |file|
+        raise IO::Error.from_errno("dup2 stdin") if LibC.dup2(file.fd, 0) < 0
+      end
+      raise IO::Error.from_errno("dup2 stdout") if LibC.dup2(2, 1) < 0
+      {input, output.tap { |io| io.sync = true }}
+    {% end %}
+  end
+end
+
+struct Marmennill::DiagnosticStore::DispatchSnapshot
+  include Marmennill::Lightweight::SnapshotCodec::Value
+end
+
+class Marmennill::Diagnostics
+  # The LSP serializer owns all fields, including the integer/string code
+  # union. Syntax membership must refer to the reconstructed instances.
+  alias WireReports = Hash(String, Array({String, Bool}))
+
+  def write_snapshot(writer)
+    writer.write(@outcome, Marmennill::CompileOutcome)
+    writer.write(@diagnostics.transform_values do |items|
+      items.map { |d| {d.to_json, @syntax_diagnostics.includes?(d)} }
+    end, WireReports)
+  end
+
+  def initialize(@outcome : Marmennill::CompileOutcome, reports : WireReports)
+    @sources = nil
+    @clamp_disk = true
+    reports.each do |uri, items|
+      @diagnostics[uri] = items.map do |(json, syntax)|
+        parser = JSON::PullParser.new(json)
+        diagnostic = LSP::Diagnostic.new(parser)
+        raise ArgumentError.new("Trailing diagnostic data") unless parser.kind.eof?
+        @syntax_diagnostics << diagnostic if syntax
+        diagnostic
+      end
+    end
+  end
+
+  def self.read_snapshot(reader)
+    new(reader.read(Marmennill::CompileOutcome), reader.read(WireReports))
+  end
+end
+
+module Marmennill
+  enum WorkerOperation : UInt8
+    TopLevel
+    FullProject
+    StandaloneOverlay
+    Prelude
+  end
+
+  module WorkerProtocol
+    MAGIC                  = "MARW"
+    VERSION                = 1_u16
+    FORMAT                 = IO::ByteFormat::LittleEndian
+    MAX_CHUNK_BYTES        = 262_144_u32
+    MAX_REQUEST_BYTES      = 16_u32 * 1024 * 1024
+    MAX_TOTAL_STREAM_BYTES = 64_u64 * 1024 * 1024
+
+    enum MsgKind : UInt16
+      WorkerReady                 = 1
+      AnalyzeRequest
+      AckCredit
+      ProvisionalDiagnosticsChunk
+      SnapshotChunk
+      CommitSnapshot
+      WorkerError
+    end
+
+    record WorkerReady, pid : Int64, pgid : Int64
+    record AnalyzeRequest, operation : WorkerOperation, project_root : String, target_path : String,
+      lib_path : String?, flags : Array(String), wants_doc : Bool, ignore_diagnostics : Bool,
+      fail_fast : Bool, cache_dir : String, dispatch : DiagnosticStore::DispatchSnapshot,
+      file_overrides : Hash(String, String), sources : Array({String, String})
+    record AckCredit, acked_seq : UInt32, credits : UInt32
+    record WorkerError, outcome : CompileOutcome, message : String, diagnostics : Diagnostics? = nil
+    record CommitSnapshot, outcome : CompileOutcome, total_blob_bytes : UInt64, blob_sha256 : Bytes,
+      blob_crc32 : UInt32, fingerprint_data : Project::CompileFingerprintData?, diagnostics : Diagnostics do
+      def verify(blob : Bytes)
+        raise ArgumentError.new("Invalid blob size") unless total_blob_bytes == blob.size
+        raise ArgumentError.new("Invalid CRC32") unless blob_crc32 == Digest::CRC32.checksum(blob)
+        raise ArgumentError.new("Invalid SHA-256") unless blob_sha256 == Digest::SHA256.digest(blob)
+        raise ArgumentError.new("Inconsistent diagnostics") unless diagnostics.outcome == outcome
+      end
+    end
+
+    {% for name in [WorkerReady, AnalyzeRequest, AckCredit, WorkerError, CommitSnapshot] %}
+      struct ::{{name}}
+        include Marmennill::Lightweight::SnapshotCodec::Value
+      end
+    {% end %}
+
+    def self.encode(value : T) : Bytes forall T
+      writer = Lightweight::SnapshotCodec::Writer.new
+      writer.write(value, T)
+      io = IO::Memory.new
+      writer.finish(io)
+      io.to_slice
+    end
+
+    def self.decode(bytes : Bytes, type : T.class) : T forall T
+      io = IO::Memory.new(bytes)
+      value = Lightweight::SnapshotCodec::Reader.new(io).read(T)
+      raise ArgumentError.new("Trailing worker data") unless io.pos == io.size
+      value
+    end
+
+    record Frame, kind : MsgKind, seq : UInt32, payload : Bytes
+
+    # One instance per direction. The generation is passed on the command
+    # line so even the startup barrier is checked against it.
+    class Stream
+      @seq = 0_u32
+      @total = 0_u64
+
+      def initialize(@io : IO, @gen_id : UInt64, @from_worker : Bool)
+      end
+
+      private def check(kind, size)
+        request = kind.analyze_request? || kind.ack_credit?
+        raise ArgumentError.new("Wrong frame direction") if request == @from_worker
+        limit = kind.analyze_request? ? MAX_REQUEST_BYTES : MAX_CHUNK_BYTES
+        raise ArgumentError.new("Invalid frame length") if size == 0 || size > limit
+        @total += size
+        raise ArgumentError.new("Stream too large") if @total > MAX_TOTAL_STREAM_BYTES
+      end
+
+      def write(kind : MsgKind, bytes : Bytes) : UInt32
+        check(kind, bytes.size.to_u32)
+        @io << MAGIC
+        @io.write_bytes(VERSION, FORMAT)
+        @io.write_bytes(kind.value, FORMAT)
+        @io.write_bytes(@gen_id, FORMAT)
+        @io.write_bytes(@seq, FORMAT)
+        @io.write_bytes(bytes.size.to_u32, FORMAT)
+        @io.write(bytes)
+        @io.flush
+        @seq += 1
+        @seq - 1
+      end
+
+      def read : Frame
+        raise ArgumentError.new("Bad magic") unless @io.read_string(4) == MAGIC
+        raise ArgumentError.new("Bad version") unless @io.read_bytes(UInt16, FORMAT) == VERSION
+        kind = MsgKind.from_value(@io.read_bytes(UInt16, FORMAT))
+        raise ArgumentError.new("Bad generation") unless @io.read_bytes(UInt64, FORMAT) == @gen_id
+        raise ArgumentError.new("Bad sequence") unless @io.read_bytes(UInt32, FORMAT) == @seq
+        size = @io.read_bytes(UInt32, FORMAT)
+        check(kind, size)
+        bytes = Bytes.new(size.to_i)
+        @io.read_fully(bytes)
+        @seq += 1
+        Frame.new(kind, @seq - 1, bytes)
+      end
+
+      def expect(kind : MsgKind, type : T.class) : T forall T
+        frame = read
+        raise ArgumentError.new("Expected #{kind}") unless frame.kind == kind
+        WorkerProtocol.decode(frame.payload, T)
+      end
+
+      # Metadata (including final diagnostics and fingerprints) can also
+      # exceed the frame limit. Each fragment starts with a done byte.
+      def write_message(kind : MsgKind, value)
+        bytes = WorkerProtocol.encode(value)
+        until bytes.empty?
+          n = Math.min(bytes.size, MAX_CHUNK_BYTES.to_i - 1)
+          part = Bytes.new(n + 1)
+          part[0] = n == bytes.size ? 1_u8 : 0_u8
+          part[1..].copy_from(bytes[0, n])
+          write(kind, part)
+          bytes = bytes[n..]
+        end
+      end
+
+      def message(frame : Frame, type : T.class) : T forall T
+        kind = frame.kind
+        io = IO::Memory.new
+        loop do
+          part = frame.payload
+          raise ArgumentError.new("Bad continuation") unless frame.kind == kind && part.size > 1 && part[0] <= 1
+          io.write(part[1..])
+          break if part[0] == 1
+          frame = read
+        end
+        WorkerProtocol.decode(io.to_slice, T)
+      end
+    end
+  end
+end

@@ -42,6 +42,9 @@ module Marmennill::Lightweight::SnapshotCodec
       {% if T.nilable? %}
         write(!value.nil?, Bool)
         write(value.not_nil!, {{T.union_types.reject { |t| t == Nil }.first}}) unless value.nil?
+      {% elsif T == Bytes %}
+        raise ArgumentError.new("Expected SHA-256") unless value.size == 32
+        @data.write(value)
       {% elsif T == Bool %}
         @data.write_byte(value ? 1_u8 : 0_u8)
       {% elsif T == String %}
@@ -80,15 +83,27 @@ module Marmennill::Lightweight::SnapshotCodec
   end
 
   class Reader
+    MAX_STRING_POOL_BYTES = 32_u32 * 1024 * 1024
+    MAX_STRING_COUNT      = 2_000_000_u32
+    MAX_COLLECTION_ITEMS  = 2_000_000_u32
+
+    private def count
+      n = read(UInt32)
+      raise ArgumentError.new("Snapshot collection too large") if n > MAX_COLLECTION_ITEMS
+      n.to_i
+    end
+
     @strings = {} of UInt32 => String
 
     def initialize(@io : IO)
       raise ArgumentError.new("Invalid project snapshot header") unless @io.read_string(MAGIC.bytesize) == MAGIC
       size = read(UInt32)
+      raise ArgumentError.new("Snapshot pool too large") if size > MAX_STRING_POOL_BYTES
       offset = 0_u32
       while offset < size
+        raise ArgumentError.new("Invalid snapshot pool") if @strings.size >= MAX_STRING_COUNT || size - offset < 4
         length = read(UInt32)
-        raise ArgumentError.new("Invalid string pool length") if offset + 4_u32 + length > size
+        raise ArgumentError.new("Invalid string pool length") if length > size - offset - 4
         @strings[offset] = @io.read_string(length.to_i)
         offset += 4_u32 + length
       end
@@ -97,6 +112,8 @@ module Marmennill::Lightweight::SnapshotCodec
     def read(type : T.class) : T forall T
       {% if T.nilable? %}
         read({{T.union_types.reject { |t| t == Nil }.first}}) if read(Bool)
+      {% elsif T == Bytes %}
+        Bytes.new(32).tap { |digest| @io.read_fully(digest) }
       {% elsif T == Bool %}
         case read(UInt8)
         when 0 then false
@@ -112,14 +129,14 @@ module Marmennill::Lightweight::SnapshotCodec
       {% elsif T == Crystal::Location %}
         Crystal::Location.new(read(String?), read(Int32), read(Int32))
       {% elsif T < Array %}
-        T.new(read(UInt32).to_i) { read({{T.type_vars[0]}}) }
+        T.new(count) { read({{T.type_vars[0]}}) }
       {% elsif T < Set %}
         T.new.tap do |set|
-          read(UInt32).times { set << read({{T.type_vars[0]}}) }
+          count.times { set << read({{T.type_vars[0]}}) }
         end
       {% elsif T < Hash %}
         T.new.tap do |map|
-          read(UInt32).times do
+          count.times do
             key = read({{T.type_vars[0]}})
             map[key] = read({{T.type_vars[1]}})
           end
@@ -293,6 +310,7 @@ module Marmennill::Lightweight
         sources = reader.read(Hash(String, String))
         compiled = ReferenceIndex::CompiledEdges.new(reader.read(Bool) ? reader.read(Array(ResolvedEdge)) : edges, sources)
       end
+      raise ArgumentError.new("Trailing snapshot data") if io.is_a?(IO::Memory) && io.pos != io.size
       new(generation, dependencies, imports, index, summary, calls, detached, compiled, id, sites, paths, docs, resolutions)
     end
   end

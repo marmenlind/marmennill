@@ -8,6 +8,7 @@ require "./lightweight/member_bindings"
 require "./project_call_diagnostics"
 require "./lightweight/detached_snapshot"
 require "./lightweight/project_snapshot"
+require "./lightweight/snapshot_codec"
 
 class Marmennill::Project
   # The project root filesystem uri.
@@ -176,6 +177,25 @@ class Marmennill::Project
   property compile_fingerprint : CompileFingerprint?
   @configuration : Configuration?
 
+  record CompileFingerprintData,
+    recorded_requires : Array({String, String?}),
+    resolved_requires : Array(Array(String)),
+    dependencies : Array(String),
+    digests : Hash(String, String),
+    has_opaque_macros : Bool,
+    macro_env : Hash(String, String?),
+    gc_version_probe : String?,
+    search_paths : Array(String) do
+    include Marmennill::Lightweight::SnapshotCodec::Value
+
+    def self.from_program(program : Crystal::Program)
+      new(program.recorded_requires.map { |edge| {edge.filename, edge.relative_to} },
+        program.resolved_requires.dup, program.requires.to_a, program.source_digests.dup,
+        program.has_opaque_macros, program.macro_env.dup, program.gc_version_probe,
+        program.crystal_path.entries.dup)
+    end
+  end
+
   class CompileFingerprint
     getter outcome : CompileOutcome
     getter configuration : Configuration
@@ -190,15 +210,22 @@ class Marmennill::Project
     @gc_version_probe : String?
 
     def initialize(@outcome, @configuration, program : Crystal::Program? = nil)
-      return unless program
-      @recorded_requires = program.recorded_requires.map { |edge| {edge.filename, edge.relative_to} }
-      @resolved_requires = program.resolved_requires.dup
-      @dependencies = program.requires.to_a
-      @digests = program.source_digests.dup
-      @has_opaque_macros = program.has_opaque_macros
-      @macro_env = program.macro_env.dup
-      @gc_version_probe = program.gc_version_probe
-      @search_paths = program.crystal_path.entries.dup
+      load_data(CompileFingerprintData.from_program(program)) if program
+    end
+
+    def self.from_data(outcome : CompileOutcome, configuration : Configuration, data : CompileFingerprintData)
+      new(outcome, configuration).tap(&.load_data(data))
+    end
+
+    protected def load_data(data : CompileFingerprintData)
+      @recorded_requires = data.recorded_requires
+      @resolved_requires = data.resolved_requires
+      @dependencies = data.dependencies
+      @digests = data.digests
+      @has_opaque_macros = data.has_opaque_macros
+      @macro_env = data.macro_env
+      @gc_version_probe = data.gc_version_probe
+      @search_paths = data.search_paths
     end
 
     def matches?(current : Configuration, path : String? = nil, contents : String? = nil) : Bool

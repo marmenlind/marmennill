@@ -43,10 +43,13 @@ module Marmennill
     ),
   )
 
+  class_property? binary_entrypoint = false
+
   module EnvironmentConfig
     # Add the `crystal env` environment variables to the current env.
-    def self.run
+    def self.run(*, preserve_cache_dir : Bool = false)
       initialize_from_crystal_env.each do |k, v|
+        next if preserve_cache_dir && k == "CRYSTAL_CACHE_DIR"
         ENV[k] = v
       end
     end

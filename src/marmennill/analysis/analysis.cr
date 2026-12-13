@@ -87,7 +87,11 @@ module Marmennill::Analysis
     reply
   end
 
-  private def self.compile_in_slot(server : LSP::Server, sources : Array(Crystal::Compiler::Source), *, lib_path : String? = nil, file_overrides : Hash(String, String)? = nil, ignore_diagnostics = false, wants_doc = false, fail_fast = false, top_level = false, compiler_flags : Array(String) = [] of String, diagnostics : Diagnostics? = nil) : Crystal::Compiler::Result?
+  def self.compile_worker(sources, diagnostics : Diagnostics, **options)
+    compile_in_slot(nil, sources, **options, diagnostics: diagnostics)
+  end
+
+  private def self.compile_in_slot(server : LSP::Server?, sources : Array(Crystal::Compiler::Source), *, lib_path : String? = nil, file_overrides : Hash(String, String)? = nil, ignore_diagnostics = false, wants_doc = false, fail_fast = false, top_level = false, compiler_flags : Array(String) = [] of String, diagnostics : Diagnostics? = nil) : Crystal::Compiler::Result?
     reports = diagnostics || Diagnostics.new
     LSP::Log.info { "compiler_flags: #{compiler_flags}" }
 
@@ -165,7 +169,7 @@ module Marmennill::Analysis
     nil
   ensure
     # Propagate diagnostics to the client.
-    reports.try &.publish(server) unless ignore_diagnostics || diagnostics
+    reports.try &.publish(server) if server && !ignore_diagnostics && !diagnostics
   end
 
   # True when the error is located inside the stdlib's llvm wrapper, where the

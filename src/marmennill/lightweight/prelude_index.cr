@@ -165,7 +165,7 @@ module Marmennill::Lightweight
       nil
     end
 
-    private def self.save_to_cache(index : Index, path : String = cache_path)
+    def self.write_cache_bytes(index : Index) : Bytes
       io = IO::Memory.new
       io << MAGIC
       io.write_bytes(FORMAT_VERSION)
@@ -220,8 +220,12 @@ module Marmennill::Lightweight
         names.each { |name| write_string(io, name) }
       end
 
+      io.to_slice
+    end
+
+    private def self.save_to_cache(index : Index, path : String = cache_path)
       temp_path = "#{path}.tmp.#{Process.pid}.#{Random::Secure.hex(4)}"
-      File.write(temp_path, io.to_s)
+      File.write(temp_path, write_cache_bytes(index))
       File.rename(temp_path, path)
     rescue ex
       LSP::Log.warn(exception: ex) { "[prelude] cache save failed: #{ex.message}" }
@@ -403,6 +407,10 @@ module Marmennill::Lightweight
           imports[file] = names
         end
       end
+    end
+
+    def self.generate_source_index_for_worker : Index?
+      generate_source_index
     end
 
     private def self.generate_source_index : Index?
