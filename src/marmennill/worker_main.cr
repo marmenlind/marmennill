@@ -12,7 +12,7 @@ module Marmennill::WorkerMain
     tx.write(:worker_ready, WorkerProtocol.encode(WorkerReady.new(Process.pid, pgid)))
     req = rx.expect(:analyze_request, AnalyzeRequest)
     ENV["CRYSTAL_CACHE_DIR"] = req.cache_dir
-    EnvironmentConfig.run(preserve_cache_dir: true)
+    EnvironmentConfig.run(preserve_cache_dir: true) unless ENV["CRYSTAL_PATH"]?
     unless File.expand_path(Crystal::CacheDir.instance.dir) == File.expand_path(req.cache_dir)
       raise "Worker cache directory mismatch"
     end
@@ -74,7 +74,7 @@ module Marmennill::WorkerMain
       fingerprint = Project::CompileFingerprintData.from_program(result.program)
       if top || diagnostics.outcome.complete_semantic?
         mode = top ? Lightweight::SnapshotMode::TopLevel : Lightweight::SnapshotMode::FullSemantic
-        snapshot = Lightweight::ProjectSnapshot.build(result, req.project_root, req.dispatch, mode)
+        snapshot = Lightweight::ProjectSnapshot.build(result, req.project_root, req.dispatch, mode, prepare_parent_caches: false)
       end
     end
     WorkerClient::Result.new(diagnostics.outcome, diagnostics, snapshot, prelude, fingerprint)
@@ -85,7 +85,8 @@ module Marmennill::WorkerMain
   private def self.send_result(reply, rx, tx)
     blob = reply.prelude_bytes || Bytes.empty
     if snapshot = reply.snapshot
-      io = IO::Memory.new
+      cap = snapshot.generation.mode.full_semantic? ? 16 * 1024 * 1024 : 4 * 1024 * 1024
+      io = IO::Memory.new(cap)
       snapshot.serialize(io)
       blob = io.to_slice
     end

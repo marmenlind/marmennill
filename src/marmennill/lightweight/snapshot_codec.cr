@@ -18,10 +18,16 @@ module Marmennill::Lightweight::SnapshotCodec
   end
 
   class Writer
-    @pool = IO::Memory.new
-    @offsets = {} of String => UInt32
-    @data = IO::Memory.new
+    @pool : IO::Memory
+    @offsets : Hash(String, UInt32)
+    @data : IO::Memory
     @tables = {} of String => Table
+
+    def initialize(pool_capacity : Int32 = 1024, data_capacity : Int32 = 4096, string_capacity : Int32 = 64)
+      @pool = IO::Memory.new(pool_capacity)
+      @offsets = Hash(String, UInt32).new(initial_capacity: string_capacity)
+      @data = IO::Memory.new(data_capacity)
+    end
 
     def table(name, count, &)
       start = @data.pos
@@ -273,7 +279,11 @@ module Marmennill::Lightweight
     end
 
     private def encode(io)
-      writer = SnapshotCodec::Writer.new
+      writer = if @generation.mode.full_semantic?
+                 SnapshotCodec::Writer.new(pool_capacity: 2 * 1024 * 1024, data_capacity: 12 * 1024 * 1024, string_capacity: 32_768)
+               else
+                 SnapshotCodec::Writer.new(pool_capacity: 512 * 1024, data_capacity: 2 * 1024 * 1024, string_capacity: 8_192)
+               end
       writer.table("generation", 1) do
         writer.write(@id, UInt64)
         writer.write(@generation, AnalysisGeneration)

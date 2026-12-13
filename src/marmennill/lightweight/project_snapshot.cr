@@ -34,15 +34,17 @@ module Marmennill::Lightweight
                    @index, @summary, @call_diagnostics, @detached_snapshot, @compiled_edges = nil,
                    @id = ProjectSnapshot.next_id, @compiled_sites = CompiledSiteIndex.new,
                    @search_paths = [] of String, @doc_versions = {} of String => DiagnosticStore::DocumentVersion,
-                   @resolutions = Resolutions.new)
+                   @resolutions = Resolutions.new, *, prepare_parent_caches : Bool = true)
       @resolutions = @resolutions.map { |name, from, paths| {name, from, paths.dup} }
       @search_paths = @search_paths.dup
       @doc_versions = @doc_versions.dup
       @generation = @generation.clone
       @dependencies = @dependencies.dup
       @compiled_requires = @compiled_requires.transform_values(&.dup)
-      prepare_require_checks
-      prepare_watched_source_digests
+      if prepare_parent_caches
+        prepare_require_checks
+        prepare_watched_source_digests
+      end
     end
 
     # The digest pass validates the selected files. For ordinary requires,
@@ -149,7 +151,7 @@ module Marmennill::Lightweight
       @compiled_requires.transform_values(&.dup)
     end
 
-    def self.build(result : Crystal::Compiler::Result, root : String, dispatch : DiagnosticStore::DispatchSnapshot, mode : SnapshotMode)
+    def self.build(result : Crystal::Compiler::Result, root : String, dispatch : DiagnosticStore::DispatchSnapshot, mode : SnapshotMode, *, prepare_parent_caches : Bool = true)
       program = result.program
       dependencies = program.requires.dup
       target = program.filename.not_nil!
@@ -179,7 +181,7 @@ module Marmennill::Lightweight
         {edge.filename, from, program.resolved_requires[i]}
       end.uniq
       new(generation, dependencies, imports, index, summary, calls, detached, edges, dispatch.id,
-        sites, program.crystal_path.entries, dispatch.doc_versions, resolutions)
+        sites, program.crystal_path.entries, dispatch.doc_versions, resolutions, prepare_parent_caches: prepare_parent_caches)
     end
   end
 end

@@ -178,6 +178,7 @@ module Marmennill::Lightweight
       @visited_initializers = Set(UInt64).new
       @seen_edges = Set({DetachedSpan, DetachedSymbolId}).new
       @file_lines = Hash(String, Array(String)).new
+      @target_ids = Hash(Crystal::Def, DetachedSymbolId?).new.compare_by_identity
 
       def initialize(root_path : String, @overrides : Hash(String, String)?)
         @root_prefix = root_path.ends_with?('/') ? root_path : "#{root_path}/"
@@ -215,6 +216,8 @@ module Marmennill::Lightweight
         process_type(type.metaclass) if type.metaclass != type
         if type.is_a?(Crystal::DefInstanceContainer)
           type.def_instances.each_value do |typed_def|
+            next if typed_def.body.is_a?(Crystal::Primitive)
+            next unless may_contain_authored?(typed_def)
             next unless @visited_defs.add?(typed_def)
             typed_def.accept(self)
           end
@@ -238,6 +241,8 @@ module Marmennill::Lightweight
             end
           end
           defs.each do |tdef|
+            next if tdef.body.is_a?(Crystal::Primitive)
+            next unless may_contain_authored?(tdef)
             next unless @visited_defs.add?(tdef)
             tdef.accept(self)
           end
@@ -260,7 +265,20 @@ module Marmennill::Lightweight
         true
       end
 
+      private def may_contain_authored?(definition : Crystal::Def) : Bool
+        return true if definition.block_arity || definition.block_arg || definition.uses_block_arg?
+        loc = definition.location
+        return true unless loc
+        fname = loc.filename
+        return true unless fname.is_a?(String)
+        fname.starts_with?(@root_prefix) && !fname.starts_with?(@lib_prefix)
+      end
+
       private def target_id(typed : Crystal::Def) : DetachedSymbolId?
+        @target_ids.fetch(typed) { @target_ids[typed] = compute_target_id(typed) }
+      end
+
+      private def compute_target_id(typed : Crystal::Def) : DetachedSymbolId?
         owner = typed.original_owner? || typed.owner
         side = owner.metaclass?
         type = side ? owner.instance_type : owner

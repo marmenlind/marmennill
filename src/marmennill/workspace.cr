@@ -212,7 +212,7 @@ class Marmennill::Workspace
       return unless target = config.entry_point
       {config, target, capture_dispatch_locked(project, target)}
     end
-    Analysis.run_dedicated { project.prepare_member_bindings }
+    Analysis.run_background { project.prepare_member_bindings }
     @scheduler.run(gen_id: dispatch.id, priority: :dependency, coalesce_key: key) do |cancel, client|
       request = project_request(project, target, config, dispatch, true, true, true)
       result = client.run(request, cancel: cancel)
@@ -224,7 +224,7 @@ class Marmennill::Workspace
       end
       if installed
         snapshot_installed(server, project, snapshot)
-        Analysis.run_dedicated { project.prepare_member_bindings }
+        Analysis.run_background { project.prepare_member_bindings }
       end
     end
   rescue ex

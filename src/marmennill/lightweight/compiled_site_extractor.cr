@@ -15,8 +15,14 @@ module Marmennill::Lightweight
       @next_offset = 1_u32
       @files = {} of String => UInt32
       @lines = {} of String => Array(String)
+      private record CallTargetMeta, owner : UInt32, class_method : Bool, signature : UInt32,
+        parameters : UInt32, substitution : UInt32, origin : Span?, doc : UInt32, definitions : Array(Span)?
+
       @types = [] of TypeFact
-      @type_ids = {} of Crystal::Type => UInt32
+      @type_ids = Hash(Crystal::Type, UInt32).new.compare_by_identity
+      @decl_cache = Hash(Crystal::Type | Crystal::Const, Array(Span)).new.compare_by_identity
+      @type_decl_cache = Hash(Crystal::Type, Array(Span)).new.compare_by_identity
+      @call_target_meta = Hash(Crystal::Def, CallTargetMeta).new.compare_by_identity
       @groups = {} of Span => Array(Variant)
       @typed_paths = Set(Span).new
       @scopes = {} of UInt32 => Array(Scope)
@@ -89,8 +95,19 @@ module Marmennill::Lightweight
         end
       end
 
+      private def may_contain_authored?(definition : Crystal::Def) : Bool
+        return true if definition.block_arity || definition.block_arg || definition.uses_block_arg?
+        loc = definition.location
+        return true unless loc
+        fname = loc.filename
+        return true unless fname.is_a?(String)
+        fname.starts_with?(@root) && !fname.starts_with?(@lib)
+      end
+
       private def enqueue(definition)
-        return if definition.new? || !@queued.add?(definition)
+        return if definition.new? || definition.body.is_a?(Crystal::Primitive)
+        return unless may_contain_authored?(definition)
+        return unless @queued.add?(definition)
         # A foreign definition may still contain an authored block.
         @queue << definition
       end
@@ -108,7 +125,9 @@ module Marmennill::Lightweight
       private def source(file)
         @lines[file] ||= begin
           bytes = @program.file_overrides.try(&.[file]?) || File.read(file)
-          raise IO::Error.new("Compiler input changed during extraction: #{file}") unless Digest::SHA256.hexdigest(bytes) == @program.source_digests[file]?
+          if file.starts_with?(@root) && Digest::SHA256.hexdigest(bytes) != @program.source_digests[file]?
+            raise IO::Error.new("Compiler input changed during extraction: #{file}")
+          end
           bytes.lines
         end
       end
@@ -138,6 +157,12 @@ module Marmennill::Lightweight
       end
 
       private def declarations(type)
+        @decl_cache.fetch(type) do
+          @decl_cache[type] = compute_declarations(type)
+        end
+      end
+
+      private def compute_declarations(type)
         name = type.to_s
         size = name.partition('(').first.rpartition("::").last.size
         if info = @index.types[name]?
@@ -149,7 +174,13 @@ module Marmennill::Lightweight
         type.locations.try(&.compact_map { |loc| physical(DetachedSpan.from_location(loc, size)) }) || [] of Span
       end
 
-      private def type_declarations(type : Crystal::Type, seen = Set(Crystal::Type).new.compare_by_identity) : Array(Span)
+      private def type_declarations(type : Crystal::Type) : Array(Span)
+        @type_decl_cache.fetch(type) do
+          @type_decl_cache[type] = compute_type_declarations(type, Set(Crystal::Type).new.compare_by_identity)
+        end
+      end
+
+      private def compute_type_declarations(type : Crystal::Type, seen : Set(Crystal::Type)) : Array(Span)
         return [] of Span unless seen.add?(type)
         case type
         when Crystal::VoidType, Crystal::NoReturnType, Crystal::TypeParameter
@@ -157,13 +188,13 @@ module Marmennill::Lightweight
         when Crystal::UnionType
           arms = type.union_types.reject(&.nil_type?)
           arms = type.union_types if arms.empty?
-          arms.flat_map { |arm| type_declarations(arm, seen) }.uniq
+          arms.flat_map { |arm| compute_type_declarations(arm, seen) }.uniq
         when Crystal::VirtualType
-          type_declarations(type.base_type, seen)
+          compute_type_declarations(type.base_type, seen)
         when Crystal::MetaclassType, Crystal::VirtualMetaclassType
-          type_declarations(type.instance_type, seen)
+          compute_type_declarations(type.instance_type, seen)
         when Crystal::GenericInstanceType
-          type_declarations(type.generic_type.as(Crystal::Type), seen)
+          compute_type_declarations(type.generic_type.as(Crystal::Type), seen)
         else
           declarations(type)
         end
@@ -387,13 +418,15 @@ module Marmennill::Lightweight
         return unless span
         receiver = node.obj ? node.obj.try(&.type?) : @owner
         if (targets = node.target_defs) && !targets.empty?
+          name_id = intern(name)
+          receiver_id = type_id(receiver)
+          exact = !receiver || !(receiver.virtual? || receiver.virtual_metaclass? || receiver.is_a?(Crystal::UnionType) || receiver.module?)
+          group = @groups[span] ||= [] of Variant
           targets.each do |target|
-            start, size = Lightweight.method_name_origin(target)
-            definition = physical(DetachedSpan.from_location(start || target.location, size))
-            add(span, Role::Call, name, node.type? || target.type?, owner: target.owner?,
-              signature: intern(Utils.format_def(target)), parameters: intern(Utils.format_parameters(target)), substitution: specialization(target),
-              receiver: receiver, origin: physical(DetachedSymbolId.macro_span(target)),
-              doc: target.doc, definitions: definition ? [definition] : nil)
+            meta = call_target_meta(target)
+            variant = Variant.new(Role::Call, name_id, type_id(node.type? || target.type?), meta.owner, meta.class_method,
+              meta.signature, meta.parameters, meta.substitution, receiver_id, exact, meta.origin, 0_u32, meta.doc, meta.definitions)
+            group << variant unless group.includes?(variant)
           end
         elsif definition = node.expanded_macro
           target = physical(DetachedSpan.from_location(definition.name_location || definition.location, definition.name.size))
@@ -401,6 +434,24 @@ module Marmennill::Lightweight
             receiver: receiver, origin: span, expanded: node.expanded.try(&.to_s), doc: definition.doc, definitions: target ? [target] : nil)
         elsif node.type?
           add(span, Role::Call, name, node.type?, receiver: receiver, signature: 0_u32)
+        end
+      end
+
+      private def call_target_meta(target : Crystal::Def) : CallTargetMeta
+        @call_target_meta.fetch(target) do
+          start, size = Lightweight.method_name_origin(target)
+          definition = physical(DetachedSpan.from_location(start || target.location, size))
+          target_owner = target.owner?
+          @call_target_meta[target] = CallTargetMeta.new(
+            owner: intern(owner_name(target_owner)),
+            class_method: !!target_owner.try(&.metaclass?),
+            signature: intern(Utils.format_def(target)),
+            parameters: intern(Utils.format_parameters(target)),
+            substitution: specialization(target),
+            origin: physical(DetachedSymbolId.macro_span(target)),
+            doc: intern(target.doc),
+            definitions: definition ? [definition] : nil,
+          )
         end
       end
     end
