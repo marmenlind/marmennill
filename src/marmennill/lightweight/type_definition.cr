@@ -63,7 +63,7 @@ module Marmennill::Lightweight
       query = @query
       span = DocumentFacts.token_span(line, @column_number)
 
-      if query && (op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, query, mask, allow_preceding: span.nil?, filename: @filename))
+      if query && (op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, query, mask, allow_preceding: span.nil?, filename: @filename, read_source: @read_source))
         return type_defs_for_binary_operator(op_result[0], op_result[1], query)
       end
 
@@ -90,7 +90,7 @@ module Marmennill::Lightweight
 
       # `self`
       if token == "self"
-        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
+        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
           type_names, _ = inference.self_types
           unless type_names.empty?
             locs = locations_for_type_names(type_names, query, namespace: inference.current_type_name, expand_aliases: true)
@@ -126,7 +126,7 @@ module Marmennill::Lightweight
 
       # Instance var or class var
       if Resolver.instance_var_name?(token) || Resolver.class_var_name?(token)
-        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
+        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
           type_names = Resolver.class_var_name?(token) ? inference.types_for_class_var(token) : inference.types_for_instance_var(token)
           unless type_names.empty?
             locs = locations_for_type_names(type_names, query, namespace: inference.current_type_name, expand_aliases: true)
@@ -138,7 +138,7 @@ module Marmennill::Lightweight
 
       # Local, parameter, self-call, or top-level call
       if Resolver.local_name?(token)
-        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
+        if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
           local_types = inference.types_for(token, at_cursor: true)
           unless local_types.empty?
             locs = locations_for_type_names(local_types, query, namespace: inference.current_type_name, expand_aliases: true)
@@ -160,7 +160,7 @@ module Marmennill::Lightweight
     end
 
     private def resolve_type_or_constant(type_token : String, start_index : Int32, query : Query) : {Array(LSP::Location)?, String}
-      inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
+      inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
       namespace = inference.try(&.current_type_name)
       resolved = query.resolve_type_name(type_token, namespace: namespace)
       return {nil, "unknown type '#{type_token}'"} unless resolved
@@ -196,7 +196,7 @@ module Marmennill::Lightweight
     end
 
     private def locations_for_method_return(receiver : String, method_name : String, analysis_column : Int32, query : Query) : Array(LSP::Location)?
-      type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query, filename: @filename)
+      type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query, filename: @filename, read_source: @read_source)
       block_call = call && call.name == method_name && (call.block || call.block_arg)
       type_names = ["::"] if call && call.name == method_name && !call.obj && (call.global? || type_names.empty?)
       return nil if type_names.empty?
@@ -228,37 +228,45 @@ module Marmennill::Lightweight
                     found
                   end
 
-        methods.each do |method|
-          if method.name == "new" && method.class_method && method.return_type.nil?
-            collected << type_name unless collected.includes?(type_name)
-            next
-          end
-          inferred = [] of String
-          if call && inference && call.name == method_name
-            specialize = inference.specialize_call_return?(method, call, type_name)
-            source_res = methods.size == 1 && method.return_type.nil?
-            if specialize || source_res
-              inferred = specialize ? inference.method_return_types(method, call, type_name) : [] of String
-              if inferred.empty? && source_res
-                inferred = inference.source_call_return_types(method, call, type_name, @read_source)
-              end
-            end
-          end
-          if !inferred.empty?
-            inferred.each { |t| collected << t unless collected.includes?(t) }
-          elsif rt = method.return_type
-            ns = method.original_owner || method.owner
-            TypeUtils.expand_type_names(rt).each do |part|
-              resolved_part = (part == "self" ? type_name : query.resolve_type_name_deep(part, ns, method.free_vars, preserve_root: true))
-              collected << resolved_part unless collected.includes?(resolved_part)
-            end
-          end
-        end
+        active_call = call if call && call.name == method_name
+        collect_method_return_types(collected, methods, type_name, active_call, inference, query, include_untyped_new: true)
       end
 
       return nil if collected.empty?
       ns = inference.try(&.current_type_name)
       locations_for_type_names(collected, query, namespace: ns, expand_aliases: true)
+    end
+
+    private def collect_method_return_types(
+      collected : Array(String),
+      methods : Array(MethodInfo),
+      receiver_type : String,
+      call : Crystal::Call?,
+      inference : Inference?,
+      query : Query,
+      *,
+      include_untyped_new : Bool = false,
+    ) : Nil
+      methods.each do |method|
+        if include_untyped_new && method.name == "new" && method.class_method && method.return_type.nil?
+          collected << receiver_type unless collected.includes?(receiver_type)
+          next
+        end
+        inferred = if call && inference
+                     inference.call_site_return_types(method, call, receiver_type, @read_source, single_method: methods.size == 1)
+                   else
+                     [] of String
+                   end
+        if !inferred.empty?
+          inferred.each { |type_name| collected << type_name unless collected.includes?(type_name) }
+        elsif return_type = method.return_type
+          ns = method.original_owner || method.owner
+          TypeUtils.expand_type_names(return_type).each do |part|
+            resolved_part = part == "self" ? receiver_type : query.resolve_type_name_deep(part, ns, method.free_vars, preserve_root: true)
+            collected << resolved_part unless collected.includes?(resolved_part)
+          end
+        end
+      end
     end
 
     private def top_level_return_types(method_name : String, query : Query) : Array(String)
@@ -272,15 +280,14 @@ module Marmennill::Lightweight
 
     private def type_defs_for_binary_operator(op_call : Resolver::OperatorCall, matches : Array({String, Array(MethodInfo)}), query : Query) : {Array(LSP::Location)?, String}
       collected = [] of String
-      matches.each do |_, methods|
-        methods.each do |m|
-          if rt = m.return_type
-            TypeUtils.expand_type_names(rt).each { |t| collected << (t == "self" ? m.owner : t) }
-          end
-        end
+      inference = op_call.inference
+      call = op_call.index_call || Crystal::Call.new(op_call.receiver, op_call.name, [op_call.argument]).at(op_call.location)
+      matches.each do |receiver_type, methods|
+        collect_method_return_types(collected, methods, receiver_type, call, inference, query)
       end
       return {nil, "unresolved binary operator return"} if collected.empty?
-      locs = locations_for_type_names(collected, query, expand_aliases: true)
+      ns = inference.try(&.current_type_name)
+      locs = locations_for_type_names(collected, query, namespace: ns, expand_aliases: true)
       {locs, locs ? "resolved operator typeDefinition" : "no operator return declarations"}
     end
 
@@ -303,7 +310,7 @@ module Marmennill::Lightweight
       target_arms = non_nil.empty? ? arms : non_nil
 
       locations = [] of LSP::Location
-      seen_keys = Set({String, Int32}).new
+      seen_keys = Set({String, Int32, Int32, Int32, Int32}).new
       lines_cache = {} of String => Array(String)
 
       type_params = generic_type_params(namespace)
@@ -363,7 +370,7 @@ module Marmennill::Lightweight
 
     private def declarations_for_exact_type(resolved : String, type_info : TypeInfo, query : Query) : Array(LSP::Location)?
       locations = [] of LSP::Location
-      seen_keys = Set({String, Int32}).new
+      seen_keys = Set({String, Int32, Int32, Int32, Int32}).new
       lines_cache = {} of String => Array(String)
       append_type_locations(resolved, type_info, query, locations, seen_keys, lines_cache)
       locations.empty? ? nil : locations
@@ -374,7 +381,7 @@ module Marmennill::Lightweight
       type_info : TypeInfo,
       query : Query,
       locations : Array(LSP::Location),
-      seen_keys : Set({String, Int32}),
+      seen_keys : Set({String, Int32, Int32, Int32, Int32}),
       lines_cache : Hash(String, Array(String)),
     ) : Nil
       name_size = resolved.partition('(').first.rpartition("::").last.size
@@ -386,15 +393,22 @@ module Marmennill::Lightweight
           end
         end
       end
-      if spans.empty?
-        if span = DetachedSpan.from_location(type_info.name_location || type_info.location, name_size)
-          spans << span
-        end
+      if span = DetachedSpan.from_location(type_info.name_location || type_info.location, name_size)
+        # A scoped reopening can be reachable without the generic head
+        # appearing in the scoped declaration list. Keep both full ranges.
+        spans << span unless spans.includes?(span)
       end
       spans.each do |span|
-        next unless File.file?(span.file)
+        unless lines_cache.has_key?(span.file)
+          source = span.file == @file_uri.decoded_path ? @source : @read_source.try(&.call(span.file))
+          if source
+            lines_cache[span.file] = source.lines
+          elsif !File.file?(span.file)
+            next
+          end
+        end
         loc = span.to_lsp_location(lines_cache)
-        key = {loc.uri, loc.range.start.line}
+        key = {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character}
         next unless seen_keys.add?(key)
         locations << loc
       end

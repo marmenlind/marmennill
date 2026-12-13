@@ -20,16 +20,33 @@ module Marmennill::Lightweight
 
     # Computes the definitions and their miss reason in a single pass, so
     # that workspace logging does not double the cost of a miss.
-    def self.definitions_and_reason(source : String, file_uri : URI, line_number : Int32, column_number : Int32, query : Query?, scope : Proc(Set(String))? = nil, *, filename : String? = nil) : {Array(LSP::Location)?, String}
-      new(source, file_uri, line_number, column_number, query, scope, filename).definitions_or_reason
+    def self.definitions_and_reason(source : String, file_uri : URI, line_number : Int32, column_number : Int32, query : Query?, scope : Proc(Set(String))? = nil, *, filename : String? = nil, read_source : Proc(String, String?)? = nil, ast : Crystal::ASTNode? = nil) : {Array(LSP::Location)?, String}
+      new(source, file_uri, query, scope, filename, parsed_ast: ast, read_source: read_source).definitions_or_reason(line_number, column_number)
     end
 
-    def initialize(@source : String, @file_uri : URI, @line_number : Int32, @column_number : Int32, @query : Query?, @scope : Proc(Set(String))? = nil, @filename : String? = nil)
+    # References need the selected declarations before LSP range conversion
+    # loses owner, overload and method side.
+    @method_targets : Array(DetachedSymbolId)?
+
+    def method_targets_at(line, column)
+      targets = @method_targets = [] of DetachedSymbolId
+      definitions_or_reason(line, column)
+      targets
+    ensure
+      @method_targets = nil
     end
 
-    def definitions_or_reason : {Array(LSP::Location)?, String}
-      lines = @source.lines(chomp: false)
-      line = lines[@line_number]?
+    @line_number = 0
+    @column_number = 0
+    @lines : Array(String)
+    @mask : SourceMask?
+
+    def initialize(@source : String, @file_uri : URI, @query : Query?, @scope : Proc(Set(String))? = nil, @filename : String? = nil, *, lines : Array(String)? = nil, @parsed_ast : Crystal::ASTNode? = nil, @read_source : Proc(String, String?)? = nil)
+      @lines = lines || @source.lines(chomp: false)
+    end
+
+    def definitions_or_reason(@line_number : Int32, @column_number : Int32) : {Array(LSP::Location)?, String}
+      line = @lines[@line_number]?
       return {nil, "no line at cursor"} unless line
 
       # `require "uri"` — jump to the required file.
@@ -46,9 +63,9 @@ module Marmennill::Lightweight
       end
 
       span = Resolver.token_span(line, @column_number)
-      mask = SourceMask.new(@source)
+      mask = @mask ||= SourceMask.new(@source)
       if query = @query
-        if op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, query, mask, allow_preceding: span.nil?, filename: @filename)
+        if op_result = Resolver.binary_operator_at_cursor(@source, line, @line_number, @column_number, query, mask, allow_preceding: span.nil?, filename: @filename, ast: @parsed_ast, read_source: @read_source)
           return binary_operator_definitions(op_result[0], op_result[1])
         end
       end
@@ -85,7 +102,7 @@ module Marmennill::Lightweight
       end
 
       if token == "super"
-        method = @query.try { |query| Resolver.super_at(@source, @line_number, start_index, query, filename: @filename) }
+        method = @query.try { |query| Resolver.super_at(@source, @line_number, start_index, query, filename: @filename, ast: @parsed_ast) }
         locations = method.try { |target| build_locations([target]) }
         return {locations, locations ? "resolved super" : "no matching ancestor method"}
       end
@@ -103,21 +120,21 @@ module Marmennill::Lightweight
 
       if Resolver.local_name?(token)
         cursor = Crystal::Location.new(@file_uri.decoded_path, @line_number + 1, start_index + 1)
-        finder = DeclarationAtCursor.new(token, cursor, lines)
+        finder = DeclarationAtCursor.new(token, cursor, @lines)
         parsed_ast.accept(finder)
         if declaration = finder.method_declaration
-          range = Utils.lsp_range(lines, cursor, declaration.name_size)
+          range = Utils.lsp_range(@lines, cursor, declaration.name_size)
           return {[LSP::Location.new(uri: @file_uri.to_s, range: range)], "resolved method declaration"}
         end
         if location = finder.location
-          range = Utils.lsp_range(lines, location, token.size)
+          range = Utils.lsp_range(@lines, location, token.size)
           return {[LSP::Location.new(uri: @file_uri.to_s, range: range)], "resolved local"}
         end
 
         # A bare method name may be a self-call: resolve it against the
         # enclosing type before falling back to top-level methods.
         if query = @query
-          if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
+          if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, ast: @parsed_ast, read_source: @read_source)
             if type_names = inference.self_types[0]?
               unless type_names.empty?
                 call = Resolver.call_at(inference, @line_number + 1, start_index + 1)
@@ -154,26 +171,27 @@ module Marmennill::Lightweight
     end
 
     private def locations_for_method(receiver : String, method_name : String, analysis_column : Int32, query : Query) : Array(LSP::Location)?
-      type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query, filename: @filename)
+      type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query, filename: @filename, ast: @parsed_ast, read_source: @read_source)
       return if type_names.empty?
 
-      exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, method_name, call, inference, query)
+      effective_name = !method_name.ends_with?("=") && call.try(&.name) == "#{method_name}=" ? "#{method_name}=" : method_name
+      exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, effective_name, call, inference, query)
       enclosing_name = receiver == "self" ? inference.try(&.current_def).try(&.name) : nil
       method_infos = type_names.flat_map do |type_name|
         virtual = !exact_types.includes?(type_name)
         found = query.dispatch_methods(
           type_name,
-          method_name,
+          effective_name,
           class_method: class_method,
           virtual: virtual,
           enclosing_def_name: enclosing_name,
         ) do |candidates, owner|
-          call && inference && call.name == method_name ? inference.applicable_methods(candidates, owner, call) : candidates
+          call && inference && call.name == effective_name ? inference.applicable_methods(candidates, owner, call) : candidates
         end
-        if found.empty? && !method_name.ends_with?("=")
+        if found.empty? && !effective_name.ends_with?("=")
           found = query.dispatch_methods(
             type_name,
-            "#{method_name}=",
+            "#{effective_name}=",
             class_method: class_method,
             virtual: virtual,
             enclosing_def_name: enclosing_name,
@@ -185,7 +203,12 @@ module Marmennill::Lightweight
       return locations if locations
 
       matches = def_infos.select do |info|
-        type_names.includes?(info.owner) && info.class_method == class_method && info.definition.name == method_name
+        type_names.includes?(info.owner) && info.class_method == class_method && info.definition.name == effective_name
+      end
+      if targets = @method_targets
+        matches.each do |info|
+          DetachedSymbolId.for_def(info.definition, info.owner || "::", info.class_method).try { |id| targets << id }
+        end
       end
       build_locations(matches.map(&.definition))
     end
@@ -195,8 +218,8 @@ module Marmennill::Lightweight
       # `Workspace` inside `Marmennill::Controller` jumps to the type's
       # indexed definition in another file.
       if query = @query
-        col = analysis_column >= 0 ? analysis_column : PositionUtils.utf16_to_char_index(@source.lines(chomp: false)[@line_number]? || "", @column_number)
-        if inference = Inference.for(@source, @line_number + 1, col + 1, query, filename: @filename)
+        col = analysis_column >= 0 ? analysis_column : PositionUtils.utf16_to_char_index(@lines[@line_number]? || "", @column_number)
+        if inference = Inference.for(@source, @line_number + 1, col + 1, query, filename: @filename, ast: @parsed_ast, read_source: @read_source)
           if resolved = query.resolve_type_name(type_name, namespace: inference.current_type_name)
             if type_info = query.find_type(resolved)
               if declarations = query.type_declarations(resolved, @scope)
@@ -227,6 +250,12 @@ module Marmennill::Lightweight
     # is never declared, falls back to the definition of its type, which is
     # what hover shows.
     private def locations_for_instance_var(var_name : String, analysis_column : Int32 = -1) : Array(LSP::Location)?
+      cursor = Crystal::Location.new(@file_uri.decoded_path, @line_number + 1, analysis_column + 1)
+      finder = RecordFieldAt.new(var_name, cursor)
+      parsed_ast.accept(finder)
+      if field = finder.field
+        return named_location(field.location, field.name.size).try { |target| [target] }
+      end
       if location = visit_ivar_declarations(parsed_ast, var_name)
         if target = named_location(location, var_name.size)
           return [target]
@@ -234,8 +263,8 @@ module Marmennill::Lightweight
       end
 
       if query = @query
-        col = analysis_column >= 0 ? analysis_column : PositionUtils.utf16_to_char_index(@source.lines(chomp: false)[@line_number]? || "", @column_number)
-        if inference = Inference.for(@source, @line_number + 1, col + 1, query, filename: @filename)
+        col = analysis_column >= 0 ? analysis_column : PositionUtils.utf16_to_char_index(@lines[@line_number]? || "", @column_number)
+        if inference = Inference.for(@source, @line_number + 1, col + 1, query, filename: @filename, ast: @parsed_ast, read_source: @read_source)
           type_names = if Resolver.class_var_name?(var_name)
                          inference.types_for_class_var(var_name)
                        else
@@ -299,6 +328,33 @@ module Marmennill::Lightweight
       nil
     end
 
+    private class RecordFieldAt < Crystal::Visitor
+      getter field : Crystal::Var?
+
+      def initialize(@name : String, @cursor : Crystal::Location)
+      end
+
+      def visit_any(node)
+        @cursor.between?(node.location, node.end_location || node.location)
+      end
+
+      def visit(node : Crystal::ClassDef | Crystal::ModuleDef | Crystal::EnumDef)
+        @field = nil
+        true
+      end
+
+      def visit(node : Crystal::Call)
+        if (block = node.block) && @cursor.between?(block.body.location, block.body.end_location) && Lightweight.record_type_path(node)
+          @field = node.args.compact_map(&.as?(Crystal::TypeDeclaration).try(&.var.as?(Crystal::Var))).find { |var| "@#{var.name}" == @name }
+        end
+        true
+      end
+
+      def visit(node : Crystal::ASTNode)
+        true
+      end
+    end
+
     private class SelectAt < Crystal::Visitor
       getter node : Crystal::Select?
 
@@ -353,6 +409,8 @@ module Marmennill::Lightweight
         methods = query.top_level_methods.select(&.name.==(method_name))
         if method_name == "raise" && inference && (overload = stdlib_raise_overload(methods, inference, column, query))
           methods = [overload]
+        elsif inference && methods.size > 1 && (call = Resolver.call_at(inference, @line_number + 1, column + 1)) && call.name == method_name
+          methods = inference.applicable_methods(methods, "::", call)
         end
         method_locations = build_locations(methods)
         return method_locations if method_locations
@@ -360,6 +418,11 @@ module Marmennill::Lightweight
 
       matches = def_infos.select do |info|
         info.owner.nil? && info.definition.name == method_name
+      end
+      if targets = @method_targets
+        matches.each do |info|
+          DetachedSymbolId.for_def(info.definition, info.owner || "::", info.class_method).try { |id| targets << id }
+        end
       end
       build_locations(matches.map(&.definition))
     end
@@ -512,6 +575,9 @@ module Marmennill::Lightweight
 
     private def build_locations(definitions) : Array(LSP::Location)?
       locations = definitions.compact_map do |definition|
+        if (targets = @method_targets) && definition.is_a?(MethodInfo)
+          DetachedSymbolId.for_method(definition).try { |id| targets << id }
+        end
         size = definition.name_size.zero? ? definition.name.size : definition.name_size
         finish = definition.name_end_location if definition.responds_to?(:name_end_location)
         if name = definition.name_location
@@ -527,7 +593,12 @@ module Marmennill::Lightweight
     private def named_location(location : Crystal::Location?, size : Int32, finish : Crystal::Location? = nil) : LSP::Location?
       return unless location
       finish ||= Crystal::Location.new(location.filename, location.line_number, location.column_number + size - 1)
-      Utils.definition_location(location, finish)
+      # Overlay locations refer to the open buffer, which may have moved
+      # the declaration onto a different line from the file on disk.
+      if file = location.original_filename
+        lines = file == @file_uri.decoded_path ? @lines : @read_source.try(&.call(file)).try(&.lines)
+      end
+      Utils.definition_location(location, finish, lines)
     end
 
     private def def_infos : Array(DefInfo)
@@ -589,8 +660,6 @@ module Marmennill::Lightweight
 
     # A single definitions request can walk defs, type defs and ivar
     # declarations: parse the source once and reuse the AST.
-    @parsed_ast : Crystal::ASTNode? = nil
-
     private def parsed_ast : Crystal::ASTNode
       @parsed_ast ||= begin
         parser = Crystal::Parser.new(@source)

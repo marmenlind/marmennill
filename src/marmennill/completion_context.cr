@@ -101,14 +101,21 @@ class Marmennill::CompletionContext
     nil
   end
 
+  # Filter only by the characters already typed. The replacement can
+  # additionally cover an existing suffix to the right of the cursor.
+  def typed_fragment : String
+    @line[@replace_start...@cursor]? || ""
+  end
+
   def analysis_prefix : String
     @line[0...@analysis_column]
   end
 
-  def completion_range(line_number : Int32) : LSP::Range
+  def completion_range(line_number : Int32, *, include_suffix : Bool = false) : LSP::Range
+    finish = include_suffix ? identifier_fragment_bounds.last : @replace_end
     LSP::Range.new(
       start: LSP::Position.new(line: line_number, character: PositionUtils.char_to_utf16_index(@line, @replace_start)),
-      end: LSP::Position.new(line: line_number, character: PositionUtils.char_to_utf16_index(@line, @replace_end)),
+      end: LSP::Position.new(line: line_number, character: PositionUtils.char_to_utf16_index(@line, finish)),
     )
   end
 

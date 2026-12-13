@@ -4,6 +4,29 @@ module Marmennill::Lightweight
     alias YieldSite = Tuple(Crystal::Location?, String)
     @active_yield_bodies : Set(YieldSite)?
 
+    private def yield_result_types : Array(String)
+      return @result_yield_types.not_nil! if @result_yield_types
+      restriction = @current_def.try(&.block_arg.try(&.restriction))
+      return [] of String unless restriction
+      namespace = @current_type_name
+      if restriction.is_a?(Crystal::ProcNotation)
+        output = restriction.output.try(&.to_s)
+      else
+        template = restriction.to_s
+        if expanded = @query.resolve_alias_target(template, namespace: namespace)
+          template, namespace = expanded
+        end
+        output = if template.includes?(" ->") || template.starts_with?("->")
+                   Contracts.split_proc_restriction(template).try(&.[1])
+                 else
+                   TypeUtils.generic_type_arguments(template, "Proc", nil).try(&.last?)
+                 end
+      end
+      return [] of String unless output && !output.empty? && output != "_"
+      return ["Nil"] if output.in?("Void", "::Void")
+      specialized_body_types(output) || resolve_type_names(TypeUtils.expand_type_names(output), namespace)
+    end
+
     private def inferred_yield_inputs(body : String, receiver : String, method : MethodInfo, call : Crystal::Call, class_method : Bool) : Array(Array(String))
       active = @active_yield_bodies ||= Set(YieldSite).new
       return [] of Array(String) unless active.add?(site = {method.location, body})
@@ -62,6 +85,11 @@ module Marmennill::Lightweight
           collect_yield_inputs(node.else, collected)
           restore_state(base_state)
         end
+        if branch_exits?(node.then) && !branch_exits?(node.else)
+          apply_yield_condition(node.cond, truthy: !then_truthy)
+        elsif branch_exits?(node.else) && !branch_exits?(node.then)
+          apply_yield_condition(node.cond, truthy: then_truthy)
+        end
       when Crystal::Call
         if block = node.block
           saved_locals = @local_types.dup
@@ -70,21 +98,20 @@ module Marmennill::Lightweight
           @local_types = saved_locals
         end
       when Crystal::Yield
-        node.exps.each_with_index do |exp, index|
-          types = yield_value_types(exp)
-          if existing = collected[index]?
-            collected[index] = existing | types
-          else
-            while collected.size < index
-              collected << [] of String
-            end
-            collected << types
+        inputs = node.exps.map { |exp| yield_value_types(exp) }
+        if collected.empty?
+          collected.concat(inputs)
+        else
+          collected.map_with_index! do |previous, i|
+            incoming = inputs[i]?
+            incoming && !incoming.empty? && !previous.empty? ? previous | incoming : [] of String
           end
         end
       end
     end
 
     private def apply_yield_condition(cond : Crystal::ASTNode, *, truthy : Bool) : Nil
+      cond = cond.single_expression
       if cond.is_a?(Crystal::Assign) && (var = cond.target.as?(Crystal::Var))
         @local_types[var.name] = yield_value_types(cond.value)
       elsif cond.is_a?(Crystal::And) && truthy

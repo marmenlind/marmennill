@@ -1,9 +1,234 @@
 require "spec"
+require "../progress_client"
 require "file_utils"
 require "../../src/marmennill/requires"
 require "../../src/marmennill/main"
 
+private def compile_reference_fixture(workspace, server, entry, project)
+  server.enable_progress_for_test
+  summary = workspace.compile(server, entry, ignore_diagnostics: true).not_nil!
+  snapshot = project.snapshot.not_nil!
+  summary.snapshot_id.should eq(snapshot.id)
+  snapshot.generation.mode.full_semantic?.should be_true
+  project.detached_snapshot.should be(snapshot.detached_snapshot)
+end
+
 describe Marmennill::Lightweight::References do
+  it "keeps method references in their select arm and follows live sources" do
+    declarations = <<-CRYSTAL
+      class LiveProbe
+        def renamed_select_probe
+          1
+        end
+      end
+
+      class OtherProbe
+        def renamed_select_probe
+          2
+        end
+      end
+      CRYSTAL
+    calls = <<-CRYSTAL
+      require "./declarations"
+      require "./compiled"
+
+      channel = Channel(Int32).new(1)
+      receiver = LiveProbe.new
+      receiver.renamed_select_probe
+      select
+      when channel.receive
+        receiver = OtherProbe.new
+        receiver.renamed_select_probe
+      when channel.send(1)
+        receiver.renamed_select_probe
+      else
+        receiver.renamed_select_probe
+      end
+      CRYSTAL
+    compiled = <<-CRYSTAL
+      require "./declarations"
+
+      def cross_file_probe
+        receiver = LiveProbe.new
+        receiver.renamed_select_probe
+      end
+      puts cross_file_probe
+      CRYSTAL
+
+    dir = File.join(Dir.tempdir, "marmennill_select_refs_#{Random::Secure.hex(6)}")
+    FileUtils.mkdir_p(File.join(dir, "src"))
+    begin
+      declarations_uri = URI.parse("file://#{dir}/src/declarations.cr")
+      calls_uri = URI.parse("file://#{dir}/src/main.cr")
+      compiled_uri = URI.parse("file://#{dir}/src/compiled.cr")
+      extra_uri = URI.parse("file://#{dir}/src/nested/extra.cr")
+      File.write(File.join(dir, "shard.yml"), "name: select_refs\ntargets:\n  select_refs:\n    main: src/main.cr\n")
+      File.write(declarations_uri.decoded_path, declarations)
+      File.write(calls_uri.decoded_path, calls)
+      File.write(compiled_uri.decoded_path, compiled)
+      Marmennill::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
+      [{declarations_uri, declarations}, {calls_uri, calls}].each do |uri, source|
+        workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+          text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source),
+        ))
+      end
+
+      check = ->(cursor : {URI, Int32, Int32}, declaration : {URI, Int32, Int32}, uses : Array({URI, Int32, Int32})) do
+        uri, line, col = cursor
+        {false, true}.each do |include_declaration|
+          result = workspace.references(server, uri, LSP::Position.new(line: line, character: col), include_declaration: include_declaration)
+          actual = result.map { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} }
+          expected = include_declaration ? uses + [declaration] : uses
+          actual.should eq(expected.map { |u, l, c| {u.to_s, l, c, l, c + "renamed_select_probe".size} }.sort)
+        end
+      end
+      declaration = {declarations_uri, 1, 6}
+      other_declaration = {declarations_uri, 7, 6}
+      live_calls = [{calls_uri, 5, 9}, {calls_uri, 11, 11}, {calls_uri, 13, 11}]
+      compiled_call = {compiled_uri, 4, 11}
+      checks = -> {
+        ([declaration] + live_calls).each do |cursor|
+          check.call(cursor, declaration, live_calls + [compiled_call])
+        end
+        check.call({calls_uri, 9, 11}, other_declaration, [{calls_uri, 9, 11}])
+      }
+
+      checks.call
+      project = workspace.projects.first
+      compile_reference_fixture(workspace, server, calls_uri, project)
+      project.detached_snapshot.not_nil!.resolved_edges.any? { |edge| edge.from_file == compiled_uri.decoded_path && edge.target.name == "renamed_select_probe" }.should be_true
+      checks.call
+
+      change = ->(source : String, version : Int32) do
+        workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+          text_document: LSP::VersionedTextDocumentIdentifier.new(uri: calls_uri.to_s, version: version),
+          content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: source)],
+        ))
+      end
+      change.call("\n" + calls, 2)
+      check.call(declaration, declaration, live_calls.map { |uri, line, col| {uri, line + 1, col} } + [compiled_call])
+      change.call(calls, 3)
+
+      FileUtils.mkdir_p(File.dirname(extra_uri.decoded_path))
+      File.write(extra_uri.decoded_path, compiled.sub("./declarations", "../declarations"))
+      check.call(declaration, declaration, live_calls + [compiled_call, {extra_uri, 4, 11}])
+      File.delete(extra_uri.decoded_path)
+      check.call(declaration, declaration, live_calls + [compiled_call])
+
+      File.write(compiled_uri.decoded_path, compiled.sub("LiveProbe", "OtherProbe"))
+      check.call(declaration, declaration, live_calls)
+      check.call(other_declaration, other_declaration, [{calls_uri, 9, 11}, compiled_call])
+
+      File.write(compiled_uri.decoded_path, "\n" + compiled)
+      check.call(declaration, declaration, live_calls + [{compiled_uri, 5, 11}])
+
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: compiled_uri.to_s, language_id: "crystal", version: 1, text: compiled),
+      ))
+      check.call(declaration, declaration, live_calls + [compiled_call])
+      workspace.close_document(server, LSP::DidCloseTextDocumentParams.new(
+        text_document: LSP::TextDocumentIdentifier.new(uri: compiled_uri.to_s),
+      ))
+      check.call(declaration, declaration, live_calls + [{compiled_uri, 5, 11}])
+
+      File.delete(compiled_uri.decoded_path)
+      check.call(declaration, declaration, live_calls)
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "keeps written aliases and qualified segments tied to their own declarations across edits" do
+    declarations = <<-CRYSTAL
+      module ::East
+        class Origin
+          class Leaf
+          end
+        end
+        alias Pick = Origin
+        Pick.new
+        Pick::Leaf.new
+      end
+      CRYSTAL
+    uses = <<-CRYSTAL
+      require "./east"
+      module West
+        class Origin
+          class Leaf
+          end
+        end
+        alias Pick = Origin
+        Pick.new
+        ::East::Pick.new
+        East::
+          Pick.new
+        class Leaf
+        end
+        class Reader(T) < ::East::Origin
+          Leaf.new
+        end
+      end
+      CRYSTAL
+
+    dir = File.join(Dir.tempdir, "marmennill_alias_refs_#{Random::Secure.hex(6)}")
+    FileUtils.mkdir_p(File.join(dir, "src"))
+    begin
+      east = URI.parse("file://#{dir}/src/east.cr")
+      west = URI.parse("file://#{dir}/src/main.cr")
+      File.write(File.join(dir, "shard.yml"), "name: alias_refs\ntargets:\n  alias_refs:\n    main: src/main.cr\n")
+      File.write(east.decoded_path, declarations)
+      File.write(west.decoded_path, uses)
+
+      Marmennill::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
+      project = workspace.projects.first
+      { {east, declarations}, {west, uses} }.each do |uri, source|
+        workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+          text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source),
+        ))
+      end
+
+      check = ->(declaration : {URI, Int32, Int32}, occurrences : Array({URI, Int32, Int32}), length : Int32) do
+        ([declaration] + occurrences).each do |uri, line, col|
+          {false, true}.each do |include_declaration|
+            result = workspace.references(server, uri, LSP::Position.new(line: line, character: col), include_declaration: include_declaration)
+            actual = result.map { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} }
+            expected = include_declaration ? [declaration] + occurrences : occurrences
+            actual.should eq(expected.map { |u, l, c| {u.to_s, l, c, l, c + length} }.sort), "#{uri}:#{line + 1}:#{col + 1}, includeDeclaration=#{include_declaration}"
+          end
+        end
+      end
+
+      {false, true}.each do |compiled|
+        if compiled
+          compile_reference_fixture(workspace, server, west, project)
+        end
+        check.call({east, 5, 8}, [{east, 6, 2}, {east, 7, 2}, {west, 8, 10}, {west, 10, 4}], 4)
+        check.call({west, 6, 8}, [{west, 7, 2}], 4)
+        check.call({east, 0, 9}, [{west, 8, 4}, {west, 9, 2}, {west, 13, 22}], 4)
+        check.call({east, 1, 8}, [{east, 5, 15}, {west, 13, 28}], 6)
+        check.call({east, 2, 10}, [{east, 7, 8}, {west, 14, 4}], 4)
+      end
+
+      changed = "\n" + declarations.sub("alias Pick = Origin", "alias Pick = ::West::Origin").sub("Pick.new", "Origin.new")
+      workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+        text_document: LSP::VersionedTextDocumentIdentifier.new(uri: east.to_s, version: 2),
+        content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: changed)],
+      ))
+      check.call({east, 6, 8}, [{east, 8, 2}, {west, 8, 10}, {west, 10, 4}], 4)
+      check.call({west, 6, 8}, [{west, 7, 2}], 4)
+      check.call({east, 1, 9}, [{west, 8, 4}, {west, 9, 2}, {west, 13, 22}], 4)
+      check.call({east, 2, 8}, [{east, 7, 2}, {west, 13, 28}], 6)
+      check.call({east, 3, 10}, [{west, 14, 4}], 4)
+      check.call({west, 3, 10}, [{east, 8, 8}], 4)
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   it "enforces includeDeclaration algebra, unpacked block args, and zero-duplicate output" do
     src = <<-'CRYSTAL'
     def demo(pairs : Array({Int32, Int32}))
@@ -114,11 +339,54 @@ describe Marmennill::Lightweight::References do
       ex = expect_raises(LSP::Exception) do
         Marmennill::Lightweight::References.references(
           src_caller, URI.parse("file://#{f_caller}"), call_line, call_col, query, nil, files_map,
-          include_declaration: true, cancelled: ->{ true }, fallback_files: files_map
+          include_declaration: true, cancelled: -> { true }, fallback_files: files_map
         )
       end
       ex.code.should eq(LSP::ErrorCodes::RequestCancelled)
     ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "finds callers when references is invoked on an overloaded generic def header" do
+    source = <<-CRYSTAL
+      module DB
+        class Pool(T)
+          def initialize(@value : T)
+          end
+
+          def checkout : T
+            @value
+          end
+
+          def checkout(&block : T ->)
+            connection = checkout
+            yield connection
+          end
+        end
+      end
+      CRYSTAL
+    dir = File.join(Dir.tempdir, "marmennill_generic_def_refs_#{Random::Secure.hex(6)}")
+    FileUtils.mkdir_p(File.join(dir, "src"))
+    begin
+      File.write(File.join(dir, "shard.yml"), "name: pool_lib\n")
+      file = File.join(dir, "src/pool.cr")
+      File.write(file, source)
+      Marmennill::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
+      uri = URI.parse("file://#{file}")
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source),
+      ))
+      lines = source.lines
+      header_line = lines.index!(&.includes?("def checkout : T"))
+      header_col = lines[header_line].index!("checkout")
+      call_line = lines.index!(&.includes?("connection = checkout"))
+      refs = workspace.references(server, uri, LSP::Position.new(line: header_line, character: header_col), include_declaration: true).not_nil!
+      refs.map(&.range.start.line).sort.should eq([header_line, call_line])
+    ensure
+      workspace.try(&.shutdown)
       FileUtils.rm_rf(dir)
     end
   end

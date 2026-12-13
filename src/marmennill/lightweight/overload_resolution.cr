@@ -122,7 +122,18 @@ module Marmennill::Lightweight
       arguments = call.args.map_with_index { |arg, i| {i, nil.as(String?), infer.call(arg)} }
       call.named_args.try &.each { |arg| arguments << {0, arg.name, infer.call(arg.value)} }
       domains = arguments.map(&.[2])
-      return matches if domains.any?(&.empty?)
+      if domains.any?(&.empty?)
+        return matches if strict || domains.all?(&.empty?)
+        known_depths = domains.flatten.uniq.to_h { |type| {type, type_hierarchy_depths(type)} }
+        pruned = matches.select do |method|
+          arguments.all? do |i, name, types|
+            next true if types.empty?
+            restriction = method.argument_for(i, name).try(&.restriction)
+            types.any? { |type| arg_specificity(type, known_depths[type], method, receiver, restriction) }
+          end
+        end
+        return pruned.empty? ? matches : pruned
+      end
       if domains.all? { |types| types.size == 1 }
         return rank_overloads(matches, receiver, arguments, domains.map(&.first), strict, fallback: !strict)
       end
@@ -181,7 +192,12 @@ module Marmennill::Lightweight
         end
       end
       best = candidates.max_of(&.[1])
-      candidates.compact_map { |method, score| method if score == best }
+      best_methods = candidates.compact_map { |method, score| method if score == best }
+      if best_methods.size > 1
+        best_methods.reject!(&.double_splat) if best_methods.any? { |method| !method.double_splat }
+        best_methods.reject!(&.args.any?(&.splat)) if best_methods.any? { |method| method.args.none?(&.splat) }
+      end
+      best_methods
     end
 
     private def narrower_restriction?(restriction : String?, other_restriction : String?, method : MethodInfo, other : MethodInfo) : Bool

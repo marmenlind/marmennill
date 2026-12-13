@@ -1,7 +1,5 @@
 require "../diagnostics"
 require "../compiler_queue"
-require "./cursor_visitor"
-require "./submodule_visitor"
 
 module Marmennill::Analysis
   {% if Fiber.has_constant?(:ExecutionContext) %}
@@ -89,11 +87,15 @@ module Marmennill::Analysis
     reply
   end
 
-  private def self.compile_in_slot(server : LSP::Server, sources : Array(Crystal::Compiler::Source), *, lib_path : String? = nil, file_overrides : Hash(String, String)? = nil, ignore_diagnostics = false, wants_doc = false, fail_fast = false, top_level = false, compiler_flags : Array(String) = [] of String, diagnostics : Diagnostics? = nil) : Crystal::Compiler::Result?
+  def self.compile_worker(sources, diagnostics : Diagnostics, **options)
+    compile_in_slot(nil, sources, **options, diagnostics: diagnostics)
+  end
+
+  private def self.compile_in_slot(server : LSP::Server?, sources : Array(Crystal::Compiler::Source), *, lib_path : String? = nil, file_overrides : Hash(String, String)? = nil, ignore_diagnostics = false, wants_doc = false, fail_fast = false, top_level = false, compiler_flags : Array(String) = [] of String, diagnostics : Diagnostics? = nil) : Crystal::Compiler::Result?
     reports = diagnostics || Diagnostics.new
     LSP::Log.info { "compiler_flags: #{compiler_flags}" }
 
-    reports.completed = true
+    reports.outcome = CompileOutcome::IncompleteAnalysis
     result = begin
       dev_null = File.open(File::NULL, "w")
       compiler = Crystal::Compiler.new
@@ -107,9 +109,7 @@ module Marmennill::Analysis
       compiler.flags = compiler_flags
 
       if (lib_path_override = lib_path)
-        path = Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER)
-        path.insert(0, lib_path_override)
-        compiler.crystal_path = Crystal::CrystalPath.new(path)
+        compiler.crystal_path = Crystal::CrystalPath.for_project(lib_path_override)
       end
 
       reply = begin
@@ -129,6 +129,11 @@ module Marmennill::Analysis
       dev_null.try &.close
     end
 
+    if failure = result.program.semantic_failure
+      reports.outcome = CompileOutcome::InternalFailure
+      LSP::Log.warn(exception: failure) { "Semantic analysis failed" }
+      return nil
+    end
     unless ignore_diagnostics
       result.program.requires.each do |path|
         reports.init_value("file://#{path}")
@@ -145,8 +150,16 @@ module Marmennill::Analysis
       end
     end
 
+    reports.outcome = if !result.program.error_stack.empty?
+                        CompileOutcome::RecoverableSourceErrors
+                      elsif top_level
+                        CompileOutcome::IncompleteAnalysis
+                      else
+                        CompileOutcome::CompleteSemantic
+                      end
     result
   rescue e : Exception
+    reports.try &.outcome = e.is_a?(Crystal::CodeError) ? CompileOutcome::RecoverableSourceErrors : CompileOutcome::InternalFailure
     if e.is_a?(Crystal::TypeException) || e.is_a?(Crystal::SyntaxException)
       LSP::Log.debug(exception: e) { "#{e}" }
       reports.try &.append_from_exception(e) unless ignore_diagnostics
@@ -156,7 +169,7 @@ module Marmennill::Analysis
     nil
   ensure
     # Propagate diagnostics to the client.
-    reports.try &.publish(server) unless ignore_diagnostics || diagnostics
+    reports.try &.publish(server) if server && !ignore_diagnostics && !diagnostics
   end
 
   # True when the error is located inside the stdlib's llvm wrapper, where the
@@ -168,135 +181,5 @@ module Marmennill::Analysis
     return false unless filename
 
     filename.to_s.includes?("/src/llvm/") || filename.to_s.includes?("\\src\\llvm\\")
-  end
-
-  # Return the node at the given *location*.
-  def self.node_at_cursor(result : Crystal::Compiler::Result, location : Crystal::Location) : Crystal::ASTNode?
-    nodes, _ = CursorVisitor.new(location).process(result)
-    nodes.last?
-  end
-
-  # Return the whole hierarchy of nodes at the given *location*.
-  def self.nodes_at_cursor(result : Crystal::Compiler::Result, location : Crystal::Location) : {Array(Crystal::ASTNode), Hash(String, {Crystal::Type?, Crystal::Location?})}
-    CursorVisitor.new(location).process(result)
-  end
-
-  record Definitions, node : Crystal::ASTNode, locations : Array({Crystal::Location, Crystal::Location})?
-
-  # Return the possible definition for the node at the given *location*.
-  def self.definitions_at_cursor(result : Crystal::Compiler::Result, location : Crystal::Location) : Definitions?
-    cursor_column = location.column_number
-    nodes, context = CursorVisitor.new(location).process(result)
-    nodes.last?.try { |node|
-      LSP::Log.debug { "Class of node at cursor: #{node.class} " }
-      locations = begin
-        if node.is_a? Crystal::Call
-          if (defs = node.target_defs)
-            defs.compact_map { |d|
-              next unless start_location = Utils.definition_origin(d.location) || d.name_location || d.end_location
-              {start_location, d.end_location || start_location}
-            }
-          elsif (expanded_macro = node.expanded_macro) && (start_location = expanded_macro.location)
-            [{start_location, expanded_macro.end_location || start_location}]
-          end
-        elsif node.is_a? Crystal::Require
-          location = node.location
-          filename = node.string
-          relative_to = location.try &.original_filename
-          filenames = result.program.find_in_path(filename, relative_to)
-          filenames.try &.map { |path|
-            location = Crystal::Location.new(
-              path,
-              line_number: 1,
-              column_number: 1
-            )
-            {location, location}
-          }
-        elsif node.is_a? Crystal::Path
-          Utils.locations_from_path(node, nodes, cursor_column: cursor_column, program: result.program)
-        elsif node.is_a? Crystal::Union
-          Utils.locations_from_union(node, nodes)
-        elsif node.is_a? Crystal::Var
-          if (definition = context[node.to_s]?)
-            _, location = definition
-            [{location, location}] if location
-          end
-        elsif node.is_a? Crystal::InstanceVar
-          if (ivar = context["self"]?.try &.[0].try &.lookup_instance_var? node.name)
-            if (location = ivar.location)
-              [{location, location}]
-            end
-          end
-        elsif node.is_a? Crystal::ClassVar
-          if (cvar = context["self"]?.try &.[0].try &.all_class_vars[node.name]?) # lookup_raw_class_var? node.name
-            if (location = cvar.location)
-              [{location, location}]
-            end
-          end
-        end
-      end
-
-      Definitions.new(node: node, locations: locations)
-    }
-  end
-
-  def self.all_defs(type, *, accumulator = [] of {String, Crystal::Def, Crystal::Type, Int32}, nesting = 0)
-    if type.is_a? Crystal::UnionType
-      # TODO: intersection instead of union
-      type.union_types.each { |t|
-        all_defs(t, accumulator: accumulator, nesting: nesting)
-      }
-      return accumulator.uniq &.[1]
-    end
-
-    type.defs.try &.each do |def_name, defs_with_metadata|
-      defs_with_metadata.each do |def_with_metadata|
-        definition = def_with_metadata.def
-        body = definition.body
-
-        next if body.is_a?(Crystal::Primitive) && body.name == "allocate"
-        next if def_name == "set_crystal_type_id"
-
-        accumulator << {def_name, definition, type, nesting}
-      end
-    end
-
-    type.parents.try &.each do |parent|
-      if type.responds_to? :instance_type
-        extends_self = type.instance_type == parent
-      end
-      self.all_defs(parent, accumulator: accumulator, nesting: extends_self ? nesting : nesting + 1)
-    end
-
-    accumulator
-  end
-
-  def self.all_macros(type, *, accumulator = [] of {String, Crystal::Macro, Crystal::Type, Int32}, nesting = 0)
-    if type.is_a? Crystal::UnionType
-      type.union_types.each { |t|
-        all_macros(t, accumulator: accumulator, nesting: nesting)
-      }
-      return accumulator.uniq &.[0]
-    end
-
-    type.macros.try &.each do |macro_name, macros|
-      macros.each do |macro_def|
-        accumulator << {macro_name, macro_def, type, nesting}
-      end
-    end
-
-    type.parents.try &.each do |parent|
-      self.all_macros(parent, accumulator: accumulator, nesting: nesting + 1)
-    end
-
-    accumulator
-  end
-
-  def self.all_submodules(result : Crystal::Compiler::Result, module_type : Crystal::Type) : Array(Crystal::ModuleType)
-    SubModuleVisitor.new(module_type).process_result(result)
-  end
-
-  def self.context_at(result : Crystal::Compiler::Result, location : Crystal::Location) : Hash(String, Crystal::Type)?
-    Crystal::ContextVisitor.new(location).process(result).contexts.try &.last?
   end
 end

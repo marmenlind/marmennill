@@ -18,9 +18,9 @@ module Marmennill::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 24_u8
+    FORMAT_VERSION = 27_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr dir.cr enumerable.cr exception.cr file.cr file_utils.cr hash.cr http.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
+    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr concurrent.cr dir.cr enumerable.cr exception.cr fiber.cr file.cr file_utils.cr hash.cr http.cr http/cookie.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr named_tuple.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/error.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
 
     def self.get : Index?
       snapshot[0]
@@ -58,7 +58,7 @@ module Marmennill::Lightweight
 
     # Loads the cached index, or generates it in the background. Safe to call
     # from the startup path.
-    def self.ensure_loaded
+    def self.ensure_loaded(*, scheduler : CompileScheduler? = nil)
       @@mutex.synchronize do
         return if @@loading
         @@loading = true
@@ -66,14 +66,28 @@ module Marmennill::Lightweight
 
       Marmennill::Analysis.run_background do
         begin
-          if index = load_from_cache
+          path = cache_path
+          if index = load_from_cache(path)
             publish(index)
             LSP::Log.info { "[prelude] loaded #{index.types.size} types from cache" }
           else
             available
             LSP::Log.info { "[prelude] generating prelude index (first run)..." }
-            if index = generate
-              save_to_cache(index)
+            dispatch = DiagnosticStore::DispatchSnapshot.new(0_u64, nil, [] of String,
+              {} of String => DiagnosticStore::DocumentVersion, ProjectSnapshot.next_id)
+            request = WorkerProtocol::AnalyzeRequest.new(:prelude, "", "", nil, dispatch.flags, false, true,
+              false, "", dispatch, {} of String => String, [] of {String, String})
+            result = if scheduler
+                       scheduler.supersede("prelude", dispatch.id)
+                       scheduler.run(gen_id: dispatch.id, priority: :interactive, coalesce_key: "prelude") do |cancel, client|
+                         client.run(request, cancel: cancel)
+                       end
+                     else
+                       WorkerClient.new.run(request)
+                     end
+            if bytes = result.try(&.prelude_bytes)
+              write_atomic(path, bytes)
+              next unless index = load_from_cache(path)
               publish(index)
               LSP::Log.info { "[prelude] generated and cached #{index.types.size} types" }
             end
@@ -146,6 +160,11 @@ module Marmennill::Lightweight
         index.top_level_methods << read_method(io, "::", has_macro: false)
       end
 
+      io.read_bytes(UInt32).times do
+        name = read_string(io)
+        io.read_bytes(UInt32).times { index.add_macro_source(name, read_optional_string(io)) }
+      end
+
       imports = {} of String => Array(String)
       io.read_bytes(UInt32).times do
         file = read_string(io)
@@ -160,7 +179,7 @@ module Marmennill::Lightweight
       nil
     end
 
-    private def self.save_to_cache(index : Index, path : String = cache_path)
+    def self.write_cache_bytes(index : Index) : Bytes
       io = IO::Memory.new
       io << MAGIC
       io.write_bytes(FORMAT_VERSION)
@@ -199,6 +218,14 @@ module Marmennill::Lightweight
       io.write_bytes(index.top_level_methods.size.to_u32)
       index.top_level_methods.each { |method| write_method(io, method, include_macro: false) }
 
+      macros = index.macro_sources
+      io.write_bytes((macros.try(&.size) || 0).to_u32)
+      macros.try &.each do |name, sources|
+        write_string(io, name)
+        io.write_bytes(sources.size.to_u32)
+        sources.each { |file| write_optional_string(io, file) }
+      end
+
       imports = index.imports
       io.write_bytes((imports.try(&.size) || 0).to_u32)
       imports.try &.each do |file, names|
@@ -207,11 +234,19 @@ module Marmennill::Lightweight
         names.each { |name| write_string(io, name) }
       end
 
-      temp_path = "#{path}.tmp"
-      File.write(temp_path, io.to_s)
+      io.to_slice
+    end
+
+    private def self.save_to_cache(index : Index, path : String = cache_path)
+      write_atomic(path, write_cache_bytes(index))
+    end
+
+    private def self.write_atomic(path, bytes)
+      temp_path = "#{path}.tmp.#{Process.pid}.#{Random::Secure.hex(4)}"
+      File.write(temp_path, bytes)
       File.rename(temp_path, path)
-    rescue ex
-      LSP::Log.warn(exception: ex) { "[prelude] cache save failed: #{ex.message}" }
+    ensure
+      File.delete?(temp_path) if temp_path
     end
 
     private def self.read_method(io : IO::Memory, owner : String, *, has_macro : Bool) : MethodInfo
@@ -237,7 +272,8 @@ module Marmennill::Lightweight
         macro: is_macro,
         free_vars: read_string_list(io),
         block_restriction: read_optional_string(io),
-        location: read_optional_location(io),
+        location: (location = read_optional_location(io)),
+        name_location: location,
         name_end_location: read_optional_location(io),
         double_splat: read_optional_arg(io),
         block_arg: read_optional_arg(io),
@@ -364,10 +400,8 @@ module Marmennill::Lightweight
       path = File.join(Dir.tempdir, "marmennill-prelude-#{Random::Secure.hex(8)}.cr")
       File.write(path, "puts \"hello\"\n")
       Marmennill::EnvironmentConfig.run
-      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      result = Marmennill::Analysis.compile(
-        server,
-        URI.parse("file://#{path}"),
+      result = Marmennill::Analysis.compile_worker(
+        [Crystal::Compiler::Source.new(path, File.read(path))], Diagnostics.new,
         top_level: true,
         ignore_diagnostics: true,
       )
@@ -391,14 +425,22 @@ module Marmennill::Lightweight
       end
     end
 
+    def self.generate_source_index_for_worker : Index?
+      generate_source_index
+    end
+
     private def self.generate_source_index : Index?
       indexes = [] of Index
       imports = {} of String => Array(String)
-      flags = Crystal::Program.new.flags
-      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
+      flags = Marmennill.default_crystal_flags.to_set
+      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |raw_entry|
+        path_entry = File.expand_path(raw_entry)
         platform = Crystal::CrystalPath.new([path_entry]).entries[1]?
-        stdlib_files = Dir.glob(File.join(path_entry, "**", "*.cr")).sort.reject do |file|
+        stdlib_files = Dir.glob(File.join(path_entry, "**", "*.cr")).reject do |file|
           file.includes?("/compiler/") || (file.starts_with?(File.join(path_entry, "lib_c") + "/") && !(platform && file.starts_with?(platform + "/")))
+        end.sort_by do |file|
+          rel = file.lchop(path_entry).lchop('/')
+          {rel.count('/'), rel}
         end
         merge_source_files(stdlib_files, indexes, imports, flags)
 
@@ -409,11 +451,11 @@ module Marmennill::Lightweight
     end
 
     private def self.generate_early_source_index : Index?
-      program = Crystal::Program.new
       indexes = [] of Index
       imports = {} of String => Array(String)
-      flags = program.flags
-      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |path_entry|
+      flags = Marmennill.default_crystal_flags.to_set
+      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |raw_entry|
+        path_entry = File.expand_path(raw_entry)
         files = EARLY_SOURCE_FILES.map { |file| File.join(path_entry, file) }
         %w(file json uri channel fiber/execution_context log socket string time).each do |directory|
           files.concat(Dir.glob(File.join(path_entry, directory, "**", "*.cr")).sort)
@@ -426,10 +468,10 @@ module Marmennill::Lightweight
       return if indexes.empty?
       index = Index.merge(indexes)
       index.imports = imports
-      program.types.each do |name, builtin|
+      Marmennill.builtin_types.each do |name, (parent, abstract_type)|
         if info = index.types[name]?
-          info.superclass ||= builtin.superclass.try(&.to_s)
-          info.abstract_type ||= builtin.is_a?(Crystal::ClassType) && builtin.abstract?
+          info.superclass ||= parent
+          info.abstract_type ||= abstract_type
         end
       end
       index

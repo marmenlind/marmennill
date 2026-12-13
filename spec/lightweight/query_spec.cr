@@ -30,6 +30,37 @@ private def build_lightweight_index(source : String)
 end
 
 describe Marmennill::Lightweight::Query do
+  it "keeps compiled backing unions until the owning type is overlaid" do
+    source = <<-CRYSTAL
+      class Before; end
+      class After; end
+
+      class Application
+        getter entry
+
+        def initialize
+          @entry = Before.new
+        end
+      end
+      CRYSTAL
+    path = "/tmp/backing_union.cr"
+    base = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    summary = Marmennill::Lightweight::Summary.new
+    compiled = Marmennill::Lightweight::SummaryType.new("Application")
+    compiled.instance_vars["@entry"] = ["Before+", "Nil"]
+    getter = base.types["Application"].methods_named("entry").first
+    compiled.methods << getter.copy_with(backing_ivar: nil, return_type: "Before+ | Nil")
+    summary.types[compiled.name] = compiled
+    summary.prepare_lookup_tables
+
+    query = Marmennill::Lightweight::Query.new(base, summary)
+    query.methods_named("Application", "entry", class_method: false).map(&.return_type).should eq(["Before+ | Nil"])
+
+    overlay = Marmennill::Lightweight::Index.from_source(source.sub("Before.new", "After.new"), path).not_nil!
+    query = Marmennill::Lightweight::Query.new(base, summary, overlay: overlay)
+    query.methods_named("Application", "entry", class_method: false).map(&.return_type).should eq(["After"])
+  end
+
   it "overlays a dirty-buffer index on top of the base index" do
     base = index_from_source(<<-CRYSTAL)
       class Greeter
@@ -145,6 +176,30 @@ describe Marmennill::Lightweight::Query do
     query.find_type("Side").should_not be_nil
     query.methods_for("Side").map(&.name).should contain("side_method")
     query.resolve_type_name("Side").should eq("Side")
+  end
+
+  it "follows secondary aliases without adding secondary subtypes to a compiled hierarchy" do
+    base = index_from_source(<<-CRYSTAL)
+      class Object
+      end
+
+      class Parent
+      end
+
+      class Child < Parent
+      end
+      CRYSTAL
+    secondary = index_from_source(<<-CRYSTAL)
+      alias ChildAlias = Child
+      alias ChainedAlias = ChildAlias
+
+      class SecondaryChild < Parent
+      end
+      CRYSTAL
+
+    query = Marmennill::Lightweight::Query.new(base, secondary: secondary)
+    query.type_family(["Parent"]).should eq(Set{"Parent", "Child"})
+    query.class_method_receiver_short_names(["Parent"]).should eq(Set{"Parent", "Child", "ChildAlias", "ChainedAlias"})
   end
 
   it "resolves methods through overlay-redefined parent types" do
@@ -278,6 +333,316 @@ describe "query lookup caching and delegation" do
     query.resolve_type_name("Outer::GenericBox").should eq("Outer::GenericBox(T)")
     query.resolve_type_name("self").should be_nil
     query.resolve_type_name("(Int32 -> String)").should be_nil
-    query.methods_for("Outer::GenericBox(Int32)::Inner(String)").map(&.name).should contain("value")
+    query.resolve_type_name("Inner(String)", namespace: "Outer::GenericBox(Int32)").should eq("Outer::GenericBox::Inner(String)")
+    query.methods_for("Outer::GenericBox(Int32)::Inner(String)").find!(&.name.==("value")).return_type.should eq("String")
+    query.methods_for("Outer::GenericBox(String)::Inner(Int32)").find!(&.name.==("value")).return_type.should eq("Int32")
+  end
+
+  it "dispatches through an edited hierarchy without leaking a same-named sibling" do
+    base = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/edited_hierarchy.cr").not_nil!
+      module App
+        abstract class Base
+          abstract def render : Int32
+        end
+
+        class Child < Base
+          def render : Int32
+            1
+          end
+        end
+      end
+
+      module Other
+        class Child
+          def render : Bool
+            true
+          end
+        end
+      end
+    CRYSTAL
+
+    overlay = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/edited_hierarchy.cr").not_nil!
+
+      module App
+        class Child < Base
+          def render : String
+            "edited"
+          end
+        end
+      end
+    CRYSTAL
+
+    query = Marmennill::Lightweight::Query.new(base, overlay: overlay)
+    dispatched = query.dispatch_methods("App::Base", "render", class_method: false) { |methods, _| methods }
+    dispatched.map { |m| {m.owner, m.return_type} }.should eq([{"App::Child", "String"}])
+    query.subtype_of?("App::Child", "App::Base").should be_true
+    query.subtype_of?("Other::Child", "App::Base").should be_false
+    query.type_family(["App::Base"]).should eq(Set{"App::Base", "App::Child"})
+  end
+
+  it "narrows an abstract class through a single abstract subclass and keeps class-method contracts separate" do
+    source = <<-CRYSTAL
+      abstract class BaseExchange
+      end
+
+      abstract class ProtocolExchange < BaseExchange
+        def default_exchange? : Bool
+          false
+        end
+      end
+
+      class DirectExchange < ProtocolExchange
+      end
+
+      class TopicExchange < ProtocolExchange
+      end
+
+      abstract class BranchRoot
+      end
+
+      class BranchA < BranchRoot
+      end
+
+      class BranchB < BranchRoot
+      end
+    CRYSTAL
+
+    index = index_from_source(source)
+    query = Marmennill::Lightweight::Query.new(index)
+    query.unique_concrete_subclass("BaseExchange").should eq("ProtocolExchange")
+    query.unique_concrete_subclass("BranchRoot").should be_nil
+
+    Marmennill::EnvironmentConfig.run
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    file_query = Marmennill::Lightweight::Query.new(prelude)
+    types, class_method = Marmennill::Lightweight::Resolver.receiver_types("File.read(\"a\").", 0, 14, "File.read", file_query)
+    types.should eq(["String"])
+    class_method.should be_false
+  end
+
+  it "captures yield bodies containing non-yielding block calls and interpolated strings" do
+    Marmennill::EnvironmentConfig.run
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    source = <<-CRYSTAL
+      class Item
+      end
+
+      class Controller
+        private def items : Array(Item)
+          [] of Item
+        end
+
+        private def halt(msg : String)
+          msg
+        end
+
+        private def with_item(target : String, &)
+          found = items.find { |entry| entry.to_s == target }
+          halt("Missing \#{target}") unless found
+          yield found
+        end
+
+        def handle(io : IO)
+          with_item("a") do |entry|
+            entry.to_json(io)
+          end
+        end
+      end
+    CRYSTAL
+
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/yield_capture.cr").not_nil!
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
+    lines = source.lines
+    row = lines.index!(&.includes?("entry.to_json(io)"))
+    hover = Marmennill::Lightweight::Hover.hover(source, row, lines[row].index!("to_json"), query, filename: "/tmp/yield_capture.cr")
+    hover.should_not be_nil
+    hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain(": Nil")
+  end
+
+  it "reuses cached base hierarchy on body-only overlays and refreshes on hierarchy edits" do
+    base_source = <<-CRYSTAL
+      class Base
+        def run
+          1
+        end
+      end
+
+      class ExistingSub < Base
+        def run
+          2
+        end
+      end
+    CRYSTAL
+
+    body_edit = <<-CRYSTAL
+      class Base
+        def run
+          10
+        end
+      end
+
+      class ExistingSub < Base
+        def run
+          2
+        end
+      end
+    CRYSTAL
+
+    hierarchy_edit = <<-CRYSTAL
+      class Base
+        def run
+          1
+        end
+      end
+
+      class NewSub < Base
+        def run
+          3
+        end
+      end
+    CRYSTAL
+
+    base_index = Marmennill::Lightweight::Index.from_source(base_source, "/tmp/base.cr").not_nil!
+    cache = Marmennill::Lightweight::Query::BaseHierarchyCache.new
+
+    clean_query = Marmennill::Lightweight::Query.new(base_index, base_hierarchy: cache)
+    clean_query.virtual_type_name("Base").should eq("Base+")
+
+    body_overlay = Marmennill::Lightweight::Index.from_source(body_edit, "/tmp/base.cr").not_nil!
+    body_query = Marmennill::Lightweight::Query.new(base_index, overlay: body_overlay, base_hierarchy: cache)
+    body_query.virtual_type_name("Base").should eq("Base+")
+    body_query.dispatch_methods("Base", "run", class_method: false) { |c, _| c }.map(&.owner).sort.should eq(["Base", "ExistingSub"])
+
+    hierarchy_overlay = Marmennill::Lightweight::Index.from_source(hierarchy_edit, "/tmp/new_sub.cr").not_nil!
+    hierarchy_query = Marmennill::Lightweight::Query.new(base_index, overlay: hierarchy_overlay, base_hierarchy: cache)
+    hierarchy_query.dispatch_methods("Base", "run", class_method: false) { |c, _| c }.map(&.owner).sort.should eq(["Base", "ExistingSub", "NewSub"])
+  end
+
+  it "skips caller-witness seeding when untyped parameters are unused at the cursor" do
+    source = <<-CRYSTAL
+      class Worker
+        @count : Int32 = 0
+
+        def ack(sp)
+          unacked = @count
+          unacked == 1
+          sp
+        end
+
+        def forward(value)
+          pick(
+            value
+          )
+        end
+
+        def pick(item : String)
+          item.size
+        end
+      end
+    CRYSTAL
+
+    caller_source = <<-CRYSTAL
+      Worker.new.ack("token")
+      Worker.new.forward("hello")
+    CRYSTAL
+
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/worker.cr").not_nil!
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    caller_lookups = 0
+
+    make_query = ->do
+      q = Marmennill::Lightweight::Query.new(index, secondary: prelude)
+      q.source_callers = ->(_filename : String, _method : String) do
+        caller_lookups += 1
+        {"/tmp/caller.cr" => caller_source}
+      end
+      q
+    end
+
+    lines = source.lines
+    eq_row = lines.index!(&.includes?("unacked == 1"))
+    eq_col = lines[eq_row].index!("==")
+    inf_unused = Marmennill::Lightweight::Inference.for(source, eq_row + 1, eq_col + 1, make_query.call, filename: "/tmp/worker.cr")
+    inf_unused.should_not be_nil
+    caller_lookups.should eq(0)
+
+    sp_row = lines.index!(&.strip.==("sp"))
+    inf_used = Marmennill::Lightweight::Inference.for(source, sp_row + 1, lines[sp_row].index!("sp") + 1, make_query.call, filename: "/tmp/worker.cr")
+    inf_used.should_not be_nil
+    inf_used.not_nil!.types_for("sp").should eq(["String"])
+    caller_lookups.should be > 0
+
+    caller_lookups = 0
+    pick_row = lines.index!(&.includes?("pick("))
+    inf_multiline = Marmennill::Lightweight::Inference.for(source, pick_row + 1, lines[pick_row].index!("pick") + 1, make_query.call, filename: "/tmp/worker.cr")
+    inf_multiline.should_not be_nil
+    inf_multiline.not_nil!.types_for("value").should eq(["String"])
+    caller_lookups.should be > 0
+  end
+
+  it "resolves variable owner families and seeds &-> proc block arguments into callees" do
+    source = <<-CRYSTAL
+      module Mixin
+        def touch
+          @shared
+          @mixin_only = 1
+        end
+      end
+
+      class DefiningBase
+        @shared : String = "ok"
+      end
+
+      class FirstChild < DefiningBase
+        include Mixin
+      end
+
+      class SiblingChild < DefiningBase
+      end
+
+      class PlainBase
+      end
+
+      class PlainFirst < PlainBase
+        include Mixin
+      end
+
+      class PlainSibling < PlainBase
+      end
+
+      class Parcel
+      end
+
+      class Runner
+        def with_parcel(&)
+          yield Parcel.new
+        end
+
+        def inspect_item(value)
+          value
+        end
+
+        def run
+          with_parcel &->(item) { inspect_item(item) }
+        end
+      end
+    CRYSTAL
+
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/family.cr").not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
+
+    shared_family = query.var_owner_family("Mixin", "@shared", class_var: false)
+    shared_family.should contain("DefiningBase")
+    shared_family.should contain("SiblingChild")
+
+    mixin_only_family = query.var_owner_family("Mixin", "@mixin_only", class_var: false)
+    mixin_only_family.should contain("PlainFirst")
+    mixin_only_family.should_not contain("PlainSibling")
+
+    lines = source.lines
+    row = lines.index!(&.strip.==("value"))
+    inf = Marmennill::Lightweight::Inference.for(source, row + 1, lines[row].index!("value") + 1, query, filename: "/tmp/family.cr")
+    inf.should_not be_nil
+    inf.not_nil!.types_for("value").should eq(["Parcel"])
   end
 end

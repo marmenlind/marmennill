@@ -14,6 +14,12 @@ describe Marmennill::Lightweight::PreludeIndex do
     index.not_nil!.types["FileUtils"]?.should_not be_nil
     index.not_nil!.types["Indexable(T)"]?.should_not be_nil
     index.not_nil!.types["IO"]?.should_not be_nil
+
+    source = "store = {} of UInt32 => String\nstore.each_key.find { |id| id.odd? }"
+    query = Marmennill::Lightweight::Query.new(index.not_nil!)
+    column = source.lines[1].index!("id.odd?")
+    hover = Marmennill::Lightweight::Hover.hover(source, 1, column, query)
+    hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should eq("id : UInt32")
   end
 
   it "does not overwrite a published prelude with an empty-only early index" do
@@ -58,6 +64,7 @@ describe Marmennill::Lightweight::PreludeIndex do
 
       loaded.types.size.should eq(original.types.size)
       loaded.top_level_methods.size.should eq(original.top_level_methods.size)
+      loaded.macro_sources.should eq(original.macro_sources)
       loaded.types["String"].declaration_locations.should eq(original.types["String"].declaration_locations)
       loaded.imports.should eq(original.imports)
       uri = Crystal::CrystalPath.new.find("uri").first
@@ -115,6 +122,8 @@ describe "Marmennill::Lightweight::PreludeIndex cache" do
       owner: "::",
       args: [] of Marmennill::Lightweight::ArgInfo,
       return_type: nil,
+      location: Crystal::Location.new("/source.cr", 1, 1),
+      name_location: Crystal::Location.new("/source.cr", 1, 5),
       yields: true,
       yield_body: "def top_level_probe\n  yield \"café\"\nend",
       double_splat: Marmennill::Lightweight::ArgInfo.new(name: "kwargs", restriction: nil),
@@ -137,6 +146,7 @@ describe "Marmennill::Lightweight::PreludeIndex cache" do
       method.block_arg.not_nil!.name.should eq("block")
 
       top_level = loaded.top_level_methods.first
+      Marmennill::Lightweight::MethodSite.for(top_level).should eq(Marmennill::Lightweight::MethodSite.new("/source.cr", 1, 5, "top_level_probe"))
       top_level.yield_body.should eq(index.top_level_methods.first.yield_body)
       top_level.double_splat.not_nil!.name.should eq("kwargs")
       top_level.double_splat.not_nil!.restriction.should be_nil

@@ -24,23 +24,26 @@ describe Marmennill::Lightweight::DetachedSnapshot do
       dependency_versions: {file => 1},
       compiler_version: Crystal::VERSION,
       epoch: 7_u64,
+      mode: Marmennill::Lightweight::SnapshotMode::TopLevel,
+      source_digests: {file => Digest::SHA256.hexdigest(src)},
     )
 
-    snapshot = Marmennill::Lightweight::DetachedSnapshot.from_index(gen, index)
-    snapshot.replace_file_facts(file, src).should be_true
-    # Identical content hash is a no-op
-    snapshot.replace_file_facts(file, src).should be_false
+    overlay = Marmennill::Project::OverlayState.new
+    overlay.replace_file_facts(file, src).should be_true
+    overlay.replace_file_facts(file, src).should be_false
 
-    # Attach a resolved edge bound to `gen`
+    edge_span = Marmennill::Lightweight::DetachedSpan.new(file, 2, 8, 2, 11)
     edge_sym = Marmennill::Lightweight::DetachedSymbolId.new(
       kind: Marmennill::Lightweight::SymbolKind::Method,
-      owner: "MyLib::Worker",
+      canonical_owner: "MyLib::Worker",
       name: "run",
-      file: file,
-      line: 2,
+      name_span: edge_span,
+      macro_origin: edge_span,
+      signature: "(x : Int32)",
+      class_method: true,
     )
-    edge_span = Marmennill::Lightweight::DetachedSpan.new(file, 2, 10, 2, 13)
-    snapshot.resolved_edges << Marmennill::Lightweight::ResolvedEdge.new(file, edge_span, edge_sym, true)
+    edge = Marmennill::Lightweight::ResolvedEdge.new(file, edge_span, edge_sym, true)
+    snapshot = Marmennill::Lightweight::DetachedSnapshot.from_index(gen, index, overlay.file_facts, [edge])
 
     io = IO::Memory.new
     snapshot.serialize(io)
@@ -52,7 +55,7 @@ describe Marmennill::Lightweight::DetachedSnapshot do
     restored.generation.fingerprint.should eq(gen.fingerprint)
     restored.symbols.should eq(snapshot.symbols)
     restored.file_facts[file].declarations.size.should be >= 2
-    restored.resolved_edges.size.should eq(1)
+    restored.resolved_edges.should eq([edge])
 
     # Reject invalid magic header
     bad_io = IO::Memory.new("NOPE!")
@@ -60,7 +63,7 @@ describe Marmennill::Lightweight::DetachedSnapshot do
       Marmennill::Lightweight::DetachedSnapshot.deserialize(bad_io)
     end
 
-    # Generation bump clears stale resolved_edges while leaving file_facts intact
+    # A new generation owns fresh edges. Older readers retain theirs.
     gen2 = Marmennill::Lightweight::AnalysisGeneration.new(
       target: file,
       flags: [] of String,
@@ -69,13 +72,12 @@ describe Marmennill::Lightweight::DetachedSnapshot do
       compiler_version: Crystal::VERSION,
       epoch: 8_u64,
     )
-    restored.invalidate_resolved_edges_if_stale(gen2).should be_true
-    restored.resolved_edges.should be_empty
+    newer = Marmennill::Lightweight::DetachedSnapshot.from_index(gen2, index, restored.file_facts)
+    newer.resolved_edges.should be_empty
+    restored.resolved_edges.should eq([edge])
+    overlay.remove_file_facts(file).should be_true
+    overlay.file_facts.has_key?(file).should be_false
     restored.file_facts.has_key?(file).should be_true
-
-    # File close/delete cleans file_facts
-    restored.remove_file_facts(file).should be_true
-    restored.file_facts.has_key?(file).should be_false
   end
 
   it "unwraps VirtualFile locations to physical origin files" do

@@ -65,6 +65,23 @@ module Marmennill::Lightweight
       nil
     end
 
+    def self.method_name_origin(loop : Crystal::MacroFor, name : String) : Crystal::Location?
+      return unless variable = loop.vars.first?
+      words = loop.exp.as?(Crystal::ArrayLiteral).try(&.elements.compact_map { |element| element.as?(Crystal::StringLiteral).try(&.value) })
+      return unless words
+
+      words.each do |word|
+        source = new(loop.body, variable.name, word)
+        ast = source.parse
+        nodes = ast.is_a?(Crystal::Expressions) ? ast.expressions : {ast}
+        if definition = nodes.compact_map { |node| node.is_a?(Crystal::VisibilityModifier) ? node.exp.as?(Crystal::Def) : node.as?(Crystal::Def) }.find { |item| item.name == name }
+          return definition.name_location
+        end
+      end
+    rescue Crystal::SyntaxException
+      nil
+    end
+
     def self.expand_call(definition : Crystal::Macro, call : Crystal::Call, locals : Array(String)) : Crystal::ASTNode?
       return unless definition.args.size == call.args.size && !call.named_args && !call.block && !call.block_arg
       bindings = definition.args.map(&.name).zip(call.args).to_h

@@ -18,8 +18,6 @@ require "compiler/crystal/syntax/**"
 require "compiler/crystal/semantic/**"
 require "compiler/crystal/macros/**"
 require "compiler/crystal/codegen/**"
-require "compiler/crystal/tools/implementations"
-require "compiler/crystal/tools/context"
 
 # Crystal >= 1.21.0 references `Crystal::Command::Exit` from `CompilerError`
 # overloads in the compiler, but `compiler/crystal/command` — which defines it —

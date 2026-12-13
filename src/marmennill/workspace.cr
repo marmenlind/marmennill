@@ -2,32 +2,35 @@ require "uri"
 require "yaml"
 require "./text_document"
 require "./progress"
+require "./compile_scheduler"
 require "./relative_requires"
 require "./diagnostic_store"
-require "./result_cache"
 require "./lightweight/completion"
 require "./lightweight/hover"
 require "./lightweight/definitions"
 require "./analysis/*"
 
+# A cache hit identifies an existing publication without committing a new one.
+record Marmennill::CompileSummary, outcome : Marmennill::CompileOutcome, snapshot_id : UInt64?, committed : Bool
+
 class Marmennill::Workspace
-  # The previous compilation results, indexed by compilation entry point.
-  @result_cache : Marmennill::ResultCache = Marmennill::ResultCache.new
-  # Last successful semantic analysis results, used as a fast fallback for interactive features.
-  # The cache survives document edits (only the compile-result dedup cache is invalidated);
-  # semantic_cache_allowed? refuses to serve files that changed on disk after the compile.
-  @semantic_cache : Hash(String, Crystal::Compiler::Result) = {} of String => Crystal::Compiler::Result
-  # On-disk modification time of every source file at the last successful compile.
-  @compiled_source_mtimes : Hash(String, Time) = {} of String => Time
-  @query_cache = {} of String => {Int32, UInt64, UInt64, Marmennill::Lightweight::Query}
-  @clean_project_queries = {} of String => {UInt64, UInt64, Marmennill::Lightweight::Query}
-  @project_generation = 0_u64
+  # Guarded by @documents_mutex together with dispatch validation and publication.
+  @compile_invalidations = {} of String => Time::Instant
+
+  # Clean documents share a generation until an edit, close or reopen.
+  # Each per-document entry additionally checks the individual open token.
+  private record QueryGeneration, snapshot_id : UInt64, prelude : UInt64, lifetime : UInt64
+  @query_cache = {} of String => {UInt64, Int32, QueryGeneration, Lightweight::Query}
+  @clean_project_queries = {} of String => {QueryGeneration, Lightweight::Query}
+  @hierarchies = {} of String => { {UInt64, UInt64}, Lightweight::Query::BaseHierarchyCache}
+  @document_lifetime = 0_u64
   @query_cache_lock = Mutex.new
   # Guards @opened_documents against the background query warm-up, which runs
   # on the compile execution context while the main context mutates the map.
   @documents_mutex = Mutex.new
+  getter scheduler = CompileScheduler.new
+  @full_dispatches = {} of String => UInt64
   @diagnostic_store = DiagnosticStore.new
-  @project_epoch = 0_u64
   # The workspace filesystem uri.
   getter root_uri : URI?
   # A list of documents that are openened in the text editor.
@@ -56,12 +59,13 @@ class Marmennill::Workspace
     document = TextDocument.new(uri, project, params.text_document.text, params.text_document.version)
     previous = @documents_mutex.synchronize do
       old = @opened_documents[raw_uri]?
+      supersede_overlay_locked(diagnostic_key(raw_uri, uri)) if old
       @opened_documents[raw_uri] = document
       old
     end
-    unchanged_dependency = project.try(&.lightweight_index) && project.try(&.dependencies.includes?(uri.decoded_path)) &&
-                           !changed_dependency?(document)
-    invalidate_document_caches(raw_uri, uri, document) if previous || !unchanged_dependency
+    owner = project || project_for_file(uri, require_dependency: false)
+    owner.try(&.overlay_state.replace_file_facts(uri.decoded_path, document.contents))
+    invalidate_document_caches(raw_uri, uri, document) if previous || changed_dependency?(document, owner.try(&.snapshot))
     publish_document_diagnostics(server, raw_uri, document) if server
   end
 
@@ -71,18 +75,30 @@ class Marmennill::Workspace
     document = @documents_mutex.synchronize do
       @opened_documents[file_uri]?.try do |opened_document|
         content_changes = params.content_changes.map { |change| {change.text, change.range} }
+        supersede_overlay_locked(diagnostic_key(file_uri, parsed_uri))
         opened_document.update_contents(content_changes, version: params.text_document.version)
         opened_document
       end
     end
 
-    if document && (project = project_for_file(parsed_uri, require_dependency: false))
-      if snap = project.detached_snapshot
-        snap.replace_file_facts(parsed_uri.decoded_path, document.contents)
+    parsed_ast : Crystal::ASTNode? = nil
+    syntax_error : Crystal::SyntaxException? = nil
+    if document
+      overlay = (document.project? || project_for_file(parsed_uri, require_dependency: false)).try(&.overlay_state)
+      needs_diags = !server.client_capabilities?.try(&.ignore_diagnostics?)
+      if overlay || needs_diags
+        parser = Crystal::Parser.new(document.contents)
+        parser.filename = parsed_uri.decoded_path
+        begin
+          parsed_ast = parser.parse
+        rescue error : Crystal::SyntaxException
+          syntax_error = error
+        end
       end
+      overlay.try(&.replace_file_facts(parsed_uri.decoded_path, document.contents, ast: parsed_ast, syntax_error: !syntax_error.nil?))
     end
     invalidate_document_caches(file_uri, parsed_uri, document)
-    publish_document_diagnostics(server, file_uri, document) if document
+    publish_document_diagnostics(server, file_uri, document, parsed_ast: parsed_ast, syntax_error: syntax_error) if document
   end
 
   def close_document(server : LSP::Server, params : LSP::DidCloseTextDocumentParams)
@@ -90,46 +106,81 @@ class Marmennill::Workspace
     parsed_uri = URI.parse(file_uri)
     document = @documents_mutex.synchronize do
       closed_document = @opened_documents.delete(file_uri)
-      @project_epoch += 1_u64 if closed_document.try(&.unsaved?)
+      if closed_document.try(&.unsaved?) && (project = project_for_diagnostics(parsed_uri))
+        project.epoch += 1_u64
+      end
       key = diagnostic_key(file_uri, parsed_uri)
+      supersede_overlay_locked(key)
       cleared = @diagnostic_store.clear_on_close(key)
       if cleared || !project_for_diagnostics(parsed_uri)
         Diagnostics.publish(server, file_uri, @diagnostic_store.saved_compiler(key), version: nil)
       end
       closed_document
     end
-    if project = project_for_file(parsed_uri, require_dependency: false)
-      if snap = project.detached_snapshot
-        disk_path = parsed_uri.decoded_path
-        if File.file?(disk_path)
-          snap.replace_file_facts(disk_path, File.read(disk_path)) rescue nil
-        else
-          snap.remove_file_facts(disk_path)
-        end
-      end
-    end
+    owner = document.try(&.project?) || project_for_file(parsed_uri, require_dependency: false)
+    owner.try(&.overlay_state.remove_file_facts(parsed_uri.decoded_path))
     invalidate_document_caches(file_uri, parsed_uri, document, clear_source_index: true)
     if project = project_for_diagnostics(parsed_uri)
       refresh_project_call_diagnostics(server, project, except: file_uri)
     end
   end
 
-  def save_document(server : LSP::Server, params : LSP::DidSaveTextDocumentParams)
-    file_uri = params.text_document.uri
-    parsed_uri = URI.parse(file_uri)
-    document = @opened_documents[file_uri]?
+  # Return true only when the controller must dispatch a new compile.
+  def handle_save(server : LSP::Server, params : LSP::DidSaveTextDocumentParams) : Bool
+    !prepare_save_compile(server, params).nil?
+  end
 
-    @documents_mutex.synchronize do
-      @project_epoch += 1_u64
+  def prepare_save_compile(server : LSP::Server, params : LSP::DidSaveTextDocumentParams) : DiagnosticStore::DispatchSnapshot?
+    raw_uri = params.text_document.uri
+    uri = URI.parse(raw_uri)
+    path = uri.decoded_path
+    key = diagnostic_key(raw_uri, uri)
+    project = project_for_diagnostics(uri) || project_for_file(uri, require_dependency: false)
+    document, before, fingerprint, epoch = @documents_mutex.synchronize do
+      doc = @opened_documents[raw_uri]?
+      {doc, doc.try(&.save_snapshot), project.try(&.compile_fingerprint), project.try(&.epoch)}
+    end
+
+    # Never trust the optional editor text as evidence of what is on disk.
+    disk = begin
+      File.read(path) if uri.scheme == "file" && File.file?(path)
+    rescue IO::Error
+      nil
+    end
+    config = project.try(&.read_configuration)
+    unchanged = before && disk && (params.text || before.contents) == disk &&
+                config && fingerprint && fingerprint.matches?(config, path, disk)
+
+    dispatch = @documents_mutex.synchronize do
+      current = @opened_documents[raw_uri]?
+      # A close/reopen or newer edit owns its own overlays and saved state.
+      return capture_dispatch_locked(project, uri) unless current.same?(document) && current.try(&.save_snapshot) == before
       if document
-        if document.unsaved? && (project = project_for_diagnostics(parsed_uri))
-          project.call_diagnostics = nil
-          @diagnostic_store.clear_on_save(diagnostic_key(file_uri, parsed_uri))
+        params.text.try { |text| document.contents = text }
+        document.mark_saved(disk)
+        project.try(&.overlay_state.replace_file_facts(path, document.contents)) if params.text
+      end
+      if unchanged && project && project.epoch == epoch && project.compile_fingerprint.same?(fingerprint)
+        if @diagnostic_store.clear_on_close(key)
+          Diagnostics.publish(server, raw_uri, @diagnostic_store.saved_compiler(key), version: document.try(&.version?))
         end
-        document.mark_saved
+        nil
+      else
+        if project && config
+          project.entry_point?.try { |entry| @compile_invalidations[entry.to_s] = Time.instant }
+          project.apply_configuration(config)
+          project.entry_point?.try { |entry| @compile_invalidations[entry.to_s] = Time.instant }
+          project.epoch += 1_u64
+          project.compile_fingerprint = nil
+        end
+        @diagnostic_store.clear_on_save(key)
+        capture_dispatch_locked(project, uri)
       end
     end
-    invalidate_document_caches(file_uri, parsed_uri, document, clear_source_index: true)
+    if dispatch
+      invalidate_document_caches(raw_uri, uri, document, clear_source_index: true)
+    end
+    dispatch
   end
 
   def format_document(params : LSP::DocumentFormattingParams) : {String, TextDocument}?
@@ -154,133 +205,195 @@ class Marmennill::Workspace
 
   # Run a top level semantic analysis to compute dependencies.
   def recalculate_dependencies(server, project)
-    return unless (target = project.entry_point?)
-
-    Analysis.run_dedicated { project.prepare_member_bindings }
-    LSP::Log.info { "[compile] dependency recalculation: #{target.decoded_path}" }
-    lib_path = project.default_lib_path
-    Analysis.compile(server, target, lib_path: lib_path, ignore_diagnostics: true, wants_doc: true, top_level: true, compiler_flags: project.flags, priority: CompilerQueue::Priority::Dependency).try { |result|
-      project.record_dependencies(result.program)
-      Analysis.run_dedicated { project.prepare_member_bindings }
-      summary, index, calls = build_lightweight_snapshot(result)
-      publish_project_snapshot(server, project, summary, index, calls)
-    }
-  rescue
-    nil
+    key = coalesce_key_for_project(project, project.root_uri)
+    config, target, dispatch = @documents_mutex.synchronize do
+      return if @full_dispatches.has_key?(key)
+      config = project.configuration
+      return unless target = config.entry_point
+      {config, target, capture_dispatch_locked(project, target)}
+    end
+    Analysis.run_background { project.prepare_member_bindings }
+    @scheduler.run(gen_id: dispatch.id, priority: :dependency, coalesce_key: key) do |cancel, client|
+      request = project_request(project, target, config, dispatch, true, false, true)
+      result = client.run(request, cancel: cancel)
+      next unless (snapshot = result.snapshot) && (data = result.fingerprint_data)
+      inputs = Project::CompileFingerprint.from_data(result.outcome, config, data)
+      installed = commit_dispatch(project, dispatch, inputs, dependencies_only: true) do
+        next false if cancel.closed? || @scheduler.superseded?(key, dispatch.id)
+        project.install_snapshot(snapshot, dispatch.project_epoch)
+      end
+      if installed
+        snapshot_installed(server, project, snapshot)
+        Analysis.run_background { project.prepare_member_bindings }
+      end
+    end
+  rescue ex
+    LSP::Log.debug(exception: ex) { "Dependency recalculation failed" }
   end
 
-  # Allow one compilation at a time.
-  class_getter compilation_lock = Mutex.new
+  def shutdown : Nil
+    @scheduler.shutdown_all
+  end
 
-  # Use the crystal compiler to typecheck the program.
+  # Called under @documents_mutex. A successful publication consumes earlier
+  # invalidations, but an edit during the run supersedes the whole dispatch.
+  private def compile_invalidated?(key : String, since : Time::Instant? = nil) : Bool
+    return false unless invalidated = @compile_invalidations[key]?
+    !since || invalidated > since
+  end
+
+  private def reusable_compile(project, target) : CompileSummary?
+    key = target.to_s
+    snapshot, inputs = @documents_mutex.synchronize do
+      return if compile_invalidated?(key)
+      {project.snapshot, project.compile_fingerprint}
+    end
+    return unless snapshot && inputs && snapshot.generation.mode.full_semantic?
+    return unless snapshot.generation.target == target.decoded_path && snapshot.dependencies == project.dependencies
+    return unless changed_dependencies(project, snapshot).empty?
+    return unless inputs.matches?(project.read_configuration)
+    @documents_mutex.synchronize do
+      return if compile_invalidated?(key) || project.epoch != snapshot.generation.epoch
+      return unless project.snapshot.same?(snapshot) && project.compile_fingerprint.same?(inputs)
+      CompileSummary.new(inputs.outcome, snapshot.id, committed: false)
+    end
+  end
+
   def compile(
     server : LSP::Server,
     file_uri : URI,
     *,
-    ignore_diagnostics = server.client_capabilities.ignore_diagnostics?,
+    ignore_diagnostics = server.client_capabilities?.try(&.ignore_diagnostics?) || false,
     ignore_cached_result = false,
     wants_doc = false,
     top_level = false,
-    discard_nil_cached_result = false,
     priority : CompilerQueue::Priority = CompilerQueue::Priority::Save,
-  )
-    @projects.each do |project|
-      # If the project has less than 1 dependency, it could mean that the last
-      # dependency calculation failed (likely because of a syntax error). So we
-      # try again.
-      recalculate_dependencies(server, project) if project.dependencies.size < 2
+    dispatch : DiagnosticStore::DispatchSnapshot? = nil,
+  ) : CompileSummary?
+    project = project_for_file(file_uri) || project_for_diagnostics(file_uri)
+    project ||= project_for_file(file_uri, require_dependency: false) if dispatch
+    coalesce_key = coalesce_key_for_project(project, file_uri)
+    started = Time.instant
+    config, generation = @documents_mutex.synchronize do
+      config = project.try(&.configuration)
+      return if (top_level || priority.startup?) && @full_dispatches.has_key?(coalesce_key)
+      current = dispatch || capture_dispatch_locked(project, file_uri)
+      return if @scheduler.superseded?(coalesce_key, current.id)
+      @full_dispatches[coalesce_key] = current.id unless top_level
+      {config, current}
     end
-
-    project = Project.best_fit_for_file(@projects, file_uri)
-    entry_point = project.try(&.entry_point?)
+    entry_point = config.try(&.entry_point)
     target = entry_point || file_uri
-    progress = Progress.new(
-      token: "workspace/compile",
-      title: entry_point ? "Building project" : "Building",
-      message: target.decoded_path
-    )
-
-    target_string = target.to_s
-    LSP::Log.info do
-      source_kind = if top_level
-                      "top-level"
-                    else
-                      "filesystem"
-                    end
-      "[compile] request: target=#{target.decoded_path} source=#{source_kind} ignore_cached=#{ignore_cached_result} discard_nil_cached=#{discard_nil_cached_result}"
-    end
-    # Check if we can serve the result from the cache.
-    if !ignore_cached_result && @result_cache.exists?(target_string) && !@result_cache.invalidated?(target_string)
-      cached_result = @result_cache.get(target_string)
-      LSP::Log.info { "[compile] cache hit: #{target.decoded_path}" }
-      return cached_result unless cached_result.nil? && discard_nil_cached_result
+    key = target.to_s
+    if project && !ignore_cached_result && !top_level && (hit = reusable_compile(project, target))
+      return hit
     end
 
-    # Wait for pending compilations to finish…
-    @@compilation_lock.synchronize do
-      # Check again the cache in case some previous compilation that ran while waiting for the mutex to unlock is still valid.
-      if !ignore_cached_result && @result_cache.exists?(target_string) && !@result_cache.invalidated?(target_string)
-        cached_result = @result_cache.get(target_string)
-        LSP::Log.info { "[compile] cache hit after wait: #{target.decoded_path}" }
-        return cached_result unless cached_result.nil? && discard_nil_cached_result
+    progress = Progress.new(token: "workspace/compile", title: entry_point ? "Building project" : "Building", message: target.decoded_path)
+    summary = nil
+    progress.report(server) do
+      done = Channel(Nil).new
+      spawn do
+        select
+        when progress.cancellation.receive?
+          @scheduler.cancel_generation(coalesce_key, generation.id)
+        when done.receive?
+        end
       end
-
-      # Buffered: when the compilation outlives the timeout below, nobody is left
-      # to receive the result and an unbuffered channel would block its fiber forever.
-      sync_channel = Channel(Crystal::Compiler::Result?).new(1)
-
-      progress.report(server) do
-        # Store the start of the compilation.
-        compilation_start = @result_cache.monotonic_now
-        dispatch = capture_dispatch_snapshot(entry_point.try(&.decoded_path), project.try(&.flags) || [] of String)
-
-        lib_path = project.try(&.default_lib_path)
-        LSP::Log.info { "[compile] analysis start: #{target.decoded_path}" }
-        diagnostics = Diagnostics.new
-        result = Analysis.compile(server, target, lib_path: lib_path, ignore_diagnostics: ignore_diagnostics, wants_doc: wants_doc, top_level: top_level, compiler_flags: project.try(&.flags) || [] of String, diagnostics: diagnostics, priority: priority)
-        publish_compiler_diagnostics(server, diagnostics, project_compile: !entry_point.nil?, dispatch: dispatch)
-        # Store the result in the cache, unless a client event invalided the previous cache.
-        # For instance if a compilation is running, but the user saved the document in the meantime (before completion)
-        # then we discard the result because it is already outdated.
-        @result_cache.set(target_string, result, unless_invalidated_since: compilation_start)
-
-        if result && !top_level && !@result_cache.invalidated?(target_string)
-          if project
-            summary, index, calls = build_lightweight_snapshot(result)
-            edges = Analysis.run_dedicated do
-              Lightweight::ReferenceIndex.extract_compiled_edges(result.program, project.root_uri.decoded_path, result.node)
-            end
-            unless @result_cache.invalidated?(target_string)
-              @semantic_cache[target_string] = result
-              stamp_compiled_sources(result)
-              publish_project_snapshot(server, project, summary, index, calls, resolved_edges: edges)
-            end
-          else
-            @semantic_cache[target_string] = result
-            stamp_compiled_sources(result)
+      begin
+        @scheduler.run(gen_id: generation.id, priority: priority, coalesce_key: coalesce_key) do |cancel, client|
+          next "Cancelled." if progress.cancelled?
+          request = project_request(project, target, config, generation, top_level, wants_doc, ignore_diagnostics)
+          if !top_level && entry_point
+            callback = ->(reports : Diagnostics) {
+              @documents_mutex.synchronize do
+                unless cancel.closed? || progress.cancelled? || compile_invalidated?(key, started) ||
+                       @scheduler.superseded?(coalesce_key, generation.id)
+                  stage_provisional_locked(server, generation, reports)
+                end
+              end
+              nil
+            }
           end
-        end
-
-        if result
-          if project.try(&.entry_point?)
-            # Store the project dependencies.
-            project.not_nil!.record_dependencies(result.program)
+          begin
+            result = client.run(request, gen_id: generation.id, cancel: cancel, timeout: 120.seconds,
+              on_provisional_diagnostics: callback)
+            outcome = result.outcome
+            diagnostics = result.diagnostics
+            snapshot = result.snapshot
+            next outcome.to_s unless diagnostics.completed? || (top_level && snapshot)
+            if config && (data = result.fingerprint_data)
+              inputs = Project::CompileFingerprint.from_data(outcome, config, data)
+            end
+            committed = commit_dispatch(project, generation, inputs) do
+              next false if compile_invalidated?(key, started) || progress.cancelled? || cancel.closed? ||
+                            @scheduler.superseded?(coalesce_key, generation.id)
+              next false if project && snapshot && !project.install_snapshot(snapshot, generation.project_epoch)
+              project.compile_fingerprint = inputs if project
+              promoted = @diagnostic_store.promote_provisional(generation.id)
+              publish_compiler_diagnostics_locked(server, diagnostics, !entry_point.nil?, generation, promoted) if diagnostics.completed?
+              @compile_invalidations.delete(key) if outcome.complete_semantic?
+              true
+            end
+            next "Superseded." unless committed
+            if project && snapshot
+              snapshot_installed(server, project, snapshot)
+            elsif project && diagnostics.completed?
+              refresh_project_call_diagnostics(server, project, force_publish: true)
+            end
+            next outcome.to_s unless outcome.complete_semantic?
+            summary = CompileSummary.new(outcome, snapshot.try(&.id), committed: true)
+            "Completed successfully."
+          ensure
+            rollback_and_republish_provisional(server, generation.id) unless committed
           end
-          "Completed successfully."
-        else
-          "Completed with errors."
-        end
+        end || "Cancelled."
       ensure
-        sync_channel.send(result)
+        done.close
       end
+    end
+    summary
+  ensure
+    if generation && coalesce_key && !top_level
+      @documents_mutex.synchronize do
+        @full_dispatches.delete(coalesce_key) if @full_dispatches[coalesce_key]? == generation.id
+      end
+    end
+  end
 
-      select
-      when result = sync_channel.receive
-        result
-        # Just in case…
-      when timeout 120.seconds
-        progress.send_progress_end(server)
-        nil
+  private def project_request(project, target, config, dispatch, top_level, wants_doc, ignore_diagnostics)
+    operation = top_level ? WorkerOperation::TopLevel : WorkerOperation::FullProject
+    WorkerProtocol::AnalyzeRequest.new(operation, project.try(&.root_uri.decoded_path) || File.dirname(target.decoded_path),
+      target.decoded_path, config.try(&.lib_path), dispatch.flags, wants_doc, ignore_diagnostics, false, "",
+      dispatch, {} of String => String, [] of {String, String})
+  end
+
+  private def stage_provisional_locked(server, dispatch, diagnostics)
+    docs = current_doc_versions_locked
+    open_uris = @opened_documents.to_h { |raw, doc| {diagnostic_key(raw, doc.uri), raw} }
+    diagnostics.each do |key, reports|
+      next if docs[key]?.try(&.unsaved) || @diagnostic_store.has_syntax?(key)
+      next unless @diagnostic_store.snapshot_valid?(dispatch, dispatch.project_epoch, docs, key)
+      semantic = reports.empty? ? reports : diagnostics.semantic_diagnostics(key)
+      next if semantic == @diagnostic_store.saved_compiler(key)
+      @diagnostic_store.stage_provisional(dispatch.id, key, semantic)
+      publish_effective_locked(server, key, open_uris[key]?)
+    end
+  end
+
+  private def publish_effective_locked(server, key, raw)
+    uri = raw || "file://#{URI.encode_path(key.lchop("file://"))}"
+    doc = @opened_documents[uri]?
+    reports = @diagnostic_store.effective_diagnostics(key, open_token: doc.try(&.open_token),
+      version: doc.try(&.version?), saved_contents: doc.try(&.saved_contents), current_contents: doc.try(&.contents))
+    Diagnostics.publish(server, uri, reports, version: doc.try(&.version?))
+  end
+
+  private def rollback_and_republish_provisional(server, gen_id)
+    @documents_mutex.synchronize do
+      @diagnostic_store.rollback_provisional(gen_id).each do |key|
+        raw = @opened_documents.find { |uri, doc| diagnostic_key(uri, doc.uri) == key }.try(&.[0])
+        publish_effective_locked(server, key, raw)
       end
     end
   end
@@ -289,15 +402,16 @@ class Marmennill::Workspace
     Project.best_fit_for_file(@projects, file_uri, require_dependency: require_dependency)
   end
 
-  private def capture_dispatch_snapshot(entry_point : String?, flags : Array(String)) : DiagnosticStore::DispatchSnapshot
-    @documents_mutex.synchronize do
-      DiagnosticStore::DispatchSnapshot.new(
-        @project_epoch,
-        entry_point,
-        flags,
-        current_doc_versions_locked,
-      )
-    end
+  private def coalesce_key_for_project(project, uri)
+    project ? "project:#{project.root_uri}" : "standalone:#{diagnostic_key(uri.to_s, uri)}"
+  end
+
+  private def capture_dispatch_locked(project, uri)
+    dispatch = DiagnosticStore::DispatchSnapshot.new(project.try(&.epoch) || 0_u64,
+      project.try(&.entry_point?).try(&.decoded_path), project.try(&.flags.dup) || [] of String,
+      current_doc_versions_locked, Lightweight::ProjectSnapshot.next_id)
+    @scheduler.supersede(coalesce_key_for_project(project, uri), dispatch.id)
+    dispatch
   end
 
   private def current_doc_versions_locked : Hash(String, DiagnosticStore::DocumentVersion)
@@ -309,50 +423,83 @@ class Marmennill::Workspace
     versions
   end
 
-  private def publish_compiler_diagnostics(server : LSP::Server, diagnostics : Diagnostics, *, project_compile : Bool, dispatch : DiagnosticStore::DispatchSnapshot? = nil)
+  private def commit_dispatch(project, dispatch, inputs, *, dependencies_only = false, &)
     @documents_mutex.synchronize do
-      open_uris = @opened_documents.to_h { |raw_uri, document| {diagnostic_key(raw_uri, document.uri), raw_uri} }
-      current_docs = current_doc_versions_locked
-      diagnostics.each do |compiler_uri, reports|
-        if project_compile
-          semantic = reports.empty? ? reports : diagnostics.semantic_diagnostics(compiler_uri)
-          @diagnostic_store.set_saved_compiler(compiler_uri, semantic)
+      return yield unless project
+      project.synchronize do
+        return false unless project.epoch == dispatch.project_epoch
+        return false unless project.entry_point?.try(&.decoded_path) == dispatch.entry_point && project.flags == dispatch.flags
+        return false unless project.configuration == project.read_configuration
+        docs = current_doc_versions_locked
+        dependencies = inputs.try(&.dependencies) || project.dependencies
+        dependencies.each do |path|
+          key = "file://#{path}"
+          return false if dispatch.doc_versions[key]?.try(&.unsaved) || docs[key]?.try(&.unsaved)
+          next if @diagnostic_store.snapshot_valid?(dispatch, project.epoch, docs, key)
+          # A dependency first discovered by this pass can be resynced while
+          # compiling. Accept only the same open buffer and consumed bytes.
+          # Versioned reports still require the original version below.
+          return false unless dependencies_only || !project.dependencies.includes?(path)
+          return false unless current = docs[key]?
+          return false unless current.open_token == dispatch.doc_versions[key]?.try(&.open_token)
+          return false unless document = @opened_documents.each_value.find { |doc| doc.open_token == current.open_token }
+          return false unless inputs && inputs.digests[path]? == Digest::SHA256.hexdigest(document.contents)
         end
-        uri = open_uris[compiler_uri]? || "file://#{URI.encode_path(compiler_uri.lchop("file://"))}"
-        opened = @opened_documents[uri]?
-        next if dispatch && !@diagnostic_store.snapshot_valid?(dispatch, @project_epoch, current_docs, compiler_uri)
-        unless @diagnostic_store.has_syntax?(compiler_uri) || (project_compile && opened.try(&.unsaved?))
-          Diagnostics.publish(server, uri, reports, version: opened.try(&.version?))
-        end
-      end
-    end
-    if project_compile
-      @projects.each do |project|
-        refresh_project_call_diagnostics(server, project, force_publish: true)
+        return false if inputs && !inputs.inputs_current?
+        yield
       end
     end
   end
 
-  private def publish_document_diagnostics(server : LSP::Server, file_uri : String, document : TextDocument)
+  private def publish_compiler_diagnostics_locked(server, diagnostics, project_compile, dispatch : DiagnosticStore::DispatchSnapshot? = nil, promoted : Set(String)? = nil)
+    open_uris = @opened_documents.to_h { |raw_uri, document| {diagnostic_key(raw_uri, document.uri), raw_uri} }
+    current_docs = current_doc_versions_locked
+    diagnostics.each do |compiler_uri, reports|
+      next if dispatch && !@diagnostic_store.snapshot_valid?(dispatch, dispatch.project_epoch, current_docs, compiler_uri)
+      # A provisional report is already visible. Send again only if the
+      # final wire payload differs (for example it includes syntax errors).
+      next if promoted.try(&.includes?(compiler_uri)) && @diagnostic_store.saved_compiler(compiler_uri).to_json == reports.to_json
+      if project_compile
+        semantic = reports.empty? ? reports : diagnostics.semantic_diagnostics(compiler_uri)
+        @diagnostic_store.set_saved_compiler(compiler_uri, semantic)
+      end
+      uri = open_uris[compiler_uri]? || "file://#{URI.encode_path(compiler_uri.lchop("file://"))}"
+      opened = @opened_documents[uri]?
+      unless @diagnostic_store.has_syntax?(compiler_uri) || (project_compile && opened.try(&.unsaved?))
+        Diagnostics.publish(server, uri, reports, version: opened.try(&.version?))
+      end
+    end
+  end
+
+  private def publish_syntax_diagnostic(server : LSP::Server, file_uri : String, document : TextDocument, key : String, error : Crystal::SyntaxException)
+    uri = document.uri
+    diagnostics = Diagnostics.new({uri.decoded_path => document.contents})
+    diagnostics.append_from_exception(error)
+    @documents_mutex.synchronize do
+      @diagnostic_store.set_syntax(key, diagnostics["file://#{error.true_filename}"])
+      Diagnostics.publish(server, file_uri, @diagnostic_store.effective_diagnostics(key, open_token: document.open_token, version: document.version?), version: document.version?)
+    end
+    if project = project_for_diagnostics(uri)
+      refresh_project_call_diagnostics(server, project, except: file_uri)
+    end
+  end
+
+  private def publish_document_diagnostics(server : LSP::Server, file_uri : String, document : TextDocument, *, parsed_ast : Crystal::ASTNode? = nil, syntax_error : Crystal::SyntaxException? = nil)
     return if server.client_capabilities?.try(&.ignore_diagnostics?)
 
     uri = document.uri
     contents = document.contents
     key = diagnostic_key(file_uri, uri)
-    parser = Crystal::Parser.new(contents)
-    parser.filename = uri.decoded_path
-    ast = begin
+    if syntax_error
+      publish_syntax_diagnostic(server, file_uri, document, key, syntax_error)
+      return
+    end
+    ast = parsed_ast || begin
+      parser = Crystal::Parser.new(contents)
+      parser.filename = uri.decoded_path
       parser.parse
     rescue error : Crystal::SyntaxException
-      diagnostics = Diagnostics.new
-      diagnostics.append_from_exception(error)
-      @documents_mutex.synchronize do
-        @diagnostic_store.set_syntax(key, diagnostics["file://#{error.true_filename}"])
-        Diagnostics.publish(server, file_uri, @diagnostic_store.effective_diagnostics(key, open_token: document.open_token, version: document.version?), version: document.version?)
-      end
-      if project = project_for_diagnostics(uri)
-        refresh_project_call_diagnostics(server, project, except: file_uri)
-      end
+      publish_syntax_diagnostic(server, file_uri, document, key, error)
       return
     end
 
@@ -371,36 +518,31 @@ class Marmennill::Workspace
     project = project_for_file(uri, require_dependency: false)
     version = document.version?
     token = document.open_token
-    source = Crystal::Compiler::Source.new(uri.decoded_path, contents)
+    dispatch = @documents_mutex.synchronize do
+      return unless @opened_documents[file_uri]?.same?(document) && document.version? == version && document.contents == contents
+      DiagnosticStore::DispatchSnapshot.new(0_u64, nil, project.try(&.flags.dup) || [] of String,
+        current_doc_versions_locked, supersede_overlay_locked(key))
+    end
     spawn do
-      stale_check = -> do
-        !@documents_mutex.synchronize do
-          @opened_documents[file_uri]?.same?(document) && document.open_token == token &&
-            document.version? == version && document.contents == contents && !project_for_diagnostics(uri)
-        end
-      end
-      next if stale_check.call
-      diagnostics = Diagnostics.new.init_value(key)
-      Analysis.compile(
-        server,
-        [source],
-        lib_path: project.try(&.default_lib_path),
-        compiler_flags: project.try(&.flags) || [] of String,
-        fail_fast: true,
-        diagnostics: diagnostics,
-        priority: CompilerQueue::Priority::Interactive,
-        coalesce_key: "standalone:#{key}",
-        stale: stale_check,
-      )
-      @documents_mutex.synchronize do
-        current_ok = @opened_documents[file_uri]?.same?(document) && document.open_token == token &&
-                     document.version? == version && document.contents == contents && !project_for_diagnostics(uri)
-        if current_ok && diagnostics.completed? && !@diagnostic_store.has_syntax?(key)
-          @diagnostic_store.set_overlay_compiler(key, diagnostics[key], token, version)
-          Diagnostics.publish(server, file_uri, @diagnostic_store.effective_diagnostics(key, open_token: token, version: version), version: version)
+      @scheduler.run(gen_id: dispatch.id, priority: :interactive, coalesce_key: "standalone:#{key}") do |cancel, client|
+        request = WorkerProtocol::AnalyzeRequest.new(:standalone_overlay, "", uri.decoded_path, project.try(&.default_lib_path),
+          dispatch.flags, false, false, true, "", dispatch, {} of String => String, [{uri.decoded_path, contents}])
+        diagnostics = client.run(request, cancel: cancel).diagnostics
+        @documents_mutex.synchronize do
+          next if cancel.closed? || !diagnostics.completed? || @diagnostic_store.has_syntax?(key)
+          next unless @opened_documents[file_uri]?.same?(document) && document.open_token == token &&
+                      document.version? == version && document.contents == contents && !project_for_diagnostics(uri)
+          @diagnostic_store.set_overlay_compiler(key, diagnostics.init_value(key)[key], token, version)
+          publish_effective_locked(server, key, file_uri)
         end
       end
     end
+  end
+
+  private def supersede_overlay_locked(key)
+    id = Lightweight::ProjectSnapshot.next_id
+    @scheduler.supersede("standalone:#{key}", id)
+    id
   end
 
   private def publish_project_call_diagnostics(server, file_uri, document, project, ast, *, force_publish = false)
@@ -409,21 +551,23 @@ class Marmennill::Workspace
     version = document.version?
     contents = document.contents
     saved = document.saved_contents
-    checker = project.call_diagnostics ||
-              ProjectCallDiagnostics.from_indexes(project.lightweight_index || project.source_index, Lightweight::PreludeIndex.available[0])
+    snap = project.snapshot
+    checker = snap.call_diagnostics if snap && snap.generation.epoch == project.epoch
+    checker ||= ProjectCallDiagnostics.from_indexes(snap.try(&.index) || project.source_index, Lightweight::PreludeIndex.available[0])
     result = if document.unsaved? && saved && checker && contents.bytesize <= ProjectCallDiagnostics::MAX_SOURCE_BYTES
                siblings = @documents_mutex.synchronize do
                  @opened_documents.values.compact_map do |opened|
                    other_path = opened.uri.decoded_path
-                   if other_path != path && project.dependencies.includes?(other_path) && opened.unsaved?
+                   if other_path != path && (snap ? snap.includes?(other_path) : project.dependencies.includes?(other_path)) && opened.unsaved?
                      {other_path, opened.contents, opened.saved_contents}
                    end
                  end
                end
-               checker.check(path, ast, saved, siblings)
+               checker.check(path, ast, saved, siblings, source: contents)
              end
     @documents_mutex.synchronize do
       return unless @opened_documents[file_uri]?.same?(document) && document.version? == version && document.contents == contents
+      return unless snap.same?(project.snapshot)
       cleared_syntax = @diagnostic_store.clear_syntax(key)
       had_tracking = @diagnostic_store.tracking_local?(key)
       saved_reports = @diagnostic_store.saved_compiler(key)
@@ -463,120 +607,72 @@ class Marmennill::Workspace
     project = project_for_file(uri)
     return project if project && project.entry_point? && project.dependencies.includes?(path)
     project = project_for_file(uri, require_dependency: false)
-    return unless project && project.entry_point? && project.dependencies.size <= 1
+    return unless project && project.entry_point?
 
     first_part = Path[path].relative_to?(project.root_uri.decoded_path).try(&.parts.first?)
     project if first_part == "src" || first_part == "lib"
   end
 
-  private def build_lightweight_snapshot(result : Crystal::Compiler::Result)
-    Analysis.run_dedicated do
-      {
-        Marmennill::Lightweight::Summary.from_result(result),
-        Marmennill::Lightweight::Index.from_program(result.program),
-        ProjectCallDiagnostics.new(result.program),
-      }
-    end
+  private def snapshot_installed(server, project, snapshot)
+    clear_query_caches(clear_hierarchies: true)
+    warm_query_cache(project, snapshot.id)
+    refresh_project_call_diagnostics(server, project, force_publish: snapshot.generation.mode.full_semantic?)
   end
 
-  private def build_analysis_generation(project : Project, index : Marmennill::Lightweight::Index) : Marmennill::Lightweight::AnalysisGeneration
-    target = project.entry_point?.try(&.decoded_path) || project.root_uri.decoded_path
-    closure_hash = Digest::SHA256.hexdigest do |digest|
-      project.dependencies.to_a.sort.each do |dep|
-        digest.update(dep)
-        digest.update("\0")
-      end
-    end
-    dep_versions = @documents_mutex.synchronize do
-      versions = {} of String => Int32
-      @opened_documents.each_value do |doc|
-        path = doc.uri.decoded_path
-        versions[path] = doc.version_number if project.dependencies.includes?(path)
-      end
-      versions
-    end
-    Marmennill::Lightweight::AnalysisGeneration.new(
-      target: target,
-      flags: project.flags,
-      require_closure_hash: closure_hash,
-      dependency_versions: dep_versions,
-      compiler_version: Crystal::VERSION,
-      epoch: @documents_mutex.synchronize { @project_epoch },
-    )
-  end
-
-  private def publish_project_snapshot(
-    server : LSP::Server,
-    project : Project,
-    summary : Marmennill::Lightweight::Summary,
-    index : Marmennill::Lightweight::Index,
-    calls : ProjectCallDiagnostics,
-    snapshot : Marmennill::Lightweight::DetachedSnapshot? = nil,
-    resolved_edges : Array(Marmennill::Lightweight::ResolvedEdge)? = nil,
-  )
-    project.semantic_summary = summary
-    project.lightweight_index = index
-    project.call_diagnostics = calls
-    gen = build_analysis_generation(project, index)
-    new_snap = if existing_snap = project.detached_snapshot
-                 existing_snap.invalidate_resolved_edges_if_stale(gen)
-                 snapshot || Marmennill::Lightweight::DetachedSnapshot.from_index(gen, index, existing_snap.file_facts)
-               else
-                 snapshot || Marmennill::Lightweight::DetachedSnapshot.from_index(gen, index)
-               end
-    if resolved_edges
-      new_snap.resolved_edges.concat(resolved_edges)
-      project.reference_index.load_edges(resolved_edges)
-    end
-    project.detached_snapshot = new_snap
-    @query_cache_lock.synchronize do
-      @project_generation += 1
-      @query_cache.clear
-      @clean_project_queries.clear
-    end
-    warm_query_cache
-    refresh_project_call_diagnostics(server, project)
-  end
-
-  private def lightweight_query_for(document : TextDocument, completion_source : String? = nil) : Marmennill::Lightweight::Query?
+  private def lightweight_query_for(document : TextDocument, completion_source : String? = nil, *, cache : Bool = true, parsed_ast : Crystal::ASTNode? = nil,
+                                    project = document.project? || project_for_file(document.uri, require_dependency: false),
+                                    snap = project.try(&.snapshot), external = {} of String => String) : Lightweight::Query?
+    cache_document = cache && completion_source.nil? && external.empty?
     cache_key = document.uri.to_s
     version = document.version_number
-    project = document.project? || project_for_file(document.uri, require_dependency: false)
-    if project && !project.lightweight_index && !Lightweight::PreludeIndex.get
+    if project && !snap && !Lightweight::PreludeIndex.get
       project.source_snapshot
     end
-    prelude, prelude_generation = Marmennill::Lightweight::PreludeIndex.available
-    project_generation, cached = @query_cache_lock.synchronize do
-      {@project_generation, @query_cache[cache_key]?}
-    end
-    if !completion_source && cached && cached[0] == version && cached[1] == prelude_generation && cached[2] == project_generation
-      return cached[3]
+    prelude, prelude_generation = Lightweight::PreludeIndex.available
+    generation = @query_cache_lock.synchronize do
+      key = QueryGeneration.new(snap.try(&.id) || 0_u64, prelude_generation, @document_lifetime)
+      if cache_document && (cached = @query_cache[cache_key]?) && cached[0] == document.open_token && cached[1] == version && cached[2] == key
+        return cached[3]
+      end
+      key
     end
 
-    query = if project_index = project.try(&.lightweight_index)
-              overlay = project_overlay(document, completion_source, project.not_nil!)
+    hierarchy_key = {generation.snapshot_id, generation.prelude}
+    if project
+      root = project.root_uri.to_s
+      hierarchy = @query_cache_lock.synchronize do
+        entry = @hierarchies[root]?
+        entry && entry[0] == hierarchy_key ? entry[1] : Lightweight::Query::BaseHierarchyCache.new
+      end
+    end
+    query = if project && snap
+              overlay = project_overlay(document, completion_source, project, snap, external, parsed_ast: parsed_ast)
               if overlay.nil? && !completion_source
-                shared_clean_query(project.not_nil!, project_index, prelude, prelude_generation, project_generation)
+                clean = true
+                shared_clean_query(project, snap, prelude, generation, hierarchy)
               else
-                Marmennill::Lightweight::Query.new(project_index, project.not_nil!.semantic_summary, overlay: overlay, secondary: prelude)
+                replaced = external.keys.to_set unless external.empty?
+                Lightweight::Query.new(snap.index, snap.summary, overlay: overlay, secondary: prelude,
+                  base_hierarchy: hierarchy, replaced_files: replaced)
               end
             else
               base, overlay = relative_require_indexes(document, completion_source, project.try(&.source_snapshot))
               if base
-                Lightweight::Query.new(base, overlay: overlay, secondary: prelude)
-              elsif prelude
+                Lightweight::Query.new(base, overlay: overlay, secondary: prelude, base_hierarchy: hierarchy)
+              elsif overlay || prelude
                 Lightweight::Query.new(overlay || Lightweight::Index.new, secondary: prelude)
-              elsif overlay
-                Lightweight::Query.new(overlay)
               end
             end
 
-    if query && project && !query.source_member_body && (query.overlay? || project.library_mode? || !@semantic_cache.has_key?(project.entry_point?.to_s))
-      source_changes = ->{
-        changed_dependencies(project, include_uncompiled: true).to_h do |doc|
+    # Clean executable snapshots already contain instantiated method bodies.
+    # Overlays, library templates and top-level passes need source witnesses.
+    if query && project && !query.source_member_body && source_bindings?(project, snap, query)
+      source_changes = -> {
+        changes = changed_dependencies(project, snap, include_uncompiled: true).to_h do |doc|
           source = doc.same?(document) ? completion_source || doc.contents : doc.contents
           {doc.uri.decoded_path, source}
         end
+        external.merge(changes)
       }
       query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
         project.member_body(definition, filename, owner, source_changes.call, prelude)
@@ -585,66 +681,65 @@ class Marmennill::Workspace
         project.sources_calling(filename, method, source_changes.call, prelude.try(&.imports))
       end
     end
-    return query if completion_source
-    @query_cache_lock.synchronize do
-      if @project_generation == project_generation && document.version_number == version
-        if query
-          @query_cache[cache_key] = {version, prelude_generation, project_generation, query}
-        else
-          @query_cache.delete(cache_key)
+    if root && hierarchy && query
+      @documents_mutex.synchronize do
+        if project.try(&.snapshot).try(&.id) == snap.try(&.id) && Lightweight::PreludeIndex.snapshot[1] == prelude_generation
+          @query_cache_lock.synchronize do
+            @hierarchies[root] = {hierarchy_key, hierarchy}
+          end
+        end
+      end
+    end
+    return query unless cache_document && query
+    @documents_mutex.synchronize do
+      return query unless @opened_documents[cache_key]?.same?(document) && document.version_number == version
+      return query unless project.try(&.snapshot).try(&.id) == snap.try(&.id) && Lightweight::PreludeIndex.snapshot[1] == generation.prelude
+      @query_cache_lock.synchronize do
+        return query unless @document_lifetime == generation.lifetime
+        @query_cache[cache_key] = {document.open_token, version, generation, query}
+        if root && hierarchy
+          @hierarchies[root] = {hierarchy_key, hierarchy}
+          @clean_project_queries[root] = {generation, query} if clean
         end
       end
     end
     query
   end
 
-  private def shared_clean_query(
-    project : Project,
-    project_index : Marmennill::Lightweight::Index,
-    prelude : Marmennill::Lightweight::Index?,
-    prelude_generation : UInt64,
-    project_generation : UInt64,
-  ) : Marmennill::Lightweight::Query
+  private def source_bindings?(project, snap, query)
+    query.overlay? || project.library_mode? || !snap.try(&.generation.mode.full_semantic?)
+  end
+
+  private def shared_clean_query(project, snap, prelude, generation, hierarchy) : Lightweight::Query
     key = project.root_uri.to_s
     @query_cache_lock.synchronize do
       if cached = @clean_project_queries[key]?
-        return cached[2] if cached[0] == prelude_generation && cached[1] == project_generation
+        return cached[1] if cached[0] == generation
       end
-      query = Marmennill::Lightweight::Query.new(project_index, project.semantic_summary, secondary: prelude)
-      if project.library_mode?
-        empty_changes = {} of String => String
-        query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
-          project.member_body(definition, filename, owner, empty_changes, prelude)
-        end
-        query.source_callers = ->(filename : String, method : String) do
-          project.sources_calling(filename, method, empty_changes, prelude.try(&.imports))
-        end
-      end
-      if @project_generation == project_generation
-        @clean_project_queries[key] = {prelude_generation, project_generation, query}
-      end
-      query
     end
+    query = Lightweight::Query.new(snap.index, snap.summary, secondary: prelude, base_hierarchy: hierarchy)
+    if project.library_mode?
+      empty_changes = {} of String => String
+      query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
+        project.member_body(definition, filename, owner, empty_changes, prelude)
+      end
+      query.source_callers = ->(filename : String, method : String) do
+        project.sources_calling(filename, method, empty_changes, prelude.try(&.imports))
+      end
+    end
+    query
   end
 
-  # Rebuild the cached lightweight query of every opened document in the
-  # background, so the first interactive request after a compile does not pay
-  # the project-index merge. Runs on the compile context: snapshot the open
-  # documents under a lock before touching them.
-  private def warm_query_cache
+  private def warm_query_cache(project, snapshot_id)
     spawn do
       documents = @documents_mutex.synchronize { @opened_documents.values.dup }
-      documents.each do |document|
-        lightweight_query_for(document)
+      documents.each_with_index do |document, i|
+        break unless (snap = project.snapshot) && snap.id == snapshot_id
+        owner = document.project? || project_for_file(document.uri, require_dependency: false)
+        next unless owner.same?(project)
+        lightweight_query_for(document, project: project, snap: snap)
+        Fiber.yield if (i & 7) == 7
       end
-    end
-  end
-
-  private def semantic_cache_key(file_uri : URI) : String
-    if (project = project_for_file(file_uri)) && (entry_point = project.entry_point?)
-      entry_point.to_s
-    else
-      file_uri.to_s
     end
   end
 
@@ -655,51 +750,66 @@ class Marmennill::Workspace
     *,
     clear_source_index : Bool = false,
   )
-    @result_cache.invalidate(file_uri)
     project = project_for_file(parsed_uri)
     doc_project = document.try(&.project?)
     if clear_source_index
       (project || doc_project || project_for_file(parsed_uri, require_dependency: false)).try(&.clear_source_index)
     end
-    [doc_project, project].compact.uniq.each do |target_project|
-      target_project.entry_point?.try { |entry| @result_cache.invalidate(entry.to_s) }
+    @documents_mutex.synchronize do
+      now = Time.instant
+      @compile_invalidations[file_uri] = now
+      [doc_project, project].compact.uniq.each do |target_project|
+        target_project.entry_point?.try { |entry| @compile_invalidations[entry.to_s] = now }
+      end
     end
 
+    clear_query_caches
+  end
+
+  private def clear_query_caches(*, clear_hierarchies : Bool = false)
     @query_cache_lock.synchronize do
-      @project_generation += 1
+      @document_lifetime += 1
+      @hierarchies.clear if clear_hierarchies
       @query_cache.clear
       @clean_project_queries.clear
     end
   end
 
-  private def changed_dependencies(project : Project, *, include_uncompiled = false)
+  private def changed_dependencies(project : Project, snap, *, include_uncompiled = false)
     root = project.root_uri.decoded_path
-    dependencies_incomplete = include_uncompiled || project.dependencies.size <= 1
+    dependencies = snap.try(&.dependencies) || project.dependencies
+    dependencies_incomplete = include_uncompiled || dependencies.size <= 1
     @documents_mutex.synchronize do
       @opened_documents.values.select do |opened|
         path = opened.uri.decoded_path
-        dependency = project.dependencies.includes?(path) ||
+        dependency = dependencies.includes?(path) ||
                      dependencies_incomplete && path.starts_with?(root + "/")
-        dependency && changed_dependency?(opened)
+        dependency && changed_dependency?(opened, snap)
       end
     end
   end
 
-  private def changed_dependency?(document : TextDocument) : Bool
-    return true if document.unsaved?
-    compiled_mtime = @compiled_source_mtimes[document.uri.decoded_path]?
-    saved_mtime = document.saved_mtime
-    !!(compiled_mtime && saved_mtime && saved_mtime != compiled_mtime)
+  private def changed_dependency?(document : TextDocument, snap) : Bool
+    return true if document.dirty? || document.unsaved?
+    return false unless snap
+    path = document.uri.decoded_path
+    return snap.includes?(path) unless digest = snap.generation.source_digest(path)
+    document.content_sha256 != digest
   end
 
-  private def project_overlay(document : TextDocument, completion_source : String?, project : Project) : Lightweight::Index?
+  private def project_overlay(document : TextDocument, completion_source : String?, project : Project, snap, external, *, parsed_ast : Crystal::ASTNode? = nil) : Lightweight::Index?
     path = document.uri.decoded_path
-    sources = changed_dependencies(project).to_h { |opened| {opened.uri.decoded_path, opened.contents} }
-    if document.dirty? || completion_source || !project.dependencies.includes?(path)
+    sources = external.merge(changed_dependencies(project, snap).to_h { |opened| {opened.uri.decoded_path, opened.contents} })
+    if document.dirty? || completion_source || !snap.includes?(path) || external.has_key?(path)
       sources[path] = completion_source || document.contents
     end
     indexes = sources.map do |file, contents|
-      Lightweight::Index.from_source(fix_source(contents), file) || Lightweight::Index.new.tap(&.source_files.add(file))
+      if file == path && parsed_ast
+        Lightweight::Index.from_source(contents, file, ast: parsed_ast) || Lightweight::Index.new.tap(&.source_files.add(file))
+      else
+        fixed_contents = (file == path && completion_source) ? contents : fix_source(contents)
+        Lightweight::Index.from_source(fixed_contents, file) || Lightweight::Index.new.tap(&.source_files.add(file))
+      end
     end
     indexes.size <= 1 ? indexes.first? : Lightweight::Index.merge(indexes)
   end
@@ -713,85 +823,69 @@ class Marmennill::Workspace
     RelativeRequires.new(opened_sources, snapshot).indexes(root)
   end
 
-  private def semantic_result_for(feature : String, file_uri : URI, position : LSP::Position) : Crystal::Compiler::Result?
-    unless semantic_cache_allowed?(file_uri)
-      LSP::Log.info { "[#{feature}] bail on dirty buffer: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
-      return
-    end
+  # Capture one publication and check the actual inputs before looking up
+  # either sites or shared queries. A closed provider may change without a
+  # notification (even with identical size and mtime).
+  private record RequestState, project : Project?, snapshot : Lightweight::ProjectSnapshot?,
+    sites : Lightweight::CompiledSiteIndex?, external : Hash(String, String)
 
-    result = @semantic_cache[semantic_cache_key(file_uri)]?
-    unless result
-      LSP::Log.info { "[#{feature}] bail without compile: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
-      return
-    end
-
-    LSP::Log.info { "[#{feature}] semantic cache hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
-    result
+  private def request_state(document, project = document.project? || project_for_file(document.uri, require_dependency: false),
+                            snap = project.try(&.snapshot)) : RequestState
+    external = {} of String => String
+    fallback = RequestState.new(project, snap, nil, external)
+    return fallback unless project && snap
+    generation = snap.generation
+    return fallback unless generation.mode.full_semantic?
+    path = document.uri.decoded_path
+    return fallback if snap.changed_inputs(external) || project.library_mode?
+    return fallback unless snap.includes?(path) && !changed_dependency?(document, snap)
+    return fallback if @diagnostic_store.has_syntax?(diagnostic_key(document.uri.to_s, document.uri))
+    return fallback unless changed_dependencies(project, snap).empty?
+    config = project.configuration
+    return fallback unless config.entry_point.try(&.decoded_path) == generation.target && config.flags == generation.flags
+    return fallback unless config == project.read_configuration && project.epoch == generation.epoch && project.snapshot.same?(snap)
+    return fallback unless project.dependencies == snap.dependencies && snap.inputs_match?(config.lib_path)
+    RequestState.new(project, snap, snap.compiled_sites, external)
   end
 
-  private def semantic_cache_allowed?(file_uri : URI) : Bool
-    document = @opened_documents[file_uri.to_s]?
-    return false if document.try(&.dirty?)
-    if project = project_for_file(file_uri)
-      return false unless changed_dependencies(project).empty?
-    end
-
-    # The semantic cache holds the last successful compile. Only serve it
-    # for files whose on-disk content is the one that was compiled, so a
-    # save whose compile failed (or an external edit) cannot poison other
-    # files' requests with stale results.
-    return true unless file_uri.scheme == "file"
-
-    path = file_uri.decoded_path
-    mtime = @compiled_source_mtimes[path]?
-    return true unless mtime
-
-    File.info(path).modification_time == mtime
-  rescue File::NotFoundError
-    false
+  private def request_query(document, state, completion_source = nil, *, parsed_ast = nil, cache = true)
+    lightweight_query_for(document, completion_source, cache: cache, parsed_ast: parsed_ast,
+      project: state.project, snap: state.snapshot, external: state.external)
   end
 
-  private def stamp_compiled_sources(result : Crystal::Compiler::Result)
-    stamps = {} of String => Time
-    result.program.requires.each do |filename|
-      begin
-        stamps[filename] = File.info(filename).modification_time
-      rescue File::NotFoundError
-      end
-    end
-    @compiled_source_mtimes = stamps
+  private def body_filename(uri, query, state)
+    # A filename enables method-body inference. Exclude stale compiled bodies
+    # when there is neither eligible site evidence nor a source-backed query.
+    project = state.project
+    uri.decoded_path if !query.summary? || state.sites || (project && source_bindings?(project, state.snapshot, query))
   end
 
-  private def append_markdown_doc(contents : Array(String), doc : String?)
-    if doc
-      contents << "----------"
-      contents << <<-MARKDOWN
-      #{doc}
-      MARKDOWN
-    end
+  private def cursor_facts(document, position)
+    facts = Lightweight::DocumentFacts.new(document.uri.to_s, document.contents, document.version_number)
+    token = facts.authored_token_at(position.line, position.character)
+    {facts, token, token.try(&.role.comment_or_string?)}
   end
 
-  private def code_markdown(str : String?, *, language = "") : String
-    if str
-      <<-MARKDOWN
-      ```#{language}
-      #{str}
-      ```
-      MARKDOWN
-    else
-      ""
-    end
-  end
-
-  private def body_filename(uri, query)
-    uri.decoded_path if !query.summary? || query.overlay? || semantic_cache_allowed?(uri)
+  private def compiled_match(state, uri, position, token)
+    return unless sites = state.sites
+    # These are special authored operations in Resolver and Definitions.
+    return if token && (token.role.named_tuple_key? || token.text.in?("super", "select"))
+    sites.lookup(uri.decoded_path, position.line, position.character, token)
   end
 
   def hover(server : LSP::Server, file_uri : URI, position : LSP::Position)
     if text_document = @opened_documents[file_uri.to_s]?
+      _, token, excluded = cursor_facts(text_document, position)
+      return if excluded
+      state = request_state(text_document)
+      if (match = compiled_match(state, file_uri, position, token)) && (sites = state.sites)
+        if hover = sites.hover(match)
+          return hover
+        end
+      end
       source = fix_source(text_document.contents)
-      if query = lightweight_query_for(text_document)
-        filename = body_filename(file_uri, query)
+      if query = request_query(text_document, state)
+        filename = body_filename(file_uri, query, state)
         hover, reason = Marmennill::Lightweight::Hover.hover_and_reason(source, position.line, position.character, query,
           filename: filename, read_source: ->hover_source(String))
         if hover
@@ -799,115 +893,17 @@ class Marmennill::Workspace
           return hover
         end
 
+        return if reason == "token inside comment or string"
+
         LSP::Log.info { "[hover] lightweight miss: #{file_uri.decoded_path}:#{position.line}:#{position.character} reason=#{reason}" }
       else
         LSP::Log.info { "[hover] lightweight miss: #{file_uri.decoded_path}:#{position.line}:#{position.character} reason=no lightweight query" }
       end
     end
 
-    return unless result = semantic_result_for("hover", file_uri, position)
-    location = crystal_location_for(file_uri, position)
-    result.try { |r|
-      Analysis.nodes_at_cursor(r, location)
-    }.try do |nodes, _context|
-      n = nodes.last?
-      contents = [] of String
-
-      # LSP::Log.info { "Node at cursor: #{n}" }
-      # LSP::Log.info { "Node class: #{n.class}" }
-      # LSP::Log.info { "Node expansion: #{n.expanded if n.responds_to? :expanded}" }
-      # LSP::Log.info { "Node type: #{n.try &.type?}" }
-      # LSP::Log.info { "Node type class: #{n.try &.type?.try &.class}" }
-      # LSP::Log.info { "Nodes classes: #{nodes.map &.class}" }
-      # LSP::Log.info { "Context: #{_context}" }
-
-      if n.is_a? Crystal::Def || n.is_a? Crystal::Macro
-        contents << code_markdown(Utils.format_def(n), language: "crystal")
-        append_markdown_doc contents, n.doc
-      elsif (n.is_a? Crystal::MacroExpression || n.is_a? Crystal::MacroIf) && n.expanded
-        contents << code_markdown(n.expanded.to_s, language: "crystal")
-      elsif n.responds_to? :resolved_type
-        str = ""
-        if n.responds_to? :name
-          str += "#{n.name}: #{n.resolved_type}"
-        else
-          str += n.resolved_type.to_s
-          str = n.to_s if str.empty?
-        end
-        contents << code_markdown(str, language: "crystal")
-        append_markdown_doc contents, n.resolved_type.doc
-      elsif n.is_a? Crystal::Call
-        if (definition = n.target_defs.try &.first?)
-          contents << code_markdown(Utils.format_def(definition), language: "crystal")
-        elsif n.expanded && n.expanded_macro
-          contents << code_markdown(n.expanded.to_s, language: "crystal")
-        end
-        append_markdown_doc contents, (definition || n.expanded_macro).try &.doc
-      elsif n.is_a? Crystal::Path
-        target_path = Utils.path_prefix_at(n, location.column_number)
-        node_type = if target_path == n
-                      n.type? || Utils.resolve_path(n, nodes, result.program)
-                    else
-                      Utils.resolve_path(target_path, nodes, result.program)
-                    end
-        if node_type
-          contents << code_markdown(node_type.to_s, language: "crystal")
-          append_markdown_doc contents, node_type.doc
-        end
-      elsif n
-        str = ""
-        if n.responds_to? :name
-          str += "#{n.name}: #{n.type? || "?"}"
-        else
-          str += n.type?.to_s
-          str = n.to_s if str.empty?
-        end
-        contents << code_markdown(str, language: "crystal")
-        append_markdown_doc contents, n.doc
-      end
-
-      LSP::Hover.new(
-        contents: LSP::MarkupContent.new(
-          kind: LSP::MarkupKind::MarkDown,
-          value: contents.join "\n",
-        ),
-      )
-    end
+    nil
   rescue
     nil
-  end
-
-  private def crystal_location_for(file_uri : URI, position : LSP::Position) : Crystal::Location
-    path = file_uri.decoded_path
-    line = source_line_for(file_uri, path, position.line)
-    char_col = line ? PositionUtils.utf16_to_char_index(line, position.character) : position.character
-    Crystal::Location.new(path, line_number: position.line + 1, column_number: char_col + 1)
-  end
-
-  private def utf16_origin_range(file_uri : URI, origin_start : Crystal::Location, origin_end : Crystal::Location) : LSP::Range
-    path = file_uri.decoded_path
-    start_line = source_line_for(file_uri, path, origin_start.line_number - 1)
-    end_line = source_line_for(file_uri, path, origin_end.line_number - 1)
-    s_char = origin_start.column_number - 1
-    e_char = origin_end.column_number
-    LSP::Range.new(
-      start: LSP::Position.new(
-        line: origin_start.line_number - 1,
-        character: start_line ? PositionUtils.char_to_utf16_index(start_line, s_char) : s_char,
-      ),
-      end: LSP::Position.new(
-        line: origin_end.line_number - 1,
-        character: end_line ? PositionUtils.char_to_utf16_index(end_line, e_char) : e_char,
-      ),
-    )
-  end
-
-  private def source_line_for(file_uri : URI, path : String, line_number : Int32) : String?
-    return nil if line_number < 0
-    if doc = @documents_mutex.synchronize { @opened_documents[file_uri.to_s]? }
-      return doc.contents.lines(chomp: false)[line_number]?
-    end
-    hover_source(path).try(&.lines(chomp: false)[line_number]?)
   end
 
   private def hover_source(path : String) : String?
@@ -923,17 +919,24 @@ class Marmennill::Workspace
   def type_definitions(server : LSP::Server, file_uri : URI, position : LSP::Position, *, cancelled : (-> Bool)? = nil)
     raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
     if text_document = @documents_mutex.synchronize { @opened_documents[file_uri.to_s]? }
+      _, token, excluded = cursor_facts(text_document, position)
+      return [] of LSP::Location if excluded
+      state = request_state(text_document)
+      if targets = compiled_match(state, file_uri, position, token).try(&.type_definitions)
+        return targets
+      end
       source = fix_source(text_document.contents)
-      query = lightweight_query_for(text_document)
-      if project = text_document.project? || project_for_file(file_uri, require_dependency: false)
-        scope = ->{
+      project, snap = state.project, state.snapshot
+      query = request_query(text_document, state)
+      if project
+        scope = -> {
           sources = @documents_mutex.synchronize do
             @opened_documents.values.select(&.unsaved?).to_h { |doc| {doc.uri.decoded_path, doc.contents} }
           end
-          project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports))
+          project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports), snap: snap)
         }
       end
-      filename = body_filename(file_uri, query) if query
+      filename = body_filename(file_uri, query, state) if query
       locations, reason = Marmennill::Lightweight::TypeDefinition.type_definitions_and_reason(
         source, file_uri, position.line, position.character, query, scope, filename: filename, read_source: ->hover_source(String)
       )
@@ -945,90 +948,39 @@ class Marmennill::Workspace
     end
 
     raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
-    return [] of LSP::Location unless result = semantic_result_for("typeDefinition", file_uri, position)
-    location = crystal_location_for(file_uri, position)
-    nodes, _context = Analysis.nodes_at_cursor(result, location)
-    n = nodes.last?
-    return [] of LSP::Location unless n
-    return [] of LSP::Location if n.is_a?(Crystal::StringLiteral | Crystal::StringInterpolation)
-
-    crystal_type = if n.is_a?(Crystal::Path)
-                     target_path = Utils.path_prefix_at(n, location.column_number)
-                     resolved = target_path == n ? (n.type? || Utils.resolve_path(n, nodes, result.program)) : Utils.resolve_path(target_path, nodes, result.program)
-                     resolved.as?(Crystal::Type)
-                   else
-                     (n.responds_to?(:resolved_type) ? n.resolved_type : nil) || n.type?
-                   end
-    return [] of LSP::Location unless crystal_type
-
-    collect_compiler_type_def_locations(crystal_type)
+    [] of LSP::Location
   rescue ex : LSP::Exception
     raise ex
   rescue
     [] of LSP::Location
   end
 
-  private def collect_compiler_type_def_locations(crystal_type : Crystal::Type) : Array(LSP::Location)
-    locs = [] of LSP::Location
-    seen_keys = Set({String, Int32}).new
-    seen_types = Set(Crystal::Type).new.compare_by_identity
-    collect_type_decl_recursive(crystal_type, locs, seen_keys, seen_types)
-    locs
-  end
-
-  private def collect_type_decl_recursive(type : Crystal::Type, out_locs : Array(LSP::Location), seen_keys : Set({String, Int32}), seen_types : Set(Crystal::Type)) : Nil
-    return unless seen_types.add?(type)
-    case type
-    when Crystal::VoidType, Crystal::NoReturnType, Crystal::TypeParameter
-      return
-    when Crystal::UnionType
-      non_nil = type.union_types.reject(&.is_a?(Crystal::NilType))
-      arms = non_nil.empty? ? type.union_types : non_nil
-      arms.each { |arm| collect_type_decl_recursive(arm, out_locs, seen_keys, seen_types) }
-      return
-    when Crystal::VirtualType
-      collect_type_decl_recursive(type.base_type, out_locs, seen_keys, seen_types)
-      return
-    when Crystal::VirtualMetaclassType
-      collect_type_decl_recursive(type.instance_type.base_type, out_locs, seen_keys, seen_types)
-      return
-    when Crystal::MetaclassType
-      collect_type_decl_recursive(type.instance_type, out_locs, seen_keys, seen_types)
-      return
-    when Crystal::GenericInstanceType
-      collect_type_decl_recursive(type.generic_type.as(Crystal::Type), out_locs, seen_keys, seen_types)
-      return
-    end
-
-    type.locations.try(&.each do |raw_loc|
-      next unless loc = Utils.definition_location(raw_loc, raw_loc)
-      key = {loc.uri, loc.range.start.line}
-      next unless seen_keys.add?(key)
-      out_locs << loc
-    end)
-  end
-
   def references(server : LSP::Server, file_uri : URI, position : LSP::Position, *, include_declaration : Bool = true, cancelled : (-> Bool)? = nil)
     raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
-    text_document = @documents_mutex.synchronize { @opened_documents[file_uri.to_s]? }
-    return [] of LSP::Location unless text_document
-
-    source = fix_source(text_document.contents)
-    query = lightweight_query_for(text_document)
-    project = text_document.project? || project_for_file(file_uri, require_dependency: false)
+    opened = @documents_mutex.synchronize { @opened_documents[file_uri.to_s]? }
+    project = opened.try(&.project?) || project_for_file(file_uri, require_dependency: false)
+    document = opened || begin
+      return [] of LSP::Location unless project && file_uri.scheme == "file" && File.file?(file_uri.decoded_path)
+      TextDocument.new(file_uri, project, File.read(file_uri.decoded_path))
+    end
+    state = request_state(document, project)
+    query = request_query(document, state, cache: !opened.nil?)
+    snap = state.snapshot
+    source = fix_source(document.contents)
     open_buffers, has_unsaved = @documents_mutex.synchronize do
       docs = @opened_documents.values
       {docs.to_h { |doc| {doc.uri.decoded_path, doc.contents} }, docs.any?(&.unsaved?)}
     end
+    open_buffers = state.external.merge(open_buffers)
     scope = if project
-              ->{
+              -> {
                 sources = @documents_mutex.synchronize do
                   @opened_documents.values.select(&.unsaved?).to_h { |doc| {doc.uri.decoded_path, doc.contents} }
                 end
-                project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports))
+                project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports), snap: snap)
               }
             end
-    filename = body_filename(file_uri, query) if query
+    filename = body_filename(file_uri, query, state) if query
     Marmennill::Lightweight::References.references(
       source,
       file_uri,
@@ -1041,7 +993,8 @@ class Marmennill::Workspace
       scope: scope,
       filename: filename,
       cancelled: cancelled,
-      has_unsaved: has_unsaved,
+      has_unsaved: has_unsaved || state.sites.nil?,
+      snapshot: snap,
     )
   rescue ex : LSP::Exception
     raise ex
@@ -1049,58 +1002,48 @@ class Marmennill::Workspace
     [] of LSP::Location
   end
 
+  private def link_support?(server)
+    server.client_capabilities?.try(&.text_document).try(&.definition).try(&.link_support) == true
+  end
+
+  private def definition_response(server, targets, origin)
+    return targets unless link_support?(server)
+    targets.map do |target|
+      LSP::LocationLink.new(target_uri: target.uri, origin_selection_range: origin,
+        target_range: target.range, target_selection_range: target.range)
+    end
+  end
+
   def definitions(server : LSP::Server, file_uri : URI, position : LSP::Position)
     if text_document = @opened_documents[file_uri.to_s]?
-      source = fix_source(text_document.contents)
-      query = lightweight_query_for(text_document)
-      if project = text_document.project? || project_for_file(file_uri, require_dependency: false)
-        scope = ->{
+      facts, token, excluded = cursor_facts(text_document, position)
+      return if excluded && !facts.lines[position.line]?.try(&.matches?(/\A\s*require\s+["']/))
+      state = request_state(text_document)
+      if (match = compiled_match(state, file_uri, position, token)) && (targets = match.definitions)
+        return definition_response(server, targets, match.span.range)
+      end
+      source, parsed_ast = fix_source_with_ast(text_document.contents, filename: file_uri.decoded_path, wants_doc: true)
+      project, snap = state.project, state.snapshot
+      query = request_query(text_document, state, parsed_ast: parsed_ast)
+      if project
+        scope = -> {
           sources = @documents_mutex.synchronize do
             @opened_documents.values.select(&.unsaved?).to_h { |doc| {doc.uri.decoded_path, doc.contents} }
           end
-          project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports))
+          project.required_files(file_uri.decoded_path, sources, query.try(&.prelude_imports), snap: snap)
         }
       end
-      filename = body_filename(file_uri, query) if query
-      locations, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, file_uri, position.line, position.character, query, scope, filename: filename)
+      filename = body_filename(file_uri, query, state) if query
+      locations, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, file_uri, position.line, position.character, query, scope, filename: filename, read_source: ->hover_source(String), ast: parsed_ast)
       if locations
         LSP::Log.info { "[definitions] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
-        return locations
+        return definition_response(server, locations, token.try { |cursor| facts.lsp_range(cursor.span) })
       end
 
       LSP::Log.info { "[definitions] lightweight miss: #{file_uri.decoded_path}:#{position.line}:#{position.character} reason=#{reason}" }
     end
 
-    return unless result = semantic_result_for("definitions", file_uri, position)
-
-    location = crystal_location_for(file_uri, position)
-    result.try { |r|
-      Analysis.definitions_at_cursor(r, location)
-    }.try do |definitions|
-      node = definitions.node
-      definitions.locations.try &.compact_map { |start_loc, end_loc|
-        next unless target = Utils.definition_location(start_loc, end_loc)
-        if node.is_a? Crystal::Path || node.is_a? Crystal::Require
-          origin_node = node.is_a?(Crystal::Path) ? Utils.path_prefix_at(node, location.column_number) : node
-          origin_location = origin_node.location.not_nil!
-          origin_end_location = origin_node.end_location || Crystal::Location.new(
-            file_uri.decoded_path,
-            line_number: origin_location.line_number + 1,
-            column_number: 0
-          )
-
-          origin_selection_range = utf16_origin_range(file_uri, origin_location, origin_end_location)
-          LSP::LocationLink.new(
-            target_uri: target.uri,
-            origin_selection_range: origin_selection_range,
-            target_range: target.range,
-            target_selection_range: target.range,
-          )
-        else
-          target
-        end
-      }
-    end
+    nil
   rescue
     nil
   end
@@ -1121,16 +1064,24 @@ class Marmennill::Workspace
       lines[position.line] = line[0...completion_context.replace_start]
       source = lines.join("\n")
     end
-    source = fix_source(source, cursor_line: position.line)
+    cursor_dot = completion_context.analysis_column if completion_context.trigger_character == "."
+    trailing_dot = cursor_dot && line[cursor_dot]? == '.' && line[cursor_dot + 1..].strip.empty?
+    source, parsed_ast = if trailing_dot
+                           fixed = BrokenSourceFixer.fix(source, cursor_line: position.line, cursor_dot: cursor_dot)
+                           {fixed, parse_source_ast(fixed, file_uri.decoded_path, wants_doc: true)}
+                         else
+                           fix_source_with_ast(source, filename: file_uri.decoded_path, cursor_line: position.line, cursor_dot: cursor_dot, wants_doc: true)
+                         end
 
-    trigger_character = completion_context.trigger_character
-
-    if query = lightweight_query_for(text_document, source != text_document.contents ? source : nil)
-      completion_items, reason = Marmennill::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query, filename: body_filename(file_uri, query))
+    facts = Lightweight::DocumentFacts.new(file_uri.to_s, text_document.contents, text_document.version_number)
+    return if facts.mask.comment_or_string?(position.line, completion_context.analysis_column)
+    state = request_state(text_document)
+    compiled = state.sites.try(&.context(file_uri.decoded_path, facts, position.line, completion_context))
+    if query = request_query(text_document, state, source != text_document.contents ? source : nil, parsed_ast: parsed_ast)
+      completion_items, reason = Marmennill::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query,
+        filename: body_filename(file_uri, query, state), ast: parsed_ast, compiled: compiled)
       if completion_items
-        # A resolved completion may legitimately be empty (e.g. no ivars
-        # match a fragment): only a miss (nil) falls through to the
-        # compiled fallback.
+        # A resolved completion can legitimately contain zero matches.
         LSP::Log.info { "[completion] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character} items=#{completion_items.size}" }
         return build_completion_list(completion_items)
       end
@@ -1140,147 +1091,7 @@ class Marmennill::Workspace
       LSP::Log.info { "[completion] lightweight miss: #{file_uri.decoded_path}:#{position.line}:#{position.character} reason=no lightweight query" }
     end
 
-    location = Crystal::Location.new(
-      file_uri.decoded_path,
-      line_number: position.line + 1,
-      column_number: completion_context.analysis_column,
-    )
-
-    return unless result = semantic_result_for("completion", file_uri, position)
-
-    nodes, _ = Analysis.nodes_at_cursor(result, location)
-    nodes.last?.try do |n|
-      completion_items = [] of LSP::CompletionItem
-
-      # LSP::Log.info { "Node at cursor: #{n}" }
-      # LSP::Log.info { "Node class: #{n.class}" }
-      # LSP::Log.info { "Node type: #{n.type?}" }
-      # LSP::Log.info { "Node type class: #{n.type?.try &.class}" }
-      # LSP::Log.info { "Node type defs: #{n.type?.try &.defs}" }
-
-      range = completion_context.completion_range(position.line)
-
-      case trigger_character
-      when "."
-        node_type = n.type?
-        node_type = node_type.base_type if node_type.responds_to? :base_type
-
-        # We are looking for methods…
-        if node_type.responds_to? :defs
-          Analysis.all_defs(node_type.not_nil!).each { |def_name, definition, owner_type, nesting|
-            owner_prefix = "*Inherited from: #{owner_type.name}*\n\n" if owner_type.responds_to? :name && owner_type != n.type
-            owner_prefix ||= ""
-            documentation = (owner_prefix + (definition.doc || ""))
-
-            text_edit = LSP::TextEdit.new(
-              range: range,
-              new_text: def_name,
-            )
-
-            completion_items << LSP::CompletionItem.new(
-              label: Utils.format_def(definition, short: true),
-              insert_text: def_name,
-              kind: LSP::CompletionItemKind::Function,
-              filter_text: def_name,
-              detail: Utils.format_def(definition),
-              text_edit: text_edit,
-              sort_text: (nesting + 1).chr.to_s + def_name,
-              documentation: documentation.try { |doc|
-                LSP::MarkupContent.new(
-                  kind: LSP::MarkupKind::MarkDown,
-                  value: doc,
-                )
-              },
-            )
-          }
-
-          Analysis.all_macros(n.type).each { |macro_name, macro_def, owner_type, nesting|
-            owner_prefix = "*Inherited from: #{owner_type.name}*\n\n" if owner_type.responds_to? :name && owner_type != n.type
-            owner_prefix ||= ""
-            documentation = (owner_prefix + (macro_def.doc || ""))
-
-            text_edit = LSP::TextEdit.new(
-              range: range,
-              new_text: macro_name,
-            )
-
-            completion_items << LSP::CompletionItem.new(
-              label: Utils.format_def(macro_def, short: true),
-              insert_text: macro_name,
-              kind: LSP::CompletionItemKind::Method,
-              filter_text: macro_name,
-              detail: Utils.format_def(macro_def),
-              text_edit: text_edit,
-              sort_text: (nesting + 1).chr.to_s + macro_name,
-              documentation: documentation.try { |doc|
-                LSP::MarkupContent.new(
-                  kind: LSP::MarkupKind::MarkDown,
-                  value: doc,
-                )
-              },
-            )
-          }
-        end
-      when ":"
-        # We are looking for module types…
-        node_type = n.type?
-
-        if n.is_a? Crystal::Path
-          node_type ||= Utils.resolve_path(n, nodes)
-        end
-
-        if node_type.is_a? Crystal::MetaclassType
-          node_type = node_type.instance_type
-
-          Analysis.all_submodules(result, node_type).uniq(&.to_s).each { |type|
-            type_string = type.to_s
-
-            text_edit = LSP::TextEdit.new(
-              range: range,
-              new_text: type_string.lchop(node_type.to_s).lchop(trigger_character || ':'),
-            )
-
-            completion_items << LSP::CompletionItem.new(
-              label: type_string,
-              text_edit: text_edit,
-              kind: Marmennill::Utils.map_completion_kind(type, default: LSP::CompletionItemKind::Module),
-              documentation: type.doc.try { |doc|
-                LSP::MarkupContent.new(
-                  kind: LSP::MarkupKind::MarkDown,
-                  value: doc,
-                )
-              },
-            )
-          }
-        end
-      else
-        # Context autocompletion.
-        context = Analysis.context_at(result, location)
-        if trigger_character == "@"
-          context.try &.select!(&.starts_with?("@"))
-        end
-        context.try &.each { |name, type|
-          label = "#{name} : #{type}"
-          text_edit = LSP::TextEdit.new(
-            range: range,
-            new_text: name.lchop(trigger_character || ""),
-          )
-          completion_items << LSP::CompletionItem.new(
-            label: label,
-            text_edit: text_edit,
-            kind: LSP::CompletionItemKind::Variable,
-            documentation: type.doc.try { |doc|
-              LSP::MarkupContent.new(
-                kind: LSP::MarkupKind::MarkDown,
-                value: doc,
-              )
-            },
-          )
-        }
-      end
-
-      build_completion_list(completion_items)
-    end
+    nil
   rescue
     nil
   end
@@ -1349,7 +1160,7 @@ class Marmennill::Workspace
 
   def signature_help(file_uri : URI, position : LSP::Position) : LSP::SignatureHelp?
     return unless text_document = @opened_documents[file_uri.to_s]?
-    return unless query = lightweight_query_for(text_document)
+    return unless query = request_query(text_document, request_state(text_document))
 
     Marmennill::Lightweight::SignatureHelp.help(text_document.contents, position.line, position.character, query)
   end
@@ -1357,7 +1168,7 @@ class Marmennill::Workspace
   # The symbols of the project sources matching *query*.
   def workspace_symbols(query : String) : Array(LSP::SymbolInformation)
     @projects.flat_map { |project|
-      if index = project.lightweight_index || project.source_index
+      if index = project.snapshot.try(&.index) || project.source_index
         Marmennill::Lightweight::WorkspaceSymbol.symbols(index, project.root_uri.decoded_path, query)
       else
         [] of LSP::SymbolInformation
@@ -1365,10 +1176,27 @@ class Marmennill::Workspace
     }.uniq
   end
 
-  private def fix_source(source : String, cursor_line : Int32? = nil) : String
+  private def parse_source_ast(source : String, filename : String? = nil, *, wants_doc : Bool = false) : Crystal::ASTNode?
+    parser = Crystal::Parser.new(source)
+    parser.wants_doc = wants_doc
+    parser.filename = filename if filename
+    parser.parse
+  rescue
+    nil
+  end
+
+  private def fix_source_with_ast(source : String, *, filename : String? = nil, cursor_line : Int32? = nil, cursor_dot : Int32? = nil, wants_doc : Bool = false) : {String, Crystal::ASTNode?}
+    if ast = parse_source_ast(source, filename, wants_doc: wants_doc)
+      return {source, ast}
+    end
+    fixed = BrokenSourceFixer.fix(source, cursor_line: cursor_line, cursor_dot: cursor_dot)
+    {fixed, parse_source_ast(fixed, filename, wants_doc: wants_doc)}
+  end
+
+  private def fix_source(source : String, cursor_line : Int32? = nil, cursor_dot : Int32? = nil) : String
     Crystal::Parser.parse(source)
     source
   rescue
-    BrokenSourceFixer.fix(source, cursor_line: cursor_line)
+    BrokenSourceFixer.fix(source, cursor_line: cursor_line, cursor_dot: cursor_dot)
   end
 end

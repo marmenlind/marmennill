@@ -85,15 +85,24 @@ module Marmennill::Lightweight
     end
 
     getter method_bodies = {} of MethodSite => MethodBody
-    @visited_types = Set(String).new
+    @visited_types = Set(Crystal::Type).new.compare_by_identity
+    @method_index = {} of {String, String} => Array(Int32)
 
-    def self.from_result(result : Crystal::Compiler::Result) : self
+    def self.from_result(result : Crystal::Compiler::Result, *, prepare_lookups : Bool = true) : self
       new.tap do |summary|
         summary.process_type(result.program)
+        summary.clear_extraction_caches
         summary.read_method_bodies(result.program)
-        summary.prepare_lookup_tables
-        summary.types.each_value(&.prepare_method_lookup)
+        if prepare_lookups
+          summary.prepare_lookup_tables
+          summary.types.each_value(&.prepare_method_lookup)
+        end
       end
+    end
+
+    protected def clear_extraction_caches : Nil
+      @visited_types.clear
+      @method_index.clear
     end
 
     def type(name : String) : SummaryType?
@@ -103,7 +112,7 @@ module Marmennill::Lightweight
     protected def process_type(type : Crystal::Type)
       # The type graph can contain cycles (metaclasses, generic
       # instantiations): never process the same type twice.
-      return unless @visited_types.add?(type.to_s)
+      return unless @visited_types.add?(type)
       if type.is_a?(Crystal::NamedType) || type.is_a?(Crystal::Program) || type.is_a?(Crystal::FileModule)
         type.types?.try &.each_value do |inner_type|
           process_type(inner_type)
@@ -168,7 +177,7 @@ module Marmennill::Lightweight
       type.all_instance_vars.each do |name, ivar|
         if ivar_type = ivar.type?
           key = name.starts_with?('@') ? name : "@#{name}"
-          fields[key] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(ivar_type))
+          fields[key] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(ivar_type, field: true))
         end
       end
     rescue
@@ -181,12 +190,11 @@ module Marmennill::Lightweight
 
       read_instance_vars(type, summary_type.instance_vars)
 
-      metaclass = type.metaclass
-      if metaclass.is_a?(Crystal::MetaclassType)
+      if type.is_a?(Crystal::ClassVarContainer) && type.class_var_owner.same?(type)
         begin
-          metaclass.all_class_vars.each do |name, cvar|
+          type.all_class_vars.each do |name, cvar|
             if cvar_type = cvar.type?
-              summary_type.class_vars[name] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(cvar_type))
+              summary_type.class_vars[name] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(cvar_type, field: true))
             end
           end
         rescue
@@ -217,13 +225,13 @@ module Marmennill::Lightweight
         yields: !!typed_def.block_arity,
       )
 
-      existing_index = summary_type.methods.index do |existing|
-        Index.same_method?(existing, method)
-      end
+      indices = (@method_index[{owner_name, method.name}] ||= [] of Int32)
+      existing_index = indices.find { |idx| Index.same_method?(summary_type.methods[idx], method) }
 
       if existing_index
         summary_type.methods[existing_index] = method
       else
+        indices << summary_type.methods.size
         summary_type.methods << method
       end
 

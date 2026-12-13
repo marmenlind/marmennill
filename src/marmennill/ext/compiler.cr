@@ -1,3 +1,5 @@
+require "digest/sha256"
+
 module Crystal
   class Compiler
     # Make it possible to compile in-memory.
@@ -5,7 +7,14 @@ module Crystal
 
     private def new_program(sources)
       program = previous_def
-      program.file_overrides = @file_overrides
+      # Entry sources can be supplied from memory, just like require
+      # overrides. Preserve their bytes for physical span extraction.
+      inputs = @file_overrides.try(&.dup) || {} of String => String
+      sources.each do |input|
+        inputs[input.filename] = input.code
+        program.record_source_digest(input.filename, input.code)
+      end
+      program.file_overrides = inputs
       program
     end
   end
@@ -13,7 +22,90 @@ module Crystal
   class Program < NonGenericModuleType
     # Make it possible to compile in-memory.
     property file_overrides : Hash(String, String)? = nil
+    # Capture the actual inputs before parsing. Rereading files after semantic
+    # analysis could fingerprint different bytes or a newer wildcard expansion.
+    getter source_digests = {} of String => String
+    getter source_non_bmp = Set(String).new
+
+    def record_source_digest(filename : String, bytes : String) : Nil
+      @source_digests[filename] = ::Digest::SHA256.hexdigest(bytes)
+      if bytes.empty? || bytes.to_slice.any? { |b| b >= 0xF0_u8 }
+        @source_non_bmp << filename
+      end
+    end
+    getter resolved_requires = [] of Array(String)
+    property has_opaque_macros = false
+    getter macro_env = {} of String => String?
+    property gc_version_probe : String?
+    getter semantic_failure : ::Exception?
     getter(method_body_instances) { Hash(Def, MethodBodyInstances).new.compare_by_identity }
+  end
+
+  class MacroInterpreter
+    def interpret_top_level_call?(node)
+      case node.name
+      when "`"
+        # Crystal's prelude always queries the Boehm version on Unix. Only
+        # this fixed stdlib probe can be independently verified on save.
+        if gc_version_probe?(node)
+          result = previous_def
+          if result.is_a?(MacroId)
+            @program.gc_version_probe = result.value
+          else
+            @program.has_opaque_macros = true
+          end
+          return result
+        end
+        @program.has_opaque_macros = true
+      when "run", "system", "read_file", "read_file?", "file_exists?"
+        @program.has_opaque_macros = true
+      when "env"
+        # The standard prelude selects its regex engine via USE_PCRE1.
+        # Track the observed value so it doesn't disable every clean skip.
+        if prelude_file?(node, "regex/engine.cr") && node.args.first?.as?(StringLiteral).try(&.value) == "USE_PCRE1"
+          result = previous_def
+          @program.macro_env["USE_PCRE1"] = result.as?(StringLiteral).try(&.value)
+          return result
+        end
+        @program.has_opaque_macros = true
+      end
+      previous_def
+    end
+
+    # Capture the exact macro input, including a computed filename. Keep
+    # Crystal's argument diagnostics for malformed calls.
+    def interpret_read_file(node, nilable = false)
+      return previous_def unless node.args.size == 1 && !node.named_args && !node.block
+      node.args.first.accept self
+      path = File.expand_path(@last.to_macro_id)
+      begin
+        bytes = File.read(path)
+      rescue ex
+        node.raise ex.to_s unless nilable
+        return @last = NilLiteral.new
+      end
+      @program.record_source_digest(path, bytes)
+      @last = StringLiteral.new(bytes)
+    end
+
+    private def prelude_file?(node, relative_path)
+      return false unless prelude = @program.resolved_requires.first?.try(&.first?)
+      node.location.try(&.original_filename) == File.join(File.dirname(prelude), relative_path)
+    end
+
+    private def gc_version_probe?(node)
+      return false unless prelude_file?(node, "gc/boehm.cr")
+      parts = node.args.first?.as?(StringInterpolation).try(&.expressions)
+      parts && parts.size == 3 && parts[0].as?(StringLiteral).try(&.value) == "pkg-config " &&
+        parts[1].to_s == "pkg_config_name" &&
+        parts[2].as?(StringLiteral).try(&.value) == %( --silence-errors --modversion || printf "0.0.0")
+    end
+  end
+
+  class Def
+    # Retain free variable substitutions per typed instance during extraction.
+    # An aggregate MethodBody alone cannot distinguish overload specializations.
+    property snapshot_free_vars : String?
   end
 
   class MethodBodyInstances
@@ -34,6 +126,9 @@ module Crystal
         receivers << receiver if owner && !receiver.metaclass? && !receiver.unbound?
         free_vars = context.bound_free_vars
         free_vars = nil if free_vars.try(&.empty?)
+        if free_vars
+          instance.snapshot_free_vars = free_vars.join(", ") { |key, value| "#{key}=#{value}" }
+        end
         unless bindings.includes?({owner, free_vars})
           bindings << {owner, free_vars.try(&.dup)}
         end
@@ -77,11 +172,15 @@ module Crystal
 
       filenames = @program.find_in_path(filename, relative_to)
       if filenames
+        @program.resolved_requires << filenames unless @program.source_digests.empty?
         nodes = Array(ASTNode).new(filenames.size)
         filenames.each do |filename|
           if @program.requires.add?(filename)
             # Use file_overrides is needed to load files from memory.
             file_contents = @program.file_overrides.try(&.[filename]?) || File.read(filename)
+            unless @program.source_digests.empty?
+              @program.record_source_digest(filename, file_contents)
+            end
             parser = Parser.new file_contents, @program.string_pool
             parser.filename = filename
             parser.wants_doc = @program.wants_doc?
@@ -162,7 +261,7 @@ module Crystal
         # give an error otherwise
         processor.check_non_nilable_class_vars_without_initializers
 
-        result = @progress_tracker.stage("Semantic (main)") do
+        @progress_tracker.stage("Semantic (main)") do
           visit_main(node, process_finished_hooks: true, cleanup: cleanup)
         end
 
@@ -174,15 +273,10 @@ module Crystal
         @progress_tracker.stage("Semantic (recursive struct check)") do
           RecursiveStructChecker.new(self).run
         end
-
-        {result, self.error_stack.to_a}
       rescue e : Crystal::CodeError
-        program.error_stack << e
-        # Returns a partially typed ast.
-        node
-      rescue
-        # Returns a partially typed ast.
-        node
+        error_stack << e
+      rescue e
+        @semantic_failure = e
       end
 
       node
@@ -195,16 +289,6 @@ module Crystal
       type = Type.merge!(type, @program.nil) unless info.outside_def
       # add `location: info.location` argument to preserve TypeInfo location
       declare_meta_type_var(vars, owner, name, type, freeze_type: freeze_type, location: info.location)
-    end
-  end
-
-  class ContextVisitor < Visitor
-    @visited_types = Set(Crystal::Type).new
-
-    private def process_type(type : Crystal::Type) : Nil
-      return if @visited_types.includes?(type)
-      @visited_types << type
-      super
     end
   end
 
@@ -230,19 +314,12 @@ module Crystal
     end
   end
 
-  class MacroInterpreter < Visitor
-    getter program : Crystal::Program
-
-    def visit(node : MacroExpression)
-      previous_def.tap {
-        node.expanded = @last
-      }
-    end
-  end
-
   struct CrystalPath
-    # Adds functionality to get the CRYSTAL_PATH value, but without the default
-    # library directory.
+    # Use the same search order for compilation and save verification.
+    def self.for_project(lib_path : String)
+      new(default_path_without_lib.split(Process::PATH_DELIMITER).unshift(lib_path))
+    end
+
     def self.default_path_without_lib
       parts = self.default_path.split(Process::PATH_DELIMITER)
       parts.select(&.!=(DEFAULT_LIB_PATH)).join(Process::PATH_DELIMITER)

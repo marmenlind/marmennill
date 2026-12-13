@@ -214,6 +214,32 @@ module Marmennill::Lightweight
       )
     end
 
+    # Token-end normalization is useful in whitespace. On punctuation it
+    # must not steal an operator from the adjacent left-hand operand.
+    def authored_token_at(line_number : Int32, utf16_col : Int32) : CursorToken?
+      line = @lines[line_number]? || return
+      col = char_column(line_number, utf16_col)
+      if char = line[col]?
+        if mask.comment_or_string?(line_number, col)
+          return CursorToken.new(char.to_s, text_span(line_number, col, col + 1), CursorRole::CommentOrString, origin: @uri)
+        end
+        if char.in?('[', '<', '>', '=', '+', '-', '*', '/', '%', '&', '|', '^', '~') || (char == '!' && line[col + 1]?.try(&.in?('=', '~')))
+          start = col
+          finish = col + 1
+          unless char == '['
+            while start > 0 && "<>=!+-*/%&|^~".includes?(line[start - 1])
+              start -= 1
+            end
+            while (next_char = line[finish]?) && "<>=!+-*/%&|^~".includes?(next_char)
+              finish += 1
+            end
+          end
+          return CursorToken.new(line[start...finish], text_span(line_number, start, finish), CursorRole::Call, origin: @uri)
+        end
+      end
+      token_at(line_number, utf16_col)
+    end
+
     def token_at(line_number : Int32, utf16_col : Int32) : CursorToken?
       line = @lines[line_number]?
       return nil unless line

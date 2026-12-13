@@ -1,3 +1,4 @@
+require "digest/sha256"
 require "uri"
 require "./position_utils"
 require "./project"
@@ -6,6 +7,7 @@ class Marmennill::TextDocument
   getter uri : URI
   @inner_contents : Array(String) = [] of String
   @contents : String?
+  @content_sha256 : String? = nil
   getter! version : Int32
 
   # The client-assigned version, or 0 when the client never sent one.
@@ -21,7 +23,6 @@ class Marmennill::TextDocument
 
   getter? dirty = false
   getter open_token : UInt64 = @@next_open_token.add(1_u64) + 1_u64
-  getter saved_mtime : Time?
   getter saved_contents : String?
 
   def initialize(@uri, @project, contents : String, @version : Int32? = nil)
@@ -35,7 +36,6 @@ class Marmennill::TextDocument
     path = @uri.decoded_path
     return unless (info = File.info?(path)) && info.file?
     saved = File.read(path)
-    @saved_mtime = info.modification_time
     contents == saved ? contents : saved
   rescue File::Error
     nil
@@ -48,10 +48,15 @@ class Marmennill::TextDocument
   def contents=(contents : String)
     @inner_contents = contents.lines(chomp: false)
     @contents = contents
+    @content_sha256 = nil
   end
 
   def contents : String
     @contents ||= @inner_contents.join
+  end
+
+  def content_sha256 : String
+    @content_sha256 ||= Digest::SHA256.hexdigest(contents)
   end
 
   def lines_nb : Int32
@@ -85,13 +90,19 @@ class Marmennill::TextDocument
       partial_update(pending[1], pending[2], version: pending[0])
     end
 
-    @dirty = true
+    @dirty = (saved = @saved_contents) ? (contents != saved) : true
   end
 
-  def mark_saved
-    @dirty = false
-    @saved_contents = contents
-    @saved_mtime = File.info?(@uri.decoded_path).try(&.modification_time)
+  record SaveSnapshot, open_token : UInt64, version : Int32?, dirty : Bool,
+    unsaved : Bool, saved_contents : String?, contents : String
+
+  def save_snapshot : SaveSnapshot
+    SaveSnapshot.new(open_token, version?, dirty?, unsaved?, saved_contents, contents)
+  end
+
+  def mark_saved(saved : String? = contents)
+    @saved_contents = saved
+    @dirty = contents != saved
   end
 
   private def update_contents(contents : String, range : LSP::Range? = nil, version : Int32? = nil)
@@ -142,6 +153,7 @@ class Marmennill::TextDocument
     }.lines(chomp: false)
     @inner_contents = (@inner_contents[...range.start.line]? || [] of String) + replacement_lines + (@inner_contents[range.end.line + 1...]? || [] of String)
     @contents = nil
+    @content_sha256 = nil
     @version = version if version
   end
 

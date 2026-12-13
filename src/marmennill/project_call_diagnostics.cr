@@ -2,15 +2,15 @@ require "./diagnostics"
 require "./lightweight/index"
 
 class Marmennill::ProjectCallDiagnostics
-  private LITERAL_TYPES = %w(String Char Bool Symbol Nil Int8 Int16 Int32 Int64 Int128 UInt8 UInt16 UInt32 UInt64 UInt128 Float32 Float64)
+  private LITERAL_TYPES    = %w(String Char Bool Symbol Nil Int8 Int16 Int32 Int64 Int128 UInt8 UInt16 UInt32 UInt64 UInt128 Float32 Float64)
   MAX_SOURCE_BYTES = 128 * 1024
-  private MAX_CALLS = 32
-  private MAX_OVERLOADS = 16
-  private MAX_ARGUMENTS = 16
+  private MAX_CALLS        = 32
+  private MAX_OVERLOADS    = 16
+  private MAX_ARGUMENTS    = 16
 
   record Result, diagnostics : Array(LSP::Diagnostic), checked : Set({Int32, Int32})
 
-  private record Declaration, file : String, line : Int32, column : Int32 do
+  record Declaration, file : String, line : Int32, column : Int32 do
     def self.of(definition : Crystal::Def) : self?
       return unless location = definition.location
       return unless file = location.filename.as?(String)
@@ -209,6 +209,7 @@ class Marmennill::ProjectCallDiagnostics
     ast : Crystal::ASTNode,
     saved : String,
     siblings : Array({String, String, String?}),
+    source : String? = nil,
   ) : Result?
     return if saved.bytesize > MAX_SOURCE_BYTES
     current = Source.new(ast, @macros)
@@ -219,7 +220,10 @@ class Marmennill::ProjectCallDiagnostics
     visitor = Crystal::MainVisitor.new(program)
     registered = Set(String).new
     checked = Set({Int32, Int32}).new
-    diagnostics = Diagnostics.new.init_value("file://#{file}")
+    sources = {} of String => String
+    sources[file] = source if source
+    siblings.each { |other_path, other_text, _| sources[other_path] = other_text }
+    diagnostics = Diagnostics.new(sources: sources.empty? ? nil : sources, clamp_disk: false).init_value("file://#{file}")
 
     if current.same_context?(original) && !current.calls.empty? && current.calls.size <= MAX_CALLS
       changed_names = Set(String).new

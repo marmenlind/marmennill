@@ -79,10 +79,10 @@ class Marmennill::RequireGraph
     entries = Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER)
     @path = Crystal::CrystalPath.new(entries.unshift(lib_dir))
     @default_flags = flags.empty?
-    @flags = Crystal::Program.new.flags.concat(flags)
+    @flags = Marmennill.default_crystal_flags.dup.concat(flags).to_set
   end
 
-  def compiled(program : Crystal::Program)
+  def self.compiled_imports(program : Crystal::Program)
     imports = {} of String => Array(String)
     program.requires.each { |file| imports[file] = [] of String }
     program.recorded_requires.each do |edge|
@@ -90,6 +90,10 @@ class Marmennill::RequireGraph
         (imports[file] ||= [] of String) << edge.filename
       end
     end
+    imports
+  end
+
+  def compiled(imports : Hash(String, Array(String)))
     @compiled = imports
     @entry_files = nil
   end

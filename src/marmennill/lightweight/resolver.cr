@@ -1,4 +1,4 @@
-require "./inference"
+require "./call_result"
 require "./document_facts"
 require "./type_utils"
 require "./query"
@@ -44,19 +44,25 @@ module Marmennill::Lightweight
       finder.call
     end
 
-    def super_at(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil) : MethodInfo?
-      return unless inference = Inference.for(source, line + 1, column + 1, query, filename: filename)
+    def super_at(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil, ast : Crystal::ASTNode? = nil) : MethodInfo?
+      return unless inference = Inference.for(source, line + 1, column + 1, query, filename: filename, ast: ast)
       call_at(inference, line + 1, column + 1).try { |call| inference.super_method(call) }
     end
 
-    def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query, *, filename : String? = nil)
-      inference = Inference.for(source, line + 1, column + 2, query, filename: filename)
+    def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query, *, filename : String? = nil, read_source : Proc(String, String?)? = nil, ast : Crystal::ASTNode? = nil)
+      inference = Inference.for(source, line + 1, column + 2, query, filename: filename, ast: ast, read_source: read_source)
       call = call_at(inference, line + 1, column + 2)
-      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral))
+      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || (obj.is_a?(Crystal::Var) && obj.name.starts_with?("__arg")) || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral))
         types = inference.receiver_types(obj)
         return {types, inference.class_receiver?(obj.single_expression), call, inference} unless types.empty?
       end
       types, class_method = receiver_types(source, line, column, receiver, query, inference)
+      if types.empty? && read_source && inference && (receiver_node = call.try(&.obj).as?(Crystal::Call))
+        inferred = inference.source_receiver_types(receiver_node, read_source)
+        instances, metaclasses = inferred.partition { |type| !type.ends_with?(".class") }
+        return {instances, false, call, inference} if metaclasses.empty? && !instances.empty?
+        return {metaclasses.map(&.rchop(".class")), true, call, inference} if instances.empty? && !metaclasses.empty?
+      end
       {types, class_method, call, inference}
     end
 
@@ -219,10 +225,10 @@ module Marmennill::Lightweight
         # `if`/`case`, not a `do` block: undo its depth contribution.
         else_seen = false
         while index >= 0 && depth > 0
-          if token_char?(chars[index])
+          if DocumentFacts.token_char?(chars[index])
             token_end = index + 1
             token_start = index
-            while token_start > 0 && token_char?(chars[token_start - 1])
+            while token_start > 0 && DocumentFacts.token_char?(chars[token_start - 1])
               token_start -= 1
             end
             # `String#[](start, count)` is O(start): build the token from
@@ -284,7 +290,7 @@ module Marmennill::Lightweight
     end
 
     def receiver_expression_char?(char : Char)
-      token_char?(char) || char == '.'
+      DocumentFacts.token_char?(char) || char == '.'
     end
 
     private def scan_receiver_start(text : String, from : Int32) : Int32
@@ -319,7 +325,7 @@ module Marmennill::Lightweight
 
     private def generic_type_before?(text : String, open_index : Int32) : Bool
       name_start = open_index
-      while name_start > 0 && token_char?(text[name_start - 1])
+      while name_start > 0 && DocumentFacts.token_char?(text[name_start - 1])
         name_start -= 1
       end
       return false if name_start == open_index
@@ -431,7 +437,7 @@ module Marmennill::Lightweight
                 while chars[index]? == ' '
                   index += 1
                 end
-                while chars[index]? && token_char?(chars[index])
+                while chars[index]? && DocumentFacts.token_char?(chars[index])
                   index += 1
                 end
               end
@@ -479,7 +485,7 @@ module Marmennill::Lightweight
             else
               method_end = group_start
               method_start = method_end
-              while method_start > 0 && token_char?(chars[method_start - 1])
+              while method_start > 0 && DocumentFacts.token_char?(chars[method_start - 1])
                 method_start -= 1
               end
               # `String#[](start, count)` is O(start) (a character-index
@@ -531,13 +537,9 @@ module Marmennill::Lightweight
       result
     end
 
-    def token_char?(char : Char)
-      char.ascii_alphanumeric? || char.in?('_', '?', '!', '@', ':')
-    end
-
     OPERATOR_CHARS = {'<', '>', '=', '!', '+', '-', '*', '/', '%', '&', '|', '^', '~'}
 
-    record OperatorCall, receiver : Crystal::ASTNode, name : String, argument : Crystal::ASTNode, location : Crystal::Location, index_call : Crystal::Call? = nil
+    record OperatorCall, receiver : Crystal::ASTNode, name : String, argument : Crystal::ASTNode, location : Crystal::Location, index_call : Crystal::Call? = nil, inference : Inference? = nil
 
     class OperatorCallFinder < Crystal::Visitor
       getter call : OperatorCall?
@@ -570,7 +572,7 @@ module Marmennill::Lightweight
       end
     end
 
-    def binary_operator_at_cursor(source : String, line : String, line_number : Int32, column_number : Int32, query : Query, mask : SourceMask, *, allow_preceding : Bool = false, filename : String? = nil) : {OperatorCall, Array({String, Array(MethodInfo)})}?
+    def binary_operator_at_cursor(source : String, line : String, line_number : Int32, column_number : Int32, query : Query, mask : SourceMask, *, allow_preceding : Bool = false, filename : String? = nil, ast : Crystal::ASTNode? = nil, read_source : Proc(String, String?)? = nil) : {OperatorCall, Array({String, Array(MethodInfo)})}?
       return if line.empty?
       index = PositionUtils.utf16_to_char_index(line, column_number)
       op_index = if line[index]? == '[' || line[index]?.try(&.in?(OPERATOR_CHARS))
@@ -580,12 +582,13 @@ module Marmennill::Lightweight
                  end
       return unless op_index && !mask.comment_or_string?(line_number, op_index)
 
-      inference = Inference.for(source, line_number + 1, op_index + 1, query, filename: filename)
+      inference = Inference.for(source, line_number + 1, op_index + 1, query, filename: filename, ast: ast, read_source: read_source)
       return unless inference && (ast = inference.ast)
 
       finder = OperatorCallFinder.new(line_number + 1, op_index + 1)
       ast.accept(finder)
-      return unless op_call = finder.call
+      return unless found_call = finder.call
+      op_call = OperatorCall.new(found_call.receiver, found_call.name, found_call.argument, found_call.location, found_call.index_call, inference)
 
       receiver_types = inference.infer_types(op_call.receiver)
       matches = [] of {String, Array(MethodInfo)}
@@ -610,22 +613,6 @@ module Marmennill::Lightweight
     # when the cursor is not on a token.
     def token_span(line : String, column_number : Int32) : {Int32, Int32}?
       DocumentFacts.token_span(line, column_number)
-    end
-
-    # The character index under the cursor, snapping to the token when the
-    # cursor sits just past it (end-of-token hovers), or nil when the
-    # cursor is on whitespace/punctuation.
-    def normalized_column(line : String, column_number : Int32) : Int32?
-      return if line.empty?
-
-      index = PositionUtils.utf16_to_char_index(line, column_number)
-      index = line.size - 1 if index >= line.size
-      return if index < 0
-
-      return index if token_char?(line[index])
-      return index - 1 if index > 0 && token_char?(line[index - 1])
-
-      nil
     end
 
     def instance_var_name?(name : String)
@@ -658,7 +645,7 @@ module Marmennill::Lightweight
     end
 
     private def root_receiver_types(source : String, line_number : Int32, analysis_column : Int32, receiver : String, query : Query, inference : Inference? = nil) : {Array(String), Bool}
-      # A negation receiver (`!@result_cache`) resolves like the operand.
+      # A negation receiver (`!@cache_entries`) resolves like the operand.
       receiver = receiver.lchop('!')
 
       if receiver == "__lightweight_index__" || receiver == "[]"
@@ -803,7 +790,7 @@ module Marmennill::Lightweight
         return {type_names.select { |type_name| receiver_type_known?(type_name, query) }.uniq, true}
       end
 
-      special_types = type_names.flat_map { |type_name| special_return_type_names(type_name, method_name, query) }.uniq
+      special_types = type_names.flat_map { |type_name| special_return_type_names(type_name, method_name, query, class_method: class_method) }.uniq
       return {special_types, false} unless special_types.empty?
 
       return_types = type_names.flat_map do |type_name|
@@ -863,76 +850,69 @@ module Marmennill::Lightweight
       end
     end
 
-    private def special_return_type_names(type_name : String, method_name : String, query : Query) : Array(String)
-      case method_name
-      when "not_nil!"
-        return TypeUtils.expand_type_names(type_name).reject(&.==("Nil"))
-      when "tap", "each", "each_with_index", "select", "reject", "reverse_each"
-        # `reverse_each` chains on the enumerator; the indexed overload is
-        # the block form (`: Nil`), so treat it as identity like `each`.
-        return [type_name]
-      when "compact_map"
-        # The indexed overload's return (`Array(U)` with U from the block)
-        # is unresolvable: the chain still flows through an array, so keep
-        # the receiver's array shape.
-        return [type_name] if TypeUtils.array_element_types(type_name)
-      when "flat_map"
-        # `Enumerable#flat_map(& : T -> _)` declares no return restriction
-        # (`Array(U)` is compiler-inferred), so the index records none:
-        # the chain still flows through an array of the block's flattened
-        # results, so approximate with an array of the receiver's elements.
-        if element_types = TypeUtils.enumerable_element_types(type_name)
-          return ["Array(#{resolve_types(element_types, type_name, query).join(" | ")})"]
-        end
-      when "flatten"
-        if TypeUtils.array_element_types(type_name)
-          # `arr.flatten` is still the array.
+    private def special_return_type_names(type_name : String, method_name : String, query : Query, *, class_method : Bool = false) : Array(String)
+      unless class_method
+        case method_name
+        when "not_nil!"
+          return TypeUtils.expand_type_names(type_name).reject(&.==("Nil"))
+        when "tap", "each", "each_with_index", "select", "reject", "reverse_each"
           return [type_name]
-        elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-          # `tuple.flatten` becomes an array of the elements' union.
-          return ["Array(#{resolve_types(tuple_types.flatten.uniq, type_name, query).join(" | ")})"]
-        end
-      when "first", "last", "[]", "find!", "reduce"
-        if element_types = TypeUtils.array_element_types(type_name)
-          return resolve_types(element_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
-        elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-          if method_name == "first"
-            return resolve_types(tuple_types.first? || [] of String, type_name, query)
-          elsif method_name == "last"
-            return resolve_types(tuple_types.last? || [] of String, type_name, query)
+        when "merge", "reverse_merge"
+          return ["NamedTuple"] if type_name == "NamedTuple" || TypeUtils.named_tuple_type?(type_name)
+        when "compact_map"
+          return [type_name] if TypeUtils.array_element_types(type_name)
+        when "flat_map"
+          if element_types = TypeUtils.enumerable_element_types(type_name)
+            return ["Array(#{resolve_types(element_types, type_name, query).join(" | ")})"]
           end
-          return resolve_types(tuple_types.flatten.uniq, type_name, query)
-        elsif value_types = TypeUtils.hash_value_types(type_name)
-          return resolve_types(value_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
-        end
-      when "first?", "last?", "[]?", "find", "dig"
-        if element_types = TypeUtils.array_element_types(type_name)
-          return (resolve_types(element_types, type_name, query) + ["Nil"]).uniq
-        elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-          selected = if method_name == "first?"
-                       tuple_types.first? || [] of String
-                     elsif method_name == "last?"
-                       tuple_types.last? || [] of String
-                     else
-                       tuple_types.flatten.uniq
-                     end
-          return (resolve_types(selected, type_name, query) + ["Nil"]).uniq
-        elsif value_types = TypeUtils.hash_value_types(type_name)
-          return (resolve_types(value_types, type_name, query) + ["Nil"]).uniq
-        elsif value_types = TypeUtils.named_tuple_all_value_types(type_name)
-          return (resolve_types(value_types, type_name, query) + ["Nil"]).uniq
-        end
-      when "fetch"
-        if value_types = TypeUtils.hash_value_types(type_name)
-          return resolve_types(value_types, type_name, query)
-        end
-      else
-        if value_types = TypeUtils.named_tuple_value_types(type_name, method_name)
-          return resolve_types(value_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
+        when "flatten"
+          if TypeUtils.array_element_types(type_name)
+            return [type_name]
+          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
+            return ["Array(#{resolve_types(tuple_types.flatten.uniq, type_name, query).join(" | ")})"]
+          end
+        when "first", "last", "[]", "find!", "reduce"
+          if element_types = TypeUtils.array_element_types(type_name)
+            return resolve_types(element_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
+          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
+            if method_name == "first"
+              return resolve_types(tuple_types.first? || [] of String, type_name, query)
+            elsif method_name == "last"
+              return resolve_types(tuple_types.last? || [] of String, type_name, query)
+            end
+            return resolve_types(tuple_types.flatten.uniq, type_name, query)
+          elsif value_types = TypeUtils.hash_value_types(type_name)
+            return resolve_types(value_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
+          end
+        when "first?", "last?", "[]?", "find", "dig"
+          if element_types = TypeUtils.array_element_types(type_name)
+            return (resolve_types(element_types, type_name, query) + ["Nil"]).uniq
+          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
+            selected = if method_name == "first?"
+                         tuple_types.first? || [] of String
+                       elsif method_name == "last?"
+                         tuple_types.last? || [] of String
+                       else
+                         tuple_types.flatten.uniq
+                       end
+            return (resolve_types(selected, type_name, query) + ["Nil"]).uniq
+          elsif value_types = TypeUtils.hash_value_types(type_name)
+            return (resolve_types(value_types, type_name, query) + ["Nil"]).uniq
+          elsif value_types = TypeUtils.named_tuple_all_value_types(type_name)
+            return (resolve_types(value_types, type_name, query) + ["Nil"]).uniq
+          end
+        when "fetch"
+          if value_types = TypeUtils.hash_value_types(type_name)
+            return resolve_types(value_types, type_name, query)
+          end
+        else
+          if value_types = TypeUtils.named_tuple_value_types(type_name, method_name)
+            return resolve_types(value_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
+          end
         end
       end
 
-      if contracts = query.method_contracts_for(type_name, method_name)
+      if contracts = query.method_contracts_for(type_name, method_name, class_method: class_method)
         contract_types = [] of String
         contracts.each do |contract|
           case contract.kind

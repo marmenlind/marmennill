@@ -1,7 +1,7 @@
 require "./diagnostics"
 
 module Marmennill
-  # Per-URI versioned 4-lane diagnostic state store (`REQ-DIAG-02`).
+  # Per-URI versioned diagnostic state store (`REQ-DIAG-02`).
   # Keeps saved compiler reports, syntax parser errors, local proved
   # diagnostics, and overlay compiler diagnostics strictly separated so
   # parser repairs restore prior semantic errors and stale compiles never
@@ -13,9 +13,12 @@ module Marmennill
       project_epoch : UInt64,
       entry_point : String?,
       flags : Array(String),
-      doc_versions : Hash(String, DocumentVersion)
+      doc_versions : Hash(String, DocumentVersion),
+      id : UInt64 = 0_u64
 
     class UriLanes
+      property provisional_worker : Array(LSP::Diagnostic)? = nil
+      property provisional_gen_id : UInt64? = nil
       property saved_compiler : Array(LSP::Diagnostic) = [] of LSP::Diagnostic
       property syntax : Array(LSP::Diagnostic)? = nil
       property local_proved : Array(LSP::Diagnostic) = [] of LSP::Diagnostic
@@ -25,12 +28,15 @@ module Marmennill
       property overlay_version : Int32? = nil
     end
 
+    @provisional_uris_by_gen = {} of UInt64 => Set(String)
+
     def initialize
       @lanes = {} of String => UriLanes
     end
 
     def clear : Nil
       @lanes.clear
+      @provisional_uris_by_gen.clear
     end
 
     def has_syntax?(key : String) : Bool
@@ -70,6 +76,35 @@ module Marmennill
       lane.local_proved = [] of LSP::Diagnostic
       lane.tracking_local = false
       true
+    end
+
+    def stage_provisional(gen_id : UInt64, key : String, diags : Array(LSP::Diagnostic)) : Nil
+      lane = ensure_lane(key)
+      return if (lane.provisional_gen_id || 0_u64) > gen_id
+      lane.provisional_gen_id = gen_id
+      lane.provisional_worker = diags
+      (@provisional_uris_by_gen[gen_id] ||= Set(String).new) << key
+    end
+
+    def promote_provisional(gen_id : UInt64) : Set(String)
+      finish_provisional(gen_id, promote: true)
+    end
+
+    def rollback_provisional(gen_id : UInt64) : Set(String)
+      finish_provisional(gen_id, promote: false)
+    end
+
+    private def finish_provisional(gen_id, *, promote)
+      affected = Set(String).new
+      @provisional_uris_by_gen.delete(gen_id).try &.each do |key|
+        next unless (lane = @lanes[key]?) && lane.provisional_gen_id == gen_id
+        lane.saved_compiler = lane.provisional_worker.not_nil! if promote
+        lane.provisional_worker = nil
+        lane.provisional_gen_id = nil
+        prune_if_empty(key, lane)
+        affected << key
+      end
+      affected
     end
 
     def set_saved_compiler(key : String, diags : Array(LSP::Diagnostic)) : Nil
@@ -124,7 +159,7 @@ module Marmennill
     end
 
     def clear_on_save(key : String) : Nil
-      delete_saved_compiler(key)
+      # Keep the last committed diagnostics until the new generation commits.
       clear_local_proved(key)
       clear_overlay_compiler(key)
     end
@@ -162,12 +197,12 @@ module Marmennill
       end
 
       if ov = lane.overlay_compiler
-        if open_token.nil? || (lane.overlay_token == open_token && lane.overlay_version == version)
+        if lane.overlay_token == open_token && lane.overlay_version == version
           return ov
         end
       end
 
-      retained = retain_saved_diagnostics(lane.saved_compiler, saved_contents, current_contents, checked)
+      retained = retain_saved_diagnostics(lane.provisional_worker || lane.saved_compiler, saved_contents, current_contents, checked)
       merged = lane.local_proved + retained
       deduplicate(merged)
     end
@@ -219,7 +254,7 @@ module Marmennill
     end
 
     private def prune_if_empty(key : String, lane : UriLanes) : Nil
-      if lane.saved_compiler.empty? && lane.syntax.nil? && lane.local_proved.empty? && !lane.tracking_local? && lane.overlay_compiler.nil?
+      if lane.provisional_worker.nil? && lane.saved_compiler.empty? && lane.syntax.nil? && lane.local_proved.empty? && !lane.tracking_local? && lane.overlay_compiler.nil?
         @lanes.delete(key)
       end
     end

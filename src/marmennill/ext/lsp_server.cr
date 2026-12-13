@@ -1,4 +1,37 @@
+require "weak_ref"
+
 class LSP::Server
+  @shutdown_hook : Proc(Nil)?
+
+  # The library replies to shutdown itself and calls exit directly on exit.
+  def start(controller)
+    if controller.responds_to?(:on_shutdown)
+      weak = WeakRef.new(controller)
+      hook = -> { weak.value.try(&.on_shutdown); nil }
+      @shutdown_hook = hook
+      at_exit { hook.call }
+    end
+    previous_def
+  ensure
+    @shutdown_hook.try(&.call)
+    @shutdown_hook = nil
+  end
+
+  def reply(request : LSP::RequestMessage, *, result : T, do_not_log = false) forall T
+    @shutdown_hook.try(&.call) if request.is_a?(LSP::ShutdownRequest)
+    previous_def
+  end
+
+  # The upstream reader falls through with an uninitialized content length
+  # on a clean EOF. Surface EOF as an IO error so the loop returns to start.
+  protected def self.read(io : IO)
+    {% unless flag?(:win32) %}
+      IO::FileDescriptor.set_blocking(io.fd, false) if io.is_a?(IO::FileDescriptor)
+    {% end %}
+    raise IO::EOFError.new if io.peek.try(&.empty?)
+    previous_def
+  end
+
   private def serial_notification?(message : LSP::NotificationMessage) : Bool
     message.is_a?(LSP::DidOpenNotification) ||
       message.is_a?(LSP::DidChangeNotification) ||

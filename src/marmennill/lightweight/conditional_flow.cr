@@ -1,5 +1,53 @@
 module Marmennill::Lightweight
   class Inference
+    private def process_select(node : Crystal::Select, *, apply_cursor_bounds : Bool)
+      selected = if apply_cursor_bounds
+                   node.whens.find do |arm|
+                     contains_cursor?(arm.body) || arm.conds.any? { |cond| contains_cursor?(cond) }
+                   end
+                 end
+      if selected
+        selected.conds.each { |cond| process_node(cond) }
+        process_node(selected.body)
+        return
+      end
+      if apply_cursor_bounds && (branch = node.else) && contains_cursor?(branch)
+        process_node(branch)
+        return
+      end
+
+      base = current_state
+      merged = nil
+      node.whens.each do |arm|
+        restore_state(base)
+        arm.conds.each { |cond| process_node(cond, apply_cursor_bounds: apply_cursor_bounds) }
+        process_node(arm.body, apply_cursor_bounds: apply_cursor_bounds)
+        return if pending_calls_resolved?
+        merged = merge_select_branch(base, merged, arm.body)
+      end
+      if branch = node.else
+        restore_state(base)
+        process_node(branch, apply_cursor_bounds: apply_cursor_bounds)
+        return if pending_calls_resolved?
+        merged = merge_select_branch(base, merged, branch)
+      end
+      restore_state(merged || base)
+    end
+
+    private def merge_select_branch(base, merged, body)
+      return merged if branch_exits?(body)
+
+      state = current_state
+      return state unless merged
+
+      {
+        merge_branch_types(base[0], merged[0], state[0]),
+        merge_branch_types(base[1], merged[1], state[1]),
+        merge_branch_types(base[2], merged[2], state[2]),
+        merge_branch_exact_types(base[0], merged[0], state[0], base[3], merged[3], state[3]),
+      }
+    end
+
     private def process_conditional(cond : Crystal::ASTNode, then_branch : Crystal::ASTNode, else_branch : Crystal::ASTNode, *, then_truthy : Bool, apply_cursor_bounds : Bool)
       if apply_cursor_bounds
         if contains_cursor?(cond)
@@ -32,10 +80,31 @@ module Marmennill::Lightweight
       else_state = current_state
 
       restore_state(base_state)
-      @local_types = merge_branch_types(base_state[0], then_state[0], else_state[0])
-      @instance_var_types = merge_branch_types(base_state[1], then_state[1], else_state[1])
-      @class_var_types = merge_branch_types(base_state[2], then_state[2], else_state[2])
-      @exact_locals = merge_branch_exact_types(base_state[0], then_state[0], else_state[0], base_state[3], then_state[3], else_state[3])
+      then_exits = branch_exits?(then_branch)
+      else_exits = branch_exits?(else_branch)
+      if then_exits && !else_exits
+        restore_state(else_state)
+      elsif else_exits && !then_exits
+        restore_state(then_state)
+      else
+        @local_types = merge_branch_types(base_state[0], then_state[0], else_state[0])
+        @instance_var_types = merge_branch_types(base_state[1], then_state[1], else_state[1])
+        @class_var_types = merge_branch_types(base_state[2], then_state[2], else_state[2])
+        @exact_locals = merge_branch_exact_types(base_state[0], then_state[0], else_state[0], base_state[3], then_state[3], else_state[3])
+      end
+    end
+
+    private def branch_exits?(node : Crystal::ASTNode) : Bool
+      case node
+      when Crystal::Return, Crystal::Next, Crystal::Break
+        true
+      when Crystal::Expressions
+        node.expressions.any? { |expr| branch_exits?(expr) }
+      when Crystal::Call
+        !node.obj && node.name == "raise"
+      else
+        false
+      end
     end
 
     private def apply_condition_refinement(node : Crystal::ASTNode, *, truthy : Bool)
