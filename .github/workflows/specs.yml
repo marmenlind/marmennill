@@ -2,9 +2,15 @@ name: Specs
 
 on:
   workflow_dispatch:
+
 jobs:
   specs:
-    runs-on: ubuntu-latest
+    name: Specs (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - name: Download source
         uses: actions/checkout@v6.0.2
@@ -12,7 +18,21 @@ jobs:
         uses: crystal-lang/install-crystal@v1.9.2
       - name: Install dependencies
         run: shards install --ignore-crystal-version
-      - name: Build analysis worker
+      - name: Build analysis worker (Unix)
+        if: runner.os != 'Windows'
         run: mkdir -p bin && crystal build src/marmennill.cr -o bin/marmennill -O2 --no-debug
-      - name: Run tests
+      - name: Build analysis worker (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          crystal build src/marmennill.cr -o bin\marmennill.exe --no-debug
+      - name: Run tests (Unix)
+        if: runner.os != 'Windows'
         run: MARMENNILL_WORKER_BIN=$PWD/bin/marmennill crystal spec
+      - name: Run tests (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:MARMENNILL_WORKER_BIN = Join-Path $PWD "bin\marmennill.exe"
+          crystal spec
