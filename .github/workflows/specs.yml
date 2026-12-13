@@ -15,7 +15,22 @@ jobs:
       - name: Download source
         uses: actions/checkout@v6.0.2
       - name: Install Crystal
-        uses: crystal-lang/install-crystal@v1.9.2
+        uses: crystal-lang/install-crystal@v1.10.0
+      - name: Install LLVM (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends llvm-dev
+      - name: Configure LLVM (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        run: |
+          LLVM_CFG="$(ls -d "$(brew --prefix)"/opt/llvm*/bin/llvm-config 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$LLVM_CFG" ]; then
+            brew install llvm
+            LLVM_CFG="$(ls -d "$(brew --prefix)"/opt/llvm*/bin/llvm-config 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          echo "LLVM_CONFIG=$LLVM_CFG" >> "$GITHUB_ENV"
       - name: Install dependencies
         run: shards install --ignore-crystal-version
       - name: Build analysis worker (Unix)
