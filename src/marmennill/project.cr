@@ -14,6 +14,7 @@ class Marmennill::Project
   # The project root filesystem uri.
   getter root_uri : URI
   @snapshot : Lightweight::ProjectSnapshot?
+  @warm_stale = false
   @lock = Mutex.new(:reentrant)
   @epoch = 0_u64
   @dependencies = Set(String).new
@@ -69,10 +70,14 @@ class Marmennill::Project
     snapshot.try(&.detached_snapshot)
   end
 
-  def call_diagnostics
+  def current_snapshot?(snapshot : Lightweight::ProjectSnapshot) : Bool
     @lock.synchronize do
-      @snapshot.try { |snap| snap.call_diagnostics if snap.generation.epoch == @epoch }
+      !@warm_stale && @snapshot.same?(snapshot) && snapshot.generation.epoch == @epoch
     end
+  end
+
+  def call_diagnostics
+    snapshot.try { |snap| snap.call_diagnostics if current_snapshot?(snap) }
   end
 
   MAX_WITNESS_FILES = 12
@@ -122,7 +127,7 @@ class Marmennill::Project
     @lock.synchronize { yield }
   end
 
-  def install_snapshot(snapshot : Lightweight::ProjectSnapshot, expected_epoch : UInt64) : Bool
+  def install_snapshot(snapshot : Lightweight::ProjectSnapshot, expected_epoch : UInt64, *, warm_stale : Bool = false) : Bool
     @lock.synchronize do
       generation = snapshot.generation
       return false unless @epoch == expected_epoch && generation.epoch == expected_epoch
@@ -150,6 +155,7 @@ class Marmennill::Project
       @require_graph = graph
       @reference_index.load_edges(snapshot.compiled_edges)
       @compile_fingerprint = nil
+      @warm_stale = warm_stale
       @snapshot = snapshot
       true
     end
@@ -256,9 +262,15 @@ class Marmennill::Project
       recorded_requires.each_with_index do |(name, relative_to), index|
         return false unless resolver.find(name, relative_to) == resolved_requires[index]
       end
+      hex = Bytes.new(64)
+      sha = Digest::SHA256.new
       digests.all? do |file, digest|
-        bytes = file == path && contents ? contents : File.read(file)
-        Digest::SHA256.hexdigest(bytes) == digest
+        if file == path && contents
+          Digest::SHA256.hexdigest(contents) == digest
+        else
+          sha.reset.file(file).hexfinal(hex)
+          hex == digest.to_slice
+        end
       end
     rescue File::Error | IO::Error | Crystal::CrystalPath::NotFoundError
       false

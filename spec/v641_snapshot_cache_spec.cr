@@ -1,0 +1,463 @@
+require "spec"
+require "file_utils"
+require "../src/marmennill/main"
+
+private alias SnapCache = Marmennill::Lightweight::SnapshotCache
+
+# Compute both checksums over the concatenated sections independently of the writer.
+private def write_snap_entry(path, meta, blob)
+  encoded = Marmennill::WorkerProtocol.encode(meta)
+  body = encoded + blob
+  File.open(path, "w") do |file|
+    file << SnapCache::MAGIC
+    file.write_bytes(SnapCache::FORMAT_VERSION, SnapCache::FORMAT)
+    file.write_bytes(encoded.size.to_u32, SnapCache::FORMAT)
+    file.write_bytes(blob.size.to_u64, SnapCache::FORMAT)
+    file.write_bytes(Digest::CRC32.checksum(body), SnapCache::FORMAT)
+    file.write(Digest::SHA256.digest(body))
+    file.write(body)
+  end
+end
+
+private def snap_test_server
+  LSP::Server.new(IO::Memory.new, IO::Memory.new)
+end
+
+private def wait_for_file(path : String, timeout : Time::Span = 5.seconds) : Bool
+  deadline = Time.instant + timeout
+  until File.file?(path)
+    return false if Time.instant >= deadline
+    sleep 10.milliseconds
+  end
+  true
+end
+
+private def open_snap_doc(workspace, path : String, text : String? = nil, version : Int32 = 1) : URI
+  uri = URI.parse("file://#{path}")
+  body = text || File.read(path)
+  workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+    text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: version, text: body)))
+  uri
+end
+
+private def with_snap_project(files : Hash(String, String), *, shard_yml : String = "name: sample\n", shard_lock : String? = nil, &)
+  root = File.join(Dir.tempdir, "marmennill-v641-#{Random::Secure.hex(6)}")
+  cache_dir = File.join(root, ".snap-cache")
+  Dir.mkdir_p(File.join(root, "src"))
+  File.write(File.join(root, "shard.yml"), shard_yml)
+  File.write(File.join(root, "shard.lock"), shard_lock) if shard_lock
+  files.each do |rel, body|
+    full = File.join(root, rel)
+    Dir.mkdir_p(File.dirname(full))
+    File.write(full, body)
+  end
+  prev_dir = ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"]?
+  prev_enabled = ENV["MARMENNILL_SNAPSHOT_CACHE"]?
+  ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = cache_dir
+  ENV.delete("MARMENNILL_SNAPSHOT_CACHE")
+  yield root, cache_dir
+ensure
+  if prev_dir
+    ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = prev_dir
+  else
+    ENV.delete("MARMENNILL_SNAPSHOT_CACHE_DIR")
+  end
+  if prev_enabled
+    ENV["MARMENNILL_SNAPSHOT_CACHE"] = prev_enabled
+  else
+    ENV.delete("MARMENNILL_SNAPSHOT_CACHE")
+  end
+  FileUtils.rm_rf(root) if root
+end
+
+describe Marmennill::Lightweight::SnapshotCache do
+  it "saves complete semantic snapshots, restores exact hits across restarts, and hits reusable_compile" do
+    sample_cr = <<-CR
+      require "./helper"
+
+      box = Helper.make_box
+      box.value
+      CR
+    helper_cr = <<-CR
+      module Helper
+        class Box
+          def value : Int32
+            42
+          end
+        end
+
+        def self.make_box : Box
+          Box.new
+        end
+      end
+      CR
+
+    with_snap_project({"src/sample.cr" => sample_cr, "src/helper.cr" => helper_cr}) do |root, cache_dir|
+      server1 = snap_test_server
+      ws1 = Marmennill::Workspace.new(server1, "file://#{root}")
+      project1 = ws1.projects.first
+      project1.epoch = 7_u64
+      uri = open_snap_doc(ws1, File.join(root, "src/sample.cr"), version: 42)
+      summary1 = ws1.compile(server1, uri, wants_doc: true)
+      summary1.should_not be_nil
+      summary1.not_nil!.outcome.should eq(Marmennill::CompileOutcome::CompleteSemantic)
+      original = project1.snapshot.not_nil!
+      original.doc_versions[uri.to_s].version.should eq(42)
+      original.generation.dependency_versions[uri.decoded_path].should eq(42)
+
+      cache_path = SnapCache.cache_path(root, project1.configuration, dir: cache_dir).not_nil!
+      wait_for_file(cache_path).should be_true
+
+      server2 = snap_test_server
+      ws2 = Marmennill::Workspace.new(server2, "file://#{root}")
+      project2 = ws2.projects.first
+      project2.epoch = 2_u64
+      kind = ws2.restore_cached_snapshot(server2, project2)
+      kind.should eq(SnapCache::RestoreKind::ExactHit)
+      project2.snapshot.should_not be_nil
+      project2.compile_fingerprint.should_not be_nil
+      restored = project2.snapshot.not_nil!
+      restored.id.should be > original.id
+      restored.generation.epoch.should eq(2_u64)
+      restored.detached_snapshot.generation.should eq(restored.generation)
+      restored.doc_versions.should be_empty
+      restored.generation.dependency_versions.should be_empty
+      restored.dependencies.should eq(original.dependencies)
+      restored.compiled_requires.should eq(original.compiled_requires)
+
+      summary2 = ws2.compile(server2, uri, wants_doc: true)
+      summary2.should_not be_nil
+      summary2.not_nil!.committed.should be_false
+      summary2.not_nil!.snapshot_id.should eq(restored.id)
+
+      open_snap_doc(ws2, File.join(root, "src/sample.cr"))
+      hover = ws2.hover(server2, uri, LSP::Position.new(line: 3, character: 4))
+      hover.should_not be_nil
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("Int32")
+
+      tdef = ws2.type_definitions(server2, uri, LSP::Position.new(line: 2, character: 0))
+      tdef.any? { |loc| loc.uri.ends_with?("src/helper.cr") && loc.range.start.line == 1 }.should be_true
+
+      comp = ws2.completion(server2, uri, LSP::Position.new(line: 3, character: 4), ".").not_nil!
+      item = comp.items.find(&.insert_text.==("value")).not_nil!
+      item.label.should eq("value() : Int32")
+
+      open_snap_doc(ws2, File.join(root, "src/helper.cr"))
+      helper_uri = URI.parse("file://#{File.join(root, "src/helper.cr")}")
+      refs = ws2.references(server2, helper_uri, LSP::Position.new(line: 2, character: 8), include_declaration: true)
+      refs.any? { |loc| loc.uri.ends_with?("src/sample.cr") && loc.range.start.line == 3 }.should be_true
+    end
+  end
+
+  it "boots warm-stale after an external file edit without serving stale sites and refreshes cache on compile" do
+    sample_cr = <<-CR
+      require "./helper"
+
+      Helper.answer
+      CR
+    helper_v1 = <<-CR
+      module Helper
+        def self.answer : Int32
+          1
+        end
+      end
+      CR
+    helper_v2 = <<-CR
+      module Helper
+        def self.answer : String
+          "two"
+        end
+      end
+      CR
+
+    with_snap_project({"src/sample.cr" => sample_cr, "src/helper.cr" => helper_v1}) do |root, _cache_dir|
+      server1 = snap_test_server
+      ws1 = Marmennill::Workspace.new(server1, "file://#{root}")
+      sample_path = File.join(root, "src/sample.cr")
+      sample_uri = URI.parse("file://#{sample_path}")
+      ws1.compile(server1, sample_uri, wants_doc: true).try(&.outcome).should eq(Marmennill::CompileOutcome::CompleteSemantic)
+      cache_path = SnapCache.cache_path(root, ws1.projects.first.configuration).not_nil!
+      wait_for_file(cache_path).should be_true
+
+      File.write(File.join(root, "src/helper.cr"), helper_v2)
+
+      server2 = snap_test_server
+      ws2 = Marmennill::Workspace.new(server2, "file://#{root}")
+      project2 = ws2.projects.first
+      ws2.restore_cached_snapshot(server2, project2).should eq(SnapCache::RestoreKind::WarmStale)
+      project2.compile_fingerprint.should be_nil
+      project2.call_diagnostics.should be_nil
+
+      open_snap_doc(ws2, sample_path)
+      hover = ws2.hover(server2, sample_uri, LSP::Position.new(line: 2, character: 7))
+      hover.should_not be_nil
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("String")
+
+      ws2.compile(server2, sample_uri, wants_doc: true).try(&.committed).should be_true
+      ws2.shutdown
+
+      server3 = snap_test_server
+      ws3 = Marmennill::Workspace.new(server3, "file://#{root}")
+      ws3.restore_cached_snapshot(server3, ws3.projects.first).should eq(SnapCache::RestoreKind::ExactHit)
+    end
+  end
+
+  it "treats opaque macros as warm-stale" do
+    opaque_cr = <<-CR
+      {{ `echo 42` }}
+      CR
+    with_snap_project({"src/sample.cr" => opaque_cr}) do |root, _cache_dir|
+      server1 = snap_test_server
+      ws1 = Marmennill::Workspace.new(server1, "file://#{root}")
+      uri = URI.parse("file://#{File.join(root, "src/sample.cr")}")
+      ws1.compile(server1, uri, wants_doc: true)
+      cache_path = SnapCache.cache_path(root, ws1.projects.first.configuration).not_nil!
+      wait_for_file(cache_path).should be_true
+
+      server2 = snap_test_server
+      ws2 = Marmennill::Workspace.new(server2, "file://#{root}")
+      ws2.restore_cached_snapshot(server2, ws2.projects.first).should eq(SnapCache::RestoreKind::WarmStale)
+      ws2.projects.first.compile_fingerprint.should be_nil
+    end
+  end
+
+  it "rechecks globs, manifests, the lockfile and CRYSTAL_PATH" do
+    glob_sample = <<-CR
+      require "./mods/*"
+      puts Mods::A
+      CR
+    with_snap_project(
+      {"src/sample.cr" => glob_sample, "src/mods/a.cr" => "module Mods; A = 1; end\n"},
+      shard_lock: "version: 2.0\nshards: {}\n",
+    ) do |root, cache_dir|
+      server1 = snap_test_server
+      ws1 = Marmennill::Workspace.new(server1, "file://#{root}")
+      uri = URI.parse("file://#{File.join(root, "src/sample.cr")}")
+      ws1.compile(server1, uri, wants_doc: true)
+      project1 = ws1.projects.first
+      cache_path = SnapCache.cache_path(root, project1.configuration, dir: cache_dir).not_nil!
+      wait_for_file(cache_path).should be_true
+      saved_bytes = File.read(cache_path).to_slice
+
+      File.write(File.join(root, "src/mods/b.cr"), "module Mods; B = 2; end\n")
+      cfg = project1.read_configuration
+      SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).not_nil!.kind
+        .should eq(SnapCache::RestoreKind::WarmStale)
+      File.delete(File.join(root, "src/mods/b.cr"))
+      SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).not_nil!.kind
+        .should eq(SnapCache::RestoreKind::ExactHit)
+
+      File.write(File.join(root, "shard.lock"), "version: 2.0\nshards:\n  foo: {}\n")
+      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
+
+      File.write(File.join(root, "shard.lock"), "version: 2.0\nshards: {}\n")
+      File.write(File.join(root, "shard.yml"), "name: sample\nversion: 0.1.0\n")
+      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
+      File.write(File.join(root, "shard.yml"), "name: sample\n")
+
+      prev_cp = ENV["CRYSTAL_PATH"]?
+      begin
+        ENV["CRYSTAL_PATH"] = "/nonexistent-crystal-path#{Process::PATH_DELIMITER}#{prev_cp || Crystal::CrystalPath.default_path}"
+        SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
+      ensure
+        if prev_cp
+          ENV["CRYSTAL_PATH"] = prev_cp
+        else
+          ENV.delete("CRYSTAL_PATH")
+        end
+      end
+
+      File.write(cache_path, Bytes.new(saved_bytes.size + 4) { |i| i < saved_bytes.size ? saved_bytes[i] : 0_u8 })
+      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
+      File.exists?(cache_path).should be_false
+
+      File.write(cache_path, saved_bytes)
+      ENV["MARMENNILL_SNAPSHOT_CACHE"] = "0"
+      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
+    end
+  end
+
+  it "validates the metadata independently of the checksum and rejects damaged envelopes" do
+    with_snap_project({"src/sample.cr" => "puts 123\n"}) do |root, _|
+      server = snap_test_server
+      workspace = Marmennill::Workspace.new(server, "file://#{root}")
+      project = workspace.projects.first
+      config = project.configuration
+      workspace.compile(server, config.entry_point.not_nil!, wants_doc: true).not_nil!.committed.should be_true
+      workspace.shutdown
+      path = SnapCache.cache_path(root, config).not_nil!
+      saved = File.read(path).to_slice
+      input = IO::Memory.new(saved)
+      input.skip(SnapCache::MAGIC.bytesize + sizeof(UInt16))
+      meta_size = input.read_bytes(UInt32, SnapCache::FORMAT).to_i
+      meta = Marmennill::WorkerProtocol.decode(saved[SnapCache::HEADER_SIZE, meta_size], SnapCache::DiskMeta)
+      blob = saved[SnapCache::HEADER_SIZE + meta_size..]
+      load = -> { SnapCache.load(root, config, epoch: 0_u64) }
+      snapshot = project.snapshot.not_nil!
+
+      {
+        meta.copy_with(crystal_version: "other"),
+        meta.copy_with(marmennill_version: "other"),
+        meta.copy_with(snapshot_magic: "other"),
+        meta.copy_with(flags: ["other"]),
+        meta.copy_with(outcome: Marmennill::CompileOutcome::IncompleteAnalysis),
+        meta.copy_with(fingerprint_data: meta.fingerprint_data.copy_with(digests: {} of String => String)),
+      }.each do |incompatible|
+        write_snap_entry(path, incompatible, blob)
+        load.call.should be_nil
+      end
+
+      probe = meta.fingerprint_data.copy_with(gc_version_probe: "other")
+      write_snap_entry(path, meta.copy_with(fingerprint_data: probe), blob)
+      stale = load.call.not_nil!
+      stale.kind.should eq(SnapCache::RestoreKind::WarmStale)
+      stale.fingerprint.should be_nil
+
+      # A valid envelope must still contain exactly one complete snapshot.
+      write_snap_entry(path, meta, blob + Bytes[0])
+      load.call.should be_nil
+      File.exists?(path).should be_false
+
+      # Magic, format, length, CRC, SHA-256, metadata and snapshot payload.
+      [0, 4, 6, 10, 18, 22, SnapCache::HEADER_SIZE, saved.size - 1].each do |offset|
+        File.open(path, "w") do |file|
+          file.write(saved)
+          file.seek(offset)
+          file.write_byte(saved[offset] ^ 1_u8)
+        end
+        load.call.should be_nil
+        File.exists?(path).should be_false
+      end
+      File.write(path, saved[0, SnapCache::HEADER_SIZE - 1])
+      load.call.should be_nil
+      File.exists?(path).should be_false
+
+      SnapCache.save(root, config, :recoverable_source_errors, snapshot, meta.fingerprint_data, snapshot_bytes: blob).should be_false
+      SnapCache.save(root, config, :complete_semantic, snapshot, meta.fingerprint_data, snapshot_bytes: blob, current: -> { false }).should be_false
+      ENV["MARMENNILL_SNAPSHOT_CACHE"] = "0"
+      SnapCache.save(root, config, :complete_semantic, snapshot, meta.fingerprint_data, snapshot_bytes: blob).should be_false
+      File.exists?(path).should be_false
+    end
+  end
+
+  it "prevents stale restore from overwriting an active snapshot and handles monotonic id ordering" do
+    sample_cr = "puts 123\n"
+    with_snap_project({"src/sample.cr" => sample_cr}) do |root, _cache_dir|
+      server1 = snap_test_server
+      ws1 = Marmennill::Workspace.new(server1, "file://#{root}")
+      uri = URI.parse("file://#{File.join(root, "src/sample.cr")}")
+      ws1.compile(server1, uri, wants_doc: true)
+      cache_path = SnapCache.cache_path(root, ws1.projects.first.configuration).not_nil!
+      wait_for_file(cache_path).should be_true
+
+      server2 = snap_test_server
+      ws2 = Marmennill::Workspace.new(server2, "file://#{root}")
+      ws2.compile(server2, uri, wants_doc: true)
+      existing = ws2.projects.first.snapshot.not_nil!
+      ws2.restore_cached_snapshot(server2, ws2.projects.first).should be_nil
+      ws2.projects.first.snapshot.same?(existing).should be_true
+      ws2.shutdown
+
+      ws3 = Marmennill::Workspace.new(server2, "file://#{root}")
+      open_snap_doc(ws3, uri.decoded_path, "puts 456\n")
+      ws3.restore_cached_snapshot(server2, ws3.projects.first).should eq(SnapCache::RestoreKind::WarmStale)
+      ws3.projects.first.compile_fingerprint.should be_nil
+      ws3.projects.first.call_diagnostics.should be_nil
+    end
+  end
+
+  it "evicts oldest cache files past MAX_CACHED_FILES and checks macro_env USE_PCRE1" do
+    sample_cr = "puts 123\n"
+    with_snap_project({"src/sample.cr" => sample_cr}) do |root, cache_dir|
+      Dir.mkdir_p(cache_dir)
+      old_time = Time.utc - 2.hours
+      stale_tmp = File.join(cache_dir, "snap-deadbeef.bin.tmp.999")
+      File.write(stale_tmp, "stale")
+      File.utime(old_time, old_time, stale_tmp)
+      (1..20).each do |i|
+        dummy = File.join(cache_dir, "snap-dummy-#{i.to_s.rjust(2, '0')}.bin")
+        File.write(dummy, "dummy")
+        t = old_time + i.minutes
+        File.utime(t, t, dummy)
+      end
+
+      server = snap_test_server
+      ws = Marmennill::Workspace.new(server, "file://#{root}")
+      uri = URI.parse("file://#{File.join(root, "src/sample.cr")}")
+      ws.compile(server, uri, wants_doc: true)
+      cache_path = SnapCache.cache_path(root, ws.projects.first.configuration, dir: cache_dir).not_nil!
+      wait_for_file(cache_path).should be_true
+      ws.shutdown
+
+      File.exists?(stale_tmp).should be_false
+      bins = Dir.children(cache_dir).select(&.ends_with?(".bin"))
+      bins.size.should eq(SnapCache::MAX_CACHED_FILES)
+      File.exists?(cache_path).should be_true
+
+      prev_pcre = ENV["USE_PCRE1"]?
+      begin
+        ENV["USE_PCRE1"] = prev_pcre ? "#{prev_pcre}_changed" : "1"
+        SnapCache.load(root, ws.projects.first.read_configuration, epoch: 0_u64, dir: cache_dir).not_nil!.kind
+          .should eq(SnapCache::RestoreKind::WarmStale)
+      ensure
+        if prev_pcre
+          ENV["USE_PCRE1"] = prev_pcre
+        else
+          ENV.delete("USE_PCRE1")
+        end
+      end
+    end
+  end
+
+  it "decodes Windows double-quoted crystal env paths containing spaces and trailing backslashes" do
+    output = "CRYSTAL_PATH=\"C:\\Program Files\\Crystal\\src\\\\\"\nCRYSTAL_OPTS=\"-Dfoo=bar \\\"baz\\\"\"\n"
+    parsed = Marmennill::EnvironmentConfig.parse_crystal_env_output(output)
+    parsed["CRYSTAL_PATH"].should eq("C:\\Program Files\\Crystal\\src\\")
+    parsed["CRYSTAL_OPTS"].should eq("-Dfoo=bar \"baz\"")
+    Marmennill::EnvironmentConfig.unquote_env_value("\"bad\\\"").should eq("\"bad\\\"")
+    ["", %q(C:\工具\Crystal), %q(-Dname="hello"), %q(\\server\share folder\path), "x \t\\\\\"end\\\\"].each do |raw|
+      Marmennill::EnvironmentConfig.unquote_env_value(Process.quote_windows(raw)).should eq(raw)
+    end
+    multiple = %q("first" "second")
+    Marmennill::EnvironmentConfig.unquote_env_value(multiple).should eq(multiple)
+  end
+end
+
+describe Marmennill::CachePaths do
+  it "selects the platform cache root consistently for snapshots and macros" do
+    xdg, local = ENV["XDG_CACHE_HOME"]?, ENV["LOCALAPPDATA"]?
+    begin
+      ENV["LOCALAPPDATA"] = File.join(Dir.tempdir, "Local AppData")
+      ENV["XDG_CACHE_HOME"] = File.join(Dir.tempdir, "xdg")
+      base = {% if flag?(:win32) %} ENV["LOCALAPPDATA"] {% else %} ENV["XDG_CACHE_HOME"] {% end %}
+      expected = File.expand_path(File.join(base, "marmennill"))
+      Marmennill::CachePaths.root_dir.should eq(expected)
+      Marmennill::MacroCache.store_dir.should eq(File.join(expected, "macro-cache"))
+      SnapCache.store_dir.should eq(File.join(expected, "snapshots")) unless ENV.has_key?("MARMENNILL_SNAPSHOT_CACHE_DIR")
+    ensure
+      ENV["XDG_CACHE_HOME"] = xdg
+      ENV["LOCALAPPDATA"] = local
+    end
+  end
+
+  it "replaces the destination atomically and cleans up interrupted writes and failed renames" do
+    with_snap_project({} of String => String) do |_, dir|
+      path = File.join(dir, "cache")
+      Marmennill::CachePaths.write_atomic(path, "old".to_slice)
+      expect_raises(IO::Error) do
+        Marmennill::CachePaths.write_atomic(path) do |io|
+          io << "partial"
+          raise IO::Error.new("interrupted")
+        end
+      end
+      File.read(path).should eq("old")
+      Marmennill::CachePaths.write_atomic(path, "new".to_slice)
+      File.read(path).should eq("new")
+      Dir.mkdir(File.join(dir, "occupied"))
+      expect_raises(File::Error) do
+        Marmennill::CachePaths.write_atomic(File.join(dir, "occupied"), Bytes[1])
+      end
+      Dir.children(dir).sort.should eq(["cache", "occupied"])
+    end
+  end
+end

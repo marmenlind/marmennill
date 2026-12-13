@@ -8,7 +8,8 @@ class Marmennill::WorkerClient
 
   record Result, outcome : CompileOutcome, diagnostics : Diagnostics,
     snapshot : Lightweight::ProjectSnapshot? = nil, prelude_bytes : Bytes? = nil,
-    fingerprint_data : Project::CompileFingerprintData? = nil, error : String? = nil
+    fingerprint_data : Project::CompileFingerprintData? = nil, error : String? = nil,
+    snapshot_bytes : Bytes? = nil
 
   getter stderr_tail = Deque(String).new
   getter pid : Int64?
@@ -150,7 +151,9 @@ class Marmennill::WorkerClient
   private def decode_snapshot_result(res : Result, bytes : Bytes, expected_id : UInt64, cancel : Channel(Nil)?) : Result
     snapshot = Lightweight::ProjectSnapshot.deserialize(IO::Memory.new(bytes), cancel: cancel)
     raise "Snapshot dispatch mismatch" unless snapshot.id == expected_id
-    Result.new(res.outcome, res.diagnostics, snapshot, res.prelude_bytes, res.fingerprint_data, res.error)
+    # Only the pending disk write needs the original wire buffer.
+    keep_bytes = bytes if res.outcome.complete_semantic? && snapshot.generation.mode.full_semantic?
+    res.copy_with(snapshot: snapshot, snapshot_bytes: keep_bytes)
   rescue Lightweight::SnapshotCodec::CancelledError
     failure(:cancelled, "Worker cancelled")
   end

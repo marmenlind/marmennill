@@ -89,29 +89,21 @@ module Marmennill
         .transform_values { |value| unquote_env_value(value) }
     end
 
-    # `crystal env` shell-quotes values (e.g. `CRYSTAL_OPTS=''`). Import them
-    # verbatim would re-import the quotes, which the next `crystal env` run
-    # escapes again — growing the value exponentially until subprocess
-    # spawning fails with E2BIG. Decode the shell quoting instead: values are
-    # wrapped in single quotes, and a single quote inside the value is escaped
-    # as `'"'"'` (close quote, double-quoted quote, reopen quote).
+    # Accept a single value as emitted by Process.quote_posix or
+    # Process.quote_windows. Preserve malformed and multi-argument input.
     def self.unquote_env_value(value : String) : String
-      return value unless value.starts_with?('\'') && value.ends_with?('\'') && value.size >= 2
-
-      String.build do |result|
-        index = 1
-        while index < value.size - 1
-          char = value[index]
-          if char == '\'' && value[index + 1]? == '"' && value[index + 2]? == '\'' && value[index + 3]? == '"' && value[index + 4]? == '\''
-            # A single quote inside single quotes is escaped as `'"'"'`.
-            result << '\''
-            index += 5
-          else
-            result << char
-            index += 1
-          end
-        end
+      if value.starts_with?('\'') && value.ends_with?('\'') && value.bytesize >= 2
+        return value.byte_slice(1, value.bytesize - 2).gsub(%q('"'"'), "'")
       end
+      return value unless value.includes?('"')
+
+      args = Process.parse_arguments_windows(value)
+      return value unless args.size == 1
+      decoded = args.first
+      encoded = Process.quote_windows(decoded)
+      encoded == value || %("#{encoded}") == value ? decoded : value
+    rescue ArgumentError
+      value
     end
 
     private def self.crystal_env

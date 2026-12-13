@@ -74,7 +74,9 @@ module Marmennill::WorkerMain
       fingerprint = Project::CompileFingerprintData.from_program(result.program)
       if top || diagnostics.outcome.complete_semantic?
         mode = top ? Lightweight::SnapshotMode::TopLevel : Lightweight::SnapshotMode::FullSemantic
-        snapshot = Lightweight::ProjectSnapshot.build(result, req.project_root, req.dispatch, mode, prepare_parent_caches: false)
+        # In-process callers use the snapshot directly, without a decode pass.
+        snapshot = Lightweight::ProjectSnapshot.build(result, req.project_root, req.dispatch, mode,
+          prepare_parent_caches: !WorkerClient.external?)
       end
     end
     WorkerClient::Result.new(diagnostics.outcome, diagnostics, snapshot, prelude, fingerprint)

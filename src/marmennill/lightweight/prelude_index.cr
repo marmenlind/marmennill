@@ -1,4 +1,5 @@
 require "./index"
+require "../cache_paths"
 
 module Marmennill::Lightweight
   # A disk-cached index of the standard library prelude, so that lightweight
@@ -86,7 +87,7 @@ module Marmennill::Lightweight
                        WorkerClient.new.run(request)
                      end
             if bytes = result.try(&.prelude_bytes)
-              write_atomic(path, bytes)
+              CachePaths.write_atomic(path, bytes)
               next unless index = load_from_cache(path)
               publish(index)
               LSP::Log.info { "[prelude] generated and cached #{index.types.size} types" }
@@ -101,9 +102,7 @@ module Marmennill::Lightweight
     end
 
     private def self.cache_path : String
-      home = ENV["HOME"]?
-      cache_dir = ENV["XDG_CACHE_HOME"]? || (home ? File.join(home, ".cache") : Dir.tempdir)
-      dir = File.join(cache_dir, "marmennill")
+      dir = CachePaths.root_dir || File.join(Dir.tempdir, "marmennill")
       Dir.mkdir_p(dir)
       # The prelude content depends on the indexer itself, not just the
       # Crystal version: key the cache by the LSP's own version so an
@@ -238,15 +237,7 @@ module Marmennill::Lightweight
     end
 
     private def self.save_to_cache(index : Index, path : String = cache_path)
-      write_atomic(path, write_cache_bytes(index))
-    end
-
-    private def self.write_atomic(path, bytes)
-      temp_path = "#{path}.tmp.#{Process.pid}.#{Random::Secure.hex(4)}"
-      File.write(temp_path, bytes)
-      File.rename(temp_path, path)
-    ensure
-      File.delete?(temp_path) if temp_path
+      CachePaths.write_atomic(path, write_cache_bytes(index))
     end
 
     private def self.read_method(io : IO::Memory, owner : String, *, has_macro : Bool) : MethodInfo

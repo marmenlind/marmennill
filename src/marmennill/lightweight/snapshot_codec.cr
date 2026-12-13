@@ -319,12 +319,25 @@ module Marmennill::Lightweight
       writer.finish(io)
     end
 
-    def self.deserialize(io : IO, *, cancel : Channel(Nil)? = nil) : self
+    def self.deserialize(
+      io : IO,
+      *,
+      cancel : Channel(Nil)? = nil,
+      override_id : UInt64? = nil,
+      override_epoch : UInt64? = nil,
+      clear_doc_versions : Bool = false,
+    ) : self
       reader = SnapshotCodec::Reader.new(io, cancel)
-      id = reader.read(UInt64)
+      stored_id = reader.read(UInt64)
+      id = override_id || stored_id
       generation = reader.read(AnalysisGeneration)
+      generation = generation.copy_with(epoch: override_epoch) if override_epoch
       paths = reader.read(Array(String))
       docs = reader.read(Hash(String, DiagnosticStore::DocumentVersion))
+      if clear_doc_versions
+        docs.clear
+        generation = generation.copy_with(dependency_versions: {} of String => Int32)
+      end
       dependencies = reader.read(Set(String))
       imports = reader.read(Hash(String, Array(String)))
       resolutions = reader.read(Resolutions)

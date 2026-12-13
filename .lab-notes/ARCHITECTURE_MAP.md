@@ -52,7 +52,7 @@ Named array and hash literals use the named type's constructor. The lightweight 
 
 ## Startup Handoff and Prelude Publication
 
-`Controller#when_ready` starts `PreludeIndex.ensure_loaded` on the compile context, runs `Workspace#recalculate_dependencies` (top-level semantic pass) per project, and then runs the full `Workspace#compile` per entry point.
+`Controller#when_ready` starts `PreludeIndex.ensure_loaded` on the compile context and attempts disk restoration for all projects. Cold projects run `Workspace#recalculate_dependencies` first. Cold and warm-stale projects then run a full `Workspace#compile` per entry point.
 
 Before `ensure_loaded` finishes loading the binary cache or generating the full prelude index, interactive requests call `PreludeIndex.available`. When `@@index` is still empty, `available` acquires `@@early_mutex` and parses `EARLY_SOURCE_FILES` plus `uri/**/*.cr` once, publishing that early index only if `@@index` is still nil so it can never overwrite a concurrently published full prelude. When `ensure_loaded` later publishes the full prelude index, `@@generation` increments. `Workspace#lightweight_query_for` keys `@query_cache` on document version, prelude generation, and `@project_generation`, and skips caching if `@project_generation` or the document version changed while building the query.
 
@@ -156,3 +156,9 @@ The optimized build passed and the snapshot resources, result cache, and workspa
 - `src/marmennill/controller.cr`: Atomic `@requests_lock` guarding `@pending_requests` and bounded `@cancelled_requests`, honoring pre-spawn and in-flight `$/cancelRequest` cancellations with `-32800` (`RequestCancelled`).
 - `src/marmennill/lightweight/type_definition.cr` & `Workspace#type_definitions`: Implements the 7-row `typeDefinition` contract (written alias declaration vs value-expanded union arms, `Array(Foo)` head vs arg, virtual/metaclass unwrapping, non-`Nil` union filtering, numeric/bool stdlib targets, comment/string empty `[]`) plus compiler fallback.
 - `src/marmennill/lightweight/reference_index.cr` extracts compiled method reference edges for `DetachedSnapshot`. Each project keeps a `ReferenceIndex` for lookups and parsed source caching. `references.cr` reuses that index throughout a request and shares a bounded parsed source cache across requests without a project. References verify the live source for edited or uncompiled files and check for cancellation during the scan.
+
+## Persistent Disk Snapshot Cache (`v6.4.1`)
+
+`SnapshotCache` stores up to 16 committed `CompleteSemantic` full-project snapshots under `CachePaths.root_dir/snapshots`. A background writer reuses the worker payload, checks the publication again under the store lock, and atomically replaces the file. The project keeps only decoded data. Set `MARMENNILL_SNAPSHOT_CACHE_DIR` to override the directory or `MARMENNILL_SNAPSHOT_CACHE=0` to disable reads and writes.
+
+`Workspace#restore_cached_snapshot` rejects corrupt entries and mismatches in compiler, server, codec, project settings, manifest, lockfile or search paths. It assigns a fresh snapshot ID in the current process, rebinds the snapshot and its detached view to the project epoch and clears editor versions. An exact hit requires matching source digests, require resolutions, tracked macro environment and GC probe, with no opaque macros or divergent open dependencies. Otherwise a compatible entry supplies a warm-stale index with live source overlays. Compiled sites, call diagnostics and compile reuse remain unavailable until a fresh publication.

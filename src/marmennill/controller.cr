@@ -30,16 +30,18 @@ class Marmennill::Controller
       # hits, generated in the background on the first run.
       Marmennill::Lightweight::PreludeIndex.ensure_loaded(scheduler: workspace.scheduler)
 
-      # Then run the top-level semantic pass per project: it populates the
-      # lightweight project index (including the stdlib) within seconds, so
-      # interactive features work before the full compile finishes.
-      workspace.projects.each do |p|
-        workspace.recalculate_dependencies(@server, p)
+      # Restore every project before a cold dependency pass can occupy the worker.
+      startup = workspace.projects.map do |project|
+        {project, workspace.restore_cached_snapshot(@server, project)}
       end
 
-      # Then compile each project entry point at once.
-      workspace.projects.each do |p|
-        if (entry_point = p.entry_point?)
+      startup.each do |project, restored|
+        workspace.recalculate_dependencies(@server, project) unless restored || project.snapshot
+      end
+
+      startup.each do |project, restored|
+        next if restored.try(&.exact_hit?)
+        if (entry_point = project.entry_point?)
           LSP::Log.info { "[compile] startup: #{entry_point.decoded_path}" }
           workspace.compile(@server, entry_point, wants_doc: true, priority: CompilerQueue::Priority::Startup)
         end

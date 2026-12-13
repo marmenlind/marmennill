@@ -1,5 +1,6 @@
 require "uri"
 require "yaml"
+require "wait_group"
 require "./text_document"
 require "./progress"
 require "./compile_scheduler"
@@ -8,6 +9,7 @@ require "./diagnostic_store"
 require "./lightweight/completion"
 require "./lightweight/hover"
 require "./lightweight/definitions"
+require "./lightweight/snapshot_cache"
 require "./analysis/*"
 
 # A cache hit identifies an existing publication without committing a new one.
@@ -22,7 +24,7 @@ class Marmennill::Workspace
   private record QueryGeneration, snapshot_id : UInt64, prelude : UInt64, lifetime : UInt64
   @query_cache = {} of String => {UInt64, Int32, QueryGeneration, Lightweight::Query}
   @clean_project_queries = {} of String => {QueryGeneration, Lightweight::Query}
-  @hierarchies = {} of String => { {UInt64, UInt64}, Lightweight::Query::BaseHierarchyCache}
+  @hierarchies = {} of String => { {UInt64, UInt64}, Lightweight::Query::BaseHierarchyCache }
   @document_lifetime = 0_u64
   @query_cache_lock = Mutex.new
   # Guards @opened_documents against the background query warm-up, which runs
@@ -30,6 +32,7 @@ class Marmennill::Workspace
   @documents_mutex = Mutex.new
   getter scheduler = CompileScheduler.new
   @full_dispatches = {} of String => UInt64
+  @snapshot_saves = WaitGroup.new
   @diagnostic_store = DiagnosticStore.new
   # The workspace filesystem uri.
   getter root_uri : URI?
@@ -203,6 +206,74 @@ class Marmennill::Workspace
     # swallow exceptions silently
   end
 
+  def restore_cached_snapshot(server : LSP::Server, project : Project) : Lightweight::SnapshotCache::RestoreKind?
+    return unless Lightweight::SnapshotCache.enabled?
+    key = coalesce_key_for_project(project, project.root_uri)
+    initial_epoch, snapshot_id = @documents_mutex.synchronize do
+      return nil if @full_dispatches.has_key?(key) || project.snapshot
+      {project.epoch, Lightweight::ProjectSnapshot.next_id}
+    end
+    config = project.configuration
+    return nil unless config.entry_point && config == project.read_configuration
+
+    started = Time.instant
+    restored = Analysis.run_dedicated do
+      Lightweight::SnapshotCache.load(project.root_uri.decoded_path, config, epoch: initial_epoch, snapshot_id: snapshot_id)
+    end
+    return nil unless restored
+
+    installed_kind : Lightweight::SnapshotCache::RestoreKind? = nil
+    @documents_mutex.synchronize do
+      project.synchronize do
+        next unless project.snapshot.nil? && project.epoch == initial_epoch &&
+                    !@full_dispatches.has_key?(key) && !@scheduler.superseded?(key, snapshot_id) &&
+                    project.configuration == config && config == project.read_configuration
+        kind = restored.kind
+        changed = @opened_documents.any? do |_, doc|
+          restored.snapshot.includes?(doc.uri.decoded_path) && changed_dependency?(doc, restored.snapshot)
+        end
+        if kind.exact_hit? && changed
+          kind = Lightweight::SnapshotCache::RestoreKind::WarmStale
+        end
+        if project.install_snapshot(restored.snapshot, initial_epoch, warm_stale: kind.warm_stale?)
+          project.compile_fingerprint = kind.exact_hit? ? restored.fingerprint : nil
+          installed_kind = kind
+        end
+      end
+    end
+    return nil unless final_kind = installed_kind
+
+    snapshot_installed(server, project, restored.snapshot)
+    Analysis.run_background { project.prepare_member_bindings }
+    elapsed_ms = (Time.instant - started).total_milliseconds.round(1)
+    LSP::Log.info { "[snapshot-cache] restored #{final_kind} for #{project.root_uri.decoded_path} in #{elapsed_ms}ms (#{restored.snapshot.index.types.size} types)" }
+    final_kind
+  rescue ex
+    LSP::Log.debug(exception: ex) { "[snapshot-cache] restore failed: #{ex.message}" }
+    nil
+  end
+
+  private def schedule_snapshot_save(
+    project : Project,
+    config : Project::Configuration,
+    outcome : CompileOutcome,
+    snapshot : Lightweight::ProjectSnapshot,
+    data : Project::CompileFingerprintData,
+    snapshot_bytes : Bytes?,
+  ) : Nil
+    return unless Lightweight::SnapshotCache.enabled? && config.entry_point
+    return unless dir = Lightweight::SnapshotCache.store_dir
+    root = project.root_uri.decoded_path
+    @snapshot_saves.add
+    Analysis.run_background do
+      next unless project.current_snapshot?(snapshot)
+      Lightweight::SnapshotCache.save(root, config, outcome, snapshot, data, snapshot_bytes: snapshot_bytes,
+        dir: dir, current: -> { project.current_snapshot?(snapshot) })
+    ensure
+      @snapshot_saves.done
+    end
+  end
+
   # Run a top level semantic analysis to compute dependencies.
   def recalculate_dependencies(server, project)
     key = coalesce_key_for_project(project, project.root_uri)
@@ -233,6 +304,7 @@ class Marmennill::Workspace
 
   def shutdown : Nil
     @scheduler.shutdown_all
+    @snapshot_saves.wait
   end
 
   # Called under @documents_mutex. A successful publication consumes earlier
@@ -338,6 +410,9 @@ class Marmennill::Workspace
             next "Superseded." unless committed
             if project && snapshot
               snapshot_installed(server, project, snapshot)
+              if !top_level && outcome.complete_semantic? && snapshot.generation.mode.full_semantic? && config && (data = result.fingerprint_data)
+                schedule_snapshot_save(project, config, outcome, snapshot, data, result.snapshot_bytes)
+              end
             elsif project && diagnostics.completed?
               refresh_project_call_diagnostics(server, project, force_publish: true)
             end
@@ -552,7 +627,7 @@ class Marmennill::Workspace
     contents = document.contents
     saved = document.saved_contents
     snap = project.snapshot
-    checker = snap.call_diagnostics if snap && snap.generation.epoch == project.epoch
+    checker = snap.call_diagnostics if snap && project.current_snapshot?(snap)
     checker ||= ProjectCallDiagnostics.from_indexes(snap.try(&.index) || project.source_index, Lightweight::PreludeIndex.available[0])
     result = if document.unsaved? && saved && checker && contents.bytesize <= ProjectCallDiagnostics::MAX_SOURCE_BYTES
                siblings = @documents_mutex.synchronize do
@@ -843,7 +918,7 @@ class Marmennill::Workspace
     return fallback unless changed_dependencies(project, snap).empty?
     config = project.configuration
     return fallback unless config.entry_point.try(&.decoded_path) == generation.target && config.flags == generation.flags
-    return fallback unless config == project.read_configuration && project.epoch == generation.epoch && project.snapshot.same?(snap)
+    return fallback unless config == project.read_configuration && project.current_snapshot?(snap)
     return fallback unless project.dependencies == snap.dependencies && snap.inputs_match?(config.lib_path)
     RequestState.new(project, snap, snap.compiled_sites, external)
   end
