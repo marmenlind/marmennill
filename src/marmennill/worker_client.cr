@@ -164,7 +164,13 @@ class Marmennill::WorkerClient
     handle.set_verified_pgid(ready.pgid)
     tx.write(:analyze_request, WorkerProtocol.encode(request))
 
-    blob = IO::Memory.new
+    blob = if request.operation.full_project?
+             IO::Memory.new(32 * 1024 * 1024)
+           elsif request.operation.standalone_overlay?
+             IO::Memory.new
+           else
+             IO::Memory.new(4 * 1024 * 1024)
+           end
     provisional = false
     loop do
       frame = rx.read

@@ -171,12 +171,15 @@ module Marmennill
 
       def write(kind : MsgKind, bytes : Bytes) : UInt32
         check(kind, bytes.size.to_u32)
-        @io << MAGIC
-        @io.write_bytes(VERSION, FORMAT)
-        @io.write_bytes(kind.value, FORMAT)
-        @io.write_bytes(@gen_id, FORMAT)
-        @io.write_bytes(@seq, FORMAT)
-        @io.write_bytes(bytes.size.to_u32, FORMAT)
+        header = uninitialized UInt8[24]
+        io = IO::Memory.new(header.to_slice)
+        io << MAGIC
+        io.write_bytes(VERSION, FORMAT)
+        io.write_bytes(kind.value, FORMAT)
+        io.write_bytes(@gen_id, FORMAT)
+        io.write_bytes(@seq, FORMAT)
+        io.write_bytes(bytes.size.to_u32, FORMAT)
+        @io.write(header.to_slice)
         @io.write(bytes)
         @io.flush
         @seq += 1

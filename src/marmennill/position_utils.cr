@@ -22,6 +22,7 @@ module Marmennill::PositionUtils
   # Convert a character index within *line* back to a UTF-16 column.
   def char_to_utf16_index(line : String, char_index : Int32) : Int32
     return char_index if char_index <= 0
+    return Math.min(char_index, line.bytesize) if line.ascii_only?
 
     utf16_index = 0
     line.each_char_with_index do |char, index|

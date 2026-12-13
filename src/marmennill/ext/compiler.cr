@@ -12,7 +12,7 @@ module Crystal
       inputs = @file_overrides.try(&.dup) || {} of String => String
       sources.each do |input|
         inputs[input.filename] = input.code
-        program.source_digests[input.filename] = ::Digest::SHA256.hexdigest(input.code)
+        program.record_source_digest(input.filename, input.code)
       end
       program.file_overrides = inputs
       program
@@ -25,6 +25,14 @@ module Crystal
     # Capture the actual inputs before parsing. Rereading files after semantic
     # analysis could fingerprint different bytes or a newer wildcard expansion.
     getter source_digests = {} of String => String
+    getter source_non_bmp = Set(String).new
+
+    def record_source_digest(filename : String, bytes : String) : Nil
+      @source_digests[filename] = ::Digest::SHA256.hexdigest(bytes)
+      if bytes.empty? || bytes.to_slice.any? { |b| b >= 0xF0_u8 }
+        @source_non_bmp << filename
+      end
+    end
     getter resolved_requires = [] of Array(String)
     property has_opaque_macros = false
     getter macro_env = {} of String => String?
@@ -76,7 +84,7 @@ module Crystal
         node.raise ex.to_s unless nilable
         return @last = NilLiteral.new
       end
-      @program.source_digests[path] = ::Digest::SHA256.hexdigest(bytes)
+      @program.record_source_digest(path, bytes)
       @last = StringLiteral.new(bytes)
     end
 
@@ -171,7 +179,7 @@ module Crystal
             # Use file_overrides is needed to load files from memory.
             file_contents = @program.file_overrides.try(&.[filename]?) || File.read(filename)
             unless @program.source_digests.empty?
-              @program.source_digests[filename] = ::Digest::SHA256.hexdigest(file_contents)
+              @program.record_source_digest(filename, file_contents)
             end
             parser = Parser.new file_contents, @program.string_pool
             parser.filename = filename

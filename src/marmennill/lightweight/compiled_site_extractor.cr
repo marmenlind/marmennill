@@ -64,6 +64,7 @@ module Marmennill::Lightweight
       @edge_sources = Set(String).new
       @seen_edges = Set({DetachedSpan, DetachedSymbolId}).new
       @edge_target_ids = Hash(Crystal::Def, DetachedSymbolId?).new.compare_by_identity
+      @owner_name_ids = Hash(Crystal::Type, UInt32).new.compare_by_identity
       @scanner : ForeignDefScanner? = nil
       @groups = {} of Span => Array(Variant)
       @typed_paths = Set(Span).new
@@ -206,12 +207,15 @@ module Marmennill::Lightweight
       private def physical(span : DetachedSpan?) : Span?
         return unless span && @program.source_digests.has_key?(span.file)
         return if span.start_line < 0 || span.start_col < 0
-        lines = source(span.file)
-        first = lines[span.start_line]? || ""
-        last = lines[span.end_line]? || ""
         id = @files[span.file] ||= intern(File.expand_path(span.file))
-        Span.new(id, span.start_line.to_u32, PositionUtils.char_to_utf16_index(first, span.start_col).to_u32,
-          span.end_line.to_u32, PositionUtils.char_to_utf16_index(last, span.end_col).to_u32)
+        if (lines = @lines[span.file]?) || ((span.file.starts_with?(@root) && !span.file.starts_with?(@lib)) || @program.source_non_bmp.includes?(span.file))
+          lines ||= source(span.file)
+          first = lines[span.start_line]? || ""
+          last = lines[span.end_line]? || ""
+          return Span.new(id, span.start_line.to_u32, PositionUtils.char_to_utf16_index(first, span.start_col).to_u32,
+            span.end_line.to_u32, PositionUtils.char_to_utf16_index(last, span.end_col).to_u32)
+        end
+        Span.new(id, span.start_line.to_u32, span.start_col.to_u32, span.end_line.to_u32, span.end_col.to_u32)
       end
 
       private def authored?(location)
@@ -219,11 +223,38 @@ module Marmennill::Lightweight
         file && file.starts_with?(@root) && !file.starts_with?(@lib) && @program.source_digests.has_key?(file)
       end
 
+      private def starts_with_at?(line : String, col : Int32, text : String) : Bool
+        return false if col < 0
+        if line.ascii_only? && text.ascii_only?
+          return false if col + text.bytesize > line.bytesize
+          line.to_slice[col, text.bytesize] == text.to_slice
+        else
+          line[col, text.size]? == text
+        end
+      end
+
+      private def setter_assign_at?(line : String, col : Int32, base : String) : Bool
+        return false unless starts_with_at?(line, col, base)
+        if line.ascii_only? && base.ascii_only?
+          slice = line.to_slice
+          pos = col + base.bytesize
+          while pos < slice.size
+            b = slice[pos]
+            break unless b == 0x20_u8 || (b >= 0x09_u8 && b <= 0x0D_u8)
+            pos += 1
+          end
+          pos < slice.size && slice[pos] == '='.ord.to_u8 && (pos + 1 >= slice.size || slice[pos + 1] != '='.ord.to_u8)
+        else
+          rest = line[(col + base.size)..].lstrip
+          rest.starts_with?('=') && !rest.starts_with?("==")
+        end
+      end
+
       private def anchor(loc, text : String)
         return unless authored?(loc) && loc && !text.empty?
         file = loc.filename.as(String)
         row = source(file)[loc.line_number - 1]?
-        return unless row && row[loc.column_number - 1, text.size]? == text
+        return unless row && starts_with_at?(row, loc.column_number - 1, text)
         physical(DetachedSpan.from_location(loc, text.size))
       end
 
@@ -285,6 +316,11 @@ module Marmennill::Lightweight
         type.is_a?(Crystal::Program | Crystal::FileModule) ? "::" : type.instance_type.to_s
       end
 
+      private def owner_name_id(type : Crystal::Type?) : UInt32
+        return 0_u32 unless type
+        @owner_name_ids.fetch(type) { @owner_name_ids[type] = intern(owner_name(type)) }
+      end
+
       private def specialization(definition)
         intern(String.build do |io|
           io << definition.owner? << '('
@@ -308,7 +344,7 @@ module Marmennill::Lightweight
           substitution ||= (@substitution ||= specialization(definition))
         end
         exact = !receiver || !(receiver.virtual? || receiver.virtual_metaclass? || receiver.is_a?(Crystal::UnionType) || receiver.module?)
-        variant = Variant.new(role, intern(name), type_id(type), intern(owner_name(owner)), !!owner.try(&.metaclass?),
+        variant = Variant.new(role, intern(name), type_id(type), owner_name_id(owner), !!owner.try(&.metaclass?),
           signature || 0_u32, parameters, substitution || 0_u32, type_id(receiver), exact, origin, intern(expanded), intern(doc), definitions)
         group = @groups[span] ||= [] of Variant
         group << variant unless group.includes?(variant)
@@ -322,7 +358,7 @@ module Marmennill::Lightweight
       private def scope_for(node)
         return unless authored?(node.location)
         return unless span = physical(DetachedSpan.from_locations(node.location, node.end_location))
-        add_scope(Scope.new(span, intern(owner_name(@owner)), !!@owner.try(&.metaclass?), [] of Binding))
+        add_scope(Scope.new(span, owner_name_id(@owner), !!@owner.try(&.metaclass?), [] of Binding))
       end
 
       private def bind(name, type, location)
@@ -489,18 +525,15 @@ module Marmennill::Lightweight
         @edge_sources << fname
         ln = lines[line0]?
         return unless ln && col0 < ln.size
-        suffix = ln[col0..]
         name = node.name
-        matched = suffix.starts_with?(name)
+        direct = starts_with_at?(ln, col0, name)
+        matched = direct
         if !matched && name.ends_with?('=') && name[0]?.try { |ch| ch.ascii_letter? || ch == '_' }
           base = name.rchop('=')
-          if suffix.starts_with?(base)
-            rest = suffix[base.size..].lstrip
-            matched = rest.starts_with?('=') && !rest.starts_with?("==")
-          end
+          matched = setter_assign_at?(ln, col0, base)
         end
         return unless matched
-        span_len = if name.ends_with?('=') && !suffix.starts_with?(name)
+        span_len = if !direct && name.ends_with?('=')
                      name.size - 1
                    else
                      name.size > 0 ? name.size : 1
@@ -553,7 +586,7 @@ module Marmennill::Lightweight
           definition = physical(DetachedSpan.from_location(start || target.location, size))
           target_owner = target.owner?
           @call_target_meta[target] = CallTargetMeta.new(
-            owner: intern(owner_name(target_owner)),
+            owner: owner_name_id(target_owner),
             class_method: !!target_owner.try(&.metaclass?),
             signature: intern(Utils.format_def(target)),
             parameters: intern(Utils.format_parameters(target)),
