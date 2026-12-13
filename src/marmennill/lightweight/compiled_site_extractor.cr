@@ -1,9 +1,44 @@
 require "./compiled_site_index"
+require "./reference_index"
 
 module Marmennill::Lightweight
   class CompiledSiteIndex
     def self.from_result(result : Crystal::Compiler::Result, root : String, index : Index)
-      Extractor.new(result.program, root, index).extract(result.node)
+      Extractor.new(result.program, root, index, collect_edges: false).extract(result.node)[0]
+    end
+
+    def self.from_result_with_edges(result : Crystal::Compiler::Result, root : String, index : Index) : {self, ReferenceIndex::CompiledEdges}
+      Extractor.new(result.program, root, index, collect_edges: true).extract(result.node)
+    end
+
+    # Fast scanner for non-block foreign (stdlib/lib) defs: skips scopes, bindings,
+    # hover/type extraction, and AST node stack tracking, only enqueuing transitive
+    # call targets (which can include workspace virtual overrides).
+    private class ForeignDefScanner < Crystal::Visitor
+      def initialize(@extractor : Extractor, @visited_ast_nodes : Set(UInt64))
+      end
+
+      def visit(node : Crystal::Call)
+        node.target_defs.try(&.each { |target| @extractor.enqueue(target) })
+        if fun_lit = node.block.try(&.fun_literal)
+          fun_lit.accept(self) if @visited_ast_nodes.add?(fun_lit.object_id)
+        end
+        if expanded = node.expanded
+          expanded.accept(self) if @visited_ast_nodes.add?(expanded.object_id)
+        end
+        true
+      end
+
+      def visit(node : Crystal::MacroIf | Crystal::MacroFor | Crystal::MacroExpression)
+        if expanded = node.expanded
+          expanded.accept(self) if @visited_ast_nodes.add?(expanded.object_id)
+        end
+        true
+      end
+
+      def visit(node : Crystal::ASTNode)
+        true
+      end
     end
 
     # Private to a single compilation. Follow typed instances (including
@@ -23,6 +58,12 @@ module Marmennill::Lightweight
       @decl_cache = Hash(Crystal::Type | Crystal::Const, Array(Span)).new.compare_by_identity
       @type_decl_cache = Hash(Crystal::Type, Array(Span)).new.compare_by_identity
       @call_target_meta = Hash(Crystal::Def, CallTargetMeta).new.compare_by_identity
+      @visited_ast_nodes = Set(UInt64).new
+      @edges = [] of ResolvedEdge
+      @edge_sources = Set(String).new
+      @seen_edges = Set({DetachedSpan, DetachedSymbolId}).new
+      @edge_target_ids = Hash(Crystal::Def, DetachedSymbolId?).new.compare_by_identity
+      @scanner : ForeignDefScanner? = nil
       @groups = {} of Span => Array(Variant)
       @typed_paths = Set(Span).new
       @scopes = {} of UInt32 => Array(Scope)
@@ -39,7 +80,7 @@ module Marmennill::Lightweight
       @scope : Scope?
       @requires = {} of {String?, String} => Array(String)
 
-      def initialize(@program : Crystal::Program, root : String, @index : Index)
+      def initialize(@program : Crystal::Program, root : String, @index : Index, @collect_edges : Bool = false)
         @root = File.expand_path(root).rchop('/') + "/"
         @lib = @root + "lib/"
         @program.recorded_requires.each_with_index do |edge, i|
@@ -55,14 +96,22 @@ module Marmennill::Lightweight
         @program.const_initializers.each { |init| init.value.accept(self) }
         @program.class_var_initializers.each { |init| init.node.accept(self) }
         node.accept(self)
+        scanner = (@scanner ||= ForeignDefScanner.new(self, @visited_ast_nodes))
         until @queue.empty?
           definition = @queue.pop
+          unless may_contain_authored?(definition)
+            definition.accept(scanner)
+            next
+          end
           @locals.clear
           @owner = definition.owner?
           @definition = definition
           @signature = @substitution = nil
           @scope = scope_for(definition)
           bind_arguments(definition)
+          if @collect_edges
+            definition.args.each { |arg| arg.default_value.try(&.accept(self)) }
+          end
           definition.body.accept(self)
         end
         @top.each do |id, bindings|
@@ -76,7 +125,14 @@ module Marmennill::Lightweight
           variants.concat(group)
         end
         @scopes.each_value(&.uniq!)
-        CompiledSiteIndex.new(@strings, @files, @types, sites, variants, @scopes)
+        compiled_sites = CompiledSiteIndex.new(@strings, @files, @types, sites, variants, @scopes)
+        compiled_edges = if @collect_edges
+                           digests = @program.source_digests.select { |file, _| @edge_sources.includes?(file) }
+                           ReferenceIndex::CompiledEdges.new(@edges, digests)
+                         else
+                           ReferenceIndex::CompiledEdges.new([] of ResolvedEdge, {} of String => String)
+                         end
+        {compiled_sites, compiled_edges}
       end
 
       private def collect(type : Crystal::Type) : Nil
@@ -104,11 +160,10 @@ module Marmennill::Lightweight
         fname.starts_with?(@root) && !fname.starts_with?(@lib)
       end
 
-      private def enqueue(definition)
+      def enqueue(definition)
         return if definition.new? || definition.body.is_a?(Crystal::Primitive)
-        return unless may_contain_authored?(definition)
         return unless @queued.add?(definition)
-        # A foreign definition may still contain an authored block.
+        # A foreign definition may still contain an authored block or reach authored overrides.
         @queue << definition
       end
 
@@ -125,7 +180,7 @@ module Marmennill::Lightweight
       private def source(file)
         @lines[file] ||= begin
           bytes = @program.file_overrides.try(&.[file]?) || File.read(file)
-          if file.starts_with?(@root) && Digest::SHA256.hexdigest(bytes) != @program.source_digests[file]?
+          if file.starts_with?(@root) && (expected = @program.source_digests[file]?) && Digest::SHA256.hexdigest(bytes) != expected
             raise IO::Error.new("Compiler input changed during extraction: #{file}")
           end
           bytes.lines
@@ -408,8 +463,47 @@ module Marmennill::Lightweight
         end
       end
 
+      private def collect_call_edges(node : Crystal::Call, loc : Crystal::Location, targets : Array(Crystal::Def)) : Nil
+        fname = loc.filename.as?(String)
+        return unless fname && loc.line_number > 0 && loc.column_number > 0
+        return unless fname.starts_with?(@root) && !fname.starts_with?(@lib)
+        line0 = loc.line_number - 1
+        col0 = loc.column_number - 1
+        lines = source(fname)
+        @edge_sources << fname
+        ln = lines[line0]?
+        return unless ln && col0 < ln.size
+        suffix = ln[col0..]
+        name = node.name
+        matched = suffix.starts_with?(name)
+        if !matched && name.ends_with?('=') && name[0]?.try { |ch| ch.ascii_letter? || ch == '_' }
+          base = name.rchop('=')
+          if suffix.starts_with?(base)
+            rest = suffix[base.size..].lstrip
+            matched = rest.starts_with?('=') && !rest.starts_with?("==")
+          end
+        end
+        return unless matched
+        span_len = if name.ends_with?('=') && !suffix.starts_with?(name)
+                     name.size - 1
+                   else
+                     name.size > 0 ? name.size : 1
+                   end
+        from_span = DetachedSpan.new(fname, line0, col0, line0, col0 + span_len)
+        exact = targets.size == 1
+        targets.each do |tdef|
+          sym = @edge_target_ids.fetch(tdef) { @edge_target_ids[tdef] = ReferenceIndex.target_id_for(tdef) }
+          next unless sym
+          next unless @seen_edges.add?({from_span, sym})
+          @edges << ResolvedEdge.new(fname, from_span, sym, exact)
+        end
+      end
+
       private def record_call(node)
         loc = node.name_location || node.location
+        if @collect_edges && loc && (targets = node.target_defs)
+          collect_call_edges(node, loc, targets)
+        end
         return unless authored?(loc)
         name = node.name
         span = anchor(loc, name)

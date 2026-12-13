@@ -169,12 +169,16 @@ module Marmennill::Lightweight
       end
       generation = AnalysisGeneration.new(target, dispatch.flags.dup, closure, versions, Crystal::VERSION,
         dispatch.project_epoch, mode, program.source_digests.dup)
-      index = Index.from_program(program)
-      summary = Summary.from_result(result)
+      index = Index.from_program(program, prepare_lookups: prepare_parent_caches)
+      summary = Summary.from_result(result, prepare_lookups: prepare_parent_caches)
       calls = ProjectCallDiagnostics.new(program)
-      edges = ReferenceIndex.extract_compiled_edges(program, root, result.node) if mode.full_semantic?
+      if mode.full_semantic?
+        sites, edges = CompiledSiteIndex.from_result_with_edges(result, root, index)
+      else
+        sites = CompiledSiteIndex.new
+        edges = nil
+      end
       detached = DetachedSnapshot.from_index(generation, index, resolved_edges: edges.try(&.edges) || [] of ResolvedEdge)
-      sites = mode.full_semantic? ? CompiledSiteIndex.from_result(result, root, index) : CompiledSiteIndex.new
       resolutions = program.recorded_requires.map_with_index do |edge, i|
         # Non-relative requires search the same paths from every file.
         from = edge.relative_to if edge.filename.starts_with?('.')

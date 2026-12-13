@@ -485,7 +485,7 @@ module Marmennill::Lightweight
       end
     end
 
-    def self.from_program(program : Crystal::Program) : self
+    def self.from_program(program : Crystal::Program, *, prepare_lookups : Bool = true) : self
       new.tap do |index|
         index.compiled_files = program.requires.dup
         program.file_overrides.try &.each { |file, source| index.declaration_lines(file, source) }
@@ -504,8 +504,10 @@ module Marmennill::Lightweight
         end
         # These lines are extraction scratch space, never published source scopes.
         index.clear_declaration_lines
-        index.prepare_lookup_tables
-        index.prepare_method_lookup
+        if prepare_lookups
+          index.prepare_lookup_tables
+          index.prepare_method_lookup
+        end
       end
     end
 

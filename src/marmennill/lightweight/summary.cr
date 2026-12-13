@@ -85,14 +85,16 @@ module Marmennill::Lightweight
     end
 
     getter method_bodies = {} of MethodSite => MethodBody
-    @visited_types = Set(String).new
+    @visited_types = Set(Crystal::Type).new.compare_by_identity
 
-    def self.from_result(result : Crystal::Compiler::Result) : self
+    def self.from_result(result : Crystal::Compiler::Result, *, prepare_lookups : Bool = true) : self
       new.tap do |summary|
         summary.process_type(result.program)
         summary.read_method_bodies(result.program)
-        summary.prepare_lookup_tables
-        summary.types.each_value(&.prepare_method_lookup)
+        if prepare_lookups
+          summary.prepare_lookup_tables
+          summary.types.each_value(&.prepare_method_lookup)
+        end
       end
     end
 
@@ -103,7 +105,7 @@ module Marmennill::Lightweight
     protected def process_type(type : Crystal::Type)
       # The type graph can contain cycles (metaclasses, generic
       # instantiations): never process the same type twice.
-      return unless @visited_types.add?(type.to_s)
+      return unless @visited_types.add?(type)
       if type.is_a?(Crystal::NamedType) || type.is_a?(Crystal::Program) || type.is_a?(Crystal::FileModule)
         type.types?.try &.each_value do |inner_type|
           process_type(inner_type)

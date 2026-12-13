@@ -66,6 +66,19 @@ module Marmennill::Lightweight
     @disk_cache = Hash(String, DiskEntry).new
     @cache_lock = Mutex.new
 
+    def self.target_id_for(typed : Crystal::Def) : DetachedSymbolId?
+      owner = typed.original_owner? || typed.owner
+      side = owner.metaclass?
+      type = side ? owner.instance_type : owner
+      name = type.is_a?(Crystal::Program | Crystal::FileModule) ? "::" : type.to_s
+      original = owner.defs.try(&.[typed.name]?).try(&.find { |item| item.def.location == typed.location }).try(&.def)
+      if (original || typed).new?
+        init = type.defs.try(&.["initialize"]?).try(&.find { |item| item.def.location == typed.location }).try(&.def)
+        return DetachedSymbolId.for_def(init, name, side).try(&.copy_with(name: "new")) if init
+      end
+      DetachedSymbolId.for_def(original || typed, name, side)
+    end
+
     def self.extract_compiled_edges(program : Crystal::Program, root_path : String, top_node : Crystal::ASTNode) : CompiledEdges
       extractor = CompiledEdgeExtractor.new(root_path, program.file_overrides)
       extractor.collect(program, top_node)
@@ -217,7 +230,6 @@ module Marmennill::Lightweight
         if type.is_a?(Crystal::DefInstanceContainer)
           type.def_instances.each_value do |typed_def|
             next if typed_def.body.is_a?(Crystal::Primitive)
-            next unless may_contain_authored?(typed_def)
             next unless @visited_defs.add?(typed_def)
             typed_def.accept(self)
           end
@@ -242,7 +254,6 @@ module Marmennill::Lightweight
           end
           defs.each do |tdef|
             next if tdef.body.is_a?(Crystal::Primitive)
-            next unless may_contain_authored?(tdef)
             next unless @visited_defs.add?(tdef)
             tdef.accept(self)
           end
@@ -265,32 +276,8 @@ module Marmennill::Lightweight
         true
       end
 
-      private def may_contain_authored?(definition : Crystal::Def) : Bool
-        return true if definition.block_arity || definition.block_arg || definition.uses_block_arg?
-        loc = definition.location
-        return true unless loc
-        fname = loc.filename
-        return true unless fname.is_a?(String)
-        fname.starts_with?(@root_prefix) && !fname.starts_with?(@lib_prefix)
-      end
-
       private def target_id(typed : Crystal::Def) : DetachedSymbolId?
-        @target_ids.fetch(typed) { @target_ids[typed] = compute_target_id(typed) }
-      end
-
-      private def compute_target_id(typed : Crystal::Def) : DetachedSymbolId?
-        owner = typed.original_owner? || typed.owner
-        side = owner.metaclass?
-        type = side ? owner.instance_type : owner
-        name = type.is_a?(Crystal::Program | Crystal::FileModule) ? "::" : type.to_s
-        # Default/named argument expansion can change the typed signature.
-        # Recover the declaration at its exact AST position, including column.
-        original = owner.defs.try(&.[typed.name]?).try(&.find { |item| item.def.location == typed.location }).try(&.def)
-        if (original || typed).new?
-          init = type.defs.try(&.["initialize"]?).try(&.find { |item| item.def.location == typed.location }).try(&.def)
-          return DetachedSymbolId.for_def(init, name, side).try(&.copy_with(name: "new")) if init
-        end
-        DetachedSymbolId.for_def(original || typed, name, side)
+        @target_ids.fetch(typed) { @target_ids[typed] = ReferenceIndex.target_id_for(typed) }
       end
 
       private def call_source_location(node : Crystal::Call) : Crystal::Location?
