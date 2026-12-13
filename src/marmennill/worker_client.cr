@@ -1,6 +1,7 @@
 require "file_utils"
 require "random/secure"
 require "./worker_protocol"
+require "./macro_cache"
 
 class Marmennill::WorkerClient
   include WorkerProtocol
@@ -14,6 +15,17 @@ class Marmennill::WorkerClient
   getter gen_dir : String?
 
   def initialize(@base : String = Dir.tempdir)
+  end
+
+  def self.external? : Bool
+    Marmennill.binary_entrypoint? || ENV.has_key?("MARMENNILL_WORKER_BIN")
+  end
+
+  # A crystal spec executable would recursively start the suite on --analyze.
+  private def run_in_process_for_specs(request, callback)
+    Analysis.run_dedicated do
+      CompilerQueue.instance.run { WorkerMain.execute_request(request, callback) }.not_nil!
+    end
   end
 
   private def executable
@@ -43,16 +55,26 @@ class Marmennill::WorkerClient
   def run(request : AnalyzeRequest, gen_id : UInt64 = request.dispatch.id, *,
           cancel : Channel(Nil)? = nil, timeout : Time::Span = 2.minutes,
           on_provisional_diagnostics : Proc(Diagnostics, Nil)? = nil) : Result
-    binary = executable
+    return failure(:cancelled, "Worker cancelled") if cancel.try(&.closed?)
+    binary = executable if WorkerClient.external?
     dir = File.expand_path(File.join(@base, "marmennill-gen-#{Process.pid}-#{gen_id}-#{Random::Secure.hex(4)}"))
     Dir.mkdir(dir, 0o700)
     @gen_dir = dir
     begin
       cache = File.join(dir, "cache")
       Dir.mkdir(cache, 0o700)
+      unless binary
+        return run_in_process_for_specs(request.copy_with(cache_dir: cache), on_provisional_diagnostics)
+      end
+      promote_macros = !request.operation.prelude? && !request.operation.standalone_overlay?
+      seeded = promote_macros ? MacroCache.seed(cache) : {} of String => MacroCache::SnapshotEntry
       handle = launch(binary, gen_id, cache)
       @pid = handle.process.pid
-      supervise(handle, request.copy_with(cache_dir: cache), gen_id, cancel, timeout, on_provisional_diagnostics)
+      res = supervise(handle, request.copy_with(cache_dir: cache), gen_id, cancel, timeout, on_provisional_diagnostics)
+      if promote_macros && !res.error && !res.outcome.internal_failure? && !res.outcome.cancelled? && !res.outcome.timed_out?
+        MacroCache.promote(cache, seeded)
+      end
+      res
     ensure
       FileUtils.rm_rf(dir)
     end

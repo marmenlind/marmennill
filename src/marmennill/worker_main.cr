@@ -16,7 +16,15 @@ module Marmennill::WorkerMain
     unless File.expand_path(Crystal::CacheDir.instance.dir) == File.expand_path(req.cache_dir)
       raise "Worker cache directory mismatch"
     end
-    analyze(req, rx, tx)
+    reply = execute_request(req, ->(reports : Diagnostics) {
+      tx.write_message(:provisional_diagnostics_chunk, reports)
+      nil
+    })
+    if error = reply.error
+      tx.write_message(:worker_error, WorkerError.new(reply.outcome, error, reply.diagnostics))
+    else
+      send_result(reply, rx, tx)
+    end
     0
   rescue ex
     begin
@@ -30,7 +38,7 @@ module Marmennill::WorkerMain
     input.try &.close
   end
 
-  private def self.analyze(req, rx, tx)
+  def self.execute_request(req : AnalyzeRequest, on_provisional_diagnostics : Proc(Diagnostics, Nil)? = nil) : WorkerClient::Result
     operation = req.operation
     top = operation.top_level? || operation.prelude?
     sources = if operation.prelude?
@@ -49,32 +57,38 @@ module Marmennill::WorkerMain
       file_overrides: req.file_overrides, ignore_diagnostics: req.ignore_diagnostics,
       wants_doc: req.wants_doc, fail_fast: req.fail_fast, top_level: top, compiler_flags: req.flags)
     if !operation.prelude? && !operation.standalone_overlay? && !req.ignore_diagnostics && diagnostics.completed?
-      tx.write_message(:provisional_diagnostics_chunk, diagnostics)
+      on_provisional_diagnostics.try &.call(diagnostics)
     end
     if diagnostics.outcome.internal_failure? || (!result && operation.prelude?)
-      tx.write_message(:worker_error, WorkerError.new(diagnostics.outcome, "Compilation failed", diagnostics))
-      return
+      return WorkerClient::Result.new(diagnostics.outcome, diagnostics, error: "Compilation failed")
     end
 
-    blob = Bytes.empty
     if result && operation.prelude?
       index = Lightweight::Index.from_program(result.program)
       if source = Lightweight::PreludeIndex.generate_source_index_for_worker
         index = Lightweight::Index.merge([index, source])
         index.imports = source.imports
       end
-      blob = Lightweight::PreludeIndex.write_cache_bytes(index)
+      prelude = Lightweight::PreludeIndex.write_cache_bytes(index)
     elsif result && !operation.standalone_overlay?
       fingerprint = Project::CompileFingerprintData.from_program(result.program)
       if top || diagnostics.outcome.complete_semantic?
         mode = top ? Lightweight::SnapshotMode::TopLevel : Lightweight::SnapshotMode::FullSemantic
         snapshot = Lightweight::ProjectSnapshot.build(result, req.project_root, req.dispatch, mode)
-        io = IO::Memory.new
-        snapshot.serialize(io)
-        blob = io.to_slice
       end
     end
+    WorkerClient::Result.new(diagnostics.outcome, diagnostics, snapshot, prelude, fingerprint)
+  ensure
+    File.delete?(path) if path
+  end
 
+  private def self.send_result(reply, rx, tx)
+    blob = reply.prelude_bytes || Bytes.empty
+    if snapshot = reply.snapshot
+      io = IO::Memory.new
+      snapshot.serialize(io)
+      blob = io.to_slice
+    end
     remaining = blob
     until remaining.empty?
       n = Math.min(remaining.size, MAX_CHUNK_BYTES.to_i)
@@ -83,9 +97,7 @@ module Marmennill::WorkerMain
       raise "Invalid snapshot credit" unless ack.acked_seq == seq && ack.credits == 1
       remaining = remaining[n..]
     end
-    tx.write_message(:commit_snapshot, CommitSnapshot.new(diagnostics.outcome, blob.size.to_u64,
-      Digest::SHA256.digest(blob), Digest::CRC32.checksum(blob), fingerprint, diagnostics))
-  ensure
-    File.delete?(path) if path
+    tx.write_message(:commit_snapshot, CommitSnapshot.new(reply.outcome, blob.size.to_u64,
+      Digest::SHA256.digest(blob), Digest::CRC32.checksum(blob), reply.fingerprint_data, reply.diagnostics))
   end
 end

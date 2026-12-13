@@ -58,7 +58,7 @@ module Marmennill::Lightweight
 
     # Loads the cached index, or generates it in the background. Safe to call
     # from the startup path.
-    def self.ensure_loaded
+    def self.ensure_loaded(*, scheduler : CompileScheduler? = nil)
       @@mutex.synchronize do
         return if @@loading
         @@loading = true
@@ -66,14 +66,28 @@ module Marmennill::Lightweight
 
       Marmennill::Analysis.run_background do
         begin
-          if index = load_from_cache
+          path = cache_path
+          if index = load_from_cache(path)
             publish(index)
             LSP::Log.info { "[prelude] loaded #{index.types.size} types from cache" }
           else
             available
             LSP::Log.info { "[prelude] generating prelude index (first run)..." }
-            if index = generate
-              save_to_cache(index)
+            dispatch = DiagnosticStore::DispatchSnapshot.new(0_u64, nil, [] of String,
+              {} of String => DiagnosticStore::DocumentVersion, ProjectSnapshot.next_id)
+            request = WorkerProtocol::AnalyzeRequest.new(:prelude, "", "", nil, dispatch.flags, false, true,
+              false, "", dispatch, {} of String => String, [] of {String, String})
+            result = if scheduler
+                       scheduler.supersede("prelude", dispatch.id)
+                       scheduler.run(gen_id: dispatch.id, priority: :startup, coalesce_key: "prelude") do |cancel, client|
+                         client.run(request, cancel: cancel)
+                       end
+                     else
+                       WorkerClient.new.run(request)
+                     end
+            if bytes = result.try(&.prelude_bytes)
+              write_atomic(path, bytes)
+              next unless index = load_from_cache(path)
               publish(index)
               LSP::Log.info { "[prelude] generated and cached #{index.types.size} types" }
             end
@@ -224,11 +238,15 @@ module Marmennill::Lightweight
     end
 
     private def self.save_to_cache(index : Index, path : String = cache_path)
+      write_atomic(path, write_cache_bytes(index))
+    end
+
+    private def self.write_atomic(path, bytes)
       temp_path = "#{path}.tmp.#{Process.pid}.#{Random::Secure.hex(4)}"
-      File.write(temp_path, write_cache_bytes(index))
+      File.write(temp_path, bytes)
       File.rename(temp_path, path)
-    rescue ex
-      LSP::Log.warn(exception: ex) { "[prelude] cache save failed: #{ex.message}" }
+    ensure
+      File.delete?(temp_path) if temp_path
     end
 
     private def self.read_method(io : IO::Memory, owner : String, *, has_macro : Bool) : MethodInfo
@@ -382,10 +400,8 @@ module Marmennill::Lightweight
       path = File.join(Dir.tempdir, "marmennill-prelude-#{Random::Secure.hex(8)}.cr")
       File.write(path, "puts \"hello\"\n")
       Marmennill::EnvironmentConfig.run
-      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      result = Marmennill::Analysis.compile(
-        server,
-        URI.parse("file://#{path}"),
+      result = Marmennill::Analysis.compile_worker(
+        [Crystal::Compiler::Source.new(path, File.read(path))], Diagnostics.new,
         top_level: true,
         ignore_diagnostics: true,
       )
@@ -416,7 +432,7 @@ module Marmennill::Lightweight
     private def self.generate_source_index : Index?
       indexes = [] of Index
       imports = {} of String => Array(String)
-      flags = Crystal::Program.new.flags
+      flags = Marmennill.default_crystal_flags.to_set
       Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |raw_entry|
         path_entry = File.expand_path(raw_entry)
         platform = Crystal::CrystalPath.new([path_entry]).entries[1]?
@@ -435,10 +451,9 @@ module Marmennill::Lightweight
     end
 
     private def self.generate_early_source_index : Index?
-      program = Crystal::Program.new
       indexes = [] of Index
       imports = {} of String => Array(String)
-      flags = program.flags
+      flags = Marmennill.default_crystal_flags.to_set
       Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |raw_entry|
         path_entry = File.expand_path(raw_entry)
         files = EARLY_SOURCE_FILES.map { |file| File.join(path_entry, file) }
@@ -453,10 +468,10 @@ module Marmennill::Lightweight
       return if indexes.empty?
       index = Index.merge(indexes)
       index.imports = imports
-      program.types.each do |name, builtin|
+      Marmennill.builtin_types.each do |name, (parent, abstract_type)|
         if info = index.types[name]?
-          info.superclass ||= builtin.superclass.try(&.to_s)
-          info.abstract_type ||= builtin.is_a?(Crystal::ClassType) && builtin.abstract?
+          info.superclass ||= parent
+          info.abstract_type ||= abstract_type
         end
       end
       index

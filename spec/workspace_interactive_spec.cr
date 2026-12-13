@@ -47,8 +47,8 @@ class Marmennill::Workspace
   end
 
   def publish_compiler_result_for_test(server, project, result)
-    dispatch = capture_dispatch_snapshot(project, project.entry_point?.try(&.decoded_path), project.flags)
-    snapshot = build_project_snapshot(project, result, dispatch, Lightweight::SnapshotMode::FullSemantic)
+    dispatch = @documents_mutex.synchronize { capture_dispatch_locked(project, project.entry_point?.not_nil!) }
+    snapshot = Lightweight::ProjectSnapshot.build(result, project.root_uri.decoded_path, dispatch, Lightweight::SnapshotMode::FullSemantic)
     project.install_snapshot(snapshot, dispatch.project_epoch).should be_true
     snapshot_installed(server, project, snapshot)
   end
@@ -2364,9 +2364,9 @@ describe Marmennill::Workspace do
     source = "puts 42"
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first
-      queue = Marmennill::CompilerQueue.instance
+      queue = workspace.scheduler
       done = Channel(Nil).new
-      queue.run do
+      queue.pause_slot_for_test do
         spawn do
           workspace.recalculate_dependencies(server, project)
           done.send(nil)
@@ -2399,9 +2399,9 @@ describe Marmennill::Workspace do
       key = "file://#{path}"
       open_diagnostics_document(server, workspace, key, source)
       project.dependencies.should_not contain(path)
-      queue = Marmennill::CompilerQueue.instance
+      queue = workspace.scheduler
       reply = Channel(Marmennill::CompileSummary?).new(1)
-      queue.run do
+      queue.pause_slot_for_test do
         spawn { reply.send(workspace.compile(server, uri)) }
         wait_for_workspace_notification { queue.pending_count > 0 }
         change_diagnostics_document(server, workspace, key, source, 2)
@@ -2428,9 +2428,9 @@ describe Marmennill::Workspace do
       hit.should eq(first.copy_with(committed: false))
       project.snapshot.should be(snapshot)
 
-      queue = Marmennill::CompilerQueue.instance
+      queue = workspace.scheduler
       reply = Channel(Marmennill::CompileSummary?).new(1)
-      queue.run do
+      queue.pause_slot_for_test do
         spawn { reply.send(workspace.compile(server, uri, ignore_cached_result: true)) }
         wait_for_workspace_notification { queue.pending_count > 0 }
         started = Time.instant

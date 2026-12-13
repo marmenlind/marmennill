@@ -13,10 +13,6 @@ class Marmennill::Workspace
   def diagnostic_store_for_test : DiagnosticStore
     @diagnostic_store
   end
-
-  def timeout_for_test(progress, gate)
-    compile_with_timeout(progress, 5.milliseconds) { gate.receive }
-  end
 end
 
 class Crystal::Program
@@ -161,19 +157,21 @@ describe Marmennill::Progress do
     progress_kinds(server).should be_empty
   end
 
-  it "emits one ordered pair on timeout even when the work later finishes" do
+  it "emits one ordered pair on worker timeout" do
     server = quick_server
-    workspace = Marmennill::Workspace.new(server, nil)
-    gate = Channel(Nil).new
+    pending!("Requires a worker deadline") unless ENV.has_key?("MARMENNILL_WORKER_BIN")
+    dispatch = Marmennill::DiagnosticStore::DispatchSnapshot.new(0_u64, nil, [] of String,
+      {} of String => Marmennill::DiagnosticStore::DocumentVersion)
+    job = Marmennill::WorkerProtocol::AnalyzeRequest.new(:standalone_overlay, "", "/test.cr", nil,
+      dispatch.flags, false, false, true, "", dispatch, {} of String => String, [{"/test.cr", "puts 1"}])
     progress = Marmennill::Progress.new("test", "Test")
     progress.report(server) do
       request = take_create(server)
       request.on_response(nil, nil)
       request.on_response(nil, nil)
-      workspace.timeout_for_test(progress, gate).should eq(Marmennill::CompileOutcome::TimedOut)
+      Marmennill::WorkerClient.new.run(job, timeout: 1.microsecond).outcome.should eq(Marmennill::CompileOutcome::TimedOut)
       "Timed out"
     end
-    gate.send(nil)
     Fiber.yield
     progress_kinds(server).should eq(["begin", "end"])
   end
@@ -242,7 +240,7 @@ describe Marmennill::Workspace do
       workspace.handle_save(server, params).should be_true
       workspace.opened_documents[key].unsaved?.should be_false
       project.call_diagnostics.should be_nil
-      store.saved_compiler(key).should be_empty
+      store.saved_compiler(key).should eq([report])
     end
   end
 

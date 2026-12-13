@@ -19,12 +19,16 @@ class Marmennill::Controller
     @workspace = Workspace.new(@server, init_params.root_uri)
   end
 
+  def on_shutdown : Nil
+    @workspace.try(&.shutdown)
+  end
+
   def when_ready : Nil
     spawn do
       # Ensure the disk-cached stdlib index is available for single-file
       # queries issued before the project index exists: instant on cache
       # hits, generated in the background on the first run.
-      Marmennill::Lightweight::PreludeIndex.ensure_loaded
+      Marmennill::Lightweight::PreludeIndex.ensure_loaded(scheduler: workspace.scheduler)
 
       # Then run the top-level semantic pass per project: it populates the
       # lightweight project index (including the stdlib) within seconds, so
@@ -183,19 +187,7 @@ class Marmennill::Controller
         workspace.close_document(@server, message.params)
       }
     when LSP::DidSaveNotification
-      return unless @documents_lock.synchronize { workspace.handle_save(@server, message.params) }
-      file_uri = message.params.text_document.uri
-      spawn do
-        parsed_uri = URI.parse(file_uri)
-        LSP::Log.info { "[compile] save: #{parsed_uri.decoded_path}" }
-        workspace.compile(
-          @server,
-          parsed_uri,
-          ignore_cached_result: true,
-          wants_doc: true,
-          priority: CompilerQueue::Priority::Save,
-        )
-      end
+      save_document(message.params)
     when LSP::WorkDoneProgressCancelNotification
       @server.progress_registry.cancel(message.params.token)
     when LSP::CancelNotification
@@ -210,6 +202,23 @@ class Marmennill::Controller
     LSP::Log.warn(exception: e) { e.to_s }
   rescue e : Crystal::SyntaxException
     LSP::Log.warn(exception: e) { e.to_s }
+  end
+
+  private def save_document(params : LSP::DidSaveTextDocumentParams)
+    return unless dispatch = @documents_lock.synchronize { workspace.prepare_save_compile(@server, params) }
+    file_uri = params.text_document.uri
+    spawn do
+      parsed_uri = URI.parse(file_uri)
+      LSP::Log.info { "[compile] save: #{parsed_uri.decoded_path}" }
+      workspace.compile(
+        @server,
+        parsed_uri,
+        ignore_cached_result: true,
+        wants_doc: true,
+        priority: CompilerQueue::Priority::Save,
+        dispatch: dispatch,
+      )
+    end
   end
 
   def on_response(message : LSP::ResponseMessage, original_message : LSP::RequestMessage?) : Nil

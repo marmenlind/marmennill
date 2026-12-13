@@ -12,5 +12,7 @@ jobs:
         uses: crystal-lang/install-crystal@v1.9.2
       - name: Install dependencies
         run: shards install --ignore-crystal-version
+      - name: Build analysis worker
+        run: mkdir -p bin && crystal build src/marmennill.cr -o bin/marmennill -O2 --no-debug
       - name: Run tests
-        run: crystal spec
+        run: MARMENNILL_WORKER_BIN=$PWD/bin/marmennill crystal spec

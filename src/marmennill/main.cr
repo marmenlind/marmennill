@@ -45,6 +45,23 @@ module Marmennill
 
   class_property? binary_entrypoint = false
 
+  @@flags_mutex = Mutex.new
+  @@default_flags : Array(String)?
+  class_getter builtin_types = {} of String => {String?, Bool}
+
+  # Detach the small amount of host metadata needed by source-only queries.
+  def self.default_crystal_flags : Array(String)
+    @@flags_mutex.synchronize do
+      @@default_flags ||= begin
+        program = Crystal::Program.new
+        program.types.each do |name, builtin|
+          builtin_types[name] = {builtin.superclass.try(&.to_s), builtin.is_a?(Crystal::ClassType) && builtin.abstract?}
+        end
+        program.flags.to_a
+      end
+    end
+  end
+
   module EnvironmentConfig
     # Add the `crystal env` environment variables to the current env.
     def self.run(*, preserve_cache_dir : Bool = false)
@@ -106,6 +123,7 @@ module Marmennill
 
   def self.init(*, input : IO = STDIN, output : IO = STDOUT)
     EnvironmentConfig.run
+    default_crystal_flags
     {% if flag?(:debug) %}
       ::Log.setup(:debug, LSP::Log.backend.not_nil!)
     {% end %}
