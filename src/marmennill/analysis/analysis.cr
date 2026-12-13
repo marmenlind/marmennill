@@ -54,11 +54,8 @@ module Marmennill::Analysis
   # Compile a target *file_uri*.
   def self.compile(server : LSP::Server, file_uri : URI, *, lib_path : String? = nil, file_overrides : Hash(String, String)? = nil, ignore_diagnostics = false, wants_doc = false, fail_fast = false, top_level = false, compiler_flags : Array(String) = [] of String, diagnostics : Diagnostics? = nil, priority : CompilerQueue::Priority = CompilerQueue::Priority::Save, coalesce_key : String? = nil, stale : (-> Bool)? = nil) : Crystal::Compiler::Result?
     if file_uri.scheme == "file"
-      file = File.new file_uri.decoded_path
-      sources = [
-        Crystal::Compiler::Source.new(file_uri.decoded_path, file.gets_to_end),
-      ]
-      file.close
+      path = Utils.uri_to_path(file_uri)
+      sources = [Crystal::Compiler::Source.new(path, File.read(path))]
       self.compile(server, sources, lib_path: lib_path, file_overrides: file_overrides, ignore_diagnostics: ignore_diagnostics, wants_doc: wants_doc, fail_fast: fail_fast, top_level: top_level, compiler_flags: compiler_flags, diagnostics: diagnostics, priority: priority, coalesce_key: coalesce_key, stale: stale)
     end
   end
@@ -136,7 +133,7 @@ module Marmennill::Analysis
     end
     unless ignore_diagnostics
       result.program.requires.each do |path|
-        reports.init_value("file://#{path}")
+        reports.init_value(Utils.path_to_uri(path))
       end
 
       result.program.error_stack.try &.each do |e|

@@ -69,6 +69,7 @@ module Marmennill
         next if preserve_cache_dir && k == "CRYSTAL_CACHE_DIR"
         ENV[k] = v
       end
+      ENV["CRYSTAL_PATH"] = Crystal::CrystalPath.normalized_path
     end
 
     private def self.initialize_from_crystal_env

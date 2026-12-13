@@ -18,11 +18,11 @@ describe "Demand-driven Library Mode" do
     # Tier 1: explicit target
     with_temp_project do |dir|
       File.write(Path[dir, "shard.yml"], "name: demo_app\nversion: 0.1.0\ntargets:\n  demo_app:\n    main: src/cli.cr\n")
-      File.write(Path[dir, "src/cli.cr"], "puts 1\n")
-      File.write(Path[dir, "src/demo_app.cr"], "module DemoApp; end\n")
+      File.write(Path[dir, "src", "cli.cr"], "puts 1\n")
+      File.write(Path[dir, "src", "demo_app.cr"], "module DemoApp; end\n")
 
-      proj = Marmennill::Project.new(URI.parse("file://#{dir}"))
-      proj.entry_point?.not_nil!.decoded_path.should eq(Path[dir, "src/cli.cr"].to_s)
+      proj = Marmennill::Project.new(Marmennill::Utils.parse_file_uri(dir))
+      Marmennill::Utils.uri_to_path(proj.entry_point?.not_nil!).should eq(Path[dir, "src", "cli.cr"].to_s)
       proj.entry_point_kind.should eq(:target)
       proj.library_mode?.should be_false
     end
@@ -30,10 +30,10 @@ describe "Demand-driven Library Mode" do
     # Tier 2: targetless shard falls back to conventional src/<shard_underscored>.cr
     with_temp_project do |dir|
       File.write(Path[dir, "shard.yml"], "name: my-lib\nversion: 0.1.0\n")
-      File.write(Path[dir, "src/my_lib.cr"], "module MyLib; end\n")
+      File.write(Path[dir, "src", "my_lib.cr"], "module MyLib; end\n")
 
-      proj = Marmennill::Project.new(URI.parse("file://#{dir}"))
-      proj.entry_point?.not_nil!.decoded_path.should eq(Path[dir, "src/my_lib.cr"].to_s)
+      proj = Marmennill::Project.new(Marmennill::Utils.parse_file_uri(dir))
+      Marmennill::Utils.uri_to_path(proj.entry_point?.not_nil!).should eq(Path[dir, "src", "my_lib.cr"].to_s)
       proj.entry_point_kind.should eq(:library_root)
       proj.library_mode?.should be_true
     end
@@ -41,9 +41,9 @@ describe "Demand-driven Library Mode" do
     # Tier 3: targetless shard without conventional root stays nil
     with_temp_project do |dir|
       File.write(Path[dir, "shard.yml"], "name: orphan_pkg\nversion: 0.1.0\n")
-      File.write(Path[dir, "src/other.cr"], "module Other; end\n")
+      File.write(Path[dir, "src", "other.cr"], "module Other; end\n")
 
-      proj = Marmennill::Project.new(URI.parse("file://#{dir}"))
+      proj = Marmennill::Project.new(Marmennill::Utils.parse_file_uri(dir))
       proj.entry_point?.should be_nil
       proj.entry_point_kind.should eq(:none)
       proj.library_mode?.should be_false

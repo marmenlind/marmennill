@@ -15,7 +15,7 @@ private def build_query_with_summary(source : String)
 
     top_level_result = Marmennill::Analysis.compile(
       server,
-      URI.parse("file://#{path}"),
+      Marmennill::Utils.parse_file_uri(path),
       lib_path: File.join(Dir.current, "lib"),
       top_level: true,
       ignore_diagnostics: true,
@@ -24,7 +24,7 @@ private def build_query_with_summary(source : String)
 
     semantic_result = Marmennill::Analysis.compile(
       server,
-      URI.parse("file://#{path}"),
+      Marmennill::Utils.parse_file_uri(path),
       lib_path: File.join(Dir.current, "lib"),
       ignore_diagnostics: true,
       wants_doc: true,
@@ -133,7 +133,7 @@ describe Marmennill::Lightweight::Summary do
 
     lines = completion_source.lines(chomp: false)
     line_number = lines.index! { |line| line.includes?("wrapper.build.sh") }
-    context = Marmennill::CompletionContext.detect(lines[line_number], lines[line_number].size - 1, nil)
+    context = Marmennill::CompletionContext.detect(lines[line_number], lines[line_number].chomp.size, nil)
     context.should_not be_nil
 
     items = Marmennill::Lightweight::Completion.complete(completion_source, line_number, context.not_nil!, query)

@@ -5,6 +5,7 @@ require "./project"
 
 class Marmennill::TextDocument
   getter uri : URI
+  getter path : String
   @inner_contents : Array(String) = [] of String
   @contents : String?
   @content_sha256 : String? = nil
@@ -26,6 +27,7 @@ class Marmennill::TextDocument
   getter saved_contents : String?
 
   def initialize(@uri, @project, contents : String, @version : Int32? = nil)
+    @path = Utils.uri_to_path(@uri)
     self.contents = contents
     @dirty = false
     @saved_contents = read_saved_contents(contents)
@@ -33,7 +35,6 @@ class Marmennill::TextDocument
 
   private def read_saved_contents(contents : String) : String?
     return unless @uri.scheme == "file"
-    path = @uri.decoded_path
     return unless (info = File.info?(path)) && info.file?
     saved = File.read(path)
     contents == saved ? contents : saved

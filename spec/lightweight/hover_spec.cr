@@ -12,7 +12,7 @@ private def build_lightweight_hover_query(source : String)
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
     result = Marmennill::Analysis.compile(
       server,
-      URI.parse("file://#{path}"),
+      Marmennill::Utils.parse_file_uri(path),
       lib_path: File.join(Dir.current, "lib"),
       top_level: true,
       ignore_diagnostics: true,
@@ -1286,7 +1286,7 @@ describe Marmennill::Lightweight::Hover do
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
       result = Marmennill::Analysis.compile(
         server,
-        URI.parse("file://#{path}"),
+        Marmennill::Utils.parse_file_uri(path),
         lib_path: File.join(Dir.current, "lib"),
         ignore_diagnostics: true,
         wants_doc: true,

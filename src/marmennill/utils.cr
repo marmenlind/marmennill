@@ -1,6 +1,38 @@
+require "uri"
+require "./ext/uri"
 require "./position_utils"
 
 module Marmennill::Utils
+  # A drive is the first path segment, never the URI authority. Keep its
+  # colon literal while escaping reserved characters in the rest of the path.
+  def self.path_to_uri(path : String) : String
+    path = path.gsub('\\', '/')
+    if path.matches?(/\A[A-Za-z]:\//)
+      "file:///#{path[0, 2]}#{URI.encode_path(path[2..])}"
+    else
+      "file://#{URI.encode_path(path)}"
+    end
+  end
+
+  def self.parse_file_uri(path : String) : URI
+    URI.parse(path_to_uri(path))
+  end
+
+  def self.uri_to_path(uri : URI | String) : String
+    uri = URI.parse(uri) if uri.is_a?(String)
+    path = uri.decoded_path
+    # VS Code can send an escaped colon, so recognize drives after decoding.
+    if path.matches?(/\A\/[A-Za-z]:\//)
+      path[1..].gsub('/', Path::SEPARATORS.first)
+    else
+      path
+    end
+  end
+
+  def self.directory_prefix(path : String) : String
+    File.join(path, "")
+  end
+
   def self.path_prefix_at(path : Crystal::Path, cursor_column : Int32?) : Crystal::Path
     return path unless cursor_column && path.names.size > 1
     loc = path.location
@@ -86,7 +118,7 @@ module Marmennill::Utils
       to = PositionUtils.char_to_utf16_index(lines[last]? || "", to)
     end
     LSP::Location.new(
-      uri: "file://#{URI.encode_path(path)}",
+      uri: path_to_uri(path),
       range: LSP::Range.new(
         start: LSP::Position.new(line: first, character: from),
         end: LSP::Position.new(line: last, character: to),

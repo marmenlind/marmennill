@@ -24,8 +24,8 @@ private def with_workspace_document(source : String, *, library = false, &)
     Marmennill::EnvironmentConfig.run
     output = IO::Memory.new
     server = LSP::Server.new(IO::Memory.new, output)
-    workspace = Marmennill::Workspace.new(server, "file://#{root}")
-    uri = URI.parse("file://#{path}")
+    workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+    uri = Marmennill::Utils.parse_file_uri(path)
     workspace.opened_documents[uri.to_s] = Marmennill::TextDocument.new(uri, workspace.projects.first?, source)
     yield server, workspace, uri, output
   ensure
@@ -48,13 +48,13 @@ class Marmennill::Workspace
 
   def publish_compiler_result_for_test(server, project, result)
     dispatch = @documents_mutex.synchronize { capture_dispatch_locked(project, project.entry_point?.not_nil!) }
-    snapshot = Lightweight::ProjectSnapshot.build(result, project.root_uri.decoded_path, dispatch, Lightweight::SnapshotMode::FullSemantic)
+    snapshot = Lightweight::ProjectSnapshot.build(result, project.root_path, dispatch, Lightweight::SnapshotMode::FullSemantic)
     project.install_snapshot(snapshot, dispatch.project_epoch).should be_true
     snapshot_installed(server, project, snapshot)
   end
 
   def install_indexes_for_test(project, index, summary)
-    target = project.entry_point?.not_nil!.decoded_path
+    target = Marmennill::Utils.uri_to_path(project.entry_point?.not_nil!)
     digests = index.source_files.to_h { |path| {path, Digest::SHA256.hexdigest(File.read(path))} }
     generation = Lightweight::AnalysisGeneration.new(target, project.flags, "", Hash(String, Int32).new,
       Crystal::VERSION, project.epoch, source_digests: digests)
@@ -647,8 +647,8 @@ describe Marmennill::Workspace do
       CRYSTAL
 
     with_workspace_document(main) do |server, workspace, uri, _|
-      path = File.join(File.dirname(uri.decoded_path), "catalog.cr")
-      provider_uri = "file://#{path}"
+      path = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "catalog.cr")
+      provider_uri = Marmennill::Utils.path_to_uri(path)
       File.write(path, provider)
       hover_at = ->(line : Int32) do
         position = LSP::Position.new(line: line, character: "catalog.".size)
@@ -709,13 +709,13 @@ describe Marmennill::Workspace do
       CRYSTAL
 
     with_workspace_document(entry, library: true) do |server, workspace, uri|
-      directory = File.dirname(uri.decoded_path)
+      directory = File.dirname(Marmennill::Utils.uri_to_path(uri))
       router_path = File.join(directory, "router.cr")
       caller_path = File.join(directory, "caller.cr")
       File.write(router_path, router)
       File.write(caller_path, caller)
-      router_uri = URI.parse("file://#{router_path}")
-      caller_uri = URI.parse("file://#{caller_path}")
+      router_uri = Marmennill::Utils.parse_file_uri(router_path)
+      caller_uri = Marmennill::Utils.parse_file_uri(caller_path)
       open_diagnostics_document(server, workspace, router_uri.to_s, router)
       position = LSP::Position.new(line: 6, character: 4)
       targets = ->{ workspace.type_definitions(server, router_uri, position) }
@@ -841,8 +841,8 @@ describe Marmennill::Workspace do
         if result_type
           hover.should end_with(" : #{result_type}")
           targets.any? do |location|
-            path = URI.parse(location.uri).decoded_path
-            path.ends_with?("/int.cr") && File.read_lines(path)[location.range.start.line].includes?("struct #{result_type}")
+            path = Marmennill::Utils.uri_to_path(location.uri)
+            File.basename(path) == "int.cr" && File.read_lines(path)[location.range.start.line].includes?("struct #{result_type}")
           end.should be_true
         else
           hover.should end_with("#reduce(memo)")
@@ -888,7 +888,7 @@ describe Marmennill::Workspace do
         hover = workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
         hover.should end_with(" : #{result_type}")
         targets = workspace.type_definitions(server, uri, position)
-        targets.any? { |location| URI.parse(location.uri).decoded_path.ends_with?(suffix) }.should be_true
+        targets.any? { |location| location.uri.ends_with?(suffix) }.should be_true
       end
     end
   end
@@ -965,15 +965,15 @@ describe Marmennill::Workspace do
 
     with_workspace_document(main) do |server, workspace, main_uri, _|
       project = workspace.projects.first
-      router_path = File.join(File.dirname(main_uri.decoded_path), "router.cr")
+      router_path = File.join(File.dirname(Marmennill::Utils.uri_to_path(main_uri)), "router.cr")
       shard_path = File.join(project.default_lib_path, "wire", "src", "wire.cr")
       Dir.mkdir_p(File.dirname(shard_path))
       File.write(shard_path, frames)
       File.write(router_path, router)
       File.write(File.join(File.dirname(router_path), "unused.cr"), "Router.new.accept(Wire::Return.new(\"unused\") )")
-      router_uri = URI.parse("file://#{router_path}")
+      router_uri = Marmennill::Utils.parse_file_uri(router_path)
       open_diagnostics_document(server, workspace, router_uri.to_s, router)
-      shard_uri = "file://#{shard_path}"
+      shard_uri = Marmennill::Utils.path_to_uri(shard_path)
       check = ->{
         {5 => 2, 6 => 2, 10 => 2, 16 => 9}.each do |row, getter_row|
           targets = workspace.definitions(server, router_uri, LSP::Position.new(line: row, character: 10)).as(Array(LSP::Location))
@@ -1005,31 +1005,31 @@ describe Marmennill::Workspace do
     begin
       Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Marmennill::Workspace.new(server, "file://#{root}")
-      uri = URI.parse("file://#{main}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      uri = Marmennill::Utils.parse_file_uri(main)
       open_diagnostics_document(server, workspace, uri.to_s, source)
-      open_diagnostics_document(server, workspace, "file://#{shard}", File.read(shard))
-      stdlib = Crystal::CrystalPath.new.find("uri").first.rchop("/uri.cr")
-      base = ["uri.cr", "uri/encoding.cr", "uri/params.cr", "uri/uri_parser.cr"].map { |file| File.join(stdlib, file) } + [main]
+      open_diagnostics_document(server, workspace, Marmennill::Utils.path_to_uri(shard), File.read(shard))
+      stdlib = File.dirname(Crystal::CrystalPath.new.find("uri").first)
+      base = ["uri.cr", "uri/encoding.cr", "uri/params.cr", "uri/uri_parser.cr"].map { |file| File.expand_path(file, stdlib) } + [main]
       targets = ->{
         hits = workspace.definitions(server, uri, LSP::Position.new(line: 3, character: 1)).as(Array(LSP::Location))
-        hits.map { |hit| URI.parse(hit.uri).decoded_path }.sort
+        hits.map { |hit| Marmennill::Utils.uri_to_path(hit.uri) }.sort
       }
       targets.call.should eq(base.sort)
-      change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri/json\"", 2)
-      targets.call.should eq((base + [File.join(stdlib, "uri/json.cr")]).sort)
-      change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri\"", 3)
+      change_diagnostics_document(server, workspace, Marmennill::Utils.path_to_uri(shard), "require \"uri/json\"", 2)
+      targets.call.should eq((base + [File.join(stdlib, "uri", "json.cr")]).sort)
+      change_diagnostics_document(server, workspace, Marmennill::Utils.path_to_uri(shard), "require \"uri\"", 3)
       targets.call.should eq(base.sort)
       workspace.recalculate_dependencies(server, workspace.projects.first)
       targets.call.should eq(base.sort)
       workspace.projects.first.required_files(shard, {} of String => String).should contain(main)
-      change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri/yaml\"", 4)
-      targets.call.should eq((base + [File.join(stdlib, "uri/yaml.cr")]).sort)
-      change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri/json\"", 5)
+      change_diagnostics_document(server, workspace, Marmennill::Utils.path_to_uri(shard), "require \"uri/yaml\"", 4)
+      targets.call.should eq((base + [File.join(stdlib, "uri", "yaml.cr")]).sort)
+      change_diagnostics_document(server, workspace, Marmennill::Utils.path_to_uri(shard), "require \"uri/json\"", 5)
       File.write(shard, "require \"uri/json\"")
-      workspace.handle_save(server, LSP::DidSaveTextDocumentParams.new(text_document: LSP::TextDocumentIdentifier.new(uri: "file://#{shard}")))
+      workspace.handle_save(server, LSP::DidSaveTextDocumentParams.new(text_document: LSP::TextDocumentIdentifier.new(uri: Marmennill::Utils.path_to_uri(shard))))
       workspace.recalculate_dependencies(server, workspace.projects.first)
-      change_diagnostics_document(server, workspace, "file://#{shard}", "require \"uri\"", 6)
+      change_diagnostics_document(server, workspace, Marmennill::Utils.path_to_uri(shard), "require \"uri\"", 6)
       targets.call.should eq(base.sort)
     ensure
       FileUtils.rm_rf(root)
@@ -1044,7 +1044,7 @@ describe Marmennill::Workspace do
       reports = diagnostic_reports(output, file_uri)
       reports.size.should eq(1)
       reports[0].first.range.start.line.should eq(2)
-      reports[0].first.source.should eq(uri.decoded_path)
+      reports[0].first.source.should eq(Marmennill::Utils.uri_to_path(uri))
 
       change_diagnostics_document(server, workspace, file_uri, "puts 2\n", 2)
       diagnostic_reports(output, file_uri).last.should be_empty
@@ -1057,7 +1057,7 @@ describe Marmennill::Workspace do
 
   it "type-checks standalone buffers on open and change and uses their exact URI" do
     with_workspace_document("puts 1\n") do |server, workspace, entry, output|
-      uri = "file://#{File.dirname(File.dirname(entry.decoded_path))}/standalone%20buffer.cr"
+      uri = Marmennill::Utils.path_to_uri(File.join(File.dirname(File.dirname(Marmennill::Utils.uri_to_path(entry))), "standalone buffer.cr"))
       broken = "value = 1\nvalue.nonexistent_standalone_method\n"
       open_diagnostics_document(server, workspace, uri, broken)
       wait_for_workspace_notification { diagnostic_reports(output, uri).size == 1 }
@@ -1184,7 +1184,7 @@ describe Marmennill::Workspace do
       project_diagnostic_int(1)
       CRYSTAL
     with_workspace_document(source) do |server, workspace, uri, output|
-      sibling = File.join(File.dirname(uri.decoded_path), "overloads.cr")
+      sibling = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "overloads.cr")
       sibling_source = <<-CRYSTAL
         def from_sibling(value : String)
           value
@@ -1224,7 +1224,7 @@ describe Marmennill::Workspace do
       report.range.start.line.should eq(mismatch.lines.size - 1)
 
       added_overload = sibling_source + "\ndef project_diagnostic_int(value : String); value; end\n"
-      sibling_uri = "file://#{sibling}"
+      sibling_uri = Marmennill::Utils.path_to_uri(sibling)
       open_diagnostics_document(server, workspace, sibling_uri, added_overload)
       diagnostic_reports(output, file_uri).last.should be_empty
 
@@ -1290,12 +1290,12 @@ describe Marmennill::Workspace do
 
         Marmennill::EnvironmentConfig.run
         server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-        workspace = Marmennill::Workspace.new(server, "file://#{root}")
+        workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
         project = workspace.projects.first
         project.entry_point?.should_not be_nil
         project.dependencies.size.should eq(1)
-        main_uri = URI.parse("file://#{main_path}")
-        sibling_uri = "file://#{sibling_path}"
+        main_uri = Marmennill::Utils.parse_file_uri(main_path)
+        sibling_uri = Marmennill::Utils.path_to_uri(sibling_path)
         open = ->(uri : String, source : String) do
           workspace.open_document(LSP::DidOpenTextDocumentParams.new(
             text_document: LSP::TextDocumentItem.new(uri: uri, language_id: "crystal", version: 1, text: source),
@@ -1355,24 +1355,24 @@ describe Marmennill::Workspace do
     begin
       Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Marmennill::Workspace.new(server, "file://#{root}")
-      main_uri = URI.parse("file://#{main_path}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      main_uri = Marmennill::Utils.parse_file_uri(main_path)
       workspace.opened_documents[main_uri.to_s] = Marmennill::TextDocument.new(main_uri, workspace.projects.first?, main_source)
 
       deep_locations = workspace.definitions(server, main_uri, LSP::Position.new(line: 1, character: 3)).as(Array(LSP::Location))
-      deep_locations.first.uri.should eq("file://#{b_path}")
+      deep_locations.first.uri.should eq(Marmennill::Utils.path_to_uri(b_path))
       deep_locations.first.range.start.line.should eq(2)
 
       outside = workspace.definitions(server, main_uri, LSP::Position.new(line: 2, character: 3)).as(Array(LSP::Location))
-      outside.map(&.uri).should eq(["file://#{outside_path}"])
+      outside.map(&.uri).should eq([Marmennill::Utils.path_to_uri(outside_path)])
       workspace.definitions(server, main_uri, LSP::Position.new(line: 3, character: 3)).should be_nil
 
-      b_uri = URI.parse("file://#{b_path}")
+      b_uri = Marmennill::Utils.parse_file_uri(b_path)
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(uri: b_uri.to_s, language_id: "crystal", version: 1, text: "require \"../a\"\n\n\nclass DeepThing\nend\n"),
       ))
       edited_locations = workspace.definitions(server, main_uri, LSP::Position.new(line: 1, character: 3)).as(Array(LSP::Location))
-      edited_locations.first.uri.should eq("file://#{b_path}")
+      edited_locations.first.uri.should eq(Marmennill::Utils.path_to_uri(b_path))
       edited_locations.first.range.start.line.should eq(3)
     ensure
       FileUtils.rm_rf(parent)
@@ -1382,7 +1382,7 @@ describe Marmennill::Workspace do
   it "includes unsaved wildcard matches and recovers imports from an incomplete dependency" do
     source = "require \"../widgets/**\"\nNewWidget.new\nRecoveredWidget.new\nIgnoredWidget.new\n"
     with_workspace_document(source) do |server, workspace, uri|
-      root = workspace.projects.first.root_uri.decoded_path
+      root = workspace.projects.first.root_path
       widgets = File.join(root, "widgets")
       Dir.mkdir_p(widgets)
       File.symlink(widgets, File.join(widgets, "loop"))
@@ -1395,7 +1395,7 @@ describe Marmennill::Workspace do
         CRYSTAL
       File.write(File.join(root, "recovered.cr"), "class RecoveredWidget\nend")
       File.write(File.join(root, "ignored.cr"), "class IgnoredWidget\nend")
-      new_uri = "file://#{widgets}/new.cr"
+      new_uri = Marmennill::Utils.path_to_uri(File.join(widgets, "new.cr"))
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(uri: new_uri, language_id: "crystal", version: 1, text: "class NewWidget\nend"),
       ))
@@ -1403,7 +1403,7 @@ describe Marmennill::Workspace do
       new_widget = workspace.definitions(server, uri, LSP::Position.new(line: 1, character: 2)).as(Array(LSP::Location))
       new_widget.map(&.uri).should eq([new_uri])
       recovered = workspace.definitions(server, uri, LSP::Position.new(line: 2, character: 2)).as(Array(LSP::Location))
-      recovered.map(&.uri).should eq(["file://#{root}/recovered.cr"])
+      recovered.map(&.uri).should eq([Marmennill::Utils.path_to_uri(File.join(root, "recovered.cr"))])
       workspace.definitions(server, uri, LSP::Position.new(line: 3, character: 2)).should be_nil
     end
   end
@@ -1524,7 +1524,7 @@ describe Marmennill::Workspace do
 
     with_workspace_document(source) do |server, workspace, uri|
       # A second project file that is only ever parsed, never compiled.
-      root = workspace.projects.first?.not_nil!.root_uri.decoded_path
+      root = workspace.projects.first?.not_nil!.root_path
       File.write(Path[root, "src", "helper.cr"], <<-CRYSTAL)
         class LocalHelper
           def shout : String
@@ -1627,8 +1627,8 @@ describe Marmennill::Workspace do
 
     {false, true}.each do |second_visit|
       with_workspace_document(source) do |server, workspace, uri|
-        caller_path = File.join(File.dirname(uri.decoded_path), "callers.cr")
-        caller_uri = URI.parse("file://#{caller_path}")
+        caller_path = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "callers.cr")
+        caller_uri = Marmennill::Utils.parse_file_uri(caller_path)
         caller_source = second_visit ? calls + "\nvisit_second(inner)\n" : calls
         File.write(caller_path, caller_source)
         open_diagnostics_document(server, workspace, caller_uri.to_s, caller_source)
@@ -1820,7 +1820,7 @@ describe Marmennill::Workspace do
     with_workspace_document(source) do |server, workspace, uri|
       project = workspace.projects.first
       fixed_source = Marmennill::BrokenSourceFixer.fix(source)
-      base = Marmennill::Lightweight::Index.from_source(fixed_source, uri.decoded_path).not_nil!
+      base = Marmennill::Lightweight::Index.from_source(fixed_source, Marmennill::Utils.uri_to_path(uri)).not_nil!
       original_method = base.types["LabX_EiBox"].methods.find! { |method| method.name == "val" }
       summary = Marmennill::Lightweight::Summary.new
       summary_type = Marmennill::Lightweight::SummaryType.new("LabX_EiBox")
@@ -1891,12 +1891,12 @@ describe Marmennill::Workspace do
     CRYSTAL
 
     with_workspace_document(main_source) do |server, workspace, main_uri|
-      box_path = File.join(File.dirname(main_uri.decoded_path), "box.cr")
+      box_path = File.join(File.dirname(Marmennill::Utils.uri_to_path(main_uri)), "box.cr")
       File.write(box_path, box_source)
-      box_uri = URI.parse("file://#{box_path}")
+      box_uri = Marmennill::Utils.parse_file_uri(box_path)
       project = workspace.projects.first
       box_index = Marmennill::Lightweight::Index.from_source(box_source, box_path).not_nil!
-      main_index = Marmennill::Lightweight::Index.from_source(main_source, main_uri.decoded_path).not_nil!
+      main_index = Marmennill::Lightweight::Index.from_source(main_source, Marmennill::Utils.uri_to_path(main_uri)).not_nil!
       base = Marmennill::Lightweight::Index.merge([box_index, main_index])
       original_method = box_index.types["CrossBox"].methods.find! { |method| method.name == "val" }
       summary = Marmennill::Lightweight::Summary.new
@@ -1942,9 +1942,9 @@ describe Marmennill::Workspace do
       CRYSTAL
 
     with_workspace_document(main) do |server, workspace, uri|
-      path = File.join(File.dirname(uri.decoded_path), "sibling.cr")
+      path = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "sibling.cr")
       File.write(path, sibling)
-      sibling_uri = URI.parse("file://#{path}")
+      sibling_uri = Marmennill::Utils.parse_file_uri(path)
       open_diagnostics_document(server, workspace, sibling_uri.to_s, sibling)
       project = workspace.projects.first
       workspace.recalculate_dependencies(server, project)
@@ -2177,8 +2177,8 @@ describe Marmennill::Workspace do
 
       # A second file inside the project root that the entry point does not
       # require: it must still resolve project types in lightweight queries.
-      scratch_path = File.join(File.dirname(uri.decoded_path), "scratch.cr")
-      scratch_uri = URI.parse("file://#{scratch_path}")
+      scratch_path = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "scratch.cr")
+      scratch_uri = Marmennill::Utils.parse_file_uri(scratch_path)
       scratch_document = Marmennill::TextDocument.new(scratch_uri, nil, "greeter = Greeter.new\ngreeter.shout\n")
       workspace.opened_documents[scratch_uri.to_s] = scratch_document
 
@@ -2306,7 +2306,7 @@ describe Marmennill::Workspace do
       first_query = workspace.send_lightweight_query_for_test(document).not_nil!
       first_query.find_type("SavedProjectType").should be_nil
 
-      extra_path = File.join(File.dirname(uri.decoded_path), "extra.cr")
+      extra_path = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "extra.cr")
       File.write(extra_path, "class SavedProjectType\nend\n")
       workspace.handle_save(
         server,
@@ -2339,7 +2339,7 @@ describe Marmennill::Workspace do
     with_workspace_document("class Greeter; def shout : String; \"!\"; end; end") do |server, workspace, uri|
       project = workspace.projects.first
       entry = project.entry_point?.not_nil!
-      project.dependencies.should eq(Set{entry.decoded_path})
+      project.dependencies.should eq(Set{Marmennill::Utils.uri_to_path(entry)})
       workspace.compile(server, uri, wants_doc: true).should_not be_nil
       snapshot = project.snapshot.not_nil!
       workspace.compile_invalidated_for_test?(entry.to_s).should be_false
@@ -2347,9 +2347,9 @@ describe Marmennill::Workspace do
 
       # A document can still remember its original project after leaving the closure.
       sibling = URI.parse(uri.to_s.sub("main.cr", "old.cr"))
-      File.write(sibling.decoded_path, "OLD = 1")
+      File.write(Marmennill::Utils.uri_to_path(sibling), "OLD = 1")
       workspace.opened_documents[sibling.to_s] = Marmennill::TextDocument.new(sibling, project, "OLD = 1")
-      project.dependencies.should_not contain(sibling.decoded_path)
+      project.dependencies.should_not contain(Marmennill::Utils.uri_to_path(sibling))
       workspace.handle_save(server, LSP::DidSaveTextDocumentParams.new(
         text_document: LSP::TextDocumentIdentifier.new(uri: sibling.to_s),
       )).should be_true
@@ -2377,7 +2377,7 @@ describe Marmennill::Workspace do
       done.receive
       snapshot = project.snapshot.not_nil!
       snapshot.generation.mode.top_level?.should be_true
-      snapshot.generation.source_digest(uri.decoded_path).should eq(Digest::SHA256.hexdigest(source))
+      snapshot.generation.source_digest(Marmennill::Utils.uri_to_path(uri)).should eq(Digest::SHA256.hexdigest(source))
       project.call_diagnostics.should be(snapshot.call_diagnostics)
       workspace.compiled_sites_for_test(uri).should be_nil
       workspace.compile_invalidated_for_test?(uri.to_s).should be_true
@@ -2387,7 +2387,7 @@ describe Marmennill::Workspace do
   it "accepts identical bytes for a newly discovered dependency without publishing stale diagnostics" do
     with_workspace_document(%(require "./providers/*")) do |server, workspace, uri, output|
       project = workspace.projects.first
-      folder = File.join(File.dirname(uri.decoded_path), "providers")
+      folder = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "providers")
       Dir.mkdir(folder)
       File.write(File.join(folder, "first.cr"), "FIRST = 1")
       workspace.recalculate_dependencies(server, project)
@@ -2396,7 +2396,7 @@ describe Marmennill::Workspace do
       path = File.join(folder, "second.cr")
       source = "SECOND = 2"
       File.write(path, source)
-      key = "file://#{path}"
+      key = Marmennill::Utils.path_to_uri(path)
       open_diagnostics_document(server, workspace, key, source)
       project.dependencies.should_not contain(path)
       queue = workspace.scheduler
@@ -2480,7 +2480,7 @@ describe Marmennill::Workspace do
           ],
         ),
       )
-      File.write(uri.decoded_path, workspace.opened_documents[uri.to_s].contents)
+      File.write(Marmennill::Utils.uri_to_path(uri), workspace.opened_documents[uri.to_s].contents)
       workspace.handle_save(
         server,
         LSP::DidSaveTextDocumentParams.new(
@@ -2491,7 +2491,7 @@ describe Marmennill::Workspace do
       project.snapshot.should be(snapshot)
       workspace.opened_documents[uri.to_s].unsaved?.should be_false
       workspace.compiled_sites_for_test(uri).should be_nil
-      snapshot.generation.source_digest(uri.decoded_path).should eq(Digest::SHA256.hexdigest(source))
+      snapshot.generation.source_digest(Marmennill::Utils.uri_to_path(uri)).should eq(Digest::SHA256.hexdigest(source))
       lines = source.lines(chomp: false)
       line_number = lines.index! { |line| line.includes?("message.params") }
       character = lines[line_number].rindex("params").not_nil! + 2
@@ -2503,7 +2503,7 @@ describe Marmennill::Workspace do
   it "accepts identical bytes and rejects a same-mtime rewrite of a closed provider" do
     source = %(require "./message"\nmessage = Message.new\nmessage.params\n)
     with_workspace_document(source) do |server, workspace, uri|
-      path = File.join(File.dirname(uri.decoded_path), "message.cr")
+      path = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "message.cr")
       provider = "class Message; def params; 42; end; end"
       File.write(path, provider)
       workspace.compile(server, uri, wants_doc: true).should_not be_nil
@@ -2595,9 +2595,9 @@ describe Marmennill::Workspace do
     begin
       Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Marmennill::Workspace.new(server, "file://#{root}")
-      main_uri = URI.parse("file://#{main_path}")
-      reopen_uri = URI.parse("file://#{reopen_path}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      main_uri = Marmennill::Utils.parse_file_uri(main_path)
+      reopen_uri = Marmennill::Utils.parse_file_uri(reopen_path)
       project = workspace.projects.first
 
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
@@ -2638,9 +2638,9 @@ describe Marmennill::Workspace do
     declarations, caller = fixture.split("class Press < Printer")
     source = "require \"./printer\"\nclass Press < Printer" + caller
     with_workspace_document(source) do |server, workspace, uri|
-      path = File.join(File.dirname(uri.decoded_path), "printer.cr")
+      path = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "printer.cr")
       File.write(path, declarations)
-      provider = URI.parse("file://#{path}")
+      provider = Marmennill::Utils.parse_file_uri(path)
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(uri: provider.to_s, language_id: "crystal", version: 1, text: declarations),
       ))
@@ -2794,9 +2794,9 @@ describe Marmennill::Workspace do
 
     begin
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
-      main_uri = URI.parse("file://#{main_path}")
-      helper_uri = URI.parse("file://#{helper_path}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(dir))
+      main_uri = Marmennill::Utils.parse_file_uri(main_path)
+      helper_uri = Marmennill::Utils.parse_file_uri(helper_path)
       project = workspace.projects.first
       workspace.recalculate_dependencies(server, project)
 
@@ -3051,8 +3051,8 @@ describe Marmennill::Workspace do
     CRYSTAL
 
     with_workspace_document(main_source) do |server, workspace, main_uri|
-      helper_path = File.join(File.dirname(main_uri.decoded_path), "verified_helper.cr")
-      helper_uri = URI.parse("file://#{helper_path}")
+      helper_path = File.join(File.dirname(Marmennill::Utils.uri_to_path(main_uri)), "verified_helper.cr")
+      helper_uri = Marmennill::Utils.parse_file_uri(helper_path)
       File.write(helper_path, helper_source)
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(
@@ -3073,7 +3073,7 @@ describe Marmennill::Workspace do
         row = src.lines.index!(&.includes?(needle))
         col = src.lines[row].index!(token)
         locs = workspace.type_definitions(server, u, LSP::Position.new(line: row, character: col)).as(Array(LSP::Location))
-        locs.map { |loc| File.basename(URI.parse(loc.uri).decoded_path) }.uniq.sort
+        locs.map { |loc| File.basename(Marmennill::Utils.uri_to_path(loc.uri)) }.uniq.sort
       end
 
       hover_line.call(helper_uri, helper_source, "text.rindex(':')", "text").should eq("text : String")
@@ -3114,11 +3114,11 @@ describe Marmennill::Workspace do
       Marmennill::EnvironmentConfig.run
       output = IO::Memory.new
       server = LSP::Server.new(IO::Memory.new, output)
-      workspace = Marmennill::Workspace.new(server, "file://#{root}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
       workspace.recalculate_dependencies(server, workspace.projects.first)
       workspace.projects.first.dependencies.size.should be > 1
 
-      cli_uri = "file://#{cli_path}"
+      cli_uri = Marmennill::Utils.path_to_uri(cli_path)
       open_diagnostics_document(server, workspace, cli_uri, cli_source)
       change_diagnostics_document(server, workspace, cli_uri, "class CLI\n  def run\n    1.missing_call_target\n  end\nend\n", 2)
       reports = diagnostic_reports(output, cli_uri)

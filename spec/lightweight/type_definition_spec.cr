@@ -33,10 +33,10 @@ describe Marmennill::Lightweight::TypeDefinition do
       declarations.map(&.location.original_filename).should eq([json_file])
 
       locations = Marmennill::Lightweight::TypeDefinition.type_definitions(
-        source, URI.parse("file://#{main_file}"), line, column, query, scope, filename: main_file
+        source, Marmennill::Utils.parse_file_uri(main_file), line, column, query, scope, filename: main_file
       ).not_nil!
 
-      paths = locations.map { |location| URI.parse(location.uri).decoded_path }
+      paths = locations.map { |location| Marmennill::Utils.uri_to_path(location.uri) }
       paths.sort.should eq([hash_file, json_file].sort)
       paths.uniq.size.should eq(2)
     ensure
@@ -83,7 +83,7 @@ describe Marmennill::Lightweight::TypeDefinition do
     file = File.join(Dir.tempdir, "tdef_contract_#{Random::Secure.hex(4)}.cr")
     File.write(file, src)
     begin
-    uri = URI.parse("file://#{file}")
+    uri = Marmennill::Utils.parse_file_uri(file)
     idx = Marmennill::Lightweight::Index.from_source(src, file).not_nil!
     query = Marmennill::Lightweight::Query.new(idx, secondary: prelude)
     lines = src.lines(chomp: false)
@@ -168,7 +168,7 @@ describe Marmennill::Lightweight::TypeDefinition do
     file = File.join(Dir.tempdir, "tdef_interp_#{Random::Secure.hex(4)}.cr")
     File.write(file, src)
     begin
-      uri = URI.parse("file://#{file}")
+      uri = Marmennill::Utils.parse_file_uri(file)
       idx = Marmennill::Lightweight::Index.from_source(src, file).not_nil!
       query = Marmennill::Lightweight::Query.new(idx, secondary: prelude)
       lines = src.lines(chomp: false)

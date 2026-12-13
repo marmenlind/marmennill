@@ -4,7 +4,7 @@ require "../src/marmennill/main"
 require "./progress_client"
 
 private def gate2a_snapshot(project, mode, epoch = project.epoch)
-  target = project.entry_point?.not_nil!.decoded_path
+  target = Marmennill::Utils.uri_to_path(project.entry_point?.not_nil!)
   generation = Marmennill::Lightweight::AnalysisGeneration.new(target, project.flags, "closure",
     Hash(String, Int32).new, Crystal::VERSION, epoch, mode)
   index = Marmennill::Lightweight::Index.new
@@ -18,13 +18,13 @@ private def with_gate2a_project(source : String, &)
   root = File.join(Dir.tempdir, "marmennill-gate2a-#{Random::Secure.hex(8)}")
   FileUtils.mkdir_p(File.join(root, "src"))
   begin
-    uri = URI.parse("file://#{root}/src/main.cr")
+    uri = Marmennill::Utils.parse_file_uri(File.join(root, "src", "main.cr"))
     File.write(File.join(root, "shard.yml"), "name: example\ntargets:\n  example:\n    main: src/main.cr\n")
-    File.write(uri.decoded_path, source)
+    File.write(Marmennill::Utils.uri_to_path(uri), source)
     Marmennill::EnvironmentConfig.run
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
     server.enable_progress_for_test
-    workspace = Marmennill::Workspace.new(server, "file://#{root}")
+    workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
     workspace.open_document(LSP::DidOpenTextDocumentParams.new(
       text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source)))
     yield server, workspace, workspace.projects.first, uri
@@ -69,7 +69,7 @@ describe Marmennill::Lightweight::ProjectSnapshot do
   it "keeps captured compiler facts intact across edits, close and a new publication" do
     source = "class Example\n  def probe; 1; end\nend\nExample.new.probe\n"
     with_gate2a_project(source) do |server, workspace, project, uri|
-      path = uri.decoded_path
+      path = Marmennill::Utils.uri_to_path(uri)
       workspace.recalculate_dependencies(server, project)
       top = project.snapshot.not_nil!
       top.generation.mode.top_level?.should be_true

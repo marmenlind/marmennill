@@ -35,12 +35,12 @@ private def with_gate2b(source, provider = "", &)
   root = File.join(Dir.tempdir, "marmennill-gate2b-#{Random::Secure.hex(8)}")
   Dir.mkdir_p(File.join(root, "src"))
   File.write(File.join(root, "shard.yml"), "name: example\ntargets:\n  example:\n    main: src/main.cr\n")
-  uri = URI.parse("file://#{root}/src/main.cr")
-  File.write(uri.decoded_path, source)
-  File.write(File.join(root, "src/models.cr"), provider)
+  uri = Marmennill::Utils.parse_file_uri(File.join(root, "src", "main.cr"))
+  File.write(Marmennill::Utils.uri_to_path(uri), source)
+  File.write(File.join(root, "src", "models.cr"), provider)
   Marmennill::EnvironmentConfig.run
   server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-  workspace = Marmennill::Workspace.new(server, "file://#{root}")
+  workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
   gate2b_open(workspace, uri, source)
   workspace.gate2b_sites(uri).should be_nil
   summary = workspace.compile(server, uri, wants_doc: true).not_nil!
@@ -96,7 +96,7 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       check.to_slice.should eq(bytes.to_slice)
       expect_raises(ArgumentError) { Marmennill::Lightweight::ProjectSnapshot.deserialize(IO::Memory.new("wrong")) }
 
-      decoded = Marmennill::Workspace.new(server, "file://#{root}")
+      decoded = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
       decoded.projects.first.install_snapshot(copy, copy.generation.epoch).should be_true
       gate2b_open(decoded, uri, source)
       position = gate2b_position(source, 8, "combine")
@@ -181,7 +181,7 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       CRYSTAL
     with_gate2b(source) do |server, ws, uri, snap, _|
       pos = gate2b_position(source, 2, "item")
-      match = snap.compiled_sites.lookup(uri.decoded_path, pos.line, pos.character).not_nil!
+      match = snap.compiled_sites.lookup(Marmennill::Utils.uri_to_path(uri), pos.line, pos.character).not_nil!
       match.ambiguous?.should be_true
       match.variants.map(&.substitution).uniq.size.should eq(2)
       match.type_names.sort.should eq(%w(Apple Pear))
@@ -190,9 +190,9 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       value.should contain("Pear")
       match.variants.clear
       match.type_definitions.not_nil!.clear
-      snap.compiled_sites.lookup(uri.decoded_path, pos.line, pos.character).not_nil!.ambiguous?.should be_true
+      snap.compiled_sites.lookup(Marmennill::Utils.uri_to_path(uri), pos.line, pos.character).not_nil!.ambiguous?.should be_true
       parameter = gate2b_position(source, 11, "|fruit", 1)
-      formal = snap.compiled_sites.lookup(uri.decoded_path, parameter.line, parameter.character).not_nil!
+      formal = snap.compiled_sites.lookup(Marmennill::Utils.uri_to_path(uri), parameter.line, parameter.character).not_nil!
       formal.type_names.should eq(["Fruit+"])
       hover = ws.hover(server, uri, parameter).not_nil!.contents.as(LSP::MarkupContent).value
       hover.lines[1].should eq("fruit : Fruit")
@@ -272,7 +272,7 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       { {5, "@label", 2}, {6, "@@kind", 3}, {7, "local", 2}, {11, "Apple", 2} }.each do |row, name, offset|
         position = gate2b_position(source, row, name, offset)
         context = Marmennill::CompletionContext.detect(source.lines[row], position.character, nil).not_nil!
-        evidence = snap.compiled_sites.context(uri.decoded_path, facts, row, context).not_nil!
+        evidence = snap.compiled_sites.context(Marmennill::Utils.uri_to_path(uri), facts, row, context).not_nil!
         case name
         when "Apple"
           evidence.receivers.map(&.name).should contain("Catalog")
@@ -303,13 +303,13 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       CRYSTAL
     with_gate2b(source) do |server, ws, uri, snap, _|
       call = gate2b_position(source, 3, "twice")
-      match = snap.compiled_sites.lookup(uri.decoded_path, call.line, call.character).not_nil!
+      match = snap.compiled_sites.lookup(Marmennill::Utils.uri_to_path(uri), call.line, call.character).not_nil!
       match.variants.any? { |variant| variant.macro_origin == match.span }.should be_true
       ws.definitions(server, uri, call).as(Array(LSP::Location)).map(&.range.start.line).should eq([0])
       op = gate2b_position(source, 4, "+")
       ws.hover(server, uri, op).not_nil!.contents.as(LSP::MarkupContent).value.should contain("Int32")
       stop = gate2b_position(source, 5, "raise")
-      snap.compiled_sites.lookup(uri.decoded_path, stop.line, stop.character).not_nil!.type_definitions.should eq([] of LSP::Location)
+      snap.compiled_sites.lookup(Marmennill::Utils.uri_to_path(uri), stop.line, stop.character).not_nil!.type_definitions.should eq([] of LSP::Location)
       ws.type_definitions(server, uri, stop).should be_empty
     end
   end
@@ -320,7 +320,7 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       content
       CRYSTAL
     with_gate2b(source) do |server, ws, uri, snap, root|
-      path = File.join(root, "src/models.cr")
+      path = File.join(root, "src", "models.cr")
       snap.generation.source_digest(path).should eq(Digest::SHA256.hexdigest(File.read(path)))
       snap.dependencies.should_not contain(path)
       File.write(path, "updated")
@@ -340,7 +340,7 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       hover.call.should contain("Bool")
       gate2b_change(ws, server, uri, source, 3)
       ws.gate2b_sites(uri).should be(snap.compiled_sites)
-      file = File.join(root, "src/models.cr")
+      file = File.join(root, "src", "models.cr")
       mtime = File.info(file).modification_time
       File.write(file, provider.gsub("123", %("x")))
       File.touch(file, mtime)
@@ -348,9 +348,9 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       hover.call.should contain("String")
       File.write(file, provider)
       ws.gate2b_sites(uri).should be(snap.compiled_sites)
-      File.write(uri.decoded_path, source + "# changed")
+      File.write(Marmennill::Utils.uri_to_path(uri), source + "# changed")
       ws.gate2b_sites(uri).should be_nil
-      File.write(uri.decoded_path, source)
+      File.write(Marmennill::Utils.uri_to_path(uri), source)
       manifest = File.join(root, "shard.yml")
       File.write(manifest, File.read(manifest) + "marmennill:\n  flags: [other]\n")
       ws.gate2b_sites(uri).should be_nil

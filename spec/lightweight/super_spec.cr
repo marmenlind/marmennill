@@ -139,7 +139,7 @@ private SUPER_SOURCE = <<-CRYSTAL
 private def super_queries(source = SUPER_SOURCE, *, top_level = true, &)
   path = File.join(Dir.tempdir, "marmennill-super-#{Random::Secure.hex(8)}.cr")
   File.write(path, source)
-  uri = URI.parse("file://#{path}")
+  uri = Marmennill::Utils.parse_file_uri(path)
   begin
     index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
     yield Marmennill::Lightweight::Query.new(index), uri
@@ -249,7 +249,7 @@ describe "super dispatch" do
       end
       CRYSTAL
     uri = URI.parse("file:///tmp/invalid_super.cr")
-    index = Marmennill::Lightweight::Index.from_source(source, uri.decoded_path).not_nil!
+    index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(uri)).not_nil!
     query = Marmennill::Lightweight::Query.new(index)
     source.lines.each_with_index do |line, row|
       next unless column = line.index("super")

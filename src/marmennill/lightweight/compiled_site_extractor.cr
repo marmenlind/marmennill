@@ -83,8 +83,8 @@ module Marmennill::Lightweight
       @requires = {} of {String?, String} => Array(String)
 
       def initialize(@program : Crystal::Program, root : String, @index : Index, @collect_edges : Bool = false)
-        @root = File.expand_path(root).rchop('/') + "/"
-        @lib = @root + "lib/"
+        @root = Utils.directory_prefix(File.expand_path(root))
+        @lib = File.join(@root, "lib", "")
         @program.recorded_requires.each_with_index do |edge, i|
           if targets = @program.resolved_requires[i]?
             @requires[{edge.relative_to, edge.filename}] = targets

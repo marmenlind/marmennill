@@ -119,7 +119,7 @@ module Marmennill::Lightweight
       end
 
       if Resolver.local_name?(token)
-        cursor = Crystal::Location.new(@file_uri.decoded_path, @line_number + 1, start_index + 1)
+        cursor = Crystal::Location.new(Utils.uri_to_path(@file_uri), @line_number + 1, start_index + 1)
         finder = DeclarationAtCursor.new(token, cursor, @lines)
         parsed_ast.accept(finder)
         if declaration = finder.method_declaration
@@ -250,7 +250,7 @@ module Marmennill::Lightweight
     # is never declared, falls back to the definition of its type, which is
     # what hover shows.
     private def locations_for_instance_var(var_name : String, analysis_column : Int32 = -1) : Array(LSP::Location)?
-      cursor = Crystal::Location.new(@file_uri.decoded_path, @line_number + 1, analysis_column + 1)
+      cursor = Crystal::Location.new(Utils.uri_to_path(@file_uri), @line_number + 1, analysis_column + 1)
       finder = RecordFieldAt.new(var_name, cursor)
       parsed_ast.accept(finder)
       if field = finder.field
@@ -431,12 +431,12 @@ module Marmennill::Lightweight
     # requiring file first, then through the crystal path (lib + stdlib).
     private def locations_for_require(require_name : String) : Array(LSP::Location)?
       candidates = [] of String
-      file_dir = File.dirname(@file_uri.decoded_path)
+      file_dir = File.dirname(Utils.uri_to_path(@file_uri))
       if require_name.starts_with?("./") || require_name.starts_with?("../")
         candidates << File.expand_path(require_name, file_dir)
         candidates << File.join(File.expand_path(File.dirname(require_name), file_dir), "#{File.basename(require_name)}.cr")
       else
-        (Crystal::CrystalPath.default_paths + [file_dir]).each do |base|
+        (Crystal::CrystalPath.expanded_paths + [file_dir]).each do |base|
           candidates << File.join(base, "#{require_name}.cr")
           candidates << File.join(base, require_name, "#{File.basename(require_name)}.cr")
           # Shard layout: `require "foo"` resolves to `lib/foo/src/foo.cr`.
@@ -596,7 +596,7 @@ module Marmennill::Lightweight
       # Overlay locations refer to the open buffer, which may have moved
       # the declaration onto a different line from the file on disk.
       if file = location.original_filename
-        lines = file == @file_uri.decoded_path ? @lines : @read_source.try(&.call(file)).try(&.lines)
+        lines = file == Utils.uri_to_path(@file_uri) ? @lines : @read_source.try(&.call(file)).try(&.lines)
       end
       Utils.definition_location(location, finish, lines)
     end
@@ -664,7 +664,7 @@ module Marmennill::Lightweight
       @parsed_ast ||= begin
         parser = Crystal::Parser.new(@source)
         parser.wants_doc = false
-        parser.filename = @file_uri.decoded_path
+        parser.filename = Utils.uri_to_path(@file_uri)
         parser.parse
       end
     end

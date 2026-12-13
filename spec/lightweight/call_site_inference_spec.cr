@@ -157,7 +157,7 @@ describe Marmennill::Lightweight::Inference do
     end
 
     row = lines.index!(&.includes?("payload.marker"))
-    locations = Marmennill::Lightweight::Definitions.definitions(source, URI.parse("file://#{path}"), row, lines[row].index!("marker"), query)
+    locations = Marmennill::Lightweight::Definitions.definitions(source, Marmennill::Utils.parse_file_uri(path), row, lines[row].index!("marker"), query)
     locations.not_nil!.map(&.range.start.line).should eq([lines.index!(&.includes?("def marker"))])
   end
 

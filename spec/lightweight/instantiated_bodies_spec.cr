@@ -7,7 +7,7 @@ describe "instantiated method bodies" do
     path = File.expand_path("../fixtures/instantiated_bodies.cr", __DIR__)
     source = File.read(path)
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-    uri = URI.parse("file://#{path}")
+    uri = Marmennill::Utils.parse_file_uri(path)
     result = Marmennill::Analysis.compile(server, uri, fail_fast: true).not_nil!
     index = Marmennill::Lightweight::Index.from_program(result.program)
     summary = Marmennill::Lightweight::Summary.from_result(result)

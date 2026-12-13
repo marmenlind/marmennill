@@ -61,7 +61,7 @@ module Marmennill::Lightweight::SnapshotCache
     return unless dir
     return unless entry = config.entry_point
     expanded_root = File.expand_path(project_root)
-    expanded_entry = File.expand_path(entry.decoded_path)
+    expanded_entry = File.expand_path(Utils.uri_to_path(entry))
     key = Digest::SHA256.hexdigest do |digest|
       digest.update(Crystal::VERSION)
       digest.update("\0")
@@ -131,7 +131,7 @@ module Marmennill::Lightweight::SnapshotCache
     generation = snapshot.generation
     generation.mode.full_semantic? &&
       generation.compiler_version == Crystal::VERSION &&
-      generation.target == entry.decoded_path &&
+      generation.target == Utils.uri_to_path(entry) &&
       generation.flags == config.flags &&
       snapshot.search_paths == data.search_paths &&
       generation.source_digests == data.digests &&
@@ -169,11 +169,11 @@ module Marmennill::Lightweight::SnapshotCache
       Marmennill::VERSION,
       SnapshotCodec::MAGIC,
       File.expand_path(project_root),
-      File.expand_path(entry.decoded_path),
+      File.expand_path(Utils.uri_to_path(entry)),
       config.kind.to_s,
       config.flags.dup,
       File.expand_path(config.lib_path),
-      ENV["CRYSTAL_PATH"]?,
+      Crystal::CrystalPath.normalized_path,
       config.shard_yaml_sha256,
       config.shard_lock_sha256,
       outcome,
@@ -274,7 +274,7 @@ module Marmennill::Lightweight::SnapshotCache
 
     meta = decode_meta(meta_bytes)
     expanded_root = File.expand_path(project_root)
-    expanded_entry = File.expand_path(entry.decoded_path)
+    expanded_entry = File.expand_path(Utils.uri_to_path(entry))
     expanded_lib = File.expand_path(config.lib_path)
     return unless meta.crystal_version == Crystal::VERSION &&
                   meta.marmennill_version == Marmennill::VERSION &&
@@ -285,7 +285,7 @@ module Marmennill::Lightweight::SnapshotCache
                   meta.entry_kind == config.kind.to_s &&
                   meta.flags == config.flags &&
                   meta.lib_path == expanded_lib &&
-                  meta.crystal_path == ENV["CRYSTAL_PATH"]? &&
+                  meta.crystal_path == Crystal::CrystalPath.normalized_path &&
                   meta.shard_yaml_sha256 == config.shard_yaml_sha256 &&
                   meta.shard_lock_sha256 == config.shard_lock_sha256
 

@@ -122,7 +122,7 @@ describe "a superclass declared in another file" do
     early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     read_index = ->(file : String) { Marmennill::Lightweight::Index.from_source(File.read(file), file).not_nil! }
     reopen = read_index.call(path)
-    uri = URI.parse("file://#{path}")
+    uri = Marmennill::Utils.parse_file_uri(path)
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
     result = Marmennill::Analysis.compile(server, uri).not_nil!
     compiled = Marmennill::Lightweight::Index.from_program(result.program)
@@ -138,7 +138,7 @@ describe "a superclass declared in another file" do
       row = source.lines.index!("puts Sub.new.to_s")
       column = source.lines[row].index!("to_s")
       locations = Marmennill::Lightweight::Definitions.definitions(source, uri, row, column, query).not_nil!
-      locations.map { |loc| {URI.parse(loc.uri).path, loc.range.start.line + 1} }.should eq([{base, 2}])
+      locations.map { |loc| {Marmennill::Utils.uri_to_path(loc.uri), loc.range.start.line + 1} }.should eq([{base, 2}])
       hover = Marmennill::Lightweight::Hover.hover(source, row, column, query).not_nil!
       hover.contents.as(LSP::MarkupContent).value.should contain("Base#to_s() : String")
     end

@@ -33,7 +33,7 @@ private def gate3b_reports(output, uri)
 end
 
 private def gate3b_save(server, workspace, uri, text)
-  File.write(uri.decoded_path, text)
+  File.write(Marmennill::Utils.uri_to_path(uri), text)
   dispatch = workspace.prepare_save_compile(server, LSP::DidSaveTextDocumentParams.new(
     text_document: LSP::TextDocumentIdentifier.new(uri: uri.to_s), text: text)).not_nil!
   result = Channel(Marmennill::CompileSummary?).new(1)
@@ -46,12 +46,12 @@ private def gate3b_project(&)
   root = File.join(Dir.tempdir, "marmennill-gate3b-#{Random::Secure.hex(6)}")
   Dir.mkdir_p(File.join(root, "src"))
   File.write(File.join(root, "shard.yml"), "name: example\ntargets:\n  example:\n    main: src/main.cr\n")
-  uri = URI.parse("file://#{root}/src/main.cr")
-  File.write(uri.decoded_path, "puts 1")
+  uri = Marmennill::Utils.parse_file_uri(File.join(root, "src", "main.cr"))
+  File.write(Marmennill::Utils.uri_to_path(uri), "puts 1")
   output = IO::Memory.new
   server = LSP::Server.new(IO::Memory.new, output)
   server.enable_progress_for_test
-  workspace = Marmennill::Workspace.new(server, "file://#{root}")
+  workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
   workspace.open_document(LSP::DidOpenTextDocumentParams.new(
     text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: "puts 1")))
   yield server, workspace, uri, output, root
@@ -120,7 +120,7 @@ describe Marmennill::CompileScheduler do
       stale.each { |reply| reply.receive.should be_nil }
       final.receive.not_nil!.committed.should be_true
       snapshot = workspace.projects.first.snapshot.not_nil!
-      snapshot.generation.source_digest(uri.decoded_path).should eq(Digest::SHA256.hexdigest(last))
+      snapshot.generation.source_digest(Marmennill::Utils.uri_to_path(uri)).should eq(Digest::SHA256.hexdigest(last))
       snapshot.index.types.has_key?("LastSave").should be_true
       workspace.scheduler.superseded_active_count.should be >= 1
       workspace.scheduler.active_count.should eq(0)
@@ -180,7 +180,7 @@ describe Marmennill::CompileScheduler do
 
   it "replaces standalone overlay workers across rapid edits and clears the final error" do
     gate3b_project do |server, workspace, _, output, root|
-      uri = "file://#{root}/standalone.cr"
+      uri = Marmennill::Utils.path_to_uri(File.join(root, "standalone.cr"))
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(uri: uri, language_id: "crystal", version: 1, text: "1.obsolete")), server: server)
       gate3b_wait { workspace.scheduler.active_pid }
@@ -204,20 +204,21 @@ describe Marmennill::CompileScheduler do
 
   it "schedules a real prelude worker and atomically publishes a readable cache" do
     gate3b_project do |_, workspace, _, _, root|
-      previous = ENV["XDG_CACHE_HOME"]?
+      cache_home = {{flag?(:win32)}} ? "LOCALAPPDATA" : "XDG_CACHE_HOME"
+      previous = ENV[cache_home]?
       old_index = Prelude.get
       begin
-        ENV["XDG_CACHE_HOME"] = root
+        ENV[cache_home] = root
         Prelude.ensure_loaded(scheduler: workspace.scheduler)
         gate3b_wait { workspace.scheduler.active_pid }
         pid = workspace.scheduler.active_pid.not_nil!
-        gate3b_wait { Prelude.get != old_index && Dir.glob("#{root}/marmennill/*.bin").size == 1 }
+        gate3b_wait { Prelude.get != old_index && Dir.glob(Path[root, "marmennill", "*.bin"]).size == 1 }
         Process.exists?(pid).should be_false
-        Dir.glob("#{root}/marmennill/*.tmp.*").should be_empty
-        path = Dir.glob("#{root}/marmennill/*.bin").first
+        Dir.glob(Path[root, "marmennill", "*.tmp.*"]).should be_empty
+        path = Dir.glob(Path[root, "marmennill", "*.bin"]).first
         Prelude.load_from_cache_for_test(path).not_nil!.types.has_key?("String").should be_true
       ensure
-        ENV["XDG_CACHE_HOME"] = previous
+        ENV[cache_home] = previous
         Prelude.replace_for_test(old_index)
       end
     end
@@ -244,7 +245,7 @@ describe Marmennill::Controller do
           finished.close
         end
         begin
-          init = {jsonrpc: "2.0", id: 1, method: "initialize", params: {rootUri: "file://#{root}", capabilities: {window: {workDoneProgress: false}}}}.to_json
+          init = {jsonrpc: "2.0", id: 1, method: "initialize", params: {rootUri: Marmennill::Utils.path_to_uri(root), capabilities: {window: {workDoneProgress: false}}}}.to_json
           writer << "Content-Length: #{init.bytesize}\r\n\r\n#{init}"
           writer.flush
           gate3b_wait { controller.workspace? }

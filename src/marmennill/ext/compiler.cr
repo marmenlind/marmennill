@@ -90,7 +90,7 @@ module Crystal
 
     private def prelude_file?(node, relative_path)
       return false unless prelude = @program.resolved_requires.first?.try(&.first?)
-      node.location.try(&.original_filename) == File.join(File.dirname(prelude), relative_path)
+      node.location.try(&.original_filename) == File.expand_path(relative_path, File.dirname(prelude))
     end
 
     private def gc_version_probe?(node)
@@ -296,6 +296,22 @@ module Crystal
     getter filename
   end
 
+  module Conversions
+    # Crystal probes for a numeric conversion before trying to_unsafe. Let
+    # that probe catch its own lookup error, otherwise ASTNode#accept records
+    # a spurious missing Bool#to_i32! for Win32 API calls in the prelude.
+    def self.numeric_argument(node, var, visitor, unaliased_type, expected_type, actual_type)
+      program = visitor.program
+      tolerant = program.error_tolerant
+      program.error_tolerant = false
+      begin
+        previous_def
+      ensure
+        program.error_tolerant = tolerant
+      end
+    end
+  end
+
   class ASTNode
     def accept(visitor)
       if visitor.visit_any self
@@ -315,14 +331,25 @@ module Crystal
   end
 
   struct CrystalPath
-    # Use the same search order for compilation and save verification.
-    def self.for_project(lib_path : String)
-      new(default_path_without_lib.split(Process::PATH_DELIMITER).unshift(lib_path))
+    # Keep the literal "lib" marker in the environment so each project
+    # can substitute its own shards directory before resolving requires.
+    def self.normalized_path : String
+      default_paths.map { |path| path == DEFAULT_LIB_PATH ? path : File.expand_path(path) }.join(Process::PATH_DELIMITER)
     end
 
-    def self.default_path_without_lib
-      parts = self.default_path.split(Process::PATH_DELIMITER)
-      parts.select(&.!=(DEFAULT_LIB_PATH)).join(Process::PATH_DELIMITER)
+    def self.expanded_paths(*, include_lib = true) : Array(String)
+      paths = default_paths
+      paths.delete(DEFAULT_LIB_PATH) unless include_lib
+      paths.map! { |path| File.expand_path(path) }
+    end
+
+    def self.default_path_without_lib : String
+      expanded_paths(include_lib: false).join(Process::PATH_DELIMITER)
+    end
+
+    # Compilation, require traversal and fingerprint validation share this order.
+    def self.for_project(lib_path : String)
+      new(expanded_paths(include_lib: false).unshift(File.expand_path(lib_path)))
     end
   end
 
@@ -333,7 +360,7 @@ module Crystal
 
   class Compiler
     # Make it possible to use a custom library path with the Program.
-    property crystal_path = Crystal::CrystalPath.new
+    property crystal_path = Crystal::CrystalPath.new(Crystal::CrystalPath.expanded_paths)
 
     private def new_program(sources)
       program = previous_def
