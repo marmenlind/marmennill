@@ -28,7 +28,7 @@ jobs:
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: marmennill_${{ matrix.arch }}-apple-darwin
+          name: marmennill-${{ matrix.arch }}-apple-darwin
           path: ./bin/marmennill
   linux:
     runs-on: ubuntu-latest
@@ -43,7 +43,7 @@ jobs:
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: marmennill_x86_64-unknown-linux-musl
+          name: marmennill-x86_64-unknown-linux-musl
           path: ./marmennill
   windows:
     runs-on: windows-latest
@@ -63,5 +63,5 @@ jobs:
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: marmennill_x86_64-pc-windows-msvc
+          name: marmennill-x86_64-pc-windows-msvc
           path: ./bin
