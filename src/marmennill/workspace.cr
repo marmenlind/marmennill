@@ -22,7 +22,7 @@ class Marmennill::Workspace
   private record QueryGeneration, snapshot_id : UInt64, prelude : UInt64, lifetime : UInt64
   @query_cache = {} of String => {UInt64, Int32, QueryGeneration, Lightweight::Query}
   @clean_project_queries = {} of String => {QueryGeneration, Lightweight::Query}
-  @hierarchies = {} of String => {QueryGeneration, Lightweight::Query::BaseHierarchyCache}
+  @hierarchies = {} of String => { {UInt64, UInt64}, Lightweight::Query::BaseHierarchyCache}
   @document_lifetime = 0_u64
   @query_cache_lock = Mutex.new
   # Guards @opened_documents against the background query warm-up, which runs
@@ -614,7 +614,7 @@ class Marmennill::Workspace
   end
 
   private def snapshot_installed(server, project, snapshot)
-    clear_query_caches
+    clear_query_caches(clear_hierarchies: true)
     warm_query_cache(project, snapshot.id)
     refresh_project_call_diagnostics(server, project, force_publish: snapshot.generation.mode.full_semantic?)
   end
@@ -637,11 +637,12 @@ class Marmennill::Workspace
       key
     end
 
+    hierarchy_key = {generation.snapshot_id, generation.prelude}
     if project
       root = project.root_uri.to_s
       hierarchy = @query_cache_lock.synchronize do
         entry = @hierarchies[root]?
-        entry && entry[0] == generation ? entry[1] : Lightweight::Query::BaseHierarchyCache.new
+        entry && entry[0] == hierarchy_key ? entry[1] : Lightweight::Query::BaseHierarchyCache.new
       end
     end
     query = if project && snap
@@ -680,6 +681,15 @@ class Marmennill::Workspace
         project.sources_calling(filename, method, source_changes.call, prelude.try(&.imports))
       end
     end
+    if root && hierarchy && query
+      @documents_mutex.synchronize do
+        if project.try(&.snapshot).try(&.id) == snap.try(&.id) && Lightweight::PreludeIndex.snapshot[1] == prelude_generation
+          @query_cache_lock.synchronize do
+            @hierarchies[root] = {hierarchy_key, hierarchy}
+          end
+        end
+      end
+    end
     return query unless cache_document && query
     @documents_mutex.synchronize do
       return query unless @opened_documents[cache_key]?.same?(document) && document.version_number == version
@@ -688,7 +698,7 @@ class Marmennill::Workspace
         return query unless @document_lifetime == generation.lifetime
         @query_cache[cache_key] = {document.open_token, version, generation, query}
         if root && hierarchy
-          @hierarchies[root] = {generation, hierarchy}
+          @hierarchies[root] = {hierarchy_key, hierarchy}
           @clean_project_queries[root] = {generation, query} if clean
         end
       end
@@ -723,11 +733,12 @@ class Marmennill::Workspace
   private def warm_query_cache(project, snapshot_id)
     spawn do
       documents = @documents_mutex.synchronize { @opened_documents.values.dup }
-      documents.each do |document|
+      documents.each_with_index do |document, i|
         break unless (snap = project.snapshot) && snap.id == snapshot_id
         owner = document.project? || project_for_file(document.uri, require_dependency: false)
         next unless owner.same?(project)
         lightweight_query_for(document, project: project, snap: snap)
+        Fiber.yield if (i & 7) == 7
       end
     end
   end
@@ -755,10 +766,10 @@ class Marmennill::Workspace
     clear_query_caches
   end
 
-  private def clear_query_caches
+  private def clear_query_caches(*, clear_hierarchies : Bool = false)
     @query_cache_lock.synchronize do
       @document_lifetime += 1
-      @hierarchies.clear
+      @hierarchies.clear if clear_hierarchies
       @query_cache.clear
       @clean_project_queries.clear
     end

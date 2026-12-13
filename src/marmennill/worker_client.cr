@@ -70,7 +70,13 @@ class Marmennill::WorkerClient
       seeded = promote_macros ? MacroCache.seed(cache) : {} of String => MacroCache::SnapshotEntry
       handle = launch(binary, gen_id, cache)
       @pid = handle.process.pid
-      res = supervise(handle, request.copy_with(cache_dir: cache), gen_id, cancel, timeout, on_provisional_diagnostics)
+      res, snapshot_bytes = supervise(handle, request.copy_with(cache_dir: cache), gen_id, cancel, timeout, on_provisional_diagnostics)
+      if snapshot_bytes
+        if cancel.try(&.closed?)
+          return failure(:cancelled, "Worker cancelled")
+        end
+        res = decode_snapshot_result(res, snapshot_bytes, request.dispatch.id, cancel)
+      end
       if promote_macros && !res.error && !res.outcome.internal_failure? && !res.outcome.cancelled? && !res.outcome.timed_out?
         MacroCache.promote(cache, seeded)
       end
@@ -85,7 +91,7 @@ class Marmennill::WorkerClient
   private def supervise(handle, request, gen_id, cancel, duration, callback)
     process = handle.process
     drained = Channel(Nil).new(1)
-    finished = Channel(Result | Exception).new(1)
+    finished = Channel({Result, Bytes?} | Exception).new(1)
     @stderr_tail.clear
     spawn do
       begin
@@ -123,9 +129,9 @@ class Marmennill::WorkerClient
         complete = true
         reply
       when stop.receive?
-        failure(:cancelled, "Worker cancelled")
+        {failure(:cancelled, "Worker cancelled"), nil}
       when timeout(duration)
-        failure(:timed_out, "Worker timed out")
+        {failure(:timed_out, "Worker timed out"), nil}
       end
     ensure
       begin
@@ -135,9 +141,17 @@ class Marmennill::WorkerClient
         finished.receive unless joined
         drained.receive?
         status = handle.reap
-        raise "Worker exited abnormally" if complete && status && !status.success? && !reply.as(Result).error
+        raise "Worker exited abnormally" if complete && status && !status.success? && !reply.as({Result, Bytes?})[0].error
       end
     end
+  end
+
+  private def decode_snapshot_result(res : Result, bytes : Bytes, expected_id : UInt64, cancel : Channel(Nil)?) : Result
+    snapshot = Lightweight::ProjectSnapshot.deserialize(IO::Memory.new(bytes), cancel: cancel)
+    raise "Snapshot dispatch mismatch" unless snapshot.id == expected_id
+    Result.new(res.outcome, res.diagnostics, snapshot, res.prelude_bytes, res.fingerprint_data, res.error)
+  rescue Lightweight::SnapshotCodec::CancelledError
+    failure(:cancelled, "Worker cancelled")
   end
 
   private def exchange(handle, request, gen_id, callback)
@@ -168,24 +182,23 @@ class Marmennill::WorkerClient
       when .commit_snapshot?
         commit = rx.message(frame, CommitSnapshot)
         commit.verify(blob.to_slice)
+        snapshot_bytes : Bytes? = nil
         if request.operation.prelude?
           raise "Empty prelude cache" if blob.size == 0
           prelude = blob.to_slice
         elsif blob.size > 0
           raise "Missing fingerprint" unless commit.fingerprint_data
-          blob.rewind
-          snapshot = Lightweight::ProjectSnapshot.deserialize(blob)
-          raise "Snapshot dispatch mismatch" unless snapshot.id == request.dispatch.id
+          snapshot_bytes = blob.to_slice
         elsif request.operation.full_project? && commit.outcome.complete_semantic?
           raise "Missing project snapshot"
         end
-        return Result.new(commit.outcome, commit.diagnostics, snapshot, prelude, commit.fingerprint_data)
+        return {Result.new(commit.outcome, commit.diagnostics, nil, prelude, commit.fingerprint_data), snapshot_bytes}
       when .worker_error?
         error = rx.message(frame, WorkerError)
         if reports = error.diagnostics
-          return Result.new(error.outcome, reports, error: error.message)
+          return {Result.new(error.outcome, reports, error: error.message), nil}
         end
-        return failure(error.outcome, error.message)
+        return {failure(error.outcome, error.message), nil}
       else
         raise "Unexpected #{frame.kind}"
       end

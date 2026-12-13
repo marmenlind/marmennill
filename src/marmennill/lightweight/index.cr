@@ -468,7 +468,10 @@ module Marmennill::Lightweight
     end
 
     def prepare_method_lookup : Nil
-      @types.each_value(&.prepare_method_lookup)
+      @types.each_value.with_index do |t, i|
+        t.prepare_method_lookup
+        Fiber.yield if (i & 255) == 255
+      end
     end
 
     def add_macro_source(name : String, file : String?) : Nil

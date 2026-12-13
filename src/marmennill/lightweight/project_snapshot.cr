@@ -48,7 +48,8 @@ module Marmennill::Lightweight
     # Cache those candidate names once. Globs still need a directory scan.
     private def prepare_require_checks
       resolver = Crystal::CrystalPath.new(@search_paths.dup)
-      @resolutions.each do |edge|
+      @resolutions.each_with_index do |edge, i|
+        Fiber.yield if (i & 63) == 63
         name, from, paths = edge
         if name.ends_with?('*') || paths.size != 1 || !includes?(paths.first)
           @dynamic_requires << edge

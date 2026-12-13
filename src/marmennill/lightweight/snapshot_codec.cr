@@ -1,6 +1,9 @@
 require "./project_snapshot"
 
 module Marmennill::Lightweight::SnapshotCodec
+  class CancelledError < Exception
+  end
+
   # Versioned, little-endian binary format. Collection counts, byte lengths
   # and references into the shared UTF-8 pool are all UInt32. Derived lookup
   # caches are rebuilt, never serialized. Changes to field order or types
@@ -48,13 +51,13 @@ module Marmennill::Lightweight::SnapshotCodec
       {% elsif T == Bool %}
         @data.write_byte(value ? 1_u8 : 0_u8)
       {% elsif T == String %}
-        offset = @offsets[value] ||= begin
-          pos = @pool.pos.to_u32
+        idx = @offsets[value] ||= begin
+          id = @offsets.size.to_u32
           @pool.write_bytes(value.bytesize.to_u32, FORMAT)
           @pool << value
-          pos
+          id
         end
-        write(offset, UInt32)
+        write(idx, UInt32)
       {% elsif T <= Int %}
         @data.write_bytes(value, FORMAT)
       {% elsif T < Enum %}
@@ -93,9 +96,18 @@ module Marmennill::Lightweight::SnapshotCodec
       n.to_i
     end
 
-    @strings = {} of UInt32 => String
+    @strings = [] of String
+    @yield_countdown = 1024_i32
 
-    def initialize(@io : IO)
+    private def cooperative_tick : Nil
+      @yield_countdown -= 1
+      return if @yield_countdown > 0
+      @yield_countdown = 1024_i32
+      raise CancelledError.new if @cancel.try(&.closed?)
+      Fiber.yield
+    end
+
+    def initialize(@io : IO, @cancel : Channel(Nil)? = nil)
       raise ArgumentError.new("Invalid project snapshot header") unless @io.read_string(MAGIC.bytesize) == MAGIC
       size = read(UInt32)
       raise ArgumentError.new("Snapshot pool too large") if size > MAX_STRING_POOL_BYTES
@@ -104,8 +116,9 @@ module Marmennill::Lightweight::SnapshotCodec
         raise ArgumentError.new("Invalid snapshot pool") if @strings.size >= MAX_STRING_COUNT || size - offset < 4
         length = read(UInt32)
         raise ArgumentError.new("Invalid string pool length") if length > size - offset - 4
-        @strings[offset] = @io.read_string(length.to_i)
+        @strings << @io.read_string(length.to_i)
         offset += 4_u32 + length
+        cooperative_tick
       end
     end
 
@@ -121,7 +134,9 @@ module Marmennill::Lightweight::SnapshotCodec
         else        raise ArgumentError.new("Invalid snapshot flag")
         end
       {% elsif T == String %}
-        @strings[read(UInt32)]
+        idx = read(UInt32)
+        raise ArgumentError.new("Invalid string index") if idx >= @strings.size
+        @strings[idx]
       {% elsif T <= Int %}
         @io.read_bytes(T, FORMAT)
       {% elsif T < Enum %}
@@ -129,14 +144,23 @@ module Marmennill::Lightweight::SnapshotCodec
       {% elsif T == Crystal::Location %}
         Crystal::Location.new(read(String?), read(Int32), read(Int32))
       {% elsif T < Array %}
-        T.new(count) { read({{T.type_vars[0]}}) }
+        T.new(count) do
+          cooperative_tick
+          read({{T.type_vars[0]}})
+        end
       {% elsif T < Set %}
-        T.new.tap do |set|
-          count.times { set << read({{T.type_vars[0]}}) }
+        n = count
+        T.new(initial_capacity: Math.min(n, 65_536)).tap do |set|
+          n.times do
+            cooperative_tick
+            set << read({{T.type_vars[0]}})
+          end
         end
       {% elsif T < Hash %}
-        T.new.tap do |map|
-          count.times do
+        n = count
+        T.new(initial_capacity: Math.min(n, 65_536)).tap do |map|
+          n.times do
+            cooperative_tick
             key = read({{T.type_vars[0]}})
             map[key] = read({{T.type_vars[1]}})
           end
@@ -285,8 +309,8 @@ module Marmennill::Lightweight
       writer.finish(io)
     end
 
-    def self.deserialize(io : IO) : self
-      reader = SnapshotCodec::Reader.new(io)
+    def self.deserialize(io : IO, *, cancel : Channel(Nil)? = nil) : self
+      reader = SnapshotCodec::Reader.new(io, cancel)
       id = reader.read(UInt64)
       generation = reader.read(AnalysisGeneration)
       paths = reader.read(Array(String))
@@ -296,10 +320,22 @@ module Marmennill::Lightweight
       resolutions = reader.read(Resolutions)
       index = reader.read(Index)
       index.prepare_lookup_tables
+      raise SnapshotCodec::CancelledError.new if cancel.try(&.closed?)
+      Fiber.yield
       index.prepare_method_lookup
+      raise SnapshotCodec::CancelledError.new if cancel.try(&.closed?)
+      Fiber.yield
       summary = reader.read(Summary)
       summary.prepare_lookup_tables
-      summary.types.each_value(&.prepare_method_lookup)
+      raise SnapshotCodec::CancelledError.new if cancel.try(&.closed?)
+      Fiber.yield
+      summary.types.each_value.with_index do |t, i|
+        t.prepare_method_lookup
+        if (i & 255) == 255
+          raise SnapshotCodec::CancelledError.new if cancel.try(&.closed?)
+          Fiber.yield
+        end
+      end
       sites = reader.read(CompiledSiteIndex)
       calls = reader.read(ProjectCallDiagnostics)
       symbols = reader.read(Hash(DetachedSymbolId, Array(DetachedSpan)))
