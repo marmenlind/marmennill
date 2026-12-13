@@ -68,12 +68,12 @@ module Marmennill::Lightweight
     )
       @reference_index = @project.try(&.reference_index) || FALLBACK_INDEX
       @lines_cache = {} of String => Array(String)
-      @lines_cache[@file_uri.decoded_path] = @source.lines(chomp: false)
+      @lines_cache[Utils.uri_to_path(@file_uri)] = @source.lines(chomp: false)
     end
 
     def find_all : Array(LSP::Location)
       check_cancelled!
-      lines = @lines_cache[@file_uri.decoded_path]
+      lines = @lines_cache[Utils.uri_to_path(@file_uri)]
       line = lines[@line_number]?
       return [] of LSP::Location unless line
 
@@ -187,9 +187,9 @@ module Marmennill::Lightweight
       if fb = @fallback_files
         fb.each { |p, s| files[p] = s }
       elsif project = @project
-        root_prefix = project.root_uri.decoded_path
-        root_prefix = "#{root_prefix}/" unless root_prefix.ends_with?('/')
-        src_dir = Path[project.root_uri.decoded_path, "src"]
+        root_prefix = Utils.directory_prefix(project.root_path)
+        lib_prefix = Utils.directory_prefix(project.default_lib_path)
+        src_dir = Path[project.root_path, "src"]
         if Dir.exists?(src_dir)
           Dir.glob(Path[src_dir, "**", "*.cr"]).sort.each do |path|
             next unless File.file?(path)
@@ -199,14 +199,14 @@ module Marmennill::Lightweight
         end
         (@snapshot.try(&.dependencies) || project.dependencies).each do |path|
           next if files.has_key?(path)
-          next unless path.starts_with?(root_prefix) && !path.starts_with?("#{root_prefix}lib/")
+          next unless path.starts_with?(root_prefix) && !path.starts_with?(lib_prefix)
           next unless File.file?(path)
           content = @open_buffers[path]? || @reference_index.read_disk_source(path)
           files[path] = content if content
         end
       end
 
-      cur_path = @file_uri.decoded_path
+      cur_path = Utils.uri_to_path(@file_uri)
       files[cur_path] ||= @source
       @open_buffers.each do |path, src|
         files[path] = src if files.has_key?(path) || path == cur_path
@@ -216,7 +216,7 @@ module Marmennill::Lightweight
 
     private def has_unsaved_buffers? : Bool
       return true if @has_unsaved
-      cur = @file_uri.decoded_path
+      cur = Utils.uri_to_path(@file_uri)
       if File.file?(cur)
         disk = File.read(cur) rescue nil
         return true if disk && disk != @source
@@ -396,7 +396,7 @@ module Marmennill::Lightweight
     # ========================================================================
 
     private def type_references_for(short_name : String, end_index : Int32, query : Query) : Array(LSP::Location)
-      path = @file_uri.decoded_path
+      path = Utils.uri_to_path(@file_uri)
       entry = @reference_index.parsed_file(path, @source)
       return [] of LSP::Location unless entry
 
@@ -413,8 +413,8 @@ module Marmennill::Lightweight
       indexed_declarations = query.type_declarations(selected, @scope)
       files = workspace_files
       if project = @project
-        root = project.root_uri.decoded_path.rstrip('/') + "/"
-        lib_prefix = "#{root}lib/"
+        root = Utils.directory_prefix(project.root_path)
+        lib_prefix = Utils.directory_prefix(project.default_lib_path)
         indexed_declarations.try &.each do |entry|
           if (file = entry.location.original_filename) && file.starts_with?(root) && !file.starts_with?(lib_prefix) && !files.has_key?(file)
             content = @open_buffers[file]? || @reference_index.read_disk_source(file)
@@ -436,7 +436,7 @@ module Marmennill::Lightweight
       end
 
       if @include_declaration
-        lib_prefix = @project.try { |p| "#{p.root_uri.decoded_path.rstrip('/')}/lib/" }
+        lib_prefix = @project.try { |p| Utils.directory_prefix(p.default_lib_path) }
         indexed_declarations.try &.each do |entry|
           loc = entry.name_location || entry.location
           if lib_prefix && (fname = loc.original_filename) && fname.starts_with?(lib_prefix)
@@ -639,7 +639,7 @@ module Marmennill::Lightweight
 
     private def resolve_def_header(token : String, start_index : Int32, query : Query) : Array(MethodInfo)?
       # Check if cursor sits on a `def` header declaration
-      if entry = @reference_index.parsed_file(@file_uri.decoded_path, @source)
+      if entry = @reference_index.parsed_file(Utils.uri_to_path(@file_uri), @source)
         def_finder = DefAtCursor.new(@line_number + 1, start_index + 1, token)
         entry.ast.accept(def_finder)
         if found_def = def_finder.found_def
@@ -754,7 +754,7 @@ module Marmennill::Lightweight
 
       # A clean call can select just one of several applicable overloads, or
       # several definitions across instantiations of the same authored site.
-      if compiled && call_col && (actual = @reference_index.targets_at(compiled, @file_uri.decoded_path, @line_number, call_col))
+      if compiled && call_col && (actual = @reference_index.targets_at(compiled, Utils.uri_to_path(@file_uri), @line_number, call_col))
         selected = actual.select { |id| search_names.includes?(id.name.rchop('=')) }.to_set
         unless selected.empty?
           target_keys.select! do |id|
@@ -803,7 +803,7 @@ module Marmennill::Lightweight
           next if compiled_coords.includes?({path, cand.line0, cand.col0})
 
           next unless line = entry.lines[cand.line0]?
-          definitions ||= Definitions.new(content, URI.parse("file://#{URI.encode_path(File.expand_path(path))}"), query, @scope, path, lines: entry.lines, parsed_ast: entry.ast)
+          definitions ||= Definitions.new(content, Utils.parse_file_uri(File.expand_path(path)), query, @scope, path, lines: entry.lines, parsed_ast: entry.ast)
           utf16_col = PositionUtils.char_to_utf16_index(line, cand.col0)
           resolved = compiled.try { |edges| @reference_index.targets_at(edges, path, cand.line0, cand.col0) } ||
                      definitions.method_targets_at(cand.line0, utf16_col)

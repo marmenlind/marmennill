@@ -63,7 +63,7 @@ module Marmennill::Lightweight
       end
 
       LSP::Location.new(
-        uri: "file://#{URI.encode_path(File.expand_path(file))}",
+        uri: Utils.path_to_uri(File.expand_path(file)),
         range: LSP::Range.new(
           start: LSP::Position.new(line: start_line, character: s_col),
           end: LSP::Position.new(line: end_line, character: e_col),

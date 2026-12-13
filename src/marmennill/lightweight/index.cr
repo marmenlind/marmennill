@@ -69,8 +69,11 @@ module Marmennill::Lightweight
   end
 
   def self.stdlib_source?(filename : String?, basename : String) : Bool
+    {% if flag?(:win32) %}
+      basename = basename.gsub('/', '\\')
+    {% end %}
     return false unless filename && filename.ends_with?(basename)
-    Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).any? do |path|
+    Crystal::CrystalPath.expanded_paths(include_lib: false).any? do |path|
       filename == File.join(path, basename)
     end
   end

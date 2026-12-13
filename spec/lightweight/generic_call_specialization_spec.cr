@@ -14,7 +14,7 @@ describe "generic call specialization" do
   it "specializes constructors, methods, blocks, and compiled generic overloads while preserving nilable try" do
     path = File.expand_path("../fixtures/generic_call_specialization.cr", __DIR__)
     source = File.read(path)
-    uri = URI.parse("file://#{path}")
+    uri = Marmennill::Utils.parse_file_uri(path)
     syntax = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
     prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)

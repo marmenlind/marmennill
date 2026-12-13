@@ -50,7 +50,7 @@ class Marmennill::Controller
       startup.each do |project, restored|
         next if restored.try(&.exact_hit?)
         if (entry_point = project.entry_point?)
-          LSP::Log.info { "[compile] startup: #{entry_point.decoded_path}" }
+          LSP::Log.info { "[compile] startup: #{Utils.uri_to_path(entry_point)}" }
           workspace.compile(@server, entry_point, wants_doc: true, priority: CompilerQueue::Priority::Startup)
         end
       end
@@ -221,7 +221,7 @@ class Marmennill::Controller
     file_uri = params.text_document.uri
     spawn do
       parsed_uri = URI.parse(file_uri)
-      LSP::Log.info { "[compile] save: #{parsed_uri.decoded_path}" }
+      LSP::Log.info { "[compile] save: #{Utils.uri_to_path(parsed_uri)}" }
       workspace.compile(
         @server,
         parsed_uri,

@@ -206,8 +206,8 @@ module Marmennill::Lightweight
       @target_ids = Hash(Crystal::Def, DetachedSymbolId?).new.compare_by_identity
 
       def initialize(root_path : String, @overrides : Hash(String, String)?)
-        @root_prefix = root_path.ends_with?('/') ? root_path : "#{root_path}/"
-        @lib_prefix = "#{@root_prefix}lib/"
+        @root_prefix = Utils.directory_prefix(root_path)
+        @lib_prefix = File.join(root_path, "lib", "")
       end
 
       def collect(program : Crystal::Program, top_node : Crystal::ASTNode) : Nil

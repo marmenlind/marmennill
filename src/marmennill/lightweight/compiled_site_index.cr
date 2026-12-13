@@ -78,7 +78,7 @@ module Marmennill::Lightweight
 
     private def locations(spans)
       spans.uniq.map do |span|
-        LSP::Location.new(uri: "file://#{URI.encode_path(@strings[span.file_id])}", range: span.range)
+        LSP::Location.new(uri: Utils.path_to_uri(@strings[span.file_id]), range: span.range)
       end
     end
 

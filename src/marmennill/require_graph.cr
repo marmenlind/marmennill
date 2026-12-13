@@ -76,8 +76,7 @@ class Marmennill::RequireGraph
   end
 
   def initialize(lib_dir : String, flags : Array(String))
-    entries = Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER)
-    @path = Crystal::CrystalPath.new(entries.unshift(lib_dir))
+    @path = Crystal::CrystalPath.for_project(lib_dir)
     @default_flags = flags.empty?
     @flags = Marmennill.default_crystal_flags.dup.concat(flags).to_set
   end

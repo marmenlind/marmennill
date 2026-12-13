@@ -17,7 +17,7 @@ private def build_constructor_queries(source : String, path : String, *, seconda
   begin
     result = Marmennill::Analysis.compile(
       server,
-      URI.parse("file://#{path}"),
+      Marmennill::Utils.parse_file_uri(path),
       lib_path: File.join(Dir.current, "lib"),
       top_level: true,
       ignore_diagnostics: true,
@@ -40,7 +40,7 @@ end
 describe "Crystal constructor synthesis, inheritance, and generic new typing" do
   it "coexists explicit self.new and initialize across positional and keyword-differentiated overloads" do
     path = File.join(Dir.tempdir, "ctor-coexist-#{Random::Secure.hex(8)}.cr")
-    uri = URI.parse("file://#{path}")
+    uri = Marmennill::Utils.parse_file_uri(path)
     source = <<-CRYSTAL
       class Product
         def self.new(value : Int32) : Symbol
@@ -140,7 +140,7 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
 
   it "synthesizes every initialize overload without truncation" do
     path = File.join(Dir.tempdir, "ctor-multi-#{Random::Secure.hex(8)}.cr")
-    uri = URI.parse("file://#{path}")
+    uri = Marmennill::Utils.parse_file_uri(path)
     source = <<-CRYSTAL
       class Multi
         def initialize
@@ -306,7 +306,7 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
     begin
       mods_lines = mods_source.lines(chomp: false)
       main_lines = main_source.lines(chomp: false)
-      main_uri = URI.parse("file://#{main_path}")
+      main_uri = Marmennill::Utils.parse_file_uri(main_path)
 
       with_num_line = mods_lines.index! { |l| l.includes?("def initialize(value : Int32)") }
       with_txt_line = mods_lines.index! { |l| l.includes?("def initialize(text : String)") }
@@ -337,14 +337,14 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
       {cold_query, compiled_query}.each do |query|
         comb_line = main_lines.index! { |l| l.includes?("Combined.new(\"text\")") }
         comb_defs = Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, comb_line, main_lines[comb_line].index("new").not_nil!, query).not_nil!
-        comb_defs.map { |d| {File.basename(URI.parse(d.uri).decoded_path), d.range.start.line} }.should eq([{"mods.cr", with_txt_line}])
+        comb_defs.map { |d| {File.basename(Marmennill::Utils.uri_to_path(d.uri)), d.range.start.line} }.should eq([{"mods.cr", with_txt_line}])
         comb_hover = Marmennill::Lightweight::Hover.hover(main_source, comb_line, main_lines[comb_line].index("new").not_nil!, query).not_nil!
         comb_hover.contents.as(LSP::MarkupContent).value.should contain("Combined.new(text : String) : Combined")
         query.methods_named("Combined", "new", class_method: true).size.should eq(1)
 
         rev_line = main_lines.index! { |l| l.includes?("Reversed.new(1)") }
         rev_defs = Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, rev_line, main_lines[rev_line].index("new").not_nil!, query).not_nil!
-        rev_defs.map { |d| {File.basename(URI.parse(d.uri).decoded_path), d.range.start.line} }.should eq([{"mods.cr", with_num_line}])
+        rev_defs.map { |d| {File.basename(Marmennill::Utils.uri_to_path(d.uri)), d.range.start.line} }.should eq([{"mods.cr", with_num_line}])
 
         own_line = main_lines.index! { |l| l.includes?("Own.new(true)") }
         own_defs = Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, own_line, main_lines[own_line].index("new").not_nil!, query).not_nil!
@@ -353,13 +353,13 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
 
         rcpt_line = main_lines.index! { |l| l.includes?("Receipt.new(9)") }
         rcpt_defs = Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, rcpt_line, main_lines[rcpt_line].index("new").not_nil!, query).not_nil!
-        rcpt_defs.map { |d| {File.basename(URI.parse(d.uri).decoded_path), d.range.start.line} }.should eq([{"mods.cr", catalog_init_line}])
+        rcpt_defs.map { |d| {File.basename(Marmennill::Utils.uri_to_path(d.uri)), d.range.start.line} }.should eq([{"mods.cr", catalog_init_line}])
         rcpt_hover = Marmennill::Lightweight::Hover.hover(main_source, rcpt_line, main_lines[rcpt_line].index("new").not_nil!, query).not_nil!
         rcpt_hover.contents.as(LSP::MarkupContent).value.should contain("Receipt.new(code : Int32) : Receipt")
 
         shelf_line = main_lines.index! { |l| l.includes?("Shelf::Item.new.second_only") }
         shelf_defs = Marmennill::Lightweight::Definitions.definitions(main_source, main_uri, shelf_line, main_lines[shelf_line].index("Item").not_nil!, query).not_nil!
-        shelf_defs.map { |d| {File.basename(URI.parse(d.uri).decoded_path), d.range.start.line} }.should eq([{"mods.cr", second_item_line}])
+        shelf_defs.map { |d| {File.basename(Marmennill::Utils.uri_to_path(d.uri)), d.range.start.line} }.should eq([{"mods.cr", second_item_line}])
 
         query.methods_named("ChildWithInit", "new", class_method: true).map(&.return_type).should eq(["ChildWithInit"])
 
@@ -381,7 +381,7 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
 
   it "specializes generic constructors, generic inheritance, and qualified generic arguments" do
     path = File.join(Dir.tempdir, "ctor-generic-#{Random::Secure.hex(8)}.cr")
-    uri = URI.parse("file://#{path}")
+    uri = Marmennill::Utils.parse_file_uri(path)
     source = <<-CRYSTAL
       class Parent(T)
         def initialize(@value : T)
@@ -455,7 +455,7 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
     Marmennill::EnvironmentConfig.run
     early = Marmennill::Lightweight::PreludeIndex.available[0].not_nil!
     path = File.join(Dir.tempdir, "ctor-misc-#{Random::Secure.hex(8)}.cr")
-    uri = URI.parse("file://#{path}")
+    uri = Marmennill::Utils.parse_file_uri(path)
     source = <<-CRYSTAL
       module GlobalPkg
         class Table
@@ -525,7 +525,7 @@ describe "Crystal constructor synthesis, inheritance, and generic new typing" do
       atomic_hover.contents.as(LSP::MarkupContent).value.should contain("Atomic(UInt64).new(value : UInt64) : Atomic(UInt64)")
 
       bytes_defs = Marmennill::Lightweight::Definitions.definitions(source, uri, bytes_line, lines[bytes_line].index("new").not_nil!, query).not_nil!
-      bytes_defs.map { |d| {File.basename(URI.parse(d.uri).decoded_path), d.range.start.line + 1} }.should eq([{"slice.cr", 86}])
+      bytes_defs.map { |d| {File.basename(Marmennill::Utils.uri_to_path(d.uri)), d.range.start.line + 1} }.should eq([{"slice.cr", 86}])
     end
   end
 

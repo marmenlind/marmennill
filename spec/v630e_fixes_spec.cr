@@ -19,7 +19,7 @@ describe "v6.3.0e fixes" do
 
       diags = Marmennill::Diagnostics.new
       diags.append_from_exception(err)
-      list = diags["file://#{path}"]
+      list = diags[Marmennill::Utils.path_to_uri(path)]
       list.size.should eq(1)
       diag = list.first
       diag.source.should eq(path)
@@ -102,19 +102,19 @@ describe "v6.3.0e fixes" do
 
       Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
-      item_uri = URI.parse("file://#{item_path}")
-      main_uri = URI.parse("file://#{main_path}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(dir))
+      item_uri = Marmennill::Utils.parse_file_uri(item_path)
+      main_uri = Marmennill::Utils.parse_file_uri(main_path)
 
       # Unopened file references work without adding to opened_documents and exclude lib/
       refs = workspace.references(server, item_uri, LSP::Position.new(line: 11, character: 6), include_declaration: true)
       workspace.opened_documents.has_key?(item_uri.to_s).should be_false
-      refs.map { |l| URI.parse(l.uri).decoded_path }.should contain(main_path)
-      refs.any? { |l| URI.parse(l.uri).decoded_path == ext_path }.should be_false
+      refs.map { |l| Marmennill::Utils.uri_to_path(l.uri) }.should contain(main_path)
+      refs.any? { |l| Marmennill::Utils.uri_to_path(l.uri) == ext_path }.should be_false
 
       # EnumDef Crystal::Arg member declaration matches Color::Red usages
       enum_refs = workspace.references(server, item_uri, LSP::Position.new(line: 1, character: 2), include_declaration: true)
-      enum_lines = enum_refs.map { |l| {URI.parse(l.uri).decoded_path, l.range.start.line} }
+      enum_lines = enum_refs.map { |l| {Marmennill::Utils.uri_to_path(l.uri), l.range.start.line} }
       enum_lines.should contain({item_path, 1})
       enum_lines.should contain({item_path, 13})
       enum_lines.should contain({main_path, 8})
@@ -127,7 +127,7 @@ describe "v6.3.0e fixes" do
       workspace.compile(server, main_uri, ignore_diagnostics: true).should_not be_nil
 
       post_refs = workspace.references(server, item_uri, LSP::Position.new(line: 6, character: 11), include_declaration: true)
-      post_lines = post_refs.map { |l| {URI.parse(l.uri).decoded_path, l.range.start.line} }
+      post_lines = post_refs.map { |l| {Marmennill::Utils.uri_to_path(l.uri), l.range.start.line} }
       post_lines.should contain({main_path, 10})
     ensure
       FileUtils.rm_rf(dir)
@@ -140,7 +140,7 @@ describe "v6.3.0e fixes" do
     begin
       path = File.join(dir, "undo.cr")
       File.write(path, "puts 1\n")
-      doc = Marmennill::TextDocument.new(URI.parse("file://#{path}"), nil, "puts 1\n", 1)
+      doc = Marmennill::TextDocument.new(Marmennill::Utils.parse_file_uri(path), nil, "puts 1\n", 1)
       doc.dirty?.should be_false
       doc.update_contents([{"\n\nputs 1\n", nil}], version: 2)
       doc.dirty?.should be_true
@@ -153,8 +153,7 @@ describe "v6.3.0e fixes" do
 
   it "keeps NamedTuple typeDefinition primary location in named_tuple.cr instead of json/to_json.cr (F8)" do
     index = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
-    expected = Crystal::CrystalPath.default_path_without_lib
-      .split(Process::PATH_DELIMITER)
+    expected = Crystal::CrystalPath.expanded_paths(include_lib: false)
       .map { |dir| File.join(dir, "named_tuple.cr") }
       .find { |path| File.file?(path) }
     expected.should_not be_nil
@@ -217,11 +216,11 @@ describe "v6.3.0e fixes" do
 
       Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
-      main_uri = URI.parse("file://#{main_path}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(dir))
+      main_uri = Marmennill::Utils.parse_file_uri(main_path)
 
       refs = workspace.references(server, main_uri, LSP::Position.new(line: 1, character: 12), include_declaration: false)
-      ref_lines = refs.select { |l| URI.parse(l.uri).decoded_path == main_path }.map(&.range.start.line).sort
+      ref_lines = refs.select { |l| Marmennill::Utils.uri_to_path(l.uri) == main_path }.map(&.range.start.line).sort
       ref_lines.should eq([12, 13, 14, 15])
     ensure
       FileUtils.rm_rf(dir)
@@ -295,16 +294,16 @@ describe "v6.3.0e fixes" do
 
       Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
-      main_uri = URI.parse("file://#{main_path}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(dir))
+      main_uri = Marmennill::Utils.parse_file_uri(main_path)
 
       base_refs = workspace.references(server, main_uri, LSP::Position.new(line: 4, character: 18), include_declaration: true)
-      base_lines = base_refs.select { |l| URI.parse(l.uri).decoded_path == main_path }.map(&.range.start.line).sort
+      base_lines = base_refs.select { |l| Marmennill::Utils.uri_to_path(l.uri) == main_path }.map(&.range.start.line).sort
       base_lines.should eq([4, 10, 19])
       base_lines.should_not contain(26)
 
       helper_refs = workspace.references(server, main_uri, LSP::Position.new(line: 10, character: 5), include_declaration: true)
-      helper_lines = helper_refs.select { |l| URI.parse(l.uri).decoded_path == main_path }.map(&.range.start.line).sort
+      helper_lines = helper_refs.select { |l| Marmennill::Utils.uri_to_path(l.uri) == main_path }.map(&.range.start.line).sort
       helper_lines.should eq([4, 10, 19])
       helper_lines.should_not contain(26)
     ensure
@@ -346,11 +345,11 @@ describe "v6.3.0e fixes" do
 
       Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
-      main_uri = URI.parse("file://#{main_path}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(dir))
+      main_uri = Marmennill::Utils.parse_file_uri(main_path)
 
       refs = workspace.references(server, main_uri, LSP::Position.new(line: 5, character: 5), include_declaration: true)
-      lines = refs.select { |l| URI.parse(l.uri).decoded_path == main_path }.map(&.range.start.line).sort
+      lines = refs.select { |l| Marmennill::Utils.uri_to_path(l.uri) == main_path }.map(&.range.start.line).sort
       lines.should eq([5, 12])
       lines.should_not contain(17)
       lines.should_not contain(21)

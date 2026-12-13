@@ -430,19 +430,21 @@ module Marmennill::Lightweight
       indexes = [] of Index
       imports = {} of String => Array(String)
       flags = Marmennill.default_crystal_flags.to_set
-      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |raw_entry|
-        path_entry = File.expand_path(raw_entry)
+      Crystal::CrystalPath.expanded_paths(include_lib: false).each do |path_entry|
         platform = Crystal::CrystalPath.new([path_entry]).entries[1]?
-        stdlib_files = Dir.glob(File.join(path_entry, "**", "*.cr")).reject do |file|
-          file.includes?("/compiler/") || (file.starts_with?(File.join(path_entry, "lib_c") + "/") && !(platform && file.starts_with?(platform + "/")))
+        compiler_prefix = File.join(path_entry, "compiler", "")
+        lib_c_prefix = File.join(path_entry, "lib_c", "")
+        platform_prefix = platform.try { |path| Utils.directory_prefix(path) }
+        stdlib_files = Dir.glob(Path[path_entry, "**", "*.cr"]).reject do |file|
+          file.starts_with?(compiler_prefix) || (file.starts_with?(lib_c_prefix) && !(platform_prefix && file.starts_with?(platform_prefix)))
         end.sort_by do |file|
-          rel = file.lchop(path_entry).lchop('/')
-          {rel.count('/'), rel}
+          rel = file.lchop(path_entry)
+          {rel.count(Path::SEPARATORS.first), rel}
         end
         merge_source_files(stdlib_files, indexes, imports, flags)
 
         compiler_dir = File.join(path_entry, "compiler")
-        merge_source_files(Dir.glob(File.join(compiler_dir, "**", "*.cr")).sort, indexes, imports, flags) if Dir.exists?(compiler_dir)
+        merge_source_files(Dir.glob(Path[compiler_dir, "**", "*.cr"]).sort, indexes, imports, flags) if Dir.exists?(compiler_dir)
       end
       indexes.empty? ? nil : Index.merge(indexes).tap { |index| index.imports = imports }
     end
@@ -451,14 +453,13 @@ module Marmennill::Lightweight
       indexes = [] of Index
       imports = {} of String => Array(String)
       flags = Marmennill.default_crystal_flags.to_set
-      Crystal::CrystalPath.default_path_without_lib.split(Process::PATH_DELIMITER).each do |raw_entry|
-        path_entry = File.expand_path(raw_entry)
-        files = EARLY_SOURCE_FILES.map { |file| File.join(path_entry, file) }
+      Crystal::CrystalPath.expanded_paths(include_lib: false).each do |path_entry|
+        files = EARLY_SOURCE_FILES.map { |file| File.expand_path(file, path_entry) }
         %w(file json uri channel fiber/execution_context log socket string time).each do |directory|
-          files.concat(Dir.glob(File.join(path_entry, directory, "**", "*.cr")).sort)
+          files.concat(Dir.glob(Path[path_entry, directory, "**", "*.cr"]).sort)
         end
         if platform = Crystal::CrystalPath.new([path_entry]).entries[1]?
-          files.concat(Dir.glob(File.join(platform, "c", "*.cr")).sort)
+          files.concat(Dir.glob(Path[platform, "c", "*.cr"]).sort)
         end
         merge_source_files(files, indexes, imports, flags)
       end

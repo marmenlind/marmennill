@@ -22,7 +22,7 @@ end
 # and the per-file overlay on top.
 private def lightweight_query_for_repo_file(rel : String, source : String) : Marmennill::Lightweight::Query
   path = File.join(repo_root, rel)
-  project = Marmennill::Project.new(URI.parse("file://#{repo_root}"))
+  project = Marmennill::Project.new(Marmennill::Utils.parse_file_uri(repo_root))
   overlay = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
   Marmennill::Lightweight::Query.new(project.source_index.not_nil!, secondary: prelude_index, overlay: overlay)
 end

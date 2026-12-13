@@ -33,7 +33,7 @@ private def wait_for_file(path : String, timeout : Time::Span = 5.seconds) : Boo
 end
 
 private def open_snap_doc(workspace, path : String, text : String? = nil, version : Int32 = 1) : URI
-  uri = URI.parse("file://#{path}")
+  uri = Marmennill::Utils.parse_file_uri(path)
   body = text || File.read(path)
   workspace.open_document(LSP::DidOpenTextDocumentParams.new(
     text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: version, text: body)))
@@ -94,7 +94,7 @@ describe Marmennill::Lightweight::SnapshotCache do
 
     with_snap_project({"src/sample.cr" => sample_cr, "src/helper.cr" => helper_cr}) do |root, cache_dir|
       server1 = snap_test_server
-      ws1 = Marmennill::Workspace.new(server1, "file://#{root}")
+      ws1 = Marmennill::Workspace.new(server1, Marmennill::Utils.path_to_uri(root))
       project1 = ws1.projects.first
       project1.epoch = 7_u64
       uri = open_snap_doc(ws1, File.join(root, "src/sample.cr"), version: 42)
@@ -103,13 +103,13 @@ describe Marmennill::Lightweight::SnapshotCache do
       summary1.not_nil!.outcome.should eq(Marmennill::CompileOutcome::CompleteSemantic)
       original = project1.snapshot.not_nil!
       original.doc_versions[uri.to_s].version.should eq(42)
-      original.generation.dependency_versions[uri.decoded_path].should eq(42)
+      original.generation.dependency_versions[Marmennill::Utils.uri_to_path(uri)].should eq(42)
 
       cache_path = SnapCache.cache_path(root, project1.configuration, dir: cache_dir).not_nil!
       wait_for_file(cache_path).should be_true
 
       server2 = snap_test_server
-      ws2 = Marmennill::Workspace.new(server2, "file://#{root}")
+      ws2 = Marmennill::Workspace.new(server2, Marmennill::Utils.path_to_uri(root))
       project2 = ws2.projects.first
       project2.epoch = 2_u64
       kind = ws2.restore_cached_snapshot(server2, project2)
@@ -143,7 +143,7 @@ describe Marmennill::Lightweight::SnapshotCache do
       item.label.should eq("value() : Int32")
 
       open_snap_doc(ws2, File.join(root, "src/helper.cr"))
-      helper_uri = URI.parse("file://#{File.join(root, "src/helper.cr")}")
+      helper_uri = Marmennill::Utils.parse_file_uri(File.join(root, "src/helper.cr"))
       refs = ws2.references(server2, helper_uri, LSP::Position.new(line: 2, character: 8), include_declaration: true)
       refs.any? { |loc| loc.uri.ends_with?("src/sample.cr") && loc.range.start.line == 3 }.should be_true
     end
@@ -153,13 +153,13 @@ describe Marmennill::Lightweight::SnapshotCache do
     source = "struct Pair(K, V)\n  getter left : K\n  def initialize(@left : K, @right : V)\n  end\nend\n"
     with_snap_project({"src/sample.cr" => source}) do |root, _|
       server = snap_test_server
-      first = Marmennill::Workspace.new(server, "file://#{root}")
+      first = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
       uri = first.projects.first.entry_point?.not_nil!
       first.compile(server, uri, wants_doc: true).not_nil!.committed.should be_true
       first.shutdown
 
       controller = Marmennill::Controller.new(server, start: false)
-      controller.on_init(LSP::InitializeParams.from_json({rootUri: "file://#{root}", capabilities: {} of String => String}.to_json))
+      controller.on_init(LSP::InitializeParams.from_json({rootUri: Marmennill::Utils.path_to_uri(root), capabilities: {} of String => String}.to_json))
       controller.when_ready
       controller.on_notification(LSP::DidOpenNotification.new(params: LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source))))
@@ -196,9 +196,9 @@ describe Marmennill::Lightweight::SnapshotCache do
 
     with_snap_project({"src/sample.cr" => sample_cr, "src/helper.cr" => helper_v1}) do |root, _cache_dir|
       server1 = snap_test_server
-      ws1 = Marmennill::Workspace.new(server1, "file://#{root}")
+      ws1 = Marmennill::Workspace.new(server1, Marmennill::Utils.path_to_uri(root))
       sample_path = File.join(root, "src/sample.cr")
-      sample_uri = URI.parse("file://#{sample_path}")
+      sample_uri = Marmennill::Utils.parse_file_uri(sample_path)
       ws1.compile(server1, sample_uri, wants_doc: true).try(&.outcome).should eq(Marmennill::CompileOutcome::CompleteSemantic)
       cache_path = SnapCache.cache_path(root, ws1.projects.first.configuration).not_nil!
       wait_for_file(cache_path).should be_true
@@ -206,7 +206,7 @@ describe Marmennill::Lightweight::SnapshotCache do
       File.write(File.join(root, "src/helper.cr"), helper_v2)
 
       server2 = snap_test_server
-      ws2 = Marmennill::Workspace.new(server2, "file://#{root}")
+      ws2 = Marmennill::Workspace.new(server2, Marmennill::Utils.path_to_uri(root))
       project2 = ws2.projects.first
       ws2.restore_cached_snapshot(server2, project2).should eq(SnapCache::RestoreKind::WarmStale)
       project2.compile_fingerprint.should be_nil
@@ -221,7 +221,7 @@ describe Marmennill::Lightweight::SnapshotCache do
       ws2.shutdown
 
       server3 = snap_test_server
-      ws3 = Marmennill::Workspace.new(server3, "file://#{root}")
+      ws3 = Marmennill::Workspace.new(server3, Marmennill::Utils.path_to_uri(root))
       ws3.restore_cached_snapshot(server3, ws3.projects.first).should eq(SnapCache::RestoreKind::ExactHit)
     end
   end
@@ -232,14 +232,14 @@ describe Marmennill::Lightweight::SnapshotCache do
       CR
     with_snap_project({"src/sample.cr" => opaque_cr}) do |root, _cache_dir|
       server1 = snap_test_server
-      ws1 = Marmennill::Workspace.new(server1, "file://#{root}")
-      uri = URI.parse("file://#{File.join(root, "src/sample.cr")}")
+      ws1 = Marmennill::Workspace.new(server1, Marmennill::Utils.path_to_uri(root))
+      uri = Marmennill::Utils.parse_file_uri(File.join(root, "src/sample.cr"))
       ws1.compile(server1, uri, wants_doc: true)
       cache_path = SnapCache.cache_path(root, ws1.projects.first.configuration).not_nil!
       wait_for_file(cache_path).should be_true
 
       server2 = snap_test_server
-      ws2 = Marmennill::Workspace.new(server2, "file://#{root}")
+      ws2 = Marmennill::Workspace.new(server2, Marmennill::Utils.path_to_uri(root))
       ws2.restore_cached_snapshot(server2, ws2.projects.first).should eq(SnapCache::RestoreKind::WarmStale)
       ws2.projects.first.compile_fingerprint.should be_nil
     end
@@ -255,8 +255,8 @@ describe Marmennill::Lightweight::SnapshotCache do
       shard_lock: "version: 2.0\nshards: {}\n",
     ) do |root, cache_dir|
       server1 = snap_test_server
-      ws1 = Marmennill::Workspace.new(server1, "file://#{root}")
-      uri = URI.parse("file://#{File.join(root, "src/sample.cr")}")
+      ws1 = Marmennill::Workspace.new(server1, Marmennill::Utils.path_to_uri(root))
+      uri = Marmennill::Utils.parse_file_uri(File.join(root, "src/sample.cr"))
       ws1.compile(server1, uri, wants_doc: true)
       project1 = ws1.projects.first
       cache_path = SnapCache.cache_path(root, project1.configuration, dir: cache_dir).not_nil!
@@ -281,6 +281,13 @@ describe Marmennill::Lightweight::SnapshotCache do
 
       prev_cp = ENV["CRYSTAL_PATH"]?
       begin
+        # A compiler install may express the same stdlib path via bin/../src.
+        ENV["CRYSTAL_PATH"] = Crystal::CrystalPath.default_paths.map do |path|
+          path == "lib" ? path : File.join(path, "..", File.basename(path))
+        end.join(Process::PATH_DELIMITER)
+        SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).not_nil!.kind
+          .should eq(SnapCache::RestoreKind::ExactHit)
+
         ENV["CRYSTAL_PATH"] = "/nonexistent-crystal-path#{Process::PATH_DELIMITER}#{prev_cp || Crystal::CrystalPath.default_path}"
         SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
       ensure
@@ -304,7 +311,7 @@ describe Marmennill::Lightweight::SnapshotCache do
   it "validates the metadata independently of the checksum and rejects damaged envelopes" do
     with_snap_project({"src/sample.cr" => "puts 123\n"}) do |root, _|
       server = snap_test_server
-      workspace = Marmennill::Workspace.new(server, "file://#{root}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
       project = workspace.projects.first
       config = project.configuration
       workspace.compile(server, config.entry_point.not_nil!, wants_doc: true).not_nil!.committed.should be_true
@@ -390,22 +397,22 @@ describe Marmennill::Lightweight::SnapshotCache do
     sample_cr = "puts 123\n"
     with_snap_project({"src/sample.cr" => sample_cr}) do |root, _cache_dir|
       server1 = snap_test_server
-      ws1 = Marmennill::Workspace.new(server1, "file://#{root}")
-      uri = URI.parse("file://#{File.join(root, "src/sample.cr")}")
+      ws1 = Marmennill::Workspace.new(server1, Marmennill::Utils.path_to_uri(root))
+      uri = Marmennill::Utils.parse_file_uri(File.join(root, "src/sample.cr"))
       ws1.compile(server1, uri, wants_doc: true)
       cache_path = SnapCache.cache_path(root, ws1.projects.first.configuration).not_nil!
       wait_for_file(cache_path).should be_true
 
       server2 = snap_test_server
-      ws2 = Marmennill::Workspace.new(server2, "file://#{root}")
+      ws2 = Marmennill::Workspace.new(server2, Marmennill::Utils.path_to_uri(root))
       ws2.compile(server2, uri, wants_doc: true)
       existing = ws2.projects.first.snapshot.not_nil!
       ws2.restore_cached_snapshot(server2, ws2.projects.first).should be_nil
       ws2.projects.first.snapshot.same?(existing).should be_true
       ws2.shutdown
 
-      ws3 = Marmennill::Workspace.new(server2, "file://#{root}")
-      open_snap_doc(ws3, uri.decoded_path, "puts 456\n")
+      ws3 = Marmennill::Workspace.new(server2, Marmennill::Utils.path_to_uri(root))
+      open_snap_doc(ws3, Marmennill::Utils.uri_to_path(uri), "puts 456\n")
       ws3.restore_cached_snapshot(server2, ws3.projects.first).should eq(SnapCache::RestoreKind::WarmStale)
       ws3.projects.first.compile_fingerprint.should be_nil
       ws3.projects.first.call_diagnostics.should be_nil
@@ -428,8 +435,8 @@ describe Marmennill::Lightweight::SnapshotCache do
       end
 
       server = snap_test_server
-      ws = Marmennill::Workspace.new(server, "file://#{root}")
-      uri = URI.parse("file://#{File.join(root, "src/sample.cr")}")
+      ws = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      uri = Marmennill::Utils.parse_file_uri(File.join(root, "src/sample.cr"))
       ws.compile(server, uri, wants_doc: true)
       cache_path = SnapCache.cache_path(root, ws.projects.first.configuration, dir: cache_dir).not_nil!
       wait_for_file(cache_path).should be_true

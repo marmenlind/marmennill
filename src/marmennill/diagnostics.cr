@@ -28,7 +28,7 @@ class Marmennill::Diagnostics
   end
 
   def append(diagnostic : LSP::Diagnostic)
-    key = "file://#{diagnostic.source}"
+    key = Utils.path_to_uri(diagnostic.source.to_s)
     self.init_value(key)
     @diagnostics[key] << diagnostic
   end
@@ -78,12 +78,13 @@ class Marmennill::Diagnostics
         self.append(diagnostic)
         @syntax_diagnostics.add(diagnostic) if err.is_a?(Crystal::SyntaxException)
       else
+        range = LSP::Range.new(
+          start: LSP::Position.new(line: line - 1, character: column - 1),
+          end: LSP::Position.new(line: line - 1, character: column + size - 1),
+        )
         related_information << LSP::DiagnosticRelatedInformation.new(
-          line: line,
-          column: column,
-          size: size,
           message: err.message || "Unknown error.",
-          filename: source_file,
+          location: LSP::Location.new(uri: Utils.path_to_uri(source_file), range: range),
         )
       end
     }

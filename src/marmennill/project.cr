@@ -134,7 +134,7 @@ class Marmennill::Project
       return false unless generation == snapshot.detached_snapshot.generation
       return false unless generation.flags == flags
       if entry = entry_point?
-        return false unless generation.target == entry.decoded_path
+        return false unless generation.target == Utils.uri_to_path(entry)
       end
       if current = @snapshot
         return false if current.id >= snapshot.id
@@ -145,7 +145,7 @@ class Marmennill::Project
       graph = RequireGraph.new(default_lib_path, flags)
       graph.compiled(snapshot.compiled_requires)
       if previous = @startup_files
-        root = root_uri.decoded_path + "/"
+        root = Utils.directory_prefix(root_path)
         if previous != dependencies.select(&.starts_with?(root)).to_set
           @startup_members = nil
           @startup_files = nil
@@ -167,12 +167,12 @@ class Marmennill::Project
       unless snap.same?(@snapshot)
         graph = RequireGraph.new(default_lib_path, snap.try(&.generation.flags) || flags)
         graph.compiled(snap.compiled_requires) if snap
-        return graph.reachable(snap.try(&.generation.target) || entry_point?.try(&.decoded_path), document, sources, nil, prelude_imports)
+        return graph.reachable(snap.try(&.generation.target) || entry_point?.try { |uri| Utils.uri_to_path(uri) }, document, sources, nil, prelude_imports)
       end
       if sources.empty? && @require_graph.try(&.compiled?) && snap && snap.includes?(document)
         return snap.dependencies
       end
-      require_graph.reachable(entry_point?.try(&.decoded_path), document, sources, @source_index.try(&.requires), prelude_imports)
+      require_graph.reachable(entry_point?.try { |uri| Utils.uri_to_path(uri) }, document, sources, @source_index.try(&.requires), prelude_imports)
     end
   end
 
@@ -198,7 +198,7 @@ class Marmennill::Project
       new(program.recorded_requires.map { |edge| {edge.filename, edge.relative_to} },
         program.resolved_requires.dup, program.requires.to_a, program.source_digests.dup,
         program.has_opaque_macros, program.macro_env.dup, program.gc_version_probe,
-        program.crystal_path.entries.dup)
+        program.crystal_path.entries.map { |path| File.expand_path(path) })
     end
   end
 
@@ -239,13 +239,14 @@ class Marmennill::Project
       return false unless shard_yaml_sha256 && configuration == current
       return false unless entry = entry_point
       return false if path && !digests.has_key?(path)
-      return false unless digests.has_key?(entry.decoded_path)
+      return false unless digests.has_key?(Utils.uri_to_path(entry))
       return false unless @macro_env.all? { |key, value| ENV[key]? == value }
 
       if version = @gc_version_probe
         output = IO::Memory.new
         status = Process.run("pkg-config", ["bdw-gc", "--silence-errors", "--modversion"], output: output)
-        return false unless status.success? && output.to_s == version
+        # Match the prelude's fallback when bdw-gc.pc is unavailable.
+        return false unless (status.success? ? output.to_s : "0.0.0") == version
       end
 
       inputs_current?(path, contents)
@@ -284,7 +285,7 @@ class Marmennill::Project
   def apply_configuration(config : Configuration) : Configuration
     @lock.synchronize do
       if !@snapshot && (entry = config.entry_point)
-        @dependencies << entry.decoded_path
+        @dependencies << Utils.uri_to_path(entry)
       end
       @configuration = config
     end
@@ -307,12 +308,12 @@ class Marmennill::Project
   end
 
   def read_configuration : Configuration
-    manifest = File.read(Path[root_uri.decoded_path, "shard.yml"])
+    manifest = File.read(Path[root_path, "shard.yml"])
     yaml = YAML.parse(manifest)
     entry, kind = resolve_target(yaml)
     flags = (yaml.dig?("marmennill", "flags") || yaml.dig?("crystalline", "flags")).try(&.as_a.map(&.as_s)) || [] of String
     lock_digest = begin
-      Digest::SHA256.hexdigest(File.read(Path[root_uri.decoded_path, "shard.lock"]))
+      Digest::SHA256.hexdigest(File.read(Path[root_path, "shard.lock"]))
     rescue File::NotFoundError
       nil
     end
@@ -325,12 +326,12 @@ class Marmennill::Project
   private def resolve_target(yaml)
     name = yaml["name"].as_s
     main = (yaml.dig?("marmennill", "main") || yaml.dig?("crystalline", "main") || yaml.dig?("targets", name, "main")).try(&.as_s)
-    if main && File.file?(path = Path[root_uri.decoded_path, main])
-      return {URI.parse("file://#{URI.encode_path(path.to_s)}"), :target}
+    if main && File.file?(path = Path[root_path, main].normalize)
+      return {Utils.parse_file_uri(path.to_s), :target}
     elsif yaml.dig?("targets", name).nil?
       [name, name.tr("-", "_")].uniq.each do |candidate|
-        path = Path[root_uri.decoded_path, "src", "#{candidate}.cr"]
-        return {URI.parse("file://#{URI.encode_path(path.to_s)}"), :library_root} if File.file?(path)
+        path = Path[root_path, "src", "#{candidate}.cr"]
+        return {Utils.parse_file_uri(path.to_s), :library_root} if File.file?(path)
       end
     end
     {nil, :none}
@@ -354,7 +355,7 @@ class Marmennill::Project
       if @source_index_lock.synchronize { @source_index == snapshot }
         @lock.synchronize do
           @startup_members = bindings.bodies
-          @startup_files = bindings.required.select(&.starts_with?(root_uri.decoded_path + "/")).to_set
+          @startup_files = bindings.required.select(&.starts_with?(Utils.directory_prefix(root_path))).to_set
         end
       end
     end
@@ -405,20 +406,23 @@ class Marmennill::Project
 
   private def member_context(snapshot, changes, prelude)
     return unless entry = entry_point?
-    required = required_files(entry.decoded_path, changes, prelude.try(&.imports))
+    required = required_files(Utils.uri_to_path(entry), changes, prelude.try(&.imports))
     changes = changes.select { |file, _| required.includes?(file) } unless changes.empty?
     members = changes.empty? ? snapshot.members : Lightweight::MemberSources.new(snapshot.members.files.dup)
     indexes = changes.map do |file, source|
       Lightweight::Index.from_source(source, file, members: members) || return
     end
-    root = root_uri.decoded_path + "/"
+    root = Utils.directory_prefix(root_path)
     return if required.any? { |file| file.starts_with?(root) && !members.files.has_key?(file) }
     overlay = Lightweight::Index.merge(indexes) unless indexes.empty?
     query = Lightweight::Query.new(snapshot.index, overlay: overlay, secondary: prelude)
     Lightweight::MemberBindings.new(members, required, query)
   end
 
+  getter root_path : String
+
   def initialize(@root_uri)
+    @root_path = Utils.uri_to_path(@root_uri)
   end
 
   # Finds and returns an array of all projects in the workspace root.
@@ -426,7 +430,7 @@ class Marmennill::Project
     root_project = Project.new(workspace_root_uri)
     # First, check for a Marmennill project file.
     begin
-      path = Path[workspace_root_uri.decoded_path, "shard.yml"]
+      path = Path[root_project.root_path, "shard.yml"]
       shards_yaml = File.open(path) do |file|
         YAML.parse(file)
       end
@@ -440,8 +444,8 @@ class Marmennill::Project
           is_not_lib = has_shard_yml && path.parent != "lib"
 
           if is_directory && has_shard_yml && is_not_lib
-            normalized_path = Path[workspace_root_uri.decoded_path, path].normalize
-            acc << Project.new(URI.parse("file://#{normalized_path}"))
+            normalized_path = Path[root_project.root_path, path].normalize
+            acc << Project.new(Utils.parse_file_uri(normalized_path.to_s))
           else
             acc
           end
@@ -456,11 +460,12 @@ class Marmennill::Project
   end
 
   def distance_to_dependency(file_uri : URI, *, require_dependency = true) : Int32?
-    relative = Path[file_uri.decoded_path].relative_to?(root_uri.decoded_path)
+    path = Utils.uri_to_path(file_uri)
+    relative = Path[path].relative_to?(root_path)
     return nil if relative.nil?
 
     if require_dependency && dependencies.present?
-      return nil unless dependencies.includes?(file_uri.decoded_path)
+      return nil unless dependencies.includes?(path)
     elsif relative.parts.first? == ".."
       return nil
     end
@@ -470,7 +475,7 @@ class Marmennill::Project
 
   # Path to the shards "lib" path for this project.
   def default_lib_path
-    Path[@root_uri.decoded_path, "lib"].to_s
+    Path[root_path, "lib"].to_s
   end
 
   # Parses every project source file (src/ + lib/) into a single index.
@@ -478,7 +483,7 @@ class Marmennill::Project
   # enough to complete receivers like `workspace` before the first compile.
   private def build_source_index(build_flags : Set(String)) : SourceIndex?
     files = [] of String
-    root = @root_uri.decoded_path
+    root = root_path
 
     src_dir = Path[root, "src"]
     files.concat(Dir.glob(Path[src_dir, "**", "*.cr"]).sort) if Dir.exists?(src_dir)

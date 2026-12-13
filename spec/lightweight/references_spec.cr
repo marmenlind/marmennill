@@ -58,17 +58,17 @@ describe Marmennill::Lightweight::References do
     dir = File.join(Dir.tempdir, "marmennill_select_refs_#{Random::Secure.hex(6)}")
     FileUtils.mkdir_p(File.join(dir, "src"))
     begin
-      declarations_uri = URI.parse("file://#{dir}/src/declarations.cr")
-      calls_uri = URI.parse("file://#{dir}/src/main.cr")
-      compiled_uri = URI.parse("file://#{dir}/src/compiled.cr")
-      extra_uri = URI.parse("file://#{dir}/src/nested/extra.cr")
+      declarations_uri = Marmennill::Utils.parse_file_uri(File.join(dir, "src", "declarations.cr"))
+      calls_uri = Marmennill::Utils.parse_file_uri(File.join(dir, "src", "main.cr"))
+      compiled_uri = Marmennill::Utils.parse_file_uri(File.join(dir, "src", "compiled.cr"))
+      extra_uri = Marmennill::Utils.parse_file_uri(File.join(dir, "src", "nested", "extra.cr"))
       File.write(File.join(dir, "shard.yml"), "name: select_refs\ntargets:\n  select_refs:\n    main: src/main.cr\n")
-      File.write(declarations_uri.decoded_path, declarations)
-      File.write(calls_uri.decoded_path, calls)
-      File.write(compiled_uri.decoded_path, compiled)
+      File.write(Marmennill::Utils.uri_to_path(declarations_uri), declarations)
+      File.write(Marmennill::Utils.uri_to_path(calls_uri), calls)
+      File.write(Marmennill::Utils.uri_to_path(compiled_uri), compiled)
       Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(dir))
       [{declarations_uri, declarations}, {calls_uri, calls}].each do |uri, source|
         workspace.open_document(LSP::DidOpenTextDocumentParams.new(
           text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source),
@@ -98,7 +98,7 @@ describe Marmennill::Lightweight::References do
       checks.call
       project = workspace.projects.first
       compile_reference_fixture(workspace, server, calls_uri, project)
-      project.detached_snapshot.not_nil!.resolved_edges.any? { |edge| edge.from_file == compiled_uri.decoded_path && edge.target.name == "renamed_select_probe" }.should be_true
+      project.detached_snapshot.not_nil!.resolved_edges.any? { |edge| edge.from_file == Marmennill::Utils.uri_to_path(compiled_uri) && edge.target.name == "renamed_select_probe" }.should be_true
       checks.call
 
       change = ->(source : String, version : Int32) do
@@ -111,17 +111,17 @@ describe Marmennill::Lightweight::References do
       check.call(declaration, declaration, live_calls.map { |uri, line, col| {uri, line + 1, col} } + [compiled_call])
       change.call(calls, 3)
 
-      FileUtils.mkdir_p(File.dirname(extra_uri.decoded_path))
-      File.write(extra_uri.decoded_path, compiled.sub("./declarations", "../declarations"))
+      FileUtils.mkdir_p(File.dirname(Marmennill::Utils.uri_to_path(extra_uri)))
+      File.write(Marmennill::Utils.uri_to_path(extra_uri), compiled.sub("./declarations", "../declarations"))
       check.call(declaration, declaration, live_calls + [compiled_call, {extra_uri, 4, 11}])
-      File.delete(extra_uri.decoded_path)
+      File.delete(Marmennill::Utils.uri_to_path(extra_uri))
       check.call(declaration, declaration, live_calls + [compiled_call])
 
-      File.write(compiled_uri.decoded_path, compiled.sub("LiveProbe", "OtherProbe"))
+      File.write(Marmennill::Utils.uri_to_path(compiled_uri), compiled.sub("LiveProbe", "OtherProbe"))
       check.call(declaration, declaration, live_calls)
       check.call(other_declaration, other_declaration, [{calls_uri, 9, 11}, compiled_call])
 
-      File.write(compiled_uri.decoded_path, "\n" + compiled)
+      File.write(Marmennill::Utils.uri_to_path(compiled_uri), "\n" + compiled)
       check.call(declaration, declaration, live_calls + [{compiled_uri, 5, 11}])
 
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
@@ -133,7 +133,7 @@ describe Marmennill::Lightweight::References do
       ))
       check.call(declaration, declaration, live_calls + [{compiled_uri, 5, 11}])
 
-      File.delete(compiled_uri.decoded_path)
+      File.delete(Marmennill::Utils.uri_to_path(compiled_uri))
       check.call(declaration, declaration, live_calls)
     ensure
       FileUtils.rm_rf(dir)
@@ -175,15 +175,15 @@ describe Marmennill::Lightweight::References do
     dir = File.join(Dir.tempdir, "marmennill_alias_refs_#{Random::Secure.hex(6)}")
     FileUtils.mkdir_p(File.join(dir, "src"))
     begin
-      east = URI.parse("file://#{dir}/src/east.cr")
-      west = URI.parse("file://#{dir}/src/main.cr")
+      east = Marmennill::Utils.parse_file_uri(File.join(dir, "src", "east.cr"))
+      west = Marmennill::Utils.parse_file_uri(File.join(dir, "src", "main.cr"))
       File.write(File.join(dir, "shard.yml"), "name: alias_refs\ntargets:\n  alias_refs:\n    main: src/main.cr\n")
-      File.write(east.decoded_path, declarations)
-      File.write(west.decoded_path, uses)
+      File.write(Marmennill::Utils.uri_to_path(east), declarations)
+      File.write(Marmennill::Utils.uri_to_path(west), uses)
 
       Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(dir))
       project = workspace.projects.first
       { {east, declarations}, {west, uses} }.each do |uri, source|
         workspace.open_document(LSP::DidOpenTextDocumentParams.new(
@@ -243,10 +243,10 @@ describe Marmennill::Lightweight::References do
     end
     CRYSTAL
 
-    file = "/tmp/refs_lex_test.cr"
+    file = File.join(Dir.tempdir, "refs_lex_test_#{Random::Secure.hex(6)}.cr")
     File.write(file, src)
     begin
-      uri = URI.parse("file://#{file}")
+      uri = Marmennill::Utils.parse_file_uri(file)
       idx = Marmennill::Lightweight::Index.from_source(src, file).not_nil!
       query = Marmennill::Lightweight::Query.new(idx)
       lines = src.lines(chomp: false)
@@ -299,8 +299,8 @@ describe Marmennill::Lightweight::References do
     dir = File.join(Dir.tempdir, "marmennill_refs_#{Random::Secure.hex(6)}")
     FileUtils.mkdir_p(File.join(dir, "src"))
     begin
-      f_models = File.join(dir, "src/models.cr")
-      f_caller = File.join(dir, "src/caller.cr")
+      f_models = File.join(dir, "src", "models.cr")
+      f_caller = File.join(dir, "src", "caller.cr")
       File.write(f_models, src_models)
       File.write(f_caller, src_caller)
 
@@ -315,13 +315,13 @@ describe Marmennill::Lightweight::References do
 
       files_map = {f_models => src_models, f_caller => src_caller}
       u_only = Marmennill::Lightweight::References.references(
-        src_models, URI.parse("file://#{f_models}"), read_line, read_col, query, nil, files_map, include_declaration: false, fallback_files: files_map
+        src_models, Marmennill::Utils.parse_file_uri(f_models), read_line, read_col, query, nil, files_map, include_declaration: false, fallback_files: files_map
       )
       u_only.size.should eq(1)
       u_only.first.range.start.line.should eq(read_line)
 
       u_and_d = Marmennill::Lightweight::References.references(
-        src_models, URI.parse("file://#{f_models}"), read_line, read_col, query, nil, files_map, include_declaration: true, fallback_files: files_map
+        src_models, Marmennill::Utils.parse_file_uri(f_models), read_line, read_col, query, nil, files_map, include_declaration: true, fallback_files: files_map
       )
       u_and_d.size.should eq(2)
       u_and_d.map(&.range.start.line).sort.should eq([init_line, read_line].sort)
@@ -331,14 +331,14 @@ describe Marmennill::Lightweight::References do
       call_line = lines_c.index(&.includes?("ep.label")).not_nil!
       call_col = lines_c[call_line].index("label").not_nil!
       m_refs = Marmennill::Lightweight::References.references(
-        src_caller, URI.parse("file://#{f_caller}"), call_line, call_col, query, nil, files_map, include_declaration: true, fallback_files: files_map
+        src_caller, Marmennill::Utils.parse_file_uri(f_caller), call_line, call_col, query, nil, files_map, include_declaration: true, fallback_files: files_map
       )
       m_refs.size.should eq(2)
 
       # Cancellation aborts cleanly
       ex = expect_raises(LSP::Exception) do
         Marmennill::Lightweight::References.references(
-          src_caller, URI.parse("file://#{f_caller}"), call_line, call_col, query, nil, files_map,
+          src_caller, Marmennill::Utils.parse_file_uri(f_caller), call_line, call_col, query, nil, files_map,
           include_declaration: true, cancelled: -> { true }, fallback_files: files_map
         )
       end
@@ -370,12 +370,12 @@ describe Marmennill::Lightweight::References do
     FileUtils.mkdir_p(File.join(dir, "src"))
     begin
       File.write(File.join(dir, "shard.yml"), "name: pool_lib\n")
-      file = File.join(dir, "src/pool.cr")
+      file = File.join(dir, "src", "pool.cr")
       File.write(file, source)
       Marmennill::EnvironmentConfig.run
       server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-      workspace = Marmennill::Workspace.new(server, "file://#{dir}")
-      uri = URI.parse("file://#{file}")
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(dir))
+      uri = Marmennill::Utils.parse_file_uri(file)
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source),
       ))

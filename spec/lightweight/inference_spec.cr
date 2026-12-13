@@ -15,7 +15,7 @@ private def build_lightweight_index(source : String)
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
     result = Marmennill::Analysis.compile(
       server,
-      URI.parse("file://#{path}"),
+      Marmennill::Utils.parse_file_uri(path),
       lib_path: File.join(Dir.current, "lib"),
       top_level: true,
       ignore_diagnostics: true,
@@ -37,7 +37,7 @@ end
 
 private def expect_seeded_receiver(source : String, receiver : String, method : String, types : Array(String))
   uri = URI.parse("file:///tmp/seeded_receiver.cr")
-  index = Marmennill::Lightweight::Index.from_source(source, uri.decoded_path).not_nil!
+  index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(uri)).not_nil!
   query = Marmennill::Lightweight::Query.new(index)
   lines = source.lines
   line = lines.index!(&.includes?("#{receiver}.#{method}"))

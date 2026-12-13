@@ -31,9 +31,14 @@ end
 describe Marmennill::WorkerClient do
   it "isolates macro stdin, stdout and a large stderr burst while streaming a full snapshot" do
     with_gate3a(<<-'CR') do |client, req|
-      {% input = `cat` %}
+      {% if flag?(:win32) %}
+        {% input = system("powershell.exe -NoProfile -NonInteractive -Command \"[Console]::In.ReadToEnd()\"") %}
+        {% burst = system("powershell.exe -NoProfile -NonInteractive -Command \"[Console]::Error.Write('stderr-burst' * 100000)\"") %}
+      {% else %}
+        {% input = `cat` %}
+        {% burst = system("yes stderr-burst | head -c 1200000 >&2") %}
+      {% end %}
       {% noise = system("echo NOISY_STDOUT") %}
-      {% burst = system("yes stderr-burst | head -c 1200000 >&2") %}
       {% puts "DIRECT_STDOUT" %}
       class GateWorker
       end
@@ -85,7 +90,7 @@ describe Marmennill::WorkerClient do
       result.error.should be_nil
       result.outcome.should eq(Outcome::RecoverableSourceErrors)
       result.snapshot.should be_nil
-      uri = "file://#{req.target_path}"
+      uri = Marmennill::Utils.path_to_uri(req.target_path)
       result.diagnostics[uri].should_not be_empty
       result.diagnostics.semantic_diagnostics(uri).should be_empty
     end
@@ -116,7 +121,7 @@ describe Marmennill::WorkerClient do
         result = client.run(req)
         result.error.should be_nil
         result.outcome.should eq(Outcome::CompleteSemantic)
-        File.read(marker).starts_with?(File.join(client.gen_dir.not_nil!, "cache") + "/").should be_true
+        File.read(marker).starts_with?(File.join(client.gen_dir.not_nil!, "cache", "")).should be_true
         Dir.children(parent).should be_empty
         Dir.exists?(client.gen_dir.not_nil!).should be_false
       ensure

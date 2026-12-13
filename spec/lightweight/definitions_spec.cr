@@ -3,8 +3,12 @@ require "../../src/marmennill/requires"
 require "../../src/marmennill/main"
 require "../../src/marmennill/lightweight/definitions"
 
+private def definition_uri(filename : String)
+  Marmennill::Utils.parse_file_uri(File.join(Dir.tempdir, filename))
+end
+
 private def build_definition_query(source : String, file_uri : URI, *, secondary : Marmennill::Lightweight::Index? = nil)
-  index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path)
+  index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(file_uri))
   raise "expected syntax index" unless index
   Marmennill::Lightweight::Query.new(index, secondary: secondary)
 end
@@ -18,7 +22,7 @@ private def build_program_definition_query(source : String)
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
     result = Marmennill::Analysis.compile(
       server,
-      URI.parse("file://#{path}"),
+      Marmennill::Utils.parse_file_uri(path),
       lib_path: File.join(Dir.current, "lib"),
       top_level: true,
       ignore_diagnostics: true,
@@ -34,7 +38,7 @@ private def each_definition_query(source : String, uri : URI, *, secondary : Mar
   yield build_definition_query(source, uri, secondary: secondary)
   Marmennill::EnvironmentConfig.run
   server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-  input = Crystal::Compiler::Source.new(uri.decoded_path, source)
+  input = Crystal::Compiler::Source.new(Marmennill::Utils.uri_to_path(uri), source)
   result = Marmennill::Analysis.compile(server, [input], top_level: top_level, ignore_diagnostics: true).not_nil!
   summary = Marmennill::Lightweight::Summary.from_result(result) unless top_level
   yield Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.from_program(result.program), summary: summary)
@@ -42,7 +46,7 @@ end
 
 private def definition_ranges(source, uri, row, name, query)
   column = source.lines[row].index!(name)
-  targets, _ = Marmennill::Lightweight::Definitions.definitions_and_reason(source, uri, row, column, query, filename: uri.decoded_path)
+  targets, _ = Marmennill::Lightweight::Definitions.definitions_and_reason(source, uri, row, column, query, filename: Marmennill::Utils.uri_to_path(uri))
   raise "expected definition for #{name} on line #{row + 1}" unless targets
   targets.map do |target|
     range = target.range
@@ -76,11 +80,11 @@ describe Marmennill::Lightweight::Definitions do
       handler.next = ReplyHandler.new
       handler.call_next(HTTP::Server::Context.new(HTTP::Request.new("GET", "/"), HTTP::Server::Response.new(IO::Memory.new)))
       CRYSTAL
-    uri = URI.parse("file:///tmp/reply_handler.cr")
+    uri = definition_uri("reply_handler.cr")
     prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     context = prelude.types["HTTP::Server::Context"].location.not_nil!.original_filename.not_nil!
     each_definition_query(source, uri, secondary: prelude, top_level: false) do |query|
-      definition_ranges(source, uri, 6, "response", query).should eq([{"file://#{URI.encode_path(context)}", 10, 4, 10, 10}])
+      definition_ranges(source, uri, 6, "response", query).should eq([{Marmennill::Utils.path_to_uri(context), 10, 4, 10, 10}])
       definition_ranges(source, uri, 16, "response", query).should eq([{uri.to_s, 12, 2, 12, 10}])
       definition_ranges(source, uri, 17, "display_name", query).should eq([{uri.to_s, 13, 2, 13, 8}])
     end
@@ -112,7 +116,7 @@ describe Marmennill::Lightweight::Definitions do
 
       Worker.new.run
       CRYSTAL
-    uri = URI.parse("file:///tmp/default_argument.cr")
+    uri = definition_uri("default_argument.cr")
     supplied = source.sub("payload = Actual.new", "payload").sub("Worker.new.run", "Worker.new.run(Actual.new)")
     {source, supplied}.each do |fixture|
       each_definition_query(fixture, uri, top_level: false) do |query|
@@ -142,7 +146,7 @@ describe Marmennill::Lightweight::Definitions do
       Entry.new("1")
       LabeledEntry.new(1, "a")
       CRYSTAL
-    uri = URI.parse("file:///tmp/entries.cr")
+    uri = definition_uri("entries.cr")
     each_definition_query(source, uri) do |query|
       numeric = [{uri.to_s, 1, 6, 1, 16}]
       text = [{uri.to_s, 4, 6, 4, 16}]
@@ -192,7 +196,7 @@ describe Marmennill::Lightweight::Definitions do
       GlobalShipping.status
       Package.tracking
       CRYSTAL
-    uri = URI.parse("file:///tmp/shipping.cr")
+    uri = definition_uri("shipping.cr")
     each_definition_query(source, uri) do |query|
       definition_ranges(source, uri, 21, "status", query).should eq([{uri.to_s, 15, 11, 15, 17}])
       definition_ranges(source, uri, 22, "tracking", query).should eq([{uri.to_s, 19, 2, 19, 10}])
@@ -232,7 +236,7 @@ describe Marmennill::Lightweight::Definitions do
       Shipment.new.status
       Shipment.new.tracking
       CRYSTAL
-    uri = URI.parse("file:///tmp/shipment.cr")
+    uri = definition_uri("shipment.cr")
     each_definition_query(source, uri) do |query|
       definition_ranges(source, uri, 26, "status", query).should eq([{uri.to_s, 20, 6, 20, 12}])
       definition_ranges(source, uri, 27, "tracking", query).should eq([{uri.to_s, 24, 2, 24, 10}])
@@ -268,8 +272,8 @@ describe Marmennill::Lightweight::Definitions do
       Courier.badge_mode
       Dispatcher.badge_mode
       CRYSTAL
-    uri = URI.parse("file:///tmp/dispatch.cr")
-    models_uri = URI.parse("file:///tmp/dispatch%20models.cr")
+    uri = definition_uri("dispatch.cr")
+    models_uri = definition_uri("dispatch models.cr")
     each_definition_query(models, models_uri) do |query|
       left = {models_uri.to_s, 8, 2, 8, 12}
       right = {models_uri.to_s, 11, 4, 11, 14}
@@ -300,7 +304,7 @@ describe Marmennill::Lightweight::Definitions do
       generated.first_alpha
       generated.second_beta
       CRYSTAL
-    uri = URI.parse("file:///tmp/generated_loop_methods.cr")
+    uri = definition_uri("generated_loop_methods.cr")
     lines = source.lines
     first_def = lines.index! { |line| line.includes?("def first_") }
     second_def = lines.index! { |line| line.includes?("def second_") }
@@ -333,7 +337,7 @@ describe Marmennill::Lightweight::Definitions do
       parcel.old_label
       parcel.old_label(1)
       CRYSTAL
-    uri = URI.parse("file:///tmp/parcel.cr")
+    uri = definition_uri("parcel.cr")
     each_definition_query(source, uri) do |query|
       definition_ranges(source, uri, 13, "old_label", query).should eq([{uri.to_s, 9, 6, 9, 15}])
       definition_ranges(source, uri, 14, "old_label", query).should eq([{uri.to_s, 7, 2, 7, 11}])
@@ -356,7 +360,7 @@ describe Marmennill::Lightweight::Definitions do
       scanner.parse("one")
       scanner.parse(1)
       CRYSTAL
-    uri = URI.parse("file:///tmp/scanner.cr")
+    uri = definition_uri("scanner.cr")
     each_definition_query(source, uri) do |query|
       definition_ranges(source, uri, 11, "parse", query).should eq([{uri.to_s, 7, 6, 7, 11}])
       definition_ranges(source, uri, 12, "parse", query).should eq([{uri.to_s, 6, 2, 6, 7}])
@@ -386,7 +390,7 @@ describe Marmennill::Lightweight::Definitions do
       recorder.fast(code: 1)
       recorder.slow(code: 2) { |channel| channel }
       CRYSTAL
-    uri = URI.parse("file:///tmp/recorder.cr")
+    uri = definition_uri("recorder.cr")
     each_definition_query(source, uri) do |query|
       definition_ranges(source, uri, 18, "fast", query).should eq([{uri.to_s, 5, 2, 5, 6}])
       definition_ranges(source, uri, 19, "slow", query).should eq([{uri.to_s, 5, 2, 5, 6}])
@@ -408,19 +412,21 @@ describe Marmennill::Lightweight::Definitions do
     anonymous = regular.sub("Regular", "Anonymous")
     source = "def read(item : Generated | Anonymous | Regular)\n  item.get_hit!\nend"
     index = Marmennill::Lightweight::Index.merge([
-      Marmennill::Lightweight::Index.from_source(generated, "/tmp/macro template.cr").not_nil!,
+      Marmennill::Lightweight::Index.from_source(generated, File.join(Dir.tempdir, "macro template.cr")).not_nil!,
       Marmennill::Lightweight::Index.from_source(anonymous).not_nil!,
-      Marmennill::Lightweight::Index.from_source(regular, "/tmp/regular.cr").not_nil!,
+      Marmennill::Lightweight::Index.from_source(regular, File.join(Dir.tempdir, "regular.cr")).not_nil!,
     ])
     File.tempfile("macro-index") do |file|
+      # Windows cannot atomically replace an open destination.
+      file.close
       Marmennill::Lightweight::PreludeIndex.save_to_cache_for_test(index, file.path)
       cached = Marmennill::Lightweight::PreludeIndex.load_from_cache_for_test(file.path).not_nil!
       {index, cached}.each do |snapshot|
         query = Marmennill::Lightweight::Query.new(snapshot)
-        hits = Marmennill::Lightweight::Definitions.definitions(source, URI.parse("file:///tmp/read.cr"), 1, 7, query)
+        hits = Marmennill::Lightweight::Definitions.definitions(source, definition_uri("read.cr"), 1, 7, query)
         hits.try(&.map { |loc| {loc.uri, loc.range.start.line, loc.range.start.character, loc.range.end.line, loc.range.end.character} }.sort).should eq([
-          {"file:///tmp/macro%20template.cr", 4, 10, 4, 28},
-          {"file:///tmp/regular.cr", 1, 6, 1, 14},
+          {definition_uri("macro template.cr").to_s, 4, 10, 4, 28},
+          {definition_uri("regular.cr").to_s, 1, 6, 1, 14},
         ])
       end
     ensure
@@ -470,7 +476,7 @@ describe Marmennill::Lightweight::Definitions do
     expected.each_with_index do |(token, path), i|
       line = i + 10
       column = source.lines[line].index!(token)
-      hits, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, URI.parse("file://#{file}"), line, column, query)
+      hits, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, Marmennill::Utils.parse_file_uri(file), line, column, query)
       hits = hits || fail("#{source.lines[line]}: #{reason}")
       hits.map(&.uri).uniq.size.should eq(1)
       hits.first.uri.ends_with?(path).should be_true
@@ -493,11 +499,11 @@ describe Marmennill::Lightweight::Definitions do
       end
     CRYSTAL
     [{1, "select"}, {4, "non_blocking_select"}].each do |line, name|
-      hits, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, URI.parse("file:///tmp/select.cr"), line, source.lines[line].index!("select"), query)
+      hits, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, definition_uri("select.cr"), line, source.lines[line].index!("select"), query)
       hits = hits || fail("#{name}: #{reason}")
       hits.size.should eq(1)
       location = hits.first
-      File.read_lines(URI.parse(location.uri).decoded_path)[location.range.start.line].should contain("def self.#{name}(ops : Indexable")
+      File.read_lines(Marmennill::Utils.uri_to_path(location.uri))[location.range.start.line].should contain("def self.#{name}(ops : Indexable")
     end
   end
 
@@ -518,7 +524,7 @@ describe Marmennill::Lightweight::Definitions do
         end
       end
     CRYSTAL
-    uri = URI.parse("file:///tmp/locals.cr")
+    uri = definition_uri("locals.cr")
     lines = source.lines
     query = build_definition_query(source, uri)
     {
@@ -566,8 +572,8 @@ describe Marmennill::Lightweight::Definitions do
       nil.try { "unreachable" }
       Subscriber.new.try { |ticket| ticket }
     CRYSTAL
-    uri = URI.parse("file:///tmp/customer.cr")
-    index = Marmennill::Lightweight::Index.from_source(source, uri.path).not_nil!
+    uri = definition_uri("customer.cr")
+    index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(uri)).not_nil!
     early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     [Marmennill::Lightweight::Query.new(index, secondary: early), build_program_definition_query(source)].each do |query|
       nil_target = {"nil.cr", 100}
@@ -603,8 +609,8 @@ describe Marmennill::Lightweight::Definitions do
       puts Outer.value
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/standalone.cr")
-    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    file_uri = definition_uri("standalone.cr")
+    source_index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     old_index = Marmennill::Lightweight::Index.from_source("Log = 0\nmodule Outer\n  Log = 0\nend", "/tmp/old.cr").not_nil!
     queries = [
       Marmennill::Lightweight::Query.new(source_index),
@@ -633,7 +639,7 @@ describe Marmennill::Lightweight::Definitions do
       puts Clazz
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/standalone.cr")
+    file_uri = definition_uri("standalone.cr")
     query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.includes?("puts Clazz") }
@@ -655,8 +661,8 @@ describe Marmennill::Lightweight::Definitions do
       def accept(value : Widget?)
       end
     CRYSTAL
-    file_uri = URI.parse("file:///tmp/reopened-widget.cr")
-    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    file_uri = definition_uri("reopened-widget.cr")
+    source_index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     compiled_index = build_program_definition_query(source)
     {Marmennill::Lightweight::Query.new(source_index), compiled_index}.each do |query|
       lines = source.lines(chomp: false)
@@ -681,7 +687,7 @@ describe Marmennill::Lightweight::Definitions do
       puts Clazz.new.method1(num: 42)
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/standalone.cr")
+    file_uri = definition_uri("standalone.cr")
     query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.includes?("Clazz.new.method1") }
@@ -701,7 +707,7 @@ describe Marmennill::Lightweight::Definitions do
       helper
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/standalone.cr")
+    file_uri = definition_uri("standalone.cr")
     query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.strip == "helper" }
@@ -740,8 +746,8 @@ describe Marmennill::Lightweight::Definitions do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/standalone.cr")
-    index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    file_uri = definition_uri("standalone.cr")
+    index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     cold_query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
 
@@ -778,7 +784,7 @@ describe Marmennill::Lightweight::Definitions do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/standalone.cr")
+    file_uri = definition_uri("standalone.cr")
     query = build_program_definition_query(source)
     lines = source.lines(chomp: false)
 
@@ -818,7 +824,7 @@ describe Marmennill::Lightweight::Definitions do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/standalone.cr")
+    file_uri = definition_uri("standalone.cr")
     query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.strip == "Inner.new" }
@@ -843,7 +849,7 @@ describe Marmennill::Lightweight::Definitions do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/standalone.cr")
+    file_uri = definition_uri("standalone.cr")
     query = build_definition_query(source, file_uri)
 
     lines = source.lines(chomp: false)
@@ -866,7 +872,7 @@ describe Marmennill::Lightweight::Definitions do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/standalone.cr")
+    file_uri = definition_uri("standalone.cr")
     query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.strip == "workspace" }
@@ -890,7 +896,7 @@ describe Marmennill::Lightweight::Definitions do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/standalone.cr")
+    file_uri = definition_uri("standalone.cr")
     query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
     line_number = lines.index! { |line| line.strip == "@service" }
@@ -909,7 +915,7 @@ describe Marmennill::Lightweight::Definitions do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/standalone.cr")
+    file_uri = definition_uri("standalone.cr")
     query = build_definition_query(source, file_uri)
 
     lines = source.lines(chomp: false)
@@ -980,7 +986,7 @@ describe Marmennill::Lightweight::Definitions do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/operators.cr")
+    file_uri = definition_uri("operators.cr")
     query = build_definition_query(source, file_uri)
     lines = source.lines(chomp: false)
 
@@ -1032,8 +1038,8 @@ describe Marmennill::Lightweight::Definitions do
     Marmennill::Lightweight::Definitions.definitions(source, file_uri, untyped_line, lines[untyped_line].index("+").not_nil!, query).should be_nil
 
     dirty_source = source.sub(/class Child < Parent\n\s*end/, "class Child < Parent\n  def +(other : Int32) : self\n    self\n  end\nend")
-    base_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
-    overlay_index = Marmennill::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
+    base_index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
+    overlay_index = Marmennill::Lightweight::Index.from_source(dirty_source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     dirty_query = Marmennill::Lightweight::Query.new(base_index, overlay: overlay_index)
     dirty_lines = dirty_source.lines(chomp: false)
     child_override = dirty_lines.index!(parent_plus + 1) { |line| line.includes?("def +(other : Int32)") }
@@ -1078,8 +1084,8 @@ describe Marmennill::Lightweight::Definitions do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/stdlib_ops.cr")
-    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    file_uri = definition_uri("stdlib_ops.cr")
+    source_index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     query = Marmennill::Lightweight::Query.new(source_index, secondary: early_index)
     lines = source.lines(chomp: false)
 
@@ -1126,10 +1132,10 @@ describe Marmennill::Lightweight::Definitions do
       end
       CRYSTAL
     Marmennill::EnvironmentConfig.run
-    uri = URI.parse("file:///tmp/writer_operators.cr")
+    uri = definition_uri("writer_operators.cr")
     prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     io_file = prelude.types["IO"].location.not_nil!.original_filename.not_nil!
-    io_operator = {"file://#{URI.encode_path(io_file)}", 177, 6, 177, 8}
+    io_operator = {Marmennill::Utils.path_to_uri(io_file), 177, 6, 177, 8}
 
     each_definition_query(source, uri, secondary: prelude) do |query|
       definition_ranges(source, uri, 2, "<<", query).should eq([io_operator])
@@ -1172,11 +1178,11 @@ describe Marmennill::Lightweight::Definitions do
       end
       CRYSTAL
     Marmennill::EnvironmentConfig.run
-    uri = URI.parse("file:///tmp/block_writer.cr")
+    uri = definition_uri("block_writer.cr")
     prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     array_file = prelude.types["Array(T)"].location.not_nil!.original_filename.not_nil!
     each_definition_query(source, uri, secondary: prelude) do |query|
-      definition_ranges(source, uri, 19, "<<", query).should eq([{"file://#{URI.encode_path(array_file)}", 408, 6, 408, 8}])
+      definition_ranges(source, uri, 19, "<<", query).should eq([{Marmennill::Utils.path_to_uri(array_file), 408, 6, 408, 8}])
     end
   end
 
@@ -1213,7 +1219,7 @@ describe Marmennill::Lightweight::Definitions do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/constant_calls.cr")
+    file_uri = definition_uri("constant_calls.cr")
     lines = source.lines(chomp: false)
     product_run = lines.index! { |line| line.includes?("def run : String") }
     builder_run = lines.index!(product_run + 1) { |line| line.includes?("def run : String") }
@@ -1221,7 +1227,7 @@ describe Marmennill::Lightweight::Definitions do
     count_to_s_line = lines.index! { |line| line.includes?("COUNT.to_s") }
     count_plus_line = lines.index! { |line| line.includes?("COUNT + 1") }
 
-    cold_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    cold_index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     cold_query = Marmennill::Lightweight::Query.new(cold_index, secondary: early_index)
     cold_result = Marmennill::Lightweight::Definitions.definitions(source, file_uri, result_line, lines[result_line].index("run").not_nil!, cold_query)
     if cold_result
@@ -1237,11 +1243,11 @@ describe Marmennill::Lightweight::Definitions do
       cold_plus.each { |loc| loc.uri.should_not end_with("/string.cr") }
     end
 
-    compiled_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    compiled_index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     compiled_index.types["App::RESULT"].parent_types << "Product"
     compiled_index.types["App::COUNT"].parent_types << "Int32"
     dirty_source = source + "\n"
-    overlay_index = Marmennill::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
+    overlay_index = Marmennill::Lightweight::Index.from_source(dirty_source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     dirty_query = Marmennill::Lightweight::Query.new(compiled_index, overlay: overlay_index, secondary: early_index)
 
     result_locs = Marmennill::Lightweight::Definitions.definitions(dirty_source, file_uri, result_line, lines[result_line].index("run").not_nil!, dirty_query)
@@ -1265,7 +1271,7 @@ describe "indexed call dispatch" do
   it "resolves cross-file inherited overloads, aliases and shorthand receivers" do
     directory = File.expand_path("../fixtures/inherited_dispatch", __DIR__)
     path = File.join(directory, "main.cr")
-    uri = URI.parse("file://#{path}")
+    uri = Marmennill::Utils.parse_file_uri(path)
     output = IO::Memory.new
     Process.run("crystal", ["run", path], output: output).success?.should be_true
     output.to_s.lines.should eq(%w(plain2 block2 named plain2 block3 entry entry entry entry entry 42 first1 last first3 plain2 block2 12 plain2 key))
@@ -1324,11 +1330,11 @@ describe "indexed call dispatch" do
   it "resolves bracket, block and iterator calls through the cold prelude" do
     path = File.expand_path("../fixtures/inherited_dispatch/stdlib.cr", __DIR__)
     source = File.read(path)
-    uri = URI.parse("file://#{path}")
+    uri = Marmennill::Utils.parse_file_uri(path)
     output = IO::Memory.new
     Process.run("crystal", ["run", path], output: output).success?.should be_true
     output.to_s.lines.should eq(%w(one two item item locked locked one one))
-    index = Marmennill::Lightweight::Index.from_source(source, uri.path).not_nil!
+    index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(uri)).not_nil!
     early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     query = Marmennill::Lightweight::Query.new(index, secondary: early)
     bracket = source.lines[12].index!('[')
@@ -1455,9 +1461,9 @@ describe "indexed call dispatch" do
       Child.new.from_explicit_self
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/exact_vs_virtual.cr")
+    file_uri = definition_uri("exact_vs_virtual.cr")
     lines = source.lines
-    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    source_index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     queries = [
       Marmennill::Lightweight::Query.new(source_index, secondary: early),
@@ -1524,8 +1530,8 @@ describe "indexed call dispatch" do
         joined.label
       end
     CRYSTAL
-    uri = URI.parse("file:///tmp/joined_receiver.cr")
-    index = Marmennill::Lightweight::Index.from_source(source, uri.decoded_path).not_nil!
+    uri = definition_uri("joined_receiver.cr")
+    index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(uri)).not_nil!
     query = Marmennill::Lightweight::Query.new(index)
     lines = source.lines
     definitions = lines.each_index.select { |line| lines[line].includes?("def label") }.to_a
@@ -1663,9 +1669,9 @@ describe "indexed call dispatch" do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/virtual_dispatch.cr")
+    file_uri = definition_uri("virtual_dispatch.cr")
     lines = source.lines
-    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    source_index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     queries = [
       Marmennill::Lightweight::Query.new(source_index, secondary: early),
@@ -1739,15 +1745,15 @@ describe "indexed call dispatch" do
       end
     CRYSTAL
 
-    file_uri = URI.parse("file:///tmp/mixin_self_call.cr")
+    file_uri = definition_uri("mixin_self_call.cr")
     lines = source.lines
     not_found_def = lines.index! { |l| l.includes?("private def not_found") }
     not_found_call = lines.index! { |l| l.includes?(%(not_found("missing"))) }
     raise_call = lines.index! { |l| l.includes?(%(raise "empty")) }
 
-    source_index = Marmennill::Lightweight::Index.from_source(source, file_uri.decoded_path).not_nil!
+    source_index = Marmennill::Lightweight::Index.from_source(source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     dirty_source = source + "\n"
-    overlay_index = Marmennill::Lightweight::Index.from_source(dirty_source, file_uri.decoded_path).not_nil!
+    overlay_index = Marmennill::Lightweight::Index.from_source(dirty_source, Marmennill::Utils.uri_to_path(file_uri)).not_nil!
     early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
 
     [
@@ -1804,7 +1810,7 @@ describe "indexed call dispatch" do
       end
     CRYSTAL
     file = "/tmp/overload_and_flow.cr"
-    uri = URI.parse("file://#{file}")
+    uri = Marmennill::Utils.parse_file_uri(file)
     index = Marmennill::Lightweight::Index.from_source(source, file).not_nil!
     query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
     lines = source.lines
@@ -1821,12 +1827,12 @@ describe "indexed call dispatch" do
     push_line = lines.index!(&.includes?("items.push(1)"))
     push_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, push_line, lines[push_line].index!("push"), query).not_nil!
     push_locs.size.should eq(1)
-    File.read_lines(URI.parse(push_locs.first.uri).decoded_path)[push_locs.first.range.start.line].should contain("def push(value : T)")
+    File.read_lines(Marmennill::Utils.uri_to_path(push_locs.first.uri))[push_locs.first.range.start.line].should contain("def push(value : T)")
 
     sleep_line = lines.index!(&.includes?("sleep(self.class.delay)"))
     sleep_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, sleep_line, lines[sleep_line].index!("sleep"), query).not_nil!
     sleep_locs.size.should eq(1)
-    File.read_lines(URI.parse(sleep_locs.first.uri).decoded_path)[sleep_locs.first.range.start.line].should contain("Time::Span")
+    File.read_lines(Marmennill::Utils.uri_to_path(sleep_locs.first.uri))[sleep_locs.first.range.start.line].should contain("Time::Span")
 
     plus_line = lines.index!(&.includes?("1_i64 + self.class.delay"))
     plus_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, plus_line, lines[plus_line].index!("+"), query).not_nil!

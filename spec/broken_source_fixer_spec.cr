@@ -25,11 +25,16 @@ SITES = [
 
 def it_fixes(from, to, file = __FILE__, line = __LINE__)
   it(file: file, line: line) do
-    Marmennill::BrokenSourceFixer.fix(from).should eq(to)
+    Marmennill::BrokenSourceFixer.fix(from).should eq(to.gsub("\r\n", "\n"))
   end
 end
 
 describe Marmennill::BrokenSourceFixer do
+  it "repairs a trailing dot in CRLF input without leaving a carriage return" do
+    source = "def demo\r\n  value.\r\nend\r\n"
+    Marmennill::BrokenSourceFixer.fix(source).should eq("def demo\n  value.placeholder\nend")
+  end
+
   it "repairs a member prefix when the removed call leaves multiline arguments" do
     source = <<-CRYSTAL
       def write(target)

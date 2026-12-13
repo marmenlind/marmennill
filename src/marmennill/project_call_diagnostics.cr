@@ -223,7 +223,7 @@ class Marmennill::ProjectCallDiagnostics
     sources = {} of String => String
     sources[file] = source if source
     siblings.each { |other_path, other_text, _| sources[other_path] = other_text }
-    diagnostics = Diagnostics.new(sources: sources.empty? ? nil : sources, clamp_disk: false).init_value("file://#{file}")
+    diagnostics = Diagnostics.new(sources: sources.empty? ? nil : sources, clamp_disk: false).init_value(Utils.path_to_uri(file))
 
     if current.same_context?(original) && !current.calls.empty? && current.calls.size <= MAX_CALLS
       changed_names = Set(String).new
@@ -289,7 +289,7 @@ class Marmennill::ProjectCallDiagnostics
       end
     end
 
-    Result.new(diagnostics["file://#{file}"], checked)
+    Result.new(diagnostics[Utils.path_to_uri(file)], checked)
   rescue Crystal::SyntaxException
     nil
   end

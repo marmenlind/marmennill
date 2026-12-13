@@ -21,7 +21,7 @@ describe "yielded receivers" do
   it "binds each input in the selected declaration and follows forwarded yields across snapshots and edits" do
     path = File.expand_path("../fixtures/yielded_receivers.cr", __DIR__)
     source = File.read(path)
-    uri = URI.parse("file://#{path}")
+    uri = Marmennill::Utils.parse_file_uri(path)
     output = IO::Memory.new
     Process.run("crystal", ["run", path], output: output).success?.should be_true
     output.to_s.lines.should eq(%w(fine broad broad fine broad fine URI::Params::Builder String::Builder))

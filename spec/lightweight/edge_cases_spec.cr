@@ -146,7 +146,7 @@ describe "lightweight edge cases" do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?(".fi") }
     line = lines[line_number]
-    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.chomp.size, nil)
     context.should_not be_nil
 
     items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
@@ -167,7 +167,7 @@ describe "lightweight edge cases" do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?(".to_") }
     line = lines[line_number]
-    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.chomp.size, nil)
     context.should_not be_nil
 
     items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
@@ -188,7 +188,7 @@ describe "lightweight edge cases" do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?("walker.ca") }
     line = lines[line_number]
-    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.chomp.size, nil)
     context.should_not be_nil
 
     items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
@@ -220,7 +220,7 @@ describe "lightweight edge cases" do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.strip == "node.na" }
     line = lines[line_number]
-    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.chomp.size, nil)
     context.should_not be_nil
 
     items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)
@@ -239,7 +239,7 @@ describe "lightweight edge cases" do
     lines = source.lines(chomp: false)
     line_number = lines.index! { |item| item.includes?(".fi") }
     line = lines[line_number]
-    context = Marmennill::CompletionContext.detect(line, line.size - 1, nil)
+    context = Marmennill::CompletionContext.detect(line, line.chomp.size, nil)
     context.should_not be_nil
 
     items = Marmennill::Lightweight::Completion.complete(source, line_number, context.not_nil!, query)

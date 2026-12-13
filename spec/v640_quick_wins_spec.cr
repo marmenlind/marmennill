@@ -52,8 +52,8 @@ private def with_quick_project(source = "puts 42\n", &)
   path = File.join(root, "src/example.cr")
   File.write(path, source)
   server = quick_server(false)
-  workspace = Marmennill::Workspace.new(server, "file://#{root}")
-  uri = URI.parse("file://#{path}")
+  workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+  uri = Marmennill::Utils.parse_file_uri(path)
   workspace.open_document(LSP::DidOpenTextDocumentParams.new(
     text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source)))
   params = LSP::DidSaveTextDocumentParams.new(text_document: LSP::TextDocumentIdentifier.new(uri: uri.to_s))
@@ -199,6 +199,7 @@ describe Marmennill::CompileOutcome do
     server = quick_server(false)
     {
       {"/v640.cr", "puts 1", false, Marmennill::CompileOutcome::CompleteSemantic},
+      {"/v640.cr", "lib ProbeLib\n  fun probe(flag : Int32)\nend\nProbeLib.probe(true)", false, Marmennill::CompileOutcome::CompleteSemantic},
       {"/v640.cr", "1.no_such_method", false, Marmennill::CompileOutcome::RecoverableSourceErrors},
       {"/v640.cr", "puts 1", true, Marmennill::CompileOutcome::IncompleteAnalysis},
       {"/v640-injected-fault.cr", "puts 1", false, Marmennill::CompileOutcome::InternalFailure},
@@ -222,12 +223,12 @@ describe Marmennill::Workspace do
       calls = project.call_diagnostics.not_nil!
       key = uri.to_s
       store = workspace.diagnostic_store_for_test
-      report = LSP::Diagnostic.new(1, 1, 1, "saved", uri.decoded_path)
+      report = LSP::Diagnostic.new(1, 1, 1, "saved", Marmennill::Utils.uri_to_path(uri))
       store.set_saved_compiler(key, [report])
       store.set_syntax(key, [report])
       store.set_local_proved(key, [report], track: true)
       store.set_overlay_compiler(key, [report], 1_u64, 1)
-      params.text = File.read(uri.decoded_path)
+      params.text = File.read(Marmennill::Utils.uri_to_path(uri))
       workspace.handle_save(server, params).should be_false
       project.call_diagnostics.should be(calls)
       store.saved_compiler(key).should eq([report])
@@ -236,7 +237,7 @@ describe Marmennill::Workspace do
       store.clear_overlay_compiler(key).should be_false
 
       params.text = "puts 43\n"
-      File.write(uri.decoded_path, params.text)
+      File.write(Marmennill::Utils.uri_to_path(uri), params.text)
       workspace.handle_save(server, params).should be_true
       workspace.opened_documents[key].unsaved?.should be_false
       project.call_diagnostics.should be_nil
@@ -254,8 +255,8 @@ describe Marmennill::Workspace do
       File.write(File.join(root, "src/handlers/one.cr"), "ONE = 2\n")
       workspace.handle_save(server, params).should be_true
       workspace.compile(server, uri).should_not be_nil
-      params.text = File.read(uri.decoded_path)
-      File.write(uri.decoded_path, "puts 3\n")
+      params.text = File.read(Marmennill::Utils.uri_to_path(uri))
+      File.write(Marmennill::Utils.uri_to_path(uri), "puts 3\n")
       workspace.handle_save(server, params).should be_true
       workspace.opened_documents[uri.to_s].unsaved?.should be_true
     end
@@ -298,7 +299,7 @@ describe Marmennill::Workspace do
   end
 
   it "marks macro commands opaque and recompiles even when the sources match" do
-    ["{{ `printf 42` }}", %({{ run("./writer.cr") }})].each do |source|
+    ["{{ `echo 42` }}", %({{ run("./writer.cr") }})].each do |source|
       with_quick_project(source) do |workspace, server, uri, params, root|
         File.write(File.join(root, "src/writer.cr"), "puts 42\n")
         workspace.compile(server, uri).should_not be_nil

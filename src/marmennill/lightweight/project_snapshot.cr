@@ -42,7 +42,7 @@ module Marmennill::Lightweight
                    @search_paths = [] of String, @doc_versions = {} of String => DiagnosticStore::DocumentVersion,
                    @resolutions = Resolutions.new, *, prepare_parent_caches : Bool = true)
       @resolutions = @resolutions.map { |name, from, paths| {name, from, paths.dup} }
-      @search_paths = @search_paths.dup
+      @search_paths = @search_paths.map { |path| File.expand_path(path) }
       @doc_versions = @doc_versions.dup
       @generation = @generation.clone
       @dependencies = @dependencies.dup
@@ -85,13 +85,12 @@ module Marmennill::Lightweight
 
     private def prepare_watched_source_digests
       temp_root = File.expand_path(Dir.tempdir)
-      temp_prefix = temp_root.ends_with?(File::SEPARATOR) ? temp_root : "#{temp_root}#{File::SEPARATOR}"
+      temp_prefix = Utils.directory_prefix(temp_root)
       target = File.expand_path(@generation.target)
-      stdlib_prefixes = @search_paths.compact_map do |dir|
-        expanded = File.expand_path(dir)
+      stdlib_prefixes = @search_paths.compact_map do |expanded|
         next unless File.file?(File.join(expanded, "prelude.cr"))
         next if expanded == temp_root || expanded.starts_with?(temp_prefix)
-        prefix = expanded.ends_with?(File::SEPARATOR) ? expanded : "#{expanded}#{File::SEPARATOR}"
+        prefix = Utils.directory_prefix(expanded)
         next if target.starts_with?(prefix)
         prefix
       end
@@ -167,7 +166,7 @@ module Marmennill::Lightweight
       versions = {} of String => Int32
       closure = Digest::SHA256.hexdigest do |digest|
         dependencies.to_a.sort.each do |path|
-          if doc = dispatch.doc_versions["file://#{path}"]?
+          if doc = dispatch.doc_versions[Utils.path_to_uri(path)]?
             versions[path] = doc.version || 0
           end
           digest.update(path)

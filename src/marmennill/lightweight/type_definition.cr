@@ -400,7 +400,7 @@ module Marmennill::Lightweight
       end
       spans.each do |span|
         unless lines_cache.has_key?(span.file)
-          source = span.file == @file_uri.decoded_path ? @source : @read_source.try(&.call(span.file))
+          source = span.file == Utils.uri_to_path(@file_uri) ? @source : @read_source.try(&.call(span.file))
           if source
             lines_cache[span.file] = source.lines
           elsif !File.file?(span.file)

@@ -19,8 +19,8 @@ module Marmennill::Lightweight
 
     def initialize(@index : Index, @root_path : String, @query : String)
       # Anchored with a separator: `/proj-app` must not match the root `/proj`.
-      @root_prefix = root_path.chomp('/') + "/"
-      @dependency_path = File.join(root_path, "lib") + "/"
+      @root_prefix = Utils.directory_prefix(root_path)
+      @dependency_path = File.join(root_path, "lib", "")
       @needle = query.downcase
     end
 
@@ -73,7 +73,7 @@ module Marmennill::Lightweight
         name: name,
         kind: type_kind(type_info.kind),
         deprecated: nil,
-        location: LSP::Location.new(uri: file_uri(filename), range: range),
+        location: LSP::Location.new(uri: Utils.path_to_uri(filename), range: range),
         container_name: container_name(type_info.name),
       )
     end
@@ -89,7 +89,7 @@ module Marmennill::Lightweight
         name: name,
         kind: kind || (name == "initialize" ? LSP::SymbolKind::Constructor : LSP::SymbolKind::Method),
         deprecated: nil,
-        location: LSP::Location.new(uri: file_uri(filename), range: range),
+        location: LSP::Location.new(uri: Utils.path_to_uri(filename), range: range),
         container_name: owner_label,
       )
     end
@@ -110,10 +110,6 @@ module Marmennill::Lightweight
       return unless filename = location.original_filename
 
       filename if filename.starts_with?(@root_prefix) && !filename.starts_with?(@dependency_path)
-    end
-
-    private def file_uri(filename : String) : String
-      "file://#{URI.encode_path(filename)}"
     end
 
     private def file_lines(filename : String) : Array(String)
