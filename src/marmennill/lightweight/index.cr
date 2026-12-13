@@ -234,16 +234,23 @@ module Marmennill::Lightweight
   record IvarInitializer, type_name : String, in_initialize : Bool, positional : Int32? = nil, keywords : Array(String)? = nil
 
   module NamedMethods
-    getter methods = [] of MethodInfo
+    @methods = [] of MethodInfo
+    @deferred_methods : SnapshotCodec::Deferred(Array(MethodInfo))?
     @methods_by_name : Hash(String, Array(MethodInfo))? = nil
 
+    def methods
+      return @methods unless pending = @deferred_methods
+      pending.get { |list| @methods_by_name = list.group_by(&.name) unless list.empty? }
+    end
+
     def prepare_method_lookup : Nil
-      @methods_by_name = @methods.group_by(&.name) unless @methods.empty?
+      @methods_by_name = methods.group_by(&.name) unless methods.empty?
     end
 
     def methods_named(name : String) : Array(MethodInfo)
-      return [] of MethodInfo if @methods.empty?
-      (@methods_by_name ||= @methods.group_by(&.name))[name]? || [] of MethodInfo
+      list = methods
+      return [] of MethodInfo if list.empty?
+      (@methods_by_name ||= list.group_by(&.name))[name]? || [] of MethodInfo
     end
   end
 
@@ -286,7 +293,8 @@ module Marmennill::Lightweight
     end
 
     protected def duplicate_collections!
-      @methods = @methods.dup
+      @methods = methods.dup
+      @deferred_methods = nil
       @methods_by_name = nil
       @subtypes = @subtypes.dup
       @parent_types = @parent_types.dup
@@ -340,7 +348,7 @@ module Marmennill::Lightweight
       @ivar_initializers.try(&.each_key { |name| yield name }) unless class_var
       @unverified_ivars.try(&.each { |name| yield name if name.starts_with?("@@") == class_var })
       if include_readers
-        @methods.each do |method|
+        methods.each do |method|
           yield method.backing_ivar.not_nil! if method.class_method == class_var && method.backing_ivar
         end
       end

@@ -95,7 +95,7 @@ module Marmennill::Lightweight::SnapshotCache
     io = IO::Memory.new(bytes)
     reader = SnapshotCodec::Reader.new(io)
     meta = reader.read(DiskMeta)
-    raise ArgumentError.new("Trailing snapshot meta data") unless io.pos == io.size
+    reader.finish("Trailing snapshot meta data")
     meta
   end
 
@@ -214,7 +214,9 @@ module Marmennill::Lightweight::SnapshotCache
           info = file.info
           max_bytes = HEADER_SIZE + MAX_META_BYTES + MAX_SNAPSHOT_BYTES
           return {info, Bytes.empty} unless info.size.in?(HEADER_SIZE..max_bytes)
-          bytes = Bytes.new(info.size.to_i)
+          # read_fully fills the entire private buffer or raises. Avoid
+          # zero-filling a second copy of the snapshot's worth of bytes.
+          bytes = Bytes.new(GC.malloc_atomic(info.size).as(UInt8*), info.size.to_i)
           file.read_fully(bytes)
           {info, bytes}
         end
@@ -295,6 +297,7 @@ module Marmennill::Lightweight::SnapshotCache
       override_id: snapshot_id,
       override_epoch: epoch,
       clear_doc_versions: true,
+      defer_tables: true,
     )
     return unless consistent?(snapshot, entry, config, meta.fingerprint_data)
 

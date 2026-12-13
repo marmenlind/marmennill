@@ -144,8 +144,9 @@ module Marmennill
 
     def self.decode(bytes : Bytes, type : T.class) : T forall T
       io = IO::Memory.new(bytes)
-      value = Lightweight::SnapshotCodec::Reader.new(io).read(T)
-      raise ArgumentError.new("Trailing worker data") unless io.pos == io.size
+      reader = Lightweight::SnapshotCodec::Reader.new(io)
+      value = reader.read(T)
+      reader.finish("Trailing worker data")
       value
     end
 

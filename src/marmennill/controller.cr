@@ -24,19 +24,27 @@ class Marmennill::Controller
   end
 
   def when_ready : Nil
+    workspace.begin_startup_restore
     spawn do
-      # Ensure the disk-cached stdlib index is available for single-file
-      # queries issued before the project index exists: instant on cache
-      # hits, generated in the background on the first run.
-      Marmennill::Lightweight::PreludeIndex.ensure_loaded(scheduler: workspace.scheduler)
-
       # Restore every project before a cold dependency pass can occupy the worker.
       startup = workspace.projects.map do |project|
         {project, workspace.restore_cached_snapshot(@server, project)}
       end
 
+      # Let requests woken by publication run before spawning a refresh worker.
+      Fiber.yield
+      next if workspace.shutting_down?
+      prelude_ready = Lightweight::PreludeIndex.ensure_loaded(scheduler: workspace.scheduler)
       startup.each do |project, restored|
-        workspace.recalculate_dependencies(@server, project) unless restored || project.snapshot
+        if restored && project.library_mode?
+          # Only library templates need source witnesses on a clean full snapshot.
+          Analysis.run_background do
+            prelude_ready.receive?
+            project.prepare_member_bindings unless workspace.shutting_down?
+          end
+        elsif !restored && !project.snapshot
+          workspace.recalculate_dependencies(@server, project)
+        end
       end
 
       startup.each do |project, restored|
@@ -47,6 +55,13 @@ class Marmennill::Controller
         end
       end
     end
+  end
+
+  private def navigation_uri(raw, cancelled)
+    uri = URI.parse(raw)
+    workspace.await_startup_restore(uri)
+    check_cancelled(cancelled)
+    uri
   end
 
   private def check_cancelled(cancelled : -> Bool)
@@ -95,24 +110,19 @@ class Marmennill::Controller
         }
       }
     when LSP::HoverRequest
-      check_cancelled(cancelled)
-      file_uri = URI.parse message.params.text_document.uri
+      file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.hover(@server, file_uri, message.params.position)
     when LSP::DefinitionRequest
-      check_cancelled(cancelled)
-      file_uri = URI.parse message.params.text_document.uri
+      file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.definitions(@server, file_uri, message.params.position)
     when LSP::TypeDefinitionRequest
-      check_cancelled(cancelled)
-      file_uri = URI.parse message.params.text_document.uri
+      file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.type_definitions(@server, file_uri, message.params.position, cancelled: cancelled)
     when LSP::ReferencesRequest
-      check_cancelled(cancelled)
-      file_uri = URI.parse message.params.text_document.uri
+      file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.references(@server, file_uri, message.params.position, include_declaration: message.params.context.include_declaration, cancelled: cancelled)
     when LSP::CompletionRequest
-      check_cancelled(cancelled)
-      file_uri = URI.parse message.params.text_document.uri
+      file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.completion(@server, file_uri, message.params.position, message.params.context.try &.trigger_character)
     when LSP::DocumentSymbolsRequest
       @documents_lock.synchronize do
@@ -152,10 +162,10 @@ class Marmennill::Controller
         workspace.document_highlights(file_uri, message.params.position)
       end
     when LSP::SignatureHelpRequest
-      check_cancelled(cancelled)
-      file_uri = URI.parse message.params.text_document.uri
+      file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.signature_help(file_uri, message.params.position)
     when LSP::WorkspaceSymbolRequest
+      workspace.await_startup_restore
       check_cancelled(cancelled)
       workspace.workspace_symbols(message.params.query)
     else

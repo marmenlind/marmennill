@@ -149,6 +149,30 @@ describe Marmennill::Lightweight::SnapshotCache do
     end
   end
 
+  it "serves an immediate library hover from a restored generation, including uninstantiated fields" do
+    source = "struct Pair(K, V)\n  getter left : K\n  def initialize(@left : K, @right : V)\n  end\nend\n"
+    with_snap_project({"src/sample.cr" => source}) do |root, _|
+      server = snap_test_server
+      first = Marmennill::Workspace.new(server, "file://#{root}")
+      uri = first.projects.first.entry_point?.not_nil!
+      first.compile(server, uri, wants_doc: true).not_nil!.committed.should be_true
+      first.shutdown
+
+      controller = Marmennill::Controller.new(server, start: false)
+      controller.on_init(LSP::InitializeParams.from_json({rootUri: "file://#{root}", capabilities: {} of String => String}.to_json))
+      controller.when_ready
+      controller.on_notification(LSP::DidOpenNotification.new(params: LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source))))
+      request = LSP::HoverRequest.from_json({jsonrpc: "2.0", method: "textDocument/hover", id: 2,
+                                             params: {textDocument: {uri: uri.to_s}, position: {line: 2, character: 19}}}.to_json)
+      hover = controller.on_request(request).as(LSP::Hover)
+      hover.contents.as(LSP::MarkupContent).value.should contain("@left : K")
+      controller.workspace.projects.first.compile_fingerprint.should_not be_nil
+    ensure
+      controller.try(&.on_shutdown)
+    end
+  end
+
   it "boots warm-stale after an external file edit without serving stale sites and refreshes cache on compile" do
     sample_cr = <<-CR
       require "./helper"
@@ -294,6 +318,28 @@ describe Marmennill::Lightweight::SnapshotCache do
       blob = saved[SnapCache::HEADER_SIZE + meta_size..]
       load = -> { SnapCache.load(root, config, epoch: 0_u64) }
       snapshot = project.snapshot.not_nil!
+
+      # A deferred decode must reproduce every field, including tables
+      # which normal navigation may never touch.
+      lazy_copy = Marmennill::Lightweight::ProjectSnapshot.deserialize(IO::Memory.new(blob), defer_tables: true)
+      output = IO::Memory.new
+      lazy_copy.serialize(output)
+      output.to_slice.should eq(blob)
+
+      # Re-sign structurally invalid data to check validation inside the
+      # deferred tables before any part of the snapshot can be published.
+      tables = snapshot.serialized_stats.tables
+      summary_start = %w(header strings generation dependencies index).sum { |name| tables[name].bytes }.to_i
+      sites_start = summary_start + tables["summary"].bytes.to_i
+      symbols_start = sites_start + tables["compiled_sites"].bytes.to_i + tables["call_diagnostics"].bytes.to_i
+      # First summary value's name reference, site table count, symbol kind.
+      {summary_start + 8, sites_start, symbols_start + 4}.each do |offset|
+        damaged = blob.dup
+        damaged[offset, 4].fill(0xff_u8)
+        write_snap_entry(path, meta, damaged)
+        load.call.should be_nil
+        File.exists?(path).should be_false
+      end
 
       {
         meta.copy_with(crystal_version: "other"),

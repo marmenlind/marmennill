@@ -1131,7 +1131,7 @@ module Marmennill::Lightweight
     def method_body(definition : Crystal::Def, filename : String?, owner : String? = nil) : Summary::MethodBody?
       return unless filename
       if !@overlay && (summary = @summary) && (site = MethodSite.for(definition, filename))
-        if body = summary.method_bodies[site]?
+        if body = summary.method_body(site)
           return body
         end
       end
@@ -1143,7 +1143,7 @@ module Marmennill::Lightweight
     def summary_method_arguments(definition : Crystal::Def, filename : String?) : Summary::MethodBody?
       return unless filename && @overlay && (summary = @summary)
       if site = MethodSite.for(definition, filename)
-        summary.method_bodies[site]?
+        summary.method_body(site)
       end
     end
 
@@ -1234,8 +1234,8 @@ module Marmennill::Lightweight
     private def all_type_names : Array(String)
       @all_type_names_cache ||= begin
         names = [] of String
-        each_type_source do |types|
-          types.each_key { |name| names << name }
+        each_type_layer do |layer|
+          layer.each_type_name { |name| names << name }
         end
         names.uniq!
       end
@@ -1780,10 +1780,6 @@ module Marmennill::Lightweight
       if summary = @summary
         yield summary
       end
-    end
-
-    private def each_type_source(&)
-      each_type_layer { |layer| yield layer.types }
     end
 
     private def specialize_method(method : MethodInfo, owner_name : String, mapping : Hash(String, String)) : MethodInfo

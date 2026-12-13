@@ -18,13 +18,23 @@ module Marmennill::Lightweight
       @by_target = {} of DetachedSymbolId => Array(Int32)
       @by_site = {} of {String, Int32, Int32} => Array(Int32)
 
+      @indexed = false
+      @lock = Mutex.new
+
       def initialize(@edges : Array(CompiledEdge), @sources : Hash(String, String))
         @edges = @edges.dup
         @sources = @sources.dup
-        @edges.each_with_index do |edge, i|
-          site = {edge.from_file, edge.from_span.start_line, edge.from_span.start_col}
-          (@by_target[edge.target] ||= [] of Int32) << i
-          (@by_site[site] ||= [] of Int32) << i
+      end
+
+      private def ensure_indexed
+        @lock.synchronize do
+          return if @indexed
+          @edges.each_with_index do |edge, i|
+            site = {edge.from_file, edge.from_span.start_line, edge.from_span.start_col}
+            (@by_target[edge.target] ||= [] of Int32) << i
+            (@by_site[site] ||= [] of Int32) << i
+          end
+          @indexed = true
         end
       end
 
@@ -44,10 +54,12 @@ module Marmennill::Lightweight
       end
 
       def each_for_target(id, &)
+        ensure_indexed
         @by_target[id]?.try &.each { |i| yield @edges[i] }
       end
 
       def targets_at(file, line, col)
+        ensure_indexed
         @by_site[{file, line, col}]?.try &.map { |i| @edges[i].target }
       end
     end

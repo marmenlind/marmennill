@@ -91,6 +91,38 @@ module Marmennill::Lightweight::SnapshotCodec
     end
   end
 
+  # A disk entry owns its buffer and string pool. Keep validated portions
+  # of that buffer for infrequently used tables. Never share a cursor or
+  # carry the startup cancellation token into subsequent requests.
+  class Deferred(T)
+    @value : T?
+    @lock = Mutex.new
+
+    def initialize(@bytes : Bytes, @strings : Array(String))
+    end
+
+    def self.read_snapshot(reader)
+      reader.defer(T)
+    end
+
+    def get : T
+      get { }
+    end
+
+    def get(&) : T
+      @lock.synchronize do
+        @value ||= begin
+          reader = Reader.new(@bytes, @strings)
+          value = reader.read(T)
+          reader.finish("Trailing snapshot table data")
+          value.prepare_method_lookup if value.responds_to?(:prepare_method_lookup)
+          yield value
+          value
+        end
+      end
+    end
+  end
+
   class Reader
     MAX_STRING_POOL_BYTES = 32_u32 * 1024 * 1024
     MAX_STRING_COUNT      = 2_000_000_u32
@@ -110,11 +142,28 @@ module Marmennill::Lightweight::SnapshotCodec
       return if @yield_countdown > 0
       @yield_countdown = 1024_i32
       raise CancelledError.new if @cancel.try(&.closed?)
-      Fiber.yield
+      Fiber.yield if @io
     end
 
-    def initialize(@io : IO, @cancel : Channel(Nil)? = nil)
-      raise ArgumentError.new("Invalid project snapshot header") unless @io.read_string(MAGIC.bytesize) == MAGIC
+    # All disk and worker snapshots are already buffered. Decode primitives
+    # directly from the slice instead of making an IO call for every byte.
+    @buffer = Bytes.empty
+    @stream : IO?
+    @pos = 0
+    @io : IO?
+    getter? deferred = false
+
+    def initialize(@buffer : Bytes, @strings : Array(String))
+    end
+
+    def initialize(@io : IO, @cancel : Channel(Nil)? = nil, *, @deferred : Bool = false)
+      if memory = @io.as?(IO::Memory)
+        @buffer = memory.peek
+      else
+        raise ArgumentError.new("Deferred tables require a memory buffer") if @deferred
+        @stream = @io
+      end
+      raise ArgumentError.new("Invalid project snapshot header") unless read_string(MAGIC.bytesize) == MAGIC
       size = read(UInt32)
       raise ArgumentError.new("Snapshot pool too large") if size > MAX_STRING_POOL_BYTES
       offset = 0_u32
@@ -122,17 +171,77 @@ module Marmennill::Lightweight::SnapshotCodec
         raise ArgumentError.new("Invalid snapshot pool") if @strings.size >= MAX_STRING_COUNT || size - offset < 4
         length = read(UInt32)
         raise ArgumentError.new("Invalid string pool length") if length > size - offset - 4
-        @strings << @io.read_string(length.to_i)
+        @strings << read_string(length.to_i)
         offset += 4_u32 + length
         cooperative_tick
       end
+    end
+
+    @[AlwaysInline]
+    private def take(size)
+      pos = @pos
+      raise IO::EOFError.new if size > @buffer.size - pos
+      @pos = pos + size
+      @buffer.to_unsafe + pos.to_i64
+    end
+
+    private def read_string(size)
+      if stream = @stream
+        return stream.read_string(size)
+      end
+      String.new(take(size), size)
+    end
+
+    def finish(message : String)
+      return if @stream
+      raise ArgumentError.new(message) unless @pos == @buffer.size
+      @io.try(&.skip(@pos))
+    end
+
+    def defer(type : T.class) : Deferred(T) forall T
+      start = @pos
+      validate(type)
+      Deferred(T).new(@buffer[start, @pos - start], @strings)
+    end
+
+    # Traverse the same field schema as read, checking every flag, enum,
+    # string reference, length and collection limit before publication.
+    def validate(type : T.class) : Nil forall T
+      {% if T.nilable? %}
+        validate({{T.union_types.reject { |t| t == Nil }.first}}) if read(Bool)
+      {% elsif T == Bool || T < Enum || T == String %}
+        read(T)
+      {% elsif T <= Int %}
+        take(sizeof(T))
+      {% elsif T == Crystal::Location %}
+        validate(String?)
+        validate(Int32)
+        validate(Int32)
+      {% elsif T < Array || T < Set || T < Hash %}
+        count.times do
+          cooperative_tick
+          {% for member in T.type_vars %}
+            validate({{member}})
+          {% end %}
+        end
+      {% elsif T < Tuple %}
+        {% for member in T.type_vars %}
+          validate({{member}})
+        {% end %}
+      {% else %}
+        T.validate_snapshot(self)
+      {% end %}
     end
 
     def read(type : T.class) : T forall T
       {% if T.nilable? %}
         read({{T.union_types.reject { |t| t == Nil }.first}}) if read(Bool)
       {% elsif T == Bytes %}
-        Bytes.new(32).tap { |digest| @io.read_fully(digest) }
+        if stream = @stream
+          Bytes.new(32).tap { |digest| stream.read_fully(digest) }
+        else
+          Bytes.new(take(32), 32).dup
+        end
       {% elsif T == Bool %}
         case read(UInt8)
         when 0 then false
@@ -144,7 +253,13 @@ module Marmennill::Lightweight::SnapshotCodec
         raise ArgumentError.new("Invalid string index") if idx >= @strings.size
         @strings[idx]
       {% elsif T <= Int %}
-        @io.read_bytes(T, FORMAT)
+        if stream = @stream
+          return stream.read_bytes(T, FORMAT)
+        end
+        # The format is packed. Copy into an aligned local before loading.
+        value = uninitialized T
+        Intrinsics.memcpy(pointerof(value).as(Void*), take(sizeof(T)).as(Void*), LibC::SizeT.new(sizeof(T)), false)
+        FORMAT == IO::ByteFormat::SystemEndian ? value : value.byte_swap
       {% elsif T < Enum %}
         T.from_value(read(UInt8).to_i)
       {% elsif T == Crystal::Location %}
@@ -190,6 +305,12 @@ module Marmennill::Lightweight::SnapshotCodec
 
     macro included
       {% verbatim do %}
+    def self.validate_snapshot(reader)
+      {% for field in @type.instance_vars %}
+        reader.validate({{field.type}})
+      {% end %}
+    end
+
     def self.read_snapshot(reader)
       new(**{{ ("{" + @type.instance_vars.map { |field| "#{field.name}: reader.read(#{field.type})" }.join(", ") + "}").id }})
     end
@@ -199,16 +320,34 @@ module Marmennill::Lightweight::SnapshotCodec
 
   # Stateful tables also contain caches and compiler-only builder scratch.
   # Explicitly enumerate just their published data.
-  macro fields(*fields)
+  macro fields(*fields, deferred = nil)
     def write_snapshot(writer)
       {% for field in fields %}
-        writer.write(@{{field.id}}, typeof(@{{field.id}}))
+        {% if field == deferred %}
+          writer.write({{field.id}}, typeof(@{{field.id}}))
+        {% else %}
+          writer.write(@{{field.id}}, typeof(@{{field.id}}))
+        {% end %}
       {% end %}
     end
 
     def initialize(reader : Marmennill::Lightweight::SnapshotCodec::Reader)
       {% for field in fields %}
-        @{{field.id}} = reader.read(typeof(@{{field.id}}))
+        {% if field == deferred %}
+          if reader.deferred?
+            @deferred_{{field.id}} = reader.defer(typeof(@{{field.id}}))
+          else
+            @{{field.id}} = reader.read(typeof(@{{field.id}}))
+          end
+        {% else %}
+          @{{field.id}} = reader.read(typeof(@{{field.id}}))
+        {% end %}
+      {% end %}
+    end
+
+    def self.validate_snapshot(reader)
+      {% for field in fields %}
+        reader.validate(typeof(allocate.@{{field.id}}))
       {% end %}
     end
 
@@ -237,7 +376,7 @@ module Marmennill::Lightweight
     SnapshotCodec.fields(name, kind, doc, location, name_location, methods, subtypes, superclass,
       parent_types, extended_modules, declaration_locations, ivars, class_vars, declared_ivars,
       shorthand_ivars, ivar_initializers, unverified_ivars, constant_factory, abstract_type,
-      delegates, forward_missing_to)
+      delegates, forward_missing_to, deferred: methods)
   end
 
   class Index
@@ -262,7 +401,24 @@ module Marmennill::Lightweight
     def initialize
     end
 
-    SnapshotCodec.fields(types, method_bodies)
+    def initialize(reader : SnapshotCodec::Reader)
+      if reader.deferred?
+        @cached_types = reader.read(CachedTypes)
+        @cached_bodies = reader.read(CachedBodies)
+      else
+        @types = reader.read(typeof(@types))
+        @method_bodies = reader.read(typeof(@method_bodies))
+      end
+    end
+
+    def write_snapshot(writer)
+      writer.write(types, typeof(@types))
+      writer.write(method_bodies, typeof(@method_bodies))
+    end
+
+    def self.read_snapshot(reader)
+      new(reader)
+    end
   end
 
   class CompiledSiteIndex
@@ -296,8 +452,8 @@ module Marmennill::Lightweight
         writer.write(@resolutions, Resolutions)
       end
       writer.table("index", @index.types.size) { writer.write(@index, Index) }
-      writer.table("summary", @summary.types.size) { writer.write(@summary, Summary) }
-      writer.table("compiled_sites", @compiled_sites.size) { writer.write(@compiled_sites, CompiledSiteIndex) }
+      writer.table("summary", @summary.type_count) { writer.write(@summary, Summary) }
+      writer.table("compiled_sites", compiled_sites.size) { writer.write(compiled_sites, CompiledSiteIndex) }
       writer.table("call_diagnostics", 1) { writer.write(@call_diagnostics, ProjectCallDiagnostics) }
       symbols = @detached_snapshot.symbols
       facts = @detached_snapshot.file_facts
@@ -326,8 +482,9 @@ module Marmennill::Lightweight
       override_id : UInt64? = nil,
       override_epoch : UInt64? = nil,
       clear_doc_versions : Bool = false,
+      defer_tables : Bool = false,
     ) : self
-      reader = SnapshotCodec::Reader.new(io, cancel)
+      reader = SnapshotCodec::Reader.new(io, cancel, deferred: defer_tables)
       stored_id = reader.read(UInt64)
       id = override_id || stored_id
       generation = reader.read(AnalysisGeneration)
@@ -342,26 +499,28 @@ module Marmennill::Lightweight
       imports = reader.read(Hash(String, Array(String)))
       resolutions = reader.read(Resolutions)
       index = reader.read(Index)
-      index.prepare_lookup_tables
+      index.prepare_lookup_tables unless defer_tables
       raise SnapshotCodec::CancelledError.new if cancel.try(&.closed?)
       Fiber.yield
-      index.prepare_method_lookup
+      index.prepare_method_lookup unless defer_tables
       raise SnapshotCodec::CancelledError.new if cancel.try(&.closed?)
       Fiber.yield
       summary = reader.read(Summary)
-      summary.prepare_lookup_tables
+      summary.prepare_lookup_tables unless defer_tables
       raise SnapshotCodec::CancelledError.new if cancel.try(&.closed?)
       Fiber.yield
-      summary.types.each_value.with_index do |t, i|
-        t.prepare_method_lookup
-        if (i & 255) == 255
-          raise SnapshotCodec::CancelledError.new if cancel.try(&.closed?)
-          Fiber.yield
+      unless defer_tables
+        summary.types.each_value.with_index do |t, i|
+          t.prepare_method_lookup
+          if (i & 255) == 255
+            raise SnapshotCodec::CancelledError.new if cancel.try(&.closed?)
+            Fiber.yield
+          end
         end
       end
-      sites = reader.read(CompiledSiteIndex)
+      sites = defer_tables ? reader.defer(CompiledSiteIndex) : reader.read(CompiledSiteIndex)
       calls = reader.read(ProjectCallDiagnostics)
-      symbols = reader.read(Hash(DetachedSymbolId, Array(DetachedSpan)))
+      symbols = defer_tables ? reader.defer(DetachedSnapshot::Symbols) : reader.read(DetachedSnapshot::Symbols)
       facts = reader.read(Hash(String, FileLexicalFacts))
       edges = reader.read(Array(ResolvedEdge))
       detached = DetachedSnapshot.new(generation, symbols, facts, edges)
@@ -369,7 +528,7 @@ module Marmennill::Lightweight
         sources = reader.read(Hash(String, String))
         compiled = ReferenceIndex::CompiledEdges.new(reader.read(Bool) ? reader.read(Array(ResolvedEdge)) : edges, sources)
       end
-      raise ArgumentError.new("Trailing snapshot data") if io.is_a?(IO::Memory) && io.pos != io.size
+      reader.finish("Trailing snapshot data")
       new(generation, dependencies, imports, index, summary, calls, detached, compiled, id, sites, paths, docs, resolutions)
     end
   end

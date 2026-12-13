@@ -206,6 +206,48 @@ class Marmennill::Workspace
     # swallow exceptions silently
   end
 
+  # Register before the LSP loop starts. Navigation waits for its own project
+  # only, never for a dependency pass or a refresh compile. A slow filesystem
+  # must still allow the usual cold-start fallback.
+  @startup_restores = {} of Project => Channel(Nil)
+  @shutdown = Channel(Nil).new
+
+  def begin_startup_restore : Nil
+    return unless Lightweight::SnapshotCache.enabled?
+    @documents_mutex.synchronize do
+      @projects.each { |project| @startup_restores[project] = Channel(Nil).new }
+    end
+  end
+
+  def await_startup_restore(uri : URI? = nil) : Nil
+    pending = @documents_mutex.synchronize do
+      return if @startup_restores.empty?
+      if uri
+        return unless project = project_for_file(uri, require_dependency: false)
+        return unless ready = @startup_restores[project]?
+        [ready]
+      else
+        @startup_restores.values
+      end
+    end
+    deadline = Time.instant + 250.milliseconds
+    pending.each do |ready|
+      remaining = deadline - Time.instant
+      return if remaining <= Time::Span.zero
+      select
+      when ready.receive?
+      when @shutdown.receive?
+        return
+      when timeout(remaining)
+        return
+      end
+    end
+  end
+
+  def shutting_down?
+    @shutdown.closed?
+  end
+
   def restore_cached_snapshot(server : LSP::Server, project : Project) : Lightweight::SnapshotCache::RestoreKind?
     return unless Lightweight::SnapshotCache.enabled?
     key = coalesce_key_for_project(project, project.root_uri)
@@ -218,7 +260,7 @@ class Marmennill::Workspace
 
     started = Time.instant
     restored = Analysis.run_dedicated do
-      Lightweight::SnapshotCache.load(project.root_uri.decoded_path, config, epoch: initial_epoch, snapshot_id: snapshot_id)
+      Lightweight::SnapshotCache.load(project.root_uri.decoded_path, config, epoch: initial_epoch, snapshot_id: snapshot_id, cancel: @shutdown)
     end
     return nil unless restored
 
@@ -244,13 +286,14 @@ class Marmennill::Workspace
     return nil unless final_kind = installed_kind
 
     snapshot_installed(server, project, restored.snapshot)
-    Analysis.run_background { project.prepare_member_bindings }
     elapsed_ms = (Time.instant - started).total_milliseconds.round(1)
     LSP::Log.info { "[snapshot-cache] restored #{final_kind} for #{project.root_uri.decoded_path} in #{elapsed_ms}ms (#{restored.snapshot.index.types.size} types)" }
     final_kind
   rescue ex
     LSP::Log.debug(exception: ex) { "[snapshot-cache] restore failed: #{ex.message}" }
     nil
+  ensure
+    @documents_mutex.synchronize { @startup_restores.delete(project) }.try(&.close)
   end
 
   private def schedule_snapshot_save(
@@ -303,6 +346,7 @@ class Marmennill::Workspace
   end
 
   def shutdown : Nil
+    @shutdown.close
     @scheduler.shutdown_all
     @snapshot_saves.wait
   end
@@ -626,10 +670,14 @@ class Marmennill::Workspace
     version = document.version?
     contents = document.contents
     saved = document.saved_contents
+    needs_check = document.unsaved? && saved && contents.bytesize <= ProjectCallDiagnostics::MAX_SOURCE_BYTES
+    await_startup_restore(document.uri) if needs_check && !project.snapshot
     snap = project.snapshot
-    checker = snap.call_diagnostics if snap && project.current_snapshot?(snap)
-    checker ||= ProjectCallDiagnostics.from_indexes(snap.try(&.index) || project.source_index, Lightweight::PreludeIndex.available[0])
-    result = if document.unsaved? && saved && checker && contents.bytesize <= ProjectCallDiagnostics::MAX_SOURCE_BYTES
+    if needs_check
+      checker = snap.call_diagnostics if snap && project.current_snapshot?(snap)
+      checker ||= ProjectCallDiagnostics.from_indexes(snap.try(&.index) || project.source_index, Lightweight::PreludeIndex.available[0])
+    end
+    result = if saved && checker
                siblings = @documents_mutex.synchronize do
                  @opened_documents.values.compact_map do |opened|
                    other_path = opened.uri.decoded_path
@@ -703,7 +751,13 @@ class Marmennill::Workspace
     if project && !snap && !Lightweight::PreludeIndex.get
       project.source_snapshot
     end
-    prelude, prelude_generation = Lightweight::PreludeIndex.available
+    # A full semantic index already includes its compiled stdlib. Use the
+    # additional source prelude as soon as its generation is published.
+    prelude, prelude_generation = if snap.try(&.generation.mode.full_semantic?)
+                                    Lightweight::PreludeIndex.snapshot
+                                  else
+                                    Lightweight::PreludeIndex.available
+                                  end
     generation = @query_cache_lock.synchronize do
       key = QueryGeneration.new(snap.try(&.id) || 0_u64, prelude_generation, @document_lifetime)
       if cache_document && (cached = @query_cache[cache_key]?) && cached[0] == document.open_token && cached[1] == version && cached[2] == key
@@ -963,6 +1017,13 @@ class Marmennill::Workspace
         filename = body_filename(file_uri, query, state)
         hover, reason = Marmennill::Lightweight::Hover.hover_and_reason(source, position.line, position.character, query,
           filename: filename, read_source: ->hover_source(String))
+        # A library may never instantiate a generic. Its typed shorthand
+        # fields can then be absent from the compiled index.
+        if !hover && state.project.try(&.library_mode?) && state.snapshot && token.try(&.text.starts_with?('@'))
+          if local = Lightweight::Index.from_source(source, file_uri.decoded_path)
+            hover = Lightweight::Hover.hover(source, position.line, position.character, Lightweight::Query.new(local), filename: filename)
+          end
+        end
         if hover
           LSP::Log.info { "[hover] lightweight hit: #{file_uri.decoded_path}:#{position.line}:#{position.character}" }
           return hover

@@ -15,7 +15,7 @@ module Marmennill::Lightweight
     @@mutex = Mutex.new
     @@early_mutex = Mutex.new
     @@index : Index? = nil
-    @@loading = false
+    @@loading : Channel(Nil)?
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
@@ -58,11 +58,14 @@ module Marmennill::Lightweight
     end
 
     # Loads the cached index, or generates it in the background. Safe to call
-    # from the startup path.
-    def self.ensure_loaded(*, scheduler : CompileScheduler? = nil)
-      @@mutex.synchronize do
-        return if @@loading
-        @@loading = true
+    # from the startup path. Background consumers can wait for the disk
+    # result or the early fallback without racing to generate a second one.
+    def self.ensure_loaded(*, scheduler : CompileScheduler? = nil) : Channel(Nil)
+      ready = @@mutex.synchronize do
+        if loading = @@loading
+          return loading
+        end
+        @@loading = Channel(Nil).new
       end
 
       Marmennill::Analysis.run_background do
@@ -73,6 +76,7 @@ module Marmennill::Lightweight
             LSP::Log.info { "[prelude] loaded #{index.types.size} types from cache" }
           else
             available
+            ready.close
             LSP::Log.info { "[prelude] generating prelude index (first run)..." }
             dispatch = DiagnosticStore::DispatchSnapshot.new(0_u64, nil, [] of String,
               {} of String => DiagnosticStore::DocumentVersion, ProjectSnapshot.next_id)
@@ -96,9 +100,11 @@ module Marmennill::Lightweight
         rescue ex
           LSP::Log.warn(exception: ex) { "[prelude] failed: #{ex.message}" }
         ensure
-          @@mutex.synchronize { @@loading = false }
+          ready.close
+          @@mutex.synchronize { @@loading = nil }
         end
       end
+      ready
     end
 
     private def self.cache_path : String

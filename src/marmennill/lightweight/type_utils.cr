@@ -404,13 +404,23 @@ module Marmennill::Lightweight::TypeLookup
     ensure_lookup_tables
   end
 
+  # Enumerating names should not materialize the deferred summary values.
+  def each_type_name(&)
+    lookup_types.each_key { |name| yield name }
+  end
+
+  private def lookup_types
+    @types
+  end
+
   private def ensure_lookup_tables
     @lookup_lock.synchronize do
-      return if @lookup_size == @types.size
+      entries = lookup_types
+      return if @lookup_size == entries.size
       @generic_candidates.clear
       @generic_templates.clear
       @short_names.clear
-      @types.each_key do |name|
+      entries.each_key do |name|
         if pos = name.byte_index('(')
           loop do
             base = name.byte_slice(0, pos)
@@ -426,7 +436,7 @@ module Marmennill::Lightweight::TypeLookup
         short = Marmennill::Lightweight::TypeUtils.last_top_level_segment(name)
         (@short_names[short] ||= [] of String) << name
       end
-      @lookup_size = @types.size
+      @lookup_size = entries.size
     end
   end
 end
