@@ -2,9 +2,20 @@ name: Build
 
 on:
   workflow_dispatch:
+    inputs:
+      os:
+        description: "Target OS to build"
+        type: choice
+        default: all
+        options:
+          - all
+          - windows
+          - macos
+          - linux
 
 jobs:
   macos:
+    if: inputs.os == 'all' || inputs.os == 'macos'
     strategy:
       matrix:
         include:
@@ -31,6 +42,7 @@ jobs:
           name: marmennill-${{ matrix.arch }}-apple-darwin
           path: ./bin/marmennill
   linux:
+    if: inputs.os == 'all' || inputs.os == 'linux'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -46,6 +58,7 @@ jobs:
           name: marmennill-x86_64-unknown-linux-musl
           path: ./marmennill
   windows:
+    if: inputs.os == 'all' || inputs.os == 'windows'
     runs-on: windows-latest
     steps:
       - name: Checkout repository

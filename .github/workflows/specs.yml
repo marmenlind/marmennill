@@ -2,25 +2,46 @@ name: Specs
 
 on:
   workflow_dispatch:
+    inputs:
+      os:
+        description: "Target OS to test"
+        type: choice
+        default: linux
+        options:
+          - linux
+          - windows
+          - macos
+          - all
 
 jobs:
-  specs:
-    name: Specs (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+  linux:
+    name: Specs (ubuntu-latest)
+    if: inputs.os == 'all' || inputs.os == 'linux'
+    runs-on: ubuntu-latest
     steps:
       - name: Download source
         uses: actions/checkout@v6.0.2
       - name: Install Crystal
         uses: crystal-lang/install-crystal@v1.10.0
       - name: Install LLVM (Linux)
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends llvm-dev
+      - name: Install dependencies
+        run: shards install --ignore-crystal-version
+      - name: Build analysis worker
+        run: mkdir -p bin && crystal build src/marmennill.cr -o bin/marmennill -O2 --no-debug
+      - name: Run tests
+        run: MARMENNILL_WORKER_BIN=$PWD/bin/marmennill crystal spec
+
+  macos:
+    name: Specs (macos-latest)
+    if: inputs.os == 'all' || inputs.os == 'macos'
+    runs-on: macos-latest
+    steps:
+      - name: Download source
+        uses: actions/checkout@v6.0.2
+      - name: Install Crystal
+        uses: crystal-lang/install-crystal@v1.10.0
       - name: Configure LLVM (macOS)
-        if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_INSTALL_UPGRADE: 1
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
@@ -33,20 +54,28 @@ jobs:
           echo "LLVM_CONFIG=$LLVM_CFG" >> "$GITHUB_ENV"
       - name: Install dependencies
         run: shards install --ignore-crystal-version
-      - name: Build analysis worker (Unix)
-        if: runner.os != 'Windows'
+      - name: Build analysis worker
         run: mkdir -p bin && crystal build src/marmennill.cr -o bin/marmennill -O2 --no-debug
-      - name: Build analysis worker (Windows)
-        if: runner.os == 'Windows'
+      - name: Run tests
+        run: MARMENNILL_WORKER_BIN=$PWD/bin/marmennill crystal spec
+
+  windows:
+    name: Specs (windows-latest)
+    if: inputs.os == 'all' || inputs.os == 'windows'
+    runs-on: windows-latest
+    steps:
+      - name: Download source
+        uses: actions/checkout@v6.0.2
+      - name: Install Crystal
+        uses: crystal-lang/install-crystal@v1.10.0
+      - name: Install dependencies
+        run: shards install --ignore-crystal-version
+      - name: Build analysis worker
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path bin | Out-Null
           crystal build src/marmennill.cr -o bin\marmennill.exe --no-debug
-      - name: Run tests (Unix)
-        if: runner.os != 'Windows'
-        run: MARMENNILL_WORKER_BIN=$PWD/bin/marmennill crystal spec
-      - name: Run tests (Windows)
-        if: runner.os == 'Windows'
+      - name: Run tests
         shell: pwsh
         run: |
           $env:MARMENNILL_WORKER_BIN = Join-Path $PWD "bin\marmennill.exe"
