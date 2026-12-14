@@ -33,6 +33,7 @@ module Marmennill
     document_highlight_provider: true,
     folding_range_provider: true,
     selection_range_provider: true,
+    inlay_hint_provider: true,
     signature_help_provider: LSP::SignatureHelpOptions.new(
       trigger_characters: ["(", ","],
       retrigger_characters: [","],

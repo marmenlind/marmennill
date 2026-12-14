@@ -9,6 +9,7 @@ require "./diagnostic_store"
 require "./lightweight/completion"
 require "./lightweight/hover"
 require "./lightweight/definitions"
+require "./lightweight/inlay_hints"
 require "./lightweight/snapshot_cache"
 require "./analysis/*"
 
@@ -121,6 +122,7 @@ class Marmennill::Workspace
       closed_document
     end
     owner = document.try(&.project?) || project_for_file(parsed_uri, require_dependency: false)
+    @inlay_hints.close(document.path) if document
     owner.try(&.overlay_state.remove_file_facts(Utils.uri_to_path(parsed_uri)))
     invalidate_document_caches(file_uri, parsed_uri, document, clear_source_index: true)
     if project = project_for_diagnostics(parsed_uri)
@@ -1327,6 +1329,22 @@ class Marmennill::Workspace
     @opened_documents[file_uri.to_s]?.try { |text_document|
       Marmennill::Lightweight::DocumentHighlight.highlights(text_document.contents, position.line, position.character)
     }
+  end
+
+  @inlay_hints = Lightweight::InlayHints.new
+
+  def inlay_hints(file_uri : URI, range : LSP::Range) : Array(LSP::InlayHint)
+    return [] of LSP::InlayHint unless document = @opened_documents[file_uri.to_s]?
+    @inlay_hints.hints(document, range) do |ast|
+      state = request_state(document)
+      # Replace saved declarations so a parameter rename cannot create a spurious overload.
+      if !state.compiled && (project = state.project) && (snap = state.snapshot)
+        changed_dependencies(project, snap).each { |doc| state.external[doc.path] = doc.contents }
+      end
+      query = request_query(document, state, parsed_ast: ast)
+      filename = body_filename(file_uri, query, state) if query
+      Lightweight::InlayHints::Context.new(query, filename, state.sites, state.project.try(&.overlay_state))
+    end
   end
 
   def signature_help(file_uri : URI, position : LSP::Position) : LSP::SignatureHelp?

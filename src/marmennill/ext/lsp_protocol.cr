@@ -1,4 +1,9 @@
 module LSP
+  struct ServerCapabilities
+    @[JSON::Field(key: "inlayHintProvider")]
+    property inlay_hint_provider : Bool?
+  end
+
   struct ReferenceContext
     include Initializer
     include JSON::Serializable
@@ -29,7 +34,7 @@ module LSP
 
   # Reopen LSP::RequestMessage(Result) because lib/lsp's json_discriminator
   # expands statically at load time. Peek "method" from raw JSON to construct
-  # ReferencesRequest and TypeDefinitionRequest cleanly without modifying lib/lsp/.
+  # additional request types without modifying lib/lsp/.
   module TrackedRequest
   end
 
@@ -49,6 +54,8 @@ module LSP
       end
 
       case method_name
+      when "textDocument/inlayHint"
+        InlayHintRequest.from_json(raw)
       when "textDocument/references"
         ReferencesRequest.from_json(raw)
       when "textDocument/typeDefinition"

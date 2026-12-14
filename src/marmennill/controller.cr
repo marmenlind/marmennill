@@ -161,6 +161,9 @@ class Marmennill::Controller
         file_uri = URI.parse message.params.text_document.uri
         workspace.document_highlights(file_uri, message.params.position)
       end
+    when LSP::InlayHintRequest
+      file_uri = navigation_uri(message.params.text_document.uri, cancelled)
+      @documents_lock.synchronize { workspace.inlay_hints(file_uri, message.params.range) }
     when LSP::SignatureHelpRequest
       file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.signature_help(file_uri, message.params.position)
