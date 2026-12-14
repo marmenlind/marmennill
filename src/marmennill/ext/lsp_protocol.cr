@@ -54,6 +54,8 @@ module LSP
       end
 
       case method_name
+      when "textDocument/codeAction"
+        CodeActionRequest.from_json(raw)
       when "textDocument/inlayHint"
         InlayHintRequest.from_json(raw)
       when "textDocument/references"

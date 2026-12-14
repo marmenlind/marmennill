@@ -6,6 +6,7 @@ require "./progress"
 require "./compile_scheduler"
 require "./relative_requires"
 require "./diagnostic_store"
+require "./lightweight/code_actions"
 require "./lightweight/completion"
 require "./lightweight/hover"
 require "./lightweight/definitions"
@@ -1329,6 +1330,20 @@ class Marmennill::Workspace
     @opened_documents[file_uri.to_s]?.try { |text_document|
       Marmennill::Lightweight::DocumentHighlight.highlights(text_document.contents, position.line, position.character)
     }
+  end
+
+  def code_actions(params : LSP::CodeActionParams) : Array(LSP::CodeAction)
+    uri = params.text_document.uri
+    return [] of LSP::CodeAction unless document = @opened_documents[uri]?
+    project = project_for_file(document.uri, require_dependency: false)
+    provider = Lightweight::CodeActions.new(document, params, project, @opened_documents.values)
+    provider.actions do
+      @documents_mutex.synchronize do
+        @diagnostic_store.effective_diagnostics(diagnostic_key(uri, document.uri),
+          open_token: document.open_token, version: document.version?,
+          saved_contents: document.saved_contents, current_contents: document.contents)
+      end
+    end
   end
 
   @inlay_hints = Lightweight::InlayHints.new
