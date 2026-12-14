@@ -75,6 +75,16 @@ module Marmennill::Lightweight
       !@overlay.nil?
     end
 
+    def expanded_method_source(method : MethodInfo) : String?
+      source = method.expanded_source || return
+      return source unless overlay = @overlay
+      return if type_overlaid?(method.owner)
+      return if method.macro_origin.try { |span| overlay.source_files.includes?(span.file) }
+      file = method.location.try(&.original_filename) || return
+      return if overlay.source_files.includes?(file)
+      source if Crystal::CrystalPath.expanded_paths(include_lib: false).any? { |path| file.starts_with?(path + File::SEPARATOR) }
+    end
+
     def summary? : Bool
       !@summary.nil?
     end
@@ -789,6 +799,7 @@ module Marmennill::Lightweight
       return methods if summary_methods.empty?
       summary_returns = {} of {String, Bool, Bool, Crystal::Location?, Int32} => String
       summary_methods.each do |sm|
+        next if superseded_method?(sm, summary: true)
         next unless return_type = sm.return_type
         key = {sm.name, sm.class_method, sm.yields, sm.location, sm.location ? 0 : sm.args.size}
         summary_returns[key] = return_type unless summary_returns.has_key?(key)
@@ -994,10 +1005,6 @@ module Marmennill::Lightweight
       if distance = arg_depths[target]?
         return Math.max(10, 70 - distance)
       end
-      if !strict && !arg_type.includes?('(') && target.includes?('(')
-        base = target.partition('(').first
-        return 10 if arg_depths.any? { |ancestor, _| ancestor.partition('(').first == base }
-      end
       if arg_type.includes?('(') && arg_type.partition('(').first == target.partition('(').first
         return 50 unless strict && normalized.includes?('(')
         expected = TypeUtils.split_top_level(target.partition('(').last.rchop(')'), ',')
@@ -1013,6 +1020,10 @@ module Marmennill::Lightweight
           end
           return 50 if compatible
         end
+      end
+      if target.includes?('(') && (!normalized.includes?('(') || (!strict && !arg_type.includes?('(')))
+        base = target.partition('(').first
+        return 10 if arg_depths.any? { |ancestor, _| ancestor.partition('(').first == base }
       end
 
       if (info = find_type_info(target)) && info.kind == TypeKind::Alias
@@ -1107,6 +1118,7 @@ module Marmennill::Lightweight
       summary_types_for(type_name).each do |summary_type|
         summary_type.method_contracts[method_name]?.try(&.each do |contract|
           next unless contract.class_method == class_method
+          next if @overlay && contract.types.any? { |type| tuple_return?(type) }
           contracts << contract unless contracts.includes?(contract)
         end)
       end
@@ -1411,7 +1423,7 @@ module Marmennill::Lightweight
       summary_types_for(type_name).each do |summary_type|
         candidates = method_name ? summary_type.methods_named(method_name) : summary_type.methods
         instances = candidates.select do |method|
-          method.class_method == class_method && !(method_name && method.abstract_def) && !superseded_method?(method)
+          method.class_method == class_method && !(method_name && method.abstract_def) && !superseded_method?(method, summary: true)
         end
         unless instances.empty?
           generic_sites = Set(MethodSite).new
@@ -1676,12 +1688,18 @@ module Marmennill::Lightweight
       end
     end
 
-    private def superseded_method?(method : MethodInfo)
-      # A changed disk input replaces all of that file's declarations. A
-      # partial editor overlay only needs to suppress old block signatures.
+    private def superseded_method?(method : MethodInfo, *, summary = false)
       return false unless overlay = @overlay
       return false unless file = method.location.try(&.original_filename)
-      @replaced_files.try(&.includes?(file)) || (method.yields && overlay.source_files.includes?(file))
+      return true if @replaced_files.try(&.includes?(file))
+      overlaid = overlay.source_files.includes?(file)
+      return true if overlaid && (summary || method.yields)
+      (summary || overlaid) && method.return_type.try { |type| tuple_return?(type) }
+    end
+
+    private def tuple_return?(type : String)
+      return false unless type.includes?("Tuple(") || type.includes?('{')
+      TypeUtils.expand_type_names(type).any? { |name| TypeUtils.tuple_element_types(name) }
     end
 
     # A reverse-parent map built once: parent name (as recorded, plus its
@@ -1755,6 +1773,10 @@ module Marmennill::Lightweight
       base_name = normalized.byte_slice(0, open)
       actual_args = TypeUtils.split_top_level(normalized.byte_slice(open + 1, normalized.bytesize - open - 2), ',')
 
+      if base_name == "Tuple" && (tuple = yield base_name)
+        return {tuple, {"*T" => actual_args.join(", ")}}
+      end
+
       generic_candidate_names(base_name).each do |candidate_name|
         candidate_params = TypeUtils.split_top_level(candidate_name[base_name.size + 1...-1], ',')
         mapping = build_generic_mapping(candidate_params, actual_args)
@@ -1791,7 +1813,7 @@ module Marmennill::Lightweight
         return unless actual_args.size >= trailing
 
         mapping = {} of String => String
-        mapping[splat_param] = actual_args[0, actual_args.size - trailing].join(" | ")
+        mapping[splat_param] = actual_args[0, actual_args.size - trailing].join(", ")
         candidate_params[1..].each_with_index do |param, index|
           mapping[param] = generic_argument(param, actual_args[actual_args.size - trailing + index])
         end

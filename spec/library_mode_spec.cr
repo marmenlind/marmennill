@@ -404,3 +404,216 @@ describe "Source library call results" do
     end
   end
 end
+
+describe "Tuple factory results" do
+  it "replays tuple positions, rescued yields and forwarded receivers after a provider edit" do
+    provider = <<-CRYSTAL
+      class Source
+      end
+      class Start
+      end
+      class Finish
+      end
+      class Stream(T)
+        def each(& : T ->)
+        end
+      end
+      class Factory
+        def self.wrap(value, current = nil, &)
+          current ||= value
+          {current, yield(current, true)}
+        rescue
+          current = value
+          {current, yield(current, false)}
+        end
+        def self.make
+          wrap(Source.new) { |origin, flag| Stream(Start).new }
+        end
+        def self.choose(flag)
+          flag ? {1, Stream(Start).new} : {2, Stream(Finish).new}
+        end
+        def self.items(flag)
+          _, stream = choose(flag)
+          stream
+        end
+      end
+      CRYSTAL
+    consumer = <<-CRYSTAL
+      class Use
+        def run(flag : Bool)
+          head, tail = Factory.make
+          forward(tail)
+          Factory.items(flag).each { |either| either }
+        end
+        def forward(input)
+          input.each { |item| item }
+        end
+      end
+      CRYSTAL
+    provider_path = "/tmp/provider.cr"
+    path = "/tmp/consumer.cr"
+    uri = Marmennill::Utils.parse_file_uri(path)
+    original = Marmennill::Lightweight::Index.from_source(provider, provider_path).not_nil!
+    index = Marmennill::Lightweight::Index.merge([original, Marmennill::Lightweight::Index.from_source(consumer, path).not_nil!])
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test
+    {"Start", "Finish", "Start"}.each_with_index do |selected, i|
+      source = provider.sub("Stream(Start).new", "Stream(#{selected}).new")
+      overlay = Marmennill::Lightweight::Index.from_source(source, provider_path) unless i == 0
+      query = Marmennill::Lightweight::Query.new(index, overlay: overlay, secondary: prelude)
+      read = ->(file : String) { file == provider_path ? source : nil }
+      {"head" => "Source", "tail" => "Stream(#{selected})", "item" => selected, "either" => "Start | Finish"}.each do |name, type|
+        line = consumer.lines.index!(&.includes?(name == "item" ? "|item|" : name))
+        column = consumer.lines[line].rindex!(name)
+        hover = Marmennill::Lightweight::Hover.hover_and_reason(consumer, line, column, query, filename: path, read_source: read)[0]
+        hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]?).should eq("#{name} : #{type}"), name
+        targets = Marmennill::Lightweight::TypeDefinition.type_definitions(consumer, uri, line, column, query, filename: path, read_source: read)
+        expected = type.split(" | ").map { |part| source.lines.index!(&.starts_with?("class #{part.partition('(').first}")) }
+        targets.not_nil!.map(&.range.start.line).sort.should eq(expected), name
+      end
+    end
+  end
+end
+
+describe "Guarded tuple factories" do
+  it "uses verified defaults, rejects conflicting values and drops truncated rest evidence" do
+    path = "/tmp/rest.cr"
+    body = <<-CRYSTAL
+      class Merge
+        def self.call(*items, more : Enumerable? = nil)
+          combine(items, more)
+        end
+        def self.combine(first, second)
+          return first if second.nil? || second.empty?
+          return second if first.nil? || first.empty?
+          "other"
+        end
+      end
+      CRYSTAL
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test
+    {
+      "Merge.call"                        => {["Tuple()"], ["Nil"]},
+      "Merge.call(1)"                     => {["Tuple(Int32)"], ["Nil"]},
+      "Merge.call\nMerge.call(more: [1])" => {["Tuple()"], ["Enumerable(T)", "Nil"]},
+      "Merge.call\nMerge.call(unknown)"   => {[] of String, ["Enumerable(T)", "Nil"]},
+      "Merge.call\nMerge.call(*unknown)"  => {[] of String, ["Enumerable(T)", "Nil"]},
+      "Merge.call\n" * 25                 => {[] of String, ["Enumerable(T)", "Nil"]},
+      ""                                  => {[] of String, ["Enumerable(T)", "Nil"]},
+    }.each do |caller, (items, more)|
+      source = "#{body}\n#{caller}"
+      index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+      query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
+      inference = Marmennill::Lightweight::Inference.for(source, 3, 5, query, filename: path).not_nil!
+      inference.types_for("items").should eq(items), caller
+      inference.types_for("more").should eq(more), caller
+      if more == ["Nil"]
+        hover = Marmennill::Lightweight::Hover.hover(source, 2, 5, query, filename: path).not_nil!
+        hover.contents.as(LSP::MarkupContent).value.lines[1].should end_with(" : #{items.first}")
+      end
+    end
+  end
+end
+
+describe "Tuple evidence across files" do
+  it "uses a compiled default argument wrapper only at the original declaration" do
+    path = "/tmp/default_argument.cr"
+    source = <<-CRYSTAL
+      class Connection
+        def channel(id = nil)
+          unknown
+        end
+        def open
+          {channel, true}
+        end
+      end
+      channel, flag = Connection.new.open
+      {channel, flag}
+      CRYSTAL
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    method = index.types["Connection"].methods_named("channel").first
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test
+    {method.location => ["String"], Crystal::Location.new(path, 9, 3) => [] of String}.each do |location, expected|
+      summary = Marmennill::Lightweight::Summary.new
+      compiled = Marmennill::Lightweight::SummaryType.new("Connection")
+      compiled.methods << method.copy_with(args: [] of Marmennill::Lightweight::ArgInfo, location: location, name_location: nil, return_type: "String")
+      summary.types[compiled.name] = compiled
+      summary.prepare_lookup_tables
+      query = Marmennill::Lightweight::Query.new(index, summary, secondary: prelude)
+      result = Marmennill::Lightweight::Inference.for(source, source.lines.size, 2, query, filename: path).not_nil!
+      result.types_for("channel").should eq(expected)
+      result.types_for("flag").should eq(["Bool"])
+    end
+  end
+
+  it "invalidates a compiled wrapper when its tuple provider changes" do
+    path = "/tmp/wrapper.cr"
+    provider = "/tmp/producer.cr"
+    source = <<-CRYSTAL
+      class Facade
+        def self.pair
+          Provider.wrap { |key| key }
+        end
+      end
+      first, second = Facade.pair
+      {first, second}
+      CRYSTAL
+    old = <<-CRYSTAL
+      class Before
+      end
+      class After
+      end
+      class Provider
+        def self.wrap(&)
+          {1, yield Before.new}
+        end
+      end
+      CRYSTAL
+    wrapper = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    index = Marmennill::Lightweight::Index.merge([wrapper, Marmennill::Lightweight::Index.from_source(old, provider).not_nil!])
+    summary = Marmennill::Lightweight::Summary.new
+    compiled = Marmennill::Lightweight::SummaryType.new("Facade")
+    compiled.methods << wrapper.types["Facade"].methods_named("pair").first.copy_with(return_type: "Tuple(Int32, Before)")
+    summary.types[compiled.name] = compiled
+    summary.prepare_lookup_tables
+    {"Before", "After", "Before"}.each_with_index do |type, i|
+      current = old.sub("Before.new", "#{type}.new")
+      overlay = Marmennill::Lightweight::Index.from_source(current, provider) unless i == 0
+      query = Marmennill::Lightweight::Query.new(index, summary, overlay: overlay)
+      read = ->(file : String) { file == provider ? current : nil }
+      line = source.lines.size - 1
+      column = source.lines.last.index!("second")
+      hover = Marmennill::Lightweight::Hover.hover_and_reason(source, line, column, query, filename: path, read_source: read)[0]
+      hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]?).should eq("second : #{type}")
+      locations = Marmennill::Lightweight::TypeDefinition.type_definitions(source, Marmennill::Utils.parse_file_uri(path), line, column, query, filename: path, read_source: read)
+      locations.not_nil!.map(&.range.start.line).should eq([type == "After" ? 2 : 0])
+    end
+  end
+
+  it "specializes generic block inputs only with consistent tuple callers" do
+    source = <<-CRYSTAL
+      class Sink
+        def self.write(data : Enumerable)
+          data.to_a.map { |element| element }
+        end
+        def send(values : Enumerable)
+          Sink.write(values)
+        end
+      end
+      CRYSTAL
+    path = "/tmp/dispatch.cr"
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test
+    {
+      "Sink.new.send(Tuple.new)"                     => {"Tuple()", ["NoReturn"]},
+      "Sink.new.send({1, true})"                     => {"Tuple(Int32, Bool)", ["Int32", "Bool"]},
+      "Sink.new.send(Tuple.new)\nSink.new.send({1})" => {"Enumerable(T)", ["T"]},
+      "Sink.new.send(Tuple.new)\n" * 25              => {"Enumerable(T)", ["T"]},
+      ""                                             => {"Enumerable(T)", ["T"]},
+    }.each do |caller, (receiver, elements)|
+      text = "#{source}\n#{caller}"
+      index = Marmennill::Lightweight::Index.from_source(text, path).not_nil!
+      query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
+      result = Marmennill::Lightweight::Inference.for(text, 3, text.lines[2].rindex!("element") + 1, query, filename: path).not_nil!
+      result.types_for("data").should eq([receiver]), caller
+      result.types_for("element").should eq(elements), caller
+    end
+  end
+end

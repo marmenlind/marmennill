@@ -8,12 +8,7 @@ module Marmennill::Lightweight::YieldBody
     if splat = definition.splat_index
       return unless definition.args[splat].name.empty?
     end
-    body = definition.body
-    if body.is_a?(Crystal::ExceptionHandler)
-      return unless unwrapped = unwrap_exception_handler(body)
-      body = unwrapped
-    end
-    return unless body = extract_body(body)
+    return unless body = extract_body(definition.body)
     Crystal::Def.new(definition.name, definition.args, body, splat_index: definition.splat_index).to_s
   end
 
@@ -31,6 +26,8 @@ module Marmennill::Lightweight::YieldBody
         elsif contains_yield?(statement)
           return nil
         elsif statement.is_a?(Crystal::Assign) && statement.target.is_a?(Crystal::Var) && simple_value?(statement.value)
+          kept << statement
+        elsif statement.is_a?(Crystal::OpAssign) && statement.op == "||" && statement.target.is_a?(Crystal::Var) && simple_value?(statement.value)
           kept << statement
         elsif statement.is_a?(Crystal::Assign) && statement.target.is_a?(Crystal::Var) &&
               (eh = statement.value.as?(Crystal::ExceptionHandler)) &&
@@ -58,11 +55,30 @@ module Marmennill::Lightweight::YieldBody
       node.is_a?(Crystal::If) ? Crystal::If.new(node.cond, then_body || Crystal::Nop.new, else_body || Crystal::Nop.new) : Crystal::Unless.new(node.cond, then_body || Crystal::Nop.new, else_body || Crystal::Nop.new)
     when Crystal::Yield
       yield_site?(node) ? node : nil
+    when Crystal::Assign
+      node if node.target.is_a?(Crystal::Var) && yield_site?(node.value)
+    when Crystal::TupleLiteral
+      return unless node.elements.all? { |part| yield_site?(part) || simple_value?(part) }
+      sites = node.elements.select(Crystal::Yield)
+      Crystal::Expressions.from(sites.map(&.as(Crystal::ASTNode))) unless sites.empty?
+    when Crystal::While, Crystal::Until
+      return unless simple_value?(node.cond) && node.body.is_a?(Crystal::Call | Crystal::Yield)
+      extract_body(node.body)
     when Crystal::Return
       value = node.exp.try(&.single_expression)
       node if value && yield_site?(value)
     when Crystal::ExceptionHandler
-      unwrap_exception_handler(node).try { |inner| extract_body(inner) }
+      if inner = unwrap_exception_handler(node)
+        return extract_body(inner)
+      end
+      return if node.else || node.ensure
+      body = extract_body(node.body) || return
+      rescues = [] of Crystal::Rescue
+      node.rescues.try &.each do |branch|
+        other = extract_body(branch.body) || return
+        rescues << Crystal::Rescue.new(other, branch.types, branch.name)
+      end
+      Crystal::ExceptionHandler.new(body, rescues)
     when Crystal::Call
       block = node.block
       return nil unless block && !block.unpacks && !block.splat_index && simple_call_arguments?(node)
@@ -142,7 +158,9 @@ module Marmennill::Lightweight::YieldBody
   end
 
   private def yield_site?(node : Crystal::ASTNode) : Bool
-    node.is_a?(Crystal::Yield) && !node.scope && !node.exps.empty? && node.exps.all? { |exp| simple_value?(exp) }
+    node.is_a?(Crystal::Yield) && !node.scope && !node.exps.empty? && node.exps.all? do |exp|
+      simple_value?(exp) || (exp.is_a?(Crystal::Assign) && exp.target.is_a?(Crystal::InstanceVar) && simple_value?(exp.value))
+    end
   end
 
   private def simple_value?(node : Crystal::ASTNode) : Bool
@@ -153,6 +171,8 @@ module Marmennill::Lightweight::YieldBody
       true
     when Crystal::StringInterpolation
       node.expressions.all? { |expr| simple_value?(expr) }
+    when Crystal::TupleLiteral
+      node.elements.all? { |part| simple_value?(part) }
     when Crystal::Call
       simple_call_arguments?(node) && (!node.block || !contains_yield?(node.block.not_nil!.body))
     else

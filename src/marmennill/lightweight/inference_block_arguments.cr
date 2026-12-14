@@ -36,7 +36,8 @@ module Marmennill::Lightweight
 
       arg_types = inputs || block_argument_types(node, object_types, method)
       if params.size > 1 && arg_types.size == 1 && !splat_index
-        arg_types = tuple_block_inputs(arg_types.first) || arg_types
+        arg_types = TypeUtils.tuple_element_types(arg_types.first) || [] of Array(String)
+        arg_types.clear if arg_types.size < params.size
       end
       self_exact = if (node.name == "tap" || node.name == "try") && (obj = node.obj)
                      exact_types(obj).reject(&.==("Nil")).to_set
@@ -47,7 +48,8 @@ module Marmennill::Lightweight
         types = arg_types[index]? || [] of String
         if param_name.empty?
           if unpacked = unpacks.try(&.[index]?)
-            element_types = tuple_block_inputs(types) || [] of Array(String)
+            element_types = TypeUtils.tuple_element_types(types) || [] of Array(String)
+            element_types.clear if element_types.size < unpacked.expressions.size || unpacked.expressions.any?(Crystal::Splat)
             unpacked.expressions.each_with_index do |exp, sub_index|
               next unless sub_name = exp.as?(Crystal::Var).try(&.name)
               set_local_types(sub_name, element_types[sub_index]? || [] of String)
@@ -61,12 +63,6 @@ module Marmennill::Lightweight
         end
       end
       names
-    end
-
-    private def tuple_block_inputs(types : Array(String)) : Array(Array(String))?
-      tuples = types.map { |type| TypeUtils.tuple_element_types(type) || return }
-      size = tuples.min_of?(&.size) || return
-      Array(Array(String)).new(size) { |i| tuples.flat_map(&.[i]).uniq }
     end
 
     private def block_argument_types(node : Crystal::Call, object_types : Array(String)? = nil, selected_method : MethodInfo? = nil) : Array(Array(String))
@@ -124,18 +120,20 @@ module Marmennill::Lightweight
                    else
                      @query.applicable_block_methods(receiver, node, class_method: class_method) { |arg| infer_types(arg) }
                    end
+        return [[] of String] if object_types.size > 1 && selected.empty?
         selected.each do |method|
           types_by_position = if body = method.yield_body
                                 inferred_yield_inputs(body, receiver, method, node, class_method)
                               else
                                 contract_block_inputs(receiver, method, node)
                               end
-          types_by_position.each_with_index do |types, i|
-            if previous = inputs[i]?
-              inputs[i] = previous | types
-            else
-              inputs << types
-            end
+          next if receiver == "Nil" && node.name == "try" && types_by_position.empty?
+          return [[] of String] if (object_types.size > 1 || selected.size > 1) && types_by_position.empty?
+          next if types_by_position.empty?
+          if inputs.empty?
+            inputs.concat(types_by_position)
+          elsif !TypeUtils.merge_positions!(inputs, types_by_position)
+            return [[] of String]
           end
         end
       end

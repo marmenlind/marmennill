@@ -233,9 +233,14 @@ module Marmennill::Lightweight
       return false if arg.name.empty? || body.try(&.arguments.has_key?(arg.name))
       return true unless arg.restriction
       return true if definition.splat_index.try { |index| definition.args[index].same?(arg) }
-      return false unless definition.receiver && arg.restriction.is_a?(Crystal::Path) && !arg.default_value
+      if definition.splat_index && arg.default_value.is_a?(Crystal::NilLiteral)
+        return types_for(arg.name).includes?("Nil")
+      end
+      return false unless @current_type_name && arg.restriction.is_a?(Crystal::Path) && !arg.default_value
       types = types_for(arg.name)
-      types.size == 1 && !type_parameter?(types.first) && !!@query.find_type_info(types.first).try(&.abstract_type)
+      return false unless types.size == 1 && !type_parameter?(types.first)
+      info = @query.find_type_info(types.first) || return false
+      (!!definition.receiver && info.abstract_type) || (info.kind.module? && types.first.includes?('('))
     end
 
     private def seed_arg_types(definition : Crystal::Def, ast : Crystal::ASTNode, body : Summary::MethodBody? = nil, *, respect_cursor : Bool = false)
@@ -321,11 +326,24 @@ module Marmennill::Lightweight
 
     private def verify_refinements(seed, search)
       seed.parameters.each do |arg|
-        next unless arg.restriction && !seed.rest.same?(arg)
+        if seed.rest.same?(arg)
+          seed.discard(arg.name) unless search.available? && !seed.incomplete.includes?(arg.name)
+          next
+        end
+        next unless arg.restriction
         types = seed.types[arg.name]?
         next unless types
-        next if search.available? && !seed.incomplete.includes?(arg.name) && types.size == 1 &&
-                @query.subtype_of?(types.first, types_for(arg.name).first) && !@query.abstract_or_module?(types.first)
+        if search.available? && !seed.incomplete.includes?(arg.name) && types.size == 1
+          if arg.default_value
+            next if types == ["Nil"] && seed.rest.try { |rest| seed.types.has_key?(rest.name) }
+          elsif TypeUtils.tuple_element_types(types.first)
+            base = types_for(arg.name).first.partition('(').first
+            next if @query.bound_type?(types.first, @current_type_name) &&
+                    @query.type_hierarchy_depths(types.first).each_key.any? { |owner| owner.partition('(').first == base }
+          elsif seed.definition.receiver && @query.subtype_of?(types.first, types_for(arg.name).first) && !@query.abstract_or_module?(types.first)
+            next
+          end
+        end
         seed.discard(arg.name)
       end
     end
@@ -545,7 +563,13 @@ module Marmennill::Lightweight
           return
         end
       end
-      call = expand_positional_splats(call) || return
+      unless expanded = expand_positional_splats(call)
+        if (rest = seed.rest) && !unwitnessed_rest_splat?(call) && calls_definition?(call, seed, site, [] of {String, String})
+          seed.incomplete << rest.name
+        end
+        return
+      end
+      call = expanded
       return unless seed.method.accepts?(call)
       receivers = [] of {String, String}
       return unless calls_definition?(call, seed, site, receivers)
@@ -557,6 +581,7 @@ module Marmennill::Lightweight
           rest = call.args.skip(splat)
           unless tuple = positional_tuple(rest)
             @needs_caller_args = true if unseeded && rest.any? { |value| uses_unseeded_var?(value, unseeded) }
+            seed.incomplete << arg.name
             next
           end
           seed.receivers.concat(receivers)
@@ -564,7 +589,9 @@ module Marmennill::Lightweight
           (seed.exact_map[arg.name] ||= Set(String).new) << tuple
           next
         end
-        next unless value = call_arg_value(call, seed.definition, arg)
+        value = call_arg_value(call, seed.definition, arg)
+        value ||= arg.default_value if arg.restriction && arg.default_value.is_a?(Crystal::NilLiteral)
+        next unless value
         inferred = infer_types(value)
         if unseeded && (inferred.empty? || value.is_a?(Crystal::Var)) && uses_unseeded_var?(value, unseeded)
           @needs_caller_args = true
@@ -586,14 +613,21 @@ module Marmennill::Lightweight
 
     private def positional_tuple(values) : String?
       parts = values.map do |value|
-        types = argument_value_types(value)
-        return if types.empty?
-        join_union_types(types)
+        part = join_union_types(argument_value_types(value))
+        return if part.empty?
+        part
       end
       "Tuple(#{parts.join(", ")})"
     end
 
-    private def expand_positional_splats(call : Crystal::Call) : Crystal::Call?
+    private def unwitnessed_rest_splat?(call : Crystal::Call) : Bool
+      return false unless (definition = @current_def) && (index = definition.splat_index)
+      name = definition.args[index].name
+      return false if @local_types.has_key?(name)
+      call.args.any? { |arg| arg.is_a?(Crystal::Splat) && arg.exp.as?(Crystal::Var).try(&.name) == name }
+    end
+
+    private def expand_positional_splats(call : Crystal::Call, *, allow_holes = false) : Crystal::Call?
       return if call.args.any? { |arg| arg.is_a?(Crystal::DoubleSplat) }
       return call unless call.args.any? { |arg| arg.is_a?(Crystal::Splat) }
       args = [] of Crystal::ASTNode
@@ -604,8 +638,8 @@ module Marmennill::Lightweight
             args.concat(tuple.elements)
           else
             types = infer_types(arg.exp)
-            return unless types.size == 1 && (elements = TypeUtils.tuple_element_types(types.first))
-            return if elements.any? { |parts| parts.any?(&.starts_with?('*')) }
+            return unless elements = TypeUtils.tuple_element_types(types)
+            return if !allow_holes && elements.any?(&.empty?)
             elements.each_index do |i|
               args << Crystal::Call.new(arg.exp, "[]", Crystal::NumberLiteral.new(i)).at(arg)
             end
@@ -665,7 +699,7 @@ module Marmennill::Lightweight
         end
         unless path.includes?(definition.object_id)
           names = definition.args.compact_map do |arg|
-            arg.name if needs_argument_evidence?(definition, arg, body) && !arg.default_value
+            arg.name if needs_argument_evidence?(definition, arg, body) && (!arg.default_value || arg.restriction)
           end
           if !names.empty? || (!body && @current_type_name.try(&.includes?('(')))
             unseeded_args = names.to_set

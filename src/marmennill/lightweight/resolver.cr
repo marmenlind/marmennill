@@ -779,6 +779,8 @@ module Marmennill::Lightweight
         return {valid_types, true} if method_name == "class"
       elsif method_name == "class"
         return {type_names.select { |type_name| receiver_type_known?(type_name, query) }.uniq, true}
+      elsif projected = TypeUtils.tuple_projection(type_names, method_name)
+        return {resolve_types(projected, type_names.first, query), false}
       end
 
       special_types = type_names.flat_map { |type_name| special_return_type_names(type_name, method_name, query, class_method: class_method) }.uniq
@@ -859,34 +861,24 @@ module Marmennill::Lightweight
         when "flatten"
           if TypeUtils.array_element_types(type_name)
             return [type_name]
-          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-            return ["Array(#{resolve_types(tuple_types.flatten.uniq, type_name, query).join(" | ")})"]
+          elsif elements = TypeUtils.enumerable_element_types(type_name)
+            return [] of String if elements.empty?
+            return ["Array(#{resolve_types(elements, type_name, query).join(" | ")})"]
           end
         when "first", "last", "[]", "find!", "reduce"
           if element_types = TypeUtils.array_element_types(type_name)
             return resolve_types(element_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
-          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-            if method_name == "first"
-              return resolve_types(tuple_types.first? || [] of String, type_name, query)
-            elsif method_name == "last"
-              return resolve_types(tuple_types.last? || [] of String, type_name, query)
-            end
-            return resolve_types(tuple_types.flatten.uniq, type_name, query)
+          elsif elements = TypeUtils.enumerable_element_types(type_name)
+            return resolve_types(elements, type_name, query)
           elsif value_types = TypeUtils.hash_value_types(type_name)
             return resolve_types(value_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
           end
         when "first?", "last?", "[]?", "find", "dig"
           if element_types = TypeUtils.array_element_types(type_name)
             return (resolve_types(element_types, type_name, query) + ["Nil"]).uniq
-          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-            selected = if method_name == "first?"
-                         tuple_types.first? || [] of String
-                       elsif method_name == "last?"
-                         tuple_types.last? || [] of String
-                       else
-                         tuple_types.flatten.uniq
-                       end
-            return (resolve_types(selected, type_name, query) + ["Nil"]).uniq
+          elsif elements = TypeUtils.enumerable_element_types(type_name)
+            return [] of String if elements.empty?
+            return (resolve_types(elements, type_name, query) + ["Nil"]).uniq
           elsif value_types = TypeUtils.hash_value_types(type_name)
             return (resolve_types(value_types, type_name, query) + ["Nil"]).uniq
           elsif value_types = TypeUtils.named_tuple_all_value_types(type_name)

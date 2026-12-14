@@ -135,7 +135,7 @@ module Marmennill::Lightweight
         return types_for(name, at_cursor: true)
       end
       types = types_for(name, at_cursor: true)
-      types unless types.empty?
+      types if !types.empty? || @local_types.has_key?(name) || @assignment_at_cursor.try(&.[0]) == name
     end
 
     def types_for_instance_var(name : String) : Array(String)
@@ -204,7 +204,7 @@ module Marmennill::Lightweight
     end
 
     private def normalized_types(types : Array(String)) : Array(String)
-      types.flat_map { |type| TypeUtils.expand_type_names(type) }.map(&.lchop("::")).uniq
+      types.flat_map { |type| TypeUtils.expand_type_names(type) }.map(&.lchop("::")).reject!(&.==("_")).uniq
     end
 
     def class_receiver?(node : Crystal::ASTNode?) : Bool
@@ -349,6 +349,17 @@ module Marmennill::Lightweight
         end
         record_assignment_types(node.var, types, exact)
       when Crystal::MultiAssign
+        if apply_cursor_bounds
+          node.targets.each do |target|
+            next unless target.is_a?(Crystal::Var) && (location = target.location) &&
+                        location.line_number == @line && location.column_number == @column
+            state = current_state
+            assign_multi_types(node)
+            @assignment_at_cursor = {target.name, types_for(target.name)}
+            restore_state(state)
+            return
+          end
+        end
         if apply_cursor_bounds && node.values.any? { |value| contains_cursor?(value) }
           node.values.each do |value|
             process_node(value, apply_cursor_bounds: true) if contains_cursor?(value)
@@ -581,35 +592,19 @@ module Marmennill::Lightweight
         end
         [] of String
       when Crystal::If, Crystal::Unless
-        # `x = if cond then a else b end` — the value is the branches' merge.
-        branch_types = [] of String
-        branch_types.concat(node.then.try { |branch| infer_expression_result_types(branch) } || [] of String)
-        branch_types.concat(node.else.try { |branch| infer_expression_result_types(branch) } || [] of String)
-        branch_types.uniq
+        branch_result_types([infer_expression_result_types(node.then), infer_expression_result_types(node.else)])
       when Crystal::Case
-        branch_types = [] of String
-        node.whens.each do |when_node|
-          branch_types.concat(when_node.body.try { |branch| infer_expression_result_types(branch) } || [] of String)
+        branches = node.whens.map { |arm| infer_expression_result_types(arm.body) }
+        if other = node.else
+          branches << infer_expression_result_types(other)
         end
-        branch_types.concat(node.else.try { |branch| infer_expression_result_types(branch) } || [] of String)
-        branch_types.uniq
+        branch_result_types(branches)
       when Crystal::Or
         infer_or_types(node)
       when Crystal::And
         infer_and_types(node)
       when Crystal::TupleLiteral
-        tuple_part_types = node.elements.map do |element|
-          element_types = infer_types(element)
-          next nil if element_types.empty?
-          join_union_types(element_types)
-        end
-        resolved_parts = tuple_part_types.compact
-        return ["Tuple"] if resolved_parts.empty? || (@witness_search && resolved_parts.size != node.elements.size)
-
-        # An unresolvable element drops out of the tuple type rather than
-        # collapsing the whole literal: `{a, b, c}` keeps typing `t[0]`
-        # when only `b` is unknown.
-        ["Tuple(#{resolved_parts.join(", ")})"]
+        tuple_literal_types(node.elements) { |element| argument_value_types(element) }
       else
         [] of String
       end
@@ -630,14 +625,36 @@ module Marmennill::Lightweight
       end
     end
 
+    private def branch_result_types(branches)
+      types = branches.flatten.uniq
+      return [] of String if branches.any?(&.empty?) && types.any? { |type| TypeUtils.tuple_element_types(type) }
+      types
+    end
+
+    private def tuple_literal_types(elements, &)
+      parts = [] of String
+      elements.each do |element|
+        splat = element.as?(Crystal::Splat)
+        types = normalized_types(yield (splat ? splat.exp : element))
+        return types if types == ["NoReturn"]
+        if splat
+          slots = TypeUtils.tuple_element_types(types) || return ["Tuple"]
+          slots.each { |slot| parts << (slot.empty? ? "_" : join_union_types(slot)) }
+        else
+          parts << (types.empty? ? "_" : types.join(" | "))
+        end
+      end
+      ["Tuple(#{parts.join(", ")})"]
+    end
+
     private def assign_multi_types(node : Crystal::MultiAssign)
       value_types = if node.values.size == 1
-                      destructured_value_types(node.values.first)
+                      TypeUtils.tuple_element_types(normalized_types(assigned_types(node.values.first))) || [] of Array(String)
                     else
                       node.values.map { |value| assigned_types(value) }
                     end
       value_exact = if node.values.size == 1
-                      if tuple = node.values.first.as?(Crystal::TupleLiteral)
+                      if (tuple = node.values.first.as?(Crystal::TupleLiteral)) && !tuple.elements.any?(Crystal::Splat)
                         tuple.elements.map { |element| exact_types(element) }
                       else
                         [] of Set(String)
@@ -646,9 +663,9 @@ module Marmennill::Lightweight
                       node.values.map { |value| exact_types(value) }
                     end
 
+      value_types.clear if node.targets.any?(Crystal::Splat) || value_types.size < node.targets.size
       node.targets.each_with_index do |target, index|
-        next unless types = value_types[index]?
-        next if types.empty?
+        types = value_types[index]? || [] of String
 
         case target
         when Crystal::Var
@@ -658,7 +675,7 @@ module Marmennill::Lightweight
           resolved_exact = (value_exact[index]? || Set(String).new).map { |type_name|
             @query.resolve_type_name(type_name, namespace: @current_type_name) || type_name
           }.to_set
-          set_local_types(target.name, resolved_types, resolved_exact)
+          set_local_types(target.name, resolved_types, resolved_types.empty? ? nil : resolved_exact)
         when Crystal::InstanceVar
           @instance_var_types[target.name] = types
         when Crystal::ClassVar
@@ -702,21 +719,6 @@ module Marmennill::Lightweight
           end
           @exact_locals = merge_branch_exact_types(saved_local_types, saved_local_types, @local_types, saved_exact_locals, saved_exact_locals, @exact_locals)
           @local_types = saved_local_types.merge(@local_types) { |_, old_value, new_value| old_value | new_value }
-        end
-      end
-    end
-
-    private def destructured_value_types(node : Crystal::ASTNode) : Array(Array(String))
-      case node
-      when Crystal::TupleLiteral
-        node.elements.map { |element| assigned_types(element) }
-      else
-        infer_types(node).flat_map do |type_name|
-          if tuple_types = TypeUtils.tuple_element_types(type_name)
-            tuple_types
-          else
-            [] of Array(String)
-          end
         end
       end
     end
@@ -874,12 +876,11 @@ module Marmennill::Lightweight
         return
       end
 
-      if normalized.starts_with?('{') && normalized.ends_with?('}')
-        p_args = TypeUtils.split_top_level(normalized[1...-1], ',')
-        actual_types.each do |actual|
-          if t_parts = TypeUtils.tuple_element_types(actual)
-            p_args.zip(t_parts) { |p, a| match_type_vars(p, a, type_vars, bindings, namespace) } if t_parts.size == p_args.size
-          end
+      if pattern_slots = TypeUtils.tuple_element_types(normalized)
+        slots = TypeUtils.tuple_element_types(actual_types) || return
+        return unless pattern_slots.size == slots.size
+        pattern_slots.zip(slots) do |p, a|
+          match_type_vars(p.join(" | "), a, type_vars, bindings, namespace) unless a.empty? || p.empty?
         end
       elsif (open = normalized.index('(')) && normalized.ends_with?(')')
         p_base, p_args = normalized[0, open], TypeUtils.split_top_level(normalized[open + 1...-1], ',')
@@ -968,6 +969,10 @@ module Marmennill::Lightweight
       receiver_node = Lightweight.call_receiver(node)
       object_types = receiver_node.try { |object| receiver_types(object) } || [] of String
 
+      if projected = tuple_call_types(node, object_types)
+        return projected
+      end
+
       if node.block || node.block_arg
         receivers = receiver_node ? object_types : self_types[0]
         receivers = ["::"] if !receiver_node && receivers.empty?
@@ -1030,9 +1035,10 @@ module Marmennill::Lightweight
           end
         end
 
-        @query.top_level_methods.each do |method|
-          if method.name == node.name && (return_type = method.return_type)
-            return_types.concat(resolve_type_names(TypeUtils.expand_type_names(return_type)))
+        if !local_method && return_types.empty?
+          top = @query.top_level_methods.select { |method| method.name == node.name }
+          unless top.empty?
+            return_types.concat(resolved_call_return_types(applicable_methods(top, "::", node), node, "::"))
           end
         end
 
@@ -1086,7 +1092,8 @@ module Marmennill::Lightweight
     end
 
     private def inferred_unannotated_return_types(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
-      return [] of String if call.block || call.block_arg || method.return_type || method.abstract_def || method.macro
+      return [] of String if method.return_type || method.abstract_def || method.macro
+      return [] of String if (call.block || call.block_arg) && !method.yield_body
       if @read_source
         source_call_return_types(method, call, receiver, @read_source)
       elsif @filename && method.location.try(&.original_filename) == @filename
@@ -1099,15 +1106,23 @@ module Marmennill::Lightweight
     private def constructor_types(target : String, call : Crystal::Call) : Array(String)
       return [] of String unless @query.find_type(target)
       found = @query.methods_named(target, "new", class_method: true)
-      matches = applicable_methods(found, target, call)
-      if target == "Tuple" && !call.named_args && matches.size == 1 && matches.first.accepts?(call) &&
-         Lightweight.stdlib_source?(matches.first.location.try(&.original_filename), "tuple.cr")
-        if tuple = positional_tuple(call.args)
-          return [tuple]
-        end
+      matches = applicable_methods(found, target, constructor_call(target, call))
+      if matches.size == 1 && (tuple = tuple_constructor_type(target, call, matches.first))
+        return [tuple]
       end
       types = matches.flat_map { |method| method_return_types(method, call, target) }
       types.empty? ? [target] : types
+    end
+
+    private def constructor_call(target, call)
+      return call unless target == "Tuple" && call.name == "new"
+      expand_positional_splats(call, allow_holes: true) || call
+    end
+
+    private def tuple_constructor_type(target, call, method)
+      return unless target == "Tuple" && call.name == "new" && !call.named_args && method.class_method && method.accepts?(call)
+      return unless Lightweight.stdlib_source?(method.location.try(&.original_filename), "tuple.cr")
+      tuple_literal_types(call.args) { |element| argument_value_types(element) }.first
     end
 
     # The def body's last expression's types, after processing the preceding
@@ -1181,12 +1196,20 @@ module Marmennill::Lightweight
     end
 
     private def enumerable_block_method?(method : MethodInfo) : Bool
-      method.name.in?("compact_map", "flat_map", "group_by", "find_value") &&
+      method.name.in?("compact_map", "flat_map", "group_by", "find_value", "find") &&
         Lightweight.stdlib_source?(method.location.try(&.original_filename), "enumerable.cr")
     end
 
     private def enumerable_block_result(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)?
       return unless enumerable_block_method?(method)
+      if method.name == "find"
+        elements = contract_block_inputs(receiver, method, call).first?
+        return unless elements && !elements.empty?
+        fallback = call.args.first? || call.named_args.try(&.find { |a| a.name == "if_none" }).try(&.value)
+        other = fallback ? infer_types(fallback) : ["Nil"]
+        return elements | other unless other.empty?
+        return
+      end
       types = block_output_types(call, receiver, method)
       return if types.empty?
       case method.name
@@ -1232,6 +1255,17 @@ module Marmennill::Lightweight
       end
     end
 
+    private def tuple_call_types(node, object_types)
+      return if node.block || node.block_arg || node.named_args
+      if node.name.in?("[]", "[]?", "dig")
+        return unless node.args.size == 1 && !node.args.first.is_a?(Crystal::RangeLiteral)
+        index = node.args.first.as?(Crystal::NumberLiteral).try(&.value.to_i?) unless node.name == "dig"
+      elsif !node.args.empty?
+        return
+      end
+      TypeUtils.tuple_projection(object_types, node.name, index)
+    end
+
     private def infer_special_call_types(node : Crystal::Call, object_types : Array(String)) : Array(String)
       case node.name
       when "not_nil!"
@@ -1259,8 +1293,8 @@ module Marmennill::Lightweight
         return object_types.flat_map do |type_name|
           if TypeUtils.array_element_types(type_name)
             [type_name]
-          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-            ["Array(#{tuple_types.join(" | ")})"]
+          elsif elements = TypeUtils.enumerable_element_types(type_name)
+            elements.empty? ? [] of String : ["Array(#{join_union_types(elements)})"]
           else
             [] of String
           end
@@ -1274,9 +1308,7 @@ module Marmennill::Lightweight
           next
         end
         key = node.args.first?
-        if node.name == "[]" && node.args.size == 1 && key.is_a?(Crystal::NumberLiteral) && (index = key.value.to_i?) && (tuple = TypeUtils.tuple_element_types(type_name))
-          tuple[index]?.try { |types| return_types.concat(types) }
-        elsif node.name.in?("[]", "[]?") && node.args.size == 1 && key.is_a?(Crystal::SymbolLiteral | Crystal::StringLiteral) && TypeUtils.named_tuple_type?(type_name)
+        if node.name.in?("[]", "[]?") && node.args.size == 1 && key.is_a?(Crystal::SymbolLiteral | Crystal::StringLiteral) && TypeUtils.named_tuple_type?(type_name)
           if field = TypeUtils.named_tuple_value_types(type_name, key.value)
             return_types.concat(field)
           elsif node.name == "[]?"
@@ -1365,31 +1397,8 @@ module Marmennill::Lightweight
       end
 
       if method_name == "dig"
-        if tuple_types = TypeUtils.tuple_element_types(type_name)
-          return (tuple_types.flatten + ["Nil"]).uniq
-        end
-
         if value_types = TypeUtils.named_tuple_all_value_types(type_name)
           return (value_types + ["Nil"]).uniq
-        end
-      end
-
-      if tuple_types = TypeUtils.tuple_element_types(type_name)
-        case method_name
-        when "first"
-          return tuple_types.first? || [] of String
-        when "last"
-          return tuple_types.last? || [] of String
-        when "[]"
-          # `Tuple#[]`/`[]?` have no indexed return (compiler-inferred):
-          # approximate with the union of all elements (+ Nil).
-          return tuple_types.flatten.uniq
-        when "[]?"
-          return (tuple_types.flatten.uniq + ["Nil"]).uniq
-        when "first?"
-          return ((tuple_types.first? || [] of String) + ["Nil"]).uniq
-        when "last?"
-          return ((tuple_types.last? || [] of String) + ["Nil"]).uniq
         end
       end
 

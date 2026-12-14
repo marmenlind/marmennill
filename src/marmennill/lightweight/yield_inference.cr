@@ -66,11 +66,20 @@ module Marmennill::Lightweight
       case node
       when Crystal::Expressions
         node.expressions.each do |statement|
-          if statement.is_a?(Crystal::Assign) && (var = statement.target.as?(Crystal::Var))
-            @local_types[var.name] = yield_value_types(statement.value)
+          if statement.is_a?(Crystal::OpAssign) && (var = statement.target.as?(Crystal::Var))
+            types = types_for(var.name)
+            if types.includes?("Nil") || types.includes?("Bool")
+              other = yield_value_types(statement.value)
+              @local_types[var.name] = other.empty? ? other : types.reject(&.==("Nil")) | other
+            end
           else
             collect_yield_inputs(statement, collected)
           end
+        end
+      when Crystal::Assign
+        if var = node.target.as?(Crystal::Var)
+          collect_yield_inputs(node.value, collected) if node.value.is_a?(Crystal::Yield)
+          @local_types[var.name] = yield_value_types(node.value)
         end
       when Crystal::If, Crystal::Unless
         then_truthy = node.is_a?(Crystal::If)
@@ -90,6 +99,17 @@ module Marmennill::Lightweight
         elsif branch_exits?(node.else) && !branch_exits?(node.then)
           apply_yield_condition(node.cond, truthy: then_truthy)
         end
+      when Crystal::ExceptionHandler
+        incoming = current_state
+        collect_yield_inputs(node.body, collected)
+        merge_result_state(incoming)
+        rescued = current_state
+        node.rescues.try &.each do |branch|
+          restore_state(rescued)
+          branch.name.try { |name| set_local_types(name, [] of String) }
+          collect_yield_inputs(branch.body, collected)
+        end
+        restore_state(incoming)
       when Crystal::Call
         if block = node.block
           saved_locals = @local_types.dup
@@ -103,11 +123,8 @@ module Marmennill::Lightweight
         inputs = node.exps.map { |exp| yield_value_types(exp) }
         if collected.empty?
           collected.concat(inputs)
-        else
-          collected.map_with_index! do |previous, i|
-            incoming = inputs[i]?
-            incoming && !incoming.empty? && !previous.empty? ? previous | incoming : [] of String
-          end
+        elsif !TypeUtils.merge_positions!(collected, inputs)
+          collected.replace([[] of String])
         end
       end
     end

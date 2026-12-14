@@ -1166,3 +1166,120 @@ describe Marmennill::Lightweight::Inference do
     inference.types_for("item").sort.should eq(["Char", "Int32"])
   end
 end
+
+describe "Positional tuple inference" do
+  it "keeps holes, merges like positions and rejects incompatible shapes" do
+    source = <<-CRYSTAL
+      class Left
+      end
+      class Right
+      end
+      class Alternate
+      end
+      def choose(flag : Bool)
+        flag ? {Left.new, Array(Right).new} : {Left.new, Array(Alternate).new}
+      end
+      def through(value)
+        {Left.new, value, Right.new}
+      end
+      def check(gap, flag : Bool)
+        triple = {Left.new, gap, Right.new}
+        middle = Left.new
+        first, middle, last = triple
+        indexed = triple[1]
+        direct, hole, final = {Left.new, gap, Right.new}
+        start, missing, finish = through(gap)
+        expanded = Tuple.new(*triple)
+        unknown = Tuple.new(*gap)
+        x, batch = choose(flag)
+        found = batch.find { |entry| true }
+        y, z = flag ? {Left.new, Right.new} : {Left.new, Right.new, Alternate.new}
+        mixed, other = flag ? {Left.new, Right.new} : Alternate.new
+        a, b, c = flag ? triple : {Left.new, Left.new, Alternate.new}
+        batch.each { |item| item }
+      end
+      CRYSTAL
+    path = "/tmp/positions.cr"
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude_index)
+    line = source.lines.index!(&.includes?("batch.each"))
+    inference = Marmennill::Lightweight::Inference.for(source, line + 1, source.lines[line].rindex!("item") + 1, query, filename: path).not_nil!
+    inference.types_for("triple").should eq(["Tuple(Left, _, Right)"])
+    inference.types_for("expanded").should eq(["Tuple(Left, _, Right)"])
+    inference.types_for("unknown").should eq(["Tuple"])
+    %w(first direct start x a).each { |name| inference.types_for(name).should eq(["Left"]), name }
+    %w(last final finish).each { |name| inference.types_for(name).should eq(["Right"]), name }
+    %w(middle indexed hole missing y z mixed other b).each { |name| inference.types_for(name).should be_empty, name }
+    inference.types_for("batch").should eq(["Array(Right)", "Array(Alternate)"])
+    inference.types_for("found").sort.should eq(["Alternate", "Nil", "Right"])
+    %w(item c).each { |name| inference.types_for(name).should eq(["Right", "Alternate"]), name }
+  end
+
+  it "projects an empty constructor through a factory and a generic block" do
+    source = <<-CRYSTAL
+      class Factory
+        def self.empty
+          Tuple.new
+        end
+      end
+      empty = Factory.empty
+      array = empty.to_a
+      both = {1, "x"}.to_a
+      array.map { |elt| elt }
+      CRYSTAL
+    path = "/tmp/empty_tuple.cr"
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude_index)
+    inference = Marmennill::Lightweight::Inference.for(source, source.lines.size, source.lines.last.rindex!("elt") + 1, query, filename: path).not_nil!
+    inference.types_for("empty").should eq(["Tuple()"])
+    inference.types_for("array").should eq(["Array(NoReturn)"])
+    inference.types_for("both").should eq(["Array(Int32 | String)"])
+    inference.types_for("elt").should eq(["NoReturn"])
+  end
+end
+
+describe "Tuple block dispatch" do
+  it "requires compatible evidence for unpacking and dispatch on every receiver" do
+    source = <<-CRYSTAL
+      class One
+      end
+      class Two
+      end
+      class Reader(T)
+        def read(& : T ->)
+        end
+      end
+      def demo(gap, flag : Bool)
+        pairs = flag ? {One.new, Two.new} : {Two.new, Two.new}
+        partial = {One.new, gap, Two.new}
+        broken = flag ? {One.new, Two.new} : {Two.new, One.new, Two.new}
+        a, stream = flag ? {1, Reader(One).new} : {2, Two.new}
+        pairs.tap { |alpha, beta| beta }
+        partial.tap { |(a1, a2, a3)| a3 }
+        broken.tap { |left, right| right }
+        broken.tap { |(x, y)| y }
+        stream.read { |item| item }
+      end
+      CRYSTAL
+    path = "/tmp/tuple_blocks.cr"
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude_index)
+    {
+      "alpha" => ["One", "Two"],
+      "beta"  => ["Two"],
+      "a1"    => ["One"],
+      "a2"    => [] of String,
+      "a3"    => ["Two"],
+      "left"  => [] of String,
+      "right" => [] of String,
+      "x"     => [] of String,
+      "y"     => [] of String,
+      "item"  => [] of String,
+    }.each do |name, types|
+      line = source.lines.index! { |row| row.includes?("{ |") && row.includes?(name) }
+      col = source.lines[line].index!(name)
+      inference = Marmennill::Lightweight::Inference.for(source, line + 1, col + 1, query, filename: path).not_nil!
+      inference.types_for(name).should eq(types), name
+    end
+  end
+end

@@ -1710,10 +1710,11 @@ module Marmennill::Lightweight
       when Crystal::RangeLiteral
         "Range"
       when Crystal::TupleLiteral
-        # `{@nodes, @context}` — a tuple-valued last expression: record
-        # the element types so multi-assigns (`a, b = ...`) split them.
-        parts = node.elements.compact_map { |element| syntax_return_type_name(element, ivars) }
-        parts.empty? ? nil : "Tuple(#{parts.join(", ")})"
+        parts = [] of String
+        node.elements.each do |element|
+          parts << (syntax_return_type_name(element, ivars, class_method) || return)
+        end
+        "Tuple(#{parts.join(", ")})"
       when Crystal::ArrayLiteral
         if of = node.of
           "Array(#{of.to_s})"
@@ -1743,6 +1744,7 @@ module Marmennill::Lightweight
         return "self"
       end
       if (obj = node.obj) && (obj.is_a?(Crystal::Path) || obj.is_a?(Crystal::Generic))
+        return if node.name == "new" && obj.to_s.lchop("::") == "Tuple"
         return obj.to_s if node.name == "new" || (obj.is_a?(Crystal::Path) && node.name == obj.to_s)
         return nil
       end
@@ -1809,15 +1811,9 @@ module Marmennill::Lightweight
       return nil unless body.is_a?(Crystal::Call)
       return nil unless body.name == "[]"
 
-      index = body.args.first?.try(&.to_s)
-      return nil unless index
-
-      if tuple_types = TypeUtils.tuple_element_types(receiver_type)
-        return tuple_types[0]?.try(&.join(" | ")) if index == "0"
-        return tuple_types[1]?.try(&.join(" | ")) if index == "1"
-      end
-
-      nil
+      return unless body.args.size == 1 && (index = body.args.first.as?(Crystal::NumberLiteral).try(&.value.to_i?))
+      types = TypeUtils.tuple_projection([receiver_type], "[]", index)
+      types.join(" | ") if types && !types.empty?
     end
 
     protected def kind_for(type : Crystal::NamedType)
