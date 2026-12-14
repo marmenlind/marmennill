@@ -151,13 +151,22 @@ module Marmennill::Lightweight
     def field_types_at_cursor(name : String) : Array(String)
       return types_for_class_var(name) if name.starts_with?("@@")
       return [] of String if class_method_context?
-      instance_var_types_for(name, verified_only: true)
+      types = instance_var_types_for(name, verified_only: true)
+      if !@method_body && @query.summary? && types.size == 1 && types.first.ends_with?('+') && (owner = @current_type_name)
+        base = TypeUtils.lookup_name(types.first)
+        if @query.find_type_info(base).try(&.abstract_type) &&
+           (declared = @query.source_members.try(&.call).try(&.declared_field_types(owner, name))) &&
+           declared.size == 1 && declared.first == base
+          return declared
+        end
+      end
+      types
     end
 
     def instance_var_types_for(name : String, *, verified_only : Bool = false) : Array(String)
       local_types = types_for_instance_var(name)
       unless local_types.empty?
-        if (body = @method_body) && body.fields.empty? && !body.bindings.empty?
+        if !verified_only && (body = @method_body) && body.fields.empty? && !body.bindings.empty?
           return local_types.flat_map { |type| specialized_body_types(type) || [type] }.uniq
         end
         return local_types
@@ -232,12 +241,8 @@ module Marmennill::Lightweight
         node.args.empty? && node.named_args.nil? && node.block.nil? && node.block_arg.nil? && !node.obj.nil?
     end
 
-    private def metaclass_receiver_types(node : Crystal::ASTNode) : Array(String)?
-      return unless metaclass_call?(node)
-      obj = node.as(Crystal::Call).obj
-      return unless obj
-      types = receiver_types(obj)
-      types.empty? ? nil : types
+    private def metaclass_primitive?(method : MethodInfo) : Bool
+      method.name == "class" && !method.class_method && Lightweight.stdlib_source?(method.location.try(&.original_filename), "primitives.cr")
     end
 
     private def set_local_types(name : String, types : Array(String), exact : Set(String)? = nil)
@@ -247,10 +252,6 @@ module Marmennill::Lightweight
       else
         @exact_locals.delete(name)
       end
-    end
-
-    private def assigned_types(value : Crystal::ASTNode) : Array(String)
-      @call_replay ? argument_value_types(value) : infer_types(value)
     end
 
     private def record_assignment_types(target : Crystal::ASTNode, types : Array(String), exact : Set(String)? = nil)
@@ -294,7 +295,7 @@ module Marmennill::Lightweight
           if node.is_a?(Crystal::Assign) && target.is_a?(Crystal::Var) && (location = target.location) &&
              location.line_number == @line && location.column_number == @column
             state = current_state
-            @assignment_at_cursor = {target.name, infer_types(value)}
+            @assignment_at_cursor = {target.name, argument_value_types(value)}
             restore_state(state)
             return
           end
@@ -313,7 +314,7 @@ module Marmennill::Lightweight
           process_node(value, apply_cursor_bounds: apply_cursor_bounds)
         end
         exact = target.is_a?(Crystal::Var | Crystal::Path) ? exact_types(value) : nil
-        assigned = assigned_types(value)
+        assigned = argument_value_types(value)
         if @call_replay && (unseeded = @unseeded_caller_args) && target.is_a?(Crystal::Var)
           if assigned.empty?
             unseeded << target.name if uses_unseeded_var?(value, unseeded)
@@ -351,7 +352,7 @@ module Marmennill::Lightweight
             process_node(value, apply_cursor_bounds: apply_cursor_bounds)
           end
         end
-        types = node.value.try { |value| assigned_types(value) } || [] of String
+        types = node.value.try { |value| argument_value_types(value) } || [] of String
         exact = node.var.is_a?(Crystal::Var) ? (node.value.try { |value| exact_types(value) } || Set(String).new) : Set(String).new
         if node.declared_type
           restriction_types = body_type_names(node.declared_type.to_s)
@@ -662,9 +663,9 @@ module Marmennill::Lightweight
 
     private def assign_multi_types(node : Crystal::MultiAssign)
       value_types = if node.values.size == 1
-                      TypeUtils.tuple_element_types(normalized_types(assigned_types(node.values.first))) || [] of Array(String)
+                      TypeUtils.tuple_element_types(normalized_types(argument_value_types(node.values.first))) || [] of Array(String)
                     else
-                      node.values.map { |value| assigned_types(value) }
+                      node.values.map { |value| argument_value_types(value) }
                     end
       value_exact = if node.values.size == 1
                       if (tuple = node.values.first.as?(Crystal::TupleLiteral)) && !tuple.elements.any?(Crystal::Splat)
@@ -737,10 +738,11 @@ module Marmennill::Lightweight
     end
 
     private def infer_or_types(node : Crystal::Or) : Array(String)
-      left_types = infer_types(node.left)
-      right_types = infer_types(node.right)
+      left_types = argument_value_types(node.left)
+      right_types = argument_value_types(node.right)
 
-      (left_types.reject(&.==("Nil")) + right_types).uniq
+      types = left_types.reject(&.==("Nil")) | right_types
+      types.size > 1 ? types.reject(&.==("NoReturn")) : types
     end
 
     private def infer_and_types(node : Crystal::And) : Array(String)
@@ -758,11 +760,14 @@ module Marmennill::Lightweight
     def specialize_call_return?(method : MethodInfo, call : Crystal::Call, receiver : String) : Bool
       has_block = !!(call.block || call.block_arg)
       return true if has_block && (method.returns_block || enumerable_block_method?(method))
+      return true if metaclass_primitive?(method)
+      return true if method.generated_new && receiver.ends_with?('+')
       return true if method.return_type.nil? && method.returned_arg
       !unbound_call_type_vars(method, call, receiver).empty?
     end
 
     def method_return_types(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
+      return ["#{@query.virtual_type_name(receiver, abstract_only: true)}.class"] if metaclass_primitive?(method)
       if call.block || call.block_arg
         if method.returns_block
           return block_output_types(call, receiver, method)
@@ -777,6 +782,7 @@ module Marmennill::Lightweight
       end
       return_type = method.return_type
       return [] of String unless return_type
+      return [receiver] if method.generated_new && receiver.ends_with?('+') && return_type == TypeUtils.lookup_name(receiver)
       namespace = method.original_owner || method.owner
       type_vars = unbound_call_type_vars(method, call, receiver)
       unless type_vars.empty?
@@ -786,7 +792,9 @@ module Marmennill::Lightweight
         end
         return_type = TypeUtils.substitute_free_vars(return_type, method.free_vars, receiver).not_nil!
       end
-      expanded_return_types(return_type, receiver, namespace)
+      types = expanded_return_types(return_type, receiver, namespace)
+      return types unless method.abstract_def
+      types.map { |type| @query.virtual_type_name(type, abstract_only: true) }
     end
 
     private def instantiate_type(template, receiver, namespace, type_vars, bindings) : Array(String)
@@ -932,7 +940,7 @@ module Marmennill::Lightweight
 
     private def argument_value_types(arg : Crystal::ASTNode) : Array(String)
       types = infer_types(arg)
-      class_receiver?(arg.single_expression) ? types.map { |name| "#{name}.class" } : types
+      class_receiver?(arg) ? types.map { |name| "#{name}.class" } : types
     end
 
     private def super_call_arguments(node : Crystal::Call, definition : Crystal::Def) : Crystal::Call
@@ -973,8 +981,6 @@ module Marmennill::Lightweight
       if node.name == "new"
         targets = if (object = node.obj).is_a?(Crystal::Path | Crystal::Generic)
                     specialized_body_types(object.to_s) || [type_expression_name(object)].compact
-                  elsif object && (meta = metaclass_receiver_types(object))
-                    meta
                   elsif !object && class_method_context?
                     [@yield_receiver || @current_type_name].compact
                   end
@@ -991,6 +997,12 @@ module Marmennill::Lightweight
       receiver_node = Lightweight.call_receiver(node)
       object_types = receiver_node.try { |object| receiver_types(object) } || [] of String
 
+      if metaclass_call?(node)
+        return object_types.map { |type| @query.virtual_type_name(type, abstract_only: true) }
+      end
+      class_receiver = class_receiver?(receiver_node)
+      object_types, class_method = TypeUtils.dispatch_receiver(object_types, class_receiver)
+
       if projected = tuple_call_types(node, object_types)
         return projected
       end
@@ -998,7 +1010,6 @@ module Marmennill::Lightweight
       if node.block || node.block_arg
         receivers = receiver_node ? object_types : self_types[0]
         receivers = ["::"] if !receiver_node && receivers.empty?
-        class_method = class_receiver?(receiver_node)
         block_types = receivers.flat_map do |receiver|
           methods = @query.applicable_block_methods(receiver, node, class_method: class_method) { |arg| infer_types(arg) }
           methods.flat_map { |method| method_return_types(method, node, receiver) }
@@ -1006,18 +1017,14 @@ module Marmennill::Lightweight
         return block_types.uniq unless block_types.empty?
       end
 
-      if node.name != "new" && (object = node.obj)
-        if resolved = type_expression_name(object)
-          found = @query.methods_named(resolved, node.name, class_method: true)
-          types = resolved_call_return_types(applicable_methods(found, resolved, node), node, resolved)
-          return types.uniq unless types.empty?
-        elsif meta_targets = metaclass_receiver_types(object)
-          types = meta_targets.flat_map do |target|
-            found = @query.methods_named(target, node.name, class_method: true)
-            applicable_methods(found, target, node).flat_map { |method| method_return_types(method, node, target) }
-          end
-          return types.uniq unless types.empty?
-        end
+      if class_method && receiver_node
+        return object_types.flat_map do |target|
+          found = @query.methods_named(target, node.name, class_method: true)
+          methods = @query.applicable_methods(found, target, node, require_signature: !class_receiver) { |arg| argument_value_types(arg) }
+          types = resolved_call_return_types(methods, node, target)
+          return [] of String if types.empty?
+          types
+        end.uniq
       end
 
       if object = node.obj
@@ -1035,8 +1042,7 @@ module Marmennill::Lightweight
           methods = if binary_arg_types
                       @query.match_binary_operator(type_name, node.name, binary_arg_types)
                     else
-                      found = @query.methods_named(type_name, node.name, class_method: false) +
-                              @query.methods_named(type_name, node.name, class_method: true)
+                      found = @query.methods_named(type_name, node.name, class_method: false)
                       applicable_methods(found, type_name, node)
                     end
           type_returns = resolved_call_return_types(methods, node, type_name, allow_unannotated: !binary_arg_types)
@@ -1264,16 +1270,16 @@ module Marmennill::Lightweight
       case node
       when Crystal::OpAssign
         # `x ||= expr` parses as an OpAssign: same value semantics.
-        infer_types(node.value)
+        argument_value_types(node.value)
       when Crystal::Expressions
         return [] of String if node.expressions.empty?
 
         node.expressions[0...-1].each do |expression|
           process_node(expression, apply_cursor_bounds: false)
         end
-        infer_types(node.expressions.last)
+        argument_value_types(node.expressions.last)
       else
-        infer_types(node)
+        argument_value_types(node)
       end
     end
 
@@ -1362,24 +1368,19 @@ module Marmennill::Lightweight
         return ["Array"]
       end
 
-      element_types = node.elements.flat_map { |element| infer_types(element) }.uniq
+      element_types = node.elements.flat_map { |element| argument_value_types(element) }.uniq
       return ["Array"] if element_types.empty?
 
       ["Array(#{join_union_types(element_types)})"]
     end
 
     private def infer_hash_literal_types(node : Crystal::HashLiteral) : Array(String)
-      key_types = node.entries.flat_map { |entry| infer_types(entry.key) }.uniq
-      value_types = node.entries.flat_map { |entry| infer_types(entry.value) }.uniq
-      if key_types.empty? || value_types.empty?
-        # `{} of String => Array(String)` declares the shape on an empty
-        # literal: use it so indexed lookups keep the element types.
-        if of = node.of
-          name = "Hash(#{of.key}, #{of.value})"
-          return specialized_body_types(name) || [name]
-        end
-        return ["Hash"]
+      if of = node.of
+        return body_type_names("::Hash(#{of.key}, #{of.value})")
       end
+      key_types = node.entries.flat_map { |entry| argument_value_types(entry.key) }.uniq
+      value_types = node.entries.flat_map { |entry| argument_value_types(entry.value) }.uniq
+      return ["Hash"] if key_types.empty? || value_types.empty?
 
       ["Hash(#{join_union_types(key_types)}, #{join_union_types(value_types)})"]
     end
@@ -1753,6 +1754,7 @@ module Marmennill::Lightweight
 
     private def matches_case_type?(type, pattern)
       name, bare = pattern
+      name = TypeUtils.lookup_name(name)
       return true if type == name || name == "Object"
       ancestors = @query.type_hierarchy_depths(type)
       return true if ancestors.has_key?(name)

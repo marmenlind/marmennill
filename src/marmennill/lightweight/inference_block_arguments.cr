@@ -59,6 +59,7 @@ module Marmennill::Lightweight
         else
           names << param_name
           next if restricted
+          types = types.map { |type| @query.virtual_type_name(type, abstract_only: true) }
           set_local_types(param_name, types, index == 0 ? self_exact : nil)
         end
       end
@@ -111,7 +112,7 @@ module Marmennill::Lightweight
     end
 
     private def selected_block_inputs(node : Crystal::Call, object_types : Array(String), selected_method : MethodInfo?) : Array(Array(String))
-      class_method = class_receiver?(node.obj)
+      object_types, class_method = TypeUtils.dispatch_receiver(object_types, class_receiver?(node.obj))
       inputs = [] of Array(String)
       object_types = ["::"] if !node.obj && object_types.empty?
       implementations = contract_implementations(node) unless selected_method

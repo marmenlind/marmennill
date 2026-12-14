@@ -359,8 +359,7 @@ module Marmennill::Lightweight
           item = item.rchop('?')
           out_arms << "Nil" unless out_arms.includes?("Nil")
         end
-        item = item.rchop('+') if item.ends_with?('+')
-        item = item.rchop(".class") if item.ends_with?(".class")
+        item = TypeUtils.lookup_name(item).rchop(".class")
         item = item.rchop(":Module") if item.ends_with?(":Module")
         item = item.strip
         next if item.empty? || query.type_parameter?(item, namespace, free_vars)

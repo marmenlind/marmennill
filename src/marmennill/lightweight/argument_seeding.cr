@@ -31,7 +31,7 @@ module Marmennill::Lightweight
 
       def accepts_contract_argument?
         owner && !method.class_method && !method.yields && !method.double_splat &&
-          method.args.size == 1 && !method.args.first.splat && !method.args.first.optional && !method.args.first.restriction &&
+          method.args.size == 1 && !method.args.first.splat && !method.args.first.optional &&
           !definition.abstract? && !definition.free_vars
       end
 
@@ -103,6 +103,11 @@ module Marmennill::Lightweight
 
       def visit(node : Crystal::Def)
         within_scope(node, @namespace) { node.body.accept(self) }
+      end
+
+      def visit(node : Crystal::VisibilityModifier)
+        return true unless node.exp.is_a?(Crystal::Def) && @seed.accepts_contract_argument? && @seed.method.args.first.restriction
+        node.modifier.public?
       end
 
       def visit(node : Crystal::ClassDef | Crystal::ModuleDef)
@@ -248,7 +253,14 @@ module Marmennill::Lightweight
       types = types_for(arg.name)
       return false unless types.size == 1 && !type_parameter?(types.first)
       info = @query.find_type_info(types.first) || return false
-      (!!definition.receiver && info.abstract_type) || (info.kind.module? && types.first.includes?('('))
+      return true if info.kind.module? && types.first.includes?('(')
+      return false unless info.abstract_type
+      return true if definition.receiver
+      return false if @witness_search || definition.args.size != 1 || definition.abstract? || definition.block_arg
+      return false unless (owner = @current_type_name) && (file = @filename) && (site = MethodSite.for(definition, file))
+      @query.methods_named(owner, definition.name, class_method: false).any? do |method|
+        MethodSite.for(method) == site && @query.abstract_signature(method)
+      end
     end
 
     private def seed_arg_types(definition : Crystal::Def, ast : Crystal::ASTNode, body : Summary::MethodBody? = nil, *, respect_cursor : Bool = false)
@@ -345,7 +357,14 @@ module Marmennill::Lightweight
     private def verify_refinements(seed, search)
       seed.parameters.each do |arg|
         if seed.dispatched?
-          seed.discard(arg.name) if search.sites_left <= 0 || seed.incomplete.includes?(arg.name) || seed.types[arg.name]?.try(&.size) != 1
+          types = seed.types[arg.name]?
+          if search.sites_left <= 0 || seed.incomplete.includes?(arg.name) || !types || types.size != 1
+            seed.discard(arg.name)
+          elsif arg.restriction && types != types_for(arg.name)
+            seed.discard(arg.name)
+          elsif arg.restriction
+            seed.types[arg.name] = [@query.virtual_type_name(types.first, abstract_only: true)]
+          end
           next
         end
         if seed.rest.same?(arg)
@@ -542,6 +561,9 @@ module Marmennill::Lightweight
       return false unless declarations.size == 1 && declarations.first.abstract_def && declarations.first.signature_key == signature
       arg = seed.definition.args.first
       value = call_arg_value(call, seed.definition, arg) || return false
+      if arg.restriction
+        return false unless value.as?(Crystal::Var).try(&.name) == "self" && !class_method_context? && @current_def.try(&.visibility.public?)
+      end
       types = argument_value_types(value)
       unless types.size == 1 && @query.bound_type?(types.first, @current_type_name, @current_def.try(&.free_vars))
         forwarded = types.empty? && (caller = @current_def) && value.is_a?(Crystal::Var) && caller.args.first?.try(&.name) == value.name &&
@@ -633,7 +655,7 @@ module Marmennill::Lightweight
         value = call_arg_value(call, seed.definition, arg)
         value ||= arg.default_value if arg.restriction && arg.default_value.is_a?(Crystal::NilLiteral)
         next unless value
-        inferred = infer_types(value)
+        inferred = argument_value_types(value)
         if unseeded && (inferred.empty? || value.is_a?(Crystal::Var)) && uses_unseeded_var?(value, unseeded)
           @needs_caller_args = true
           return

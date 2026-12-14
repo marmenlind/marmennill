@@ -55,6 +55,12 @@ module Marmennill::Lightweight::TypeUtils
     name.rchop('+')
   end
 
+  def dispatch_receiver(types : Array(String), class_method : Bool = false) : {Array(String), Bool}
+    return {types, class_method} unless types.any?(&.ends_with?(".class"))
+    return {[] of String, false} unless types.all?(&.ends_with?(".class"))
+    {types.map(&.rchop(".class")), true}
+  end
+
   def semantic_type_name(type : Crystal::Type, nested : Bool = false, *, field : Bool = false) : String
     case type
     when Crystal::UnionType

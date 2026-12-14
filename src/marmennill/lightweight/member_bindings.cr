@@ -38,6 +38,12 @@ module Marmennill::Lightweight
       end
     end
 
+    def declared_field_types(owner : String, name : String)
+      return unless info = @query.find_type(owner)
+      return unless info.declared_ivars.try(&.has_key?(name)) || info.shorthand_ivars.try(&.has_key?(name))
+      @query.backing_ivar_types(owner, name)
+    end
+
     def contract_callers(file : String, method : MethodInfo)
       return unless contract = @query.abstract_signature(method)
       names = {method.owner, contract.owner}.map { |name| name.partition('(').first.rpartition("::").last }

@@ -56,15 +56,16 @@ module Marmennill::Lightweight
         return {implementations.map(&.[0]), false, call, inference}
       end
       if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || (obj.is_a?(Crystal::Var) && obj.name.starts_with?("__arg")) || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral))
-        types = inference.receiver_types(obj)
-        return {types, inference.class_receiver?(obj.single_expression), call, inference} unless types.empty?
+        inferred = inference.receiver_types(obj)
+        unless inferred.empty?
+          types, class_method = TypeUtils.dispatch_receiver(inferred, inference.class_receiver?(obj.single_expression))
+          return {types, class_method, call, inference}
+        end
       end
       types, class_method = receiver_types(source, line, column, receiver, query, inference)
       if types.empty? && read_source && inference && (receiver_node = call.try(&.obj).as?(Crystal::Call))
         inferred = inference.source_receiver_types(receiver_node, read_source)
-        instances, metaclasses = inferred.partition { |type| !type.ends_with?(".class") }
-        return {instances, false, call, inference} if metaclasses.empty? && !instances.empty?
-        return {metaclasses.map(&.rchop(".class")), true, call, inference} if instances.empty? && !metaclasses.empty?
+        types, class_method = TypeUtils.dispatch_receiver(inferred)
       end
       {types, class_method, call, inference}
     end
@@ -125,6 +126,7 @@ module Marmennill::Lightweight
       return {[] of String, false} if segments.empty?
 
       type_names, class_method = root_receiver_types(source, line_number, analysis_column, segments.shift, query, inference)
+      type_names, class_method = TypeUtils.dispatch_receiver(type_names, class_method)
       return {[] of String, class_method} if type_names.empty?
 
       index = 0
@@ -179,6 +181,7 @@ module Marmennill::Lightweight
             # is not part of the method name.
             segment = segment.split('(').first? || segment
             type_names, class_method = chained_call_types(type_names, class_method, segment, query)
+            type_names, class_method = TypeUtils.dispatch_receiver(type_names, class_method)
             return {[] of String, class_method} if type_names.empty?
           end
           index += 1
@@ -593,10 +596,10 @@ module Marmennill::Lightweight
       return unless found_call = finder.call
       op_call = OperatorCall.new(found_call.receiver, found_call.name, found_call.argument, found_call.location, found_call.index_call, inference)
 
-      receiver_types = inference.infer_types(op_call.receiver)
+      types = inference.infer_types(op_call.receiver)
+      receiver_types, class_method = TypeUtils.dispatch_receiver(types, inference.class_receiver?(op_call.receiver))
       matches = [] of {String, Array(MethodInfo)}
       unless receiver_types.empty?
-        class_method = inference.class_receiver?(op_call.receiver)
         arg_types = inference.infer_types(op_call.argument)
         receiver_types.each do |type_name|
           methods = if call = op_call.index_call
@@ -813,6 +816,7 @@ module Marmennill::Lightweight
     end
 
     private def receiver_type_known?(type_name : String, query : Query) : Bool
+      type_name = type_name.rchop(".class")
       # find_type_info falls back to the first generic specialization
       # (`Dispatcher` → `Dispatcher(T)`), so generic-class receivers like
       # `LSP::RequestMessage` resolve even though the index keys them

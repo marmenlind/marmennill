@@ -917,3 +917,190 @@ describe "Inherited library fields" do
     end
   end
 end
+
+describe "Class-valued library receivers" do
+  it "qualifies class-valued factories in the provider and follows edits through construction" do
+    provider = <<-CRYSTAL
+      module Registry
+        class First
+        end
+        class Second
+        end
+        abstract class Adapter
+          def settings : First
+            First.new
+          end
+        end
+        class Replacement
+          def settings : Second
+            Second.new
+          end
+        end
+        def self.catalog
+          @@catalog ||= {} of String => Adapter.class
+        end
+        def self.fetch(key) : Adapter.class
+          catalog[key]? || raise "missing"
+        end
+        def self.build(key)
+          fetch(key).new
+        end
+      end
+      CRYSTAL
+    consumer = <<-CRYSTAL
+      class Adapter
+      end
+      class Example
+        class Adapter
+        end
+        def run(key : String)
+          item = Registry.build(key)
+          result = item.settings
+          direct = Registry.fetch(key).new
+          direct.settings
+        end
+      end
+      CRYSTAL
+    dep = "/tmp/registry.cr"
+    path = "/tmp/example.cr"
+    uri = Marmennill::Utils.parse_file_uri(path)
+    index = Marmennill::Lightweight::Index.merge([Marmennill::Lightweight::Index.from_source(provider, dep).not_nil!,
+                                                 Marmennill::Lightweight::Index.from_source(consumer, path).not_nil!])
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test
+    {"Adapter", "Replacement", "Adapter"}.each_with_index do |selected, i|
+      source = provider.gsub("Adapter.class", "#{selected}.class")
+      overlay = Marmennill::Lightweight::Index.from_source(source, dep) unless i == 0
+      query = Marmennill::Lightweight::Query.new(index, overlay: overlay, secondary: prelude)
+      read = ->(file : String) { file == dep ? source : nil }
+      result = selected == "Adapter" ? "First" : "Second"
+      receiver = selected == "Adapter" ? "Registry::Adapter+" : "Registry::Replacement"
+      catalog = source.lines.index!(&.includes?("catalog[key]"))
+      hover = Marmennill::Lightweight::Hover.hover(source, catalog, source.lines[catalog].index!("catalog"), query, filename: dep)
+      hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should eq("Registry.catalog() : Hash(String, Registry::#{selected}.class)")
+      {"item" => receiver, "fetch" => "#{receiver}.class", "new" => receiver, "result" => "Registry::#{result}"}.each do |token, type|
+        line = consumer.lines.index!(&.includes?(token))
+        col = consumer.lines[line].index!(token)
+        hover = Marmennill::Lightweight::Hover.hover_and_reason(consumer, line, col, query, filename: path, read_source: read)[0]
+        (hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]) || "").should end_with(" : #{type}"), token
+      end
+      {"item.settings", "direct.settings"}.each do |fragment|
+        line = consumer.lines.index!(&.includes?(fragment))
+        col = consumer.lines[line].index!("settings")
+        definitions = Marmennill::Lightweight::Definitions.definitions_and_reason(consumer, uri, line, col, query, filename: path, read_source: read)[0]
+        targets = Marmennill::Lightweight::TypeDefinition.type_definitions(consumer, uri, line, col, query, filename: path, read_source: read)
+        definitions.try(&.map(&.range.start.line)).should eq([source.lines.index!(&.includes?("def settings : #{result}"))])
+        targets.try(&.map(&.range.start.line)).should eq([source.lines.index!(&.includes?("class #{result}"))])
+      end
+    end
+  end
+end
+
+describe "Metaclass dispatch" do
+  it "keeps guarded class values, exact literals and explicit constructor results distinct" do
+    source = <<-CRYSTAL
+      module Services
+        abstract class Endpoint
+          def self.label : String
+            "endpoint"
+          end
+          def label : Int32
+            1
+          end
+        end
+        class Local < Endpoint
+        end
+        class Remote < Endpoint
+        end
+        class Special < Remote
+        end
+        class Factory
+          def self.new : Local
+            Local.new
+          end
+        end
+        def self.chosen(key)
+          registry = {"local" => Local}
+          registry[key]? || raise "missing"
+        end
+        def self.run(k : Endpoint.class, catalog : Hash(String, Endpoint.class), key : String, mixed : Local | Local.class, remote : Remote.class)
+          direct = k.new
+          picked = catalog[key]? || raise "missing"
+          indirect = picked.new
+          class_label = picked.label
+          instance_label = indirect.label
+          kind = Remote
+          concrete = kind.new
+          dynamic = remote.new
+          literal = chosen(key).new
+          factory = Factory
+          custom = factory.new
+          uncertain = mixed.new
+        end
+      end
+      CRYSTAL
+    with_library_results(source) do |probe|
+      {
+        "direct"         => "Services::Endpoint+",
+        "picked"         => "Services::Endpoint+.class",
+        "indirect"       => "Services::Endpoint+",
+        "class_label"    => "String",
+        "instance_label" => "Int32",
+        "kind"           => "Services::Remote.class",
+        "concrete"       => "Services::Remote",
+        "dynamic"        => "Services::Remote+",
+        "literal"        => "Services::Local",
+        "custom"         => "Services::Local",
+      }.each do |local, type|
+        signature, _ = probe.call("  #{local} =", local)
+        signature.should eq("#{local} : #{type}")
+      end
+      signature, targets = probe.call("uncertain =", "uncertain")
+      signature.should be_nil
+      targets.should be_empty
+    end
+  end
+end
+
+describe "Abstract library receivers" do
+  it "distinguishes a virtual self passed to a verified interface from a declaration alone" do
+    source = <<-CRYSTAL
+      module Handler
+        abstract def handle(message : Message)
+        abstract def skip(message : Message)
+      end
+      abstract class Message
+        def submit(to : Handler)
+          to.handle(self)
+        end
+        protected def discard(to : Handler)
+          to.skip(self)
+        end
+      end
+      class Writer
+        include Handler
+        def handle(message : Message)
+          consume(message)
+        end
+        def skip(message : Message)
+          ignore(message)
+        end
+      end
+      class Reader
+        include Handler
+        def handle(message : Message)
+        end
+        def skip(message : Message)
+        end
+      end
+      CRYSTAL
+    with_library_results(source) do |probe|
+      probe.call("to.handle", "self")[0].should eq("self : Message+")
+      probe.call("consume(message)", "message")[0].should eq("message : Message+")
+      probe.call("ignore(message)", "message")[0].should eq("message : Message")
+      probe.call("def handle(message : Message)", "Message")[0].should eq("Message")
+    end
+    with_library_results(source.sub("to.handle(self)", "nil")) do |probe|
+      probe.call("consume(message)", "message")[0].should eq("message : Message")
+    end
+  end
+end

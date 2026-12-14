@@ -40,6 +40,7 @@ private def member_hover_query(source, path, prelude, summary = nil)
   syntax = Marmennill::Lightweight::Query.new(index, secondary: prelude)
   bindings = Marmennill::Lightweight::MemberBindings.new(members, Set{path}, syntax)
   query = Marmennill::Lightweight::Query.new(index, summary, secondary: prelude)
+  query.source_members = -> { bindings.as(Marmennill::Lightweight::MemberBindings?) }
   query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
     bindings.for(definition, filename, owner)
   end
@@ -1362,13 +1363,13 @@ describe Marmennill::Lightweight::Hover do
         {"when {Error, TimeoutFault}", "TimeoutFault", 0, "Domain::TimeoutFault", nil},
         {"when Error.new.is_a?(Error)", "Error", 0, "Domain::Error.class", "Domain error docs"},
         {"when Error.new.is_a?(Error)", "Error", 1, "Domain::Error", "Domain error docs"},
-        {"rescue problem : Error", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"rescue problem : Error", "Error", 0, "Domain::Error.class", "Domain error docs"},
         {"raise TimeoutFault.new", "TimeoutFault", 0, "Domain::TimeoutFault.class", nil},
-        {"rescue multi : Error | TimeoutFault", "Error", 0, "Domain::Error", "Domain error docs"},
-        {"rescue multi : Error | TimeoutFault", "TimeoutFault", 0, "Domain::TimeoutFault", nil},
-        {"rescue alias_ex : ErrAlias", "ErrAlias", 0, "Domain::Error", "Domain error docs"},
-        {"rescue mod_ex : Helper", "Helper", 0, "Helper", nil},
-        {"rescue Error\n", "Error", 0, "Domain::Error", "Domain error docs"},
+        {"rescue multi : Error | TimeoutFault", "Error", 0, "Domain::Error.class", "Domain error docs"},
+        {"rescue multi : Error | TimeoutFault", "TimeoutFault", 0, "Domain::TimeoutFault.class", nil},
+        {"rescue alias_ex : ErrAlias", "ErrAlias", 0, "Domain::Error.class", "Domain error docs"},
+        {"rescue mod_ex : Helper", "Helper", 0, "Helper:Module", nil},
+        {"rescue Error\n", "Error", 0, "Domain::Error.class", "Domain error docs"},
         {"class SubError < Error", "SubError", 0, "Domain::SubError", nil},
         {"class SubError < Error", "Error", 1, "Domain::Error", "Domain error docs"},
         {"include Helper", "Helper", 0, "Helper", nil},
@@ -1720,6 +1721,101 @@ describe Marmennill::Lightweight::Hover do
       col = template.lines[row].index!("@item")
       item = Marmennill::Lightweight::Hover.hover(contents, row, col, query, filename: path)
       item.try { |h| hover_value(h).lines[1] }.should eq("@item : Element")
+    end
+  end
+end
+
+describe "Virtual value reads" do
+  it "keeps a library field contract separate from a virtual getter result without an instantiated body" do
+    source = <<-CRYSTAL
+      abstract class Job
+      end
+      class Worker
+        getter job
+        def initialize(@job : Job)
+        end
+        def run
+          consume(@job)
+          consume(job)
+        end
+      end
+      CRYSTAL
+    path = "/tmp/jobs.cr"
+    summary = Marmennill::Lightweight::Summary.new
+    worker = Marmennill::Lightweight::SummaryType.new("Worker")
+    worker.instance_vars["@job"] = ["Job+"]
+    summary.types["Worker"] = worker
+    {source, source + "\nclass MailJob < Job\nend\n"}.each_with_index do |text, index|
+      query = member_hover_query(text, path, nil, summary)
+      {"@job" => "@job : Job#{index == 0 ? "" : "+"}", "job" => "Worker#job() : Job+"}.each do |token, expected|
+        row = text.lines.index!(&.includes?("consume(#{token})"))
+        hover = Marmennill::Lightweight::Hover.hover(text, row, text.lines[row].index!(token), query, filename: path)
+        hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should eq(expected)
+      end
+    end
+    worker.instance_vars["@job"].should eq(["Job+"])
+  end
+
+  it "narrows an abstract struct block argument and preserves written return types" do
+    source = <<-CRYSTAL
+      abstract struct Frame
+      end
+      struct Packet < Frame
+      end
+      struct Header < Frame
+      end
+      abstract struct Empty
+      end
+      abstract class Item
+        abstract def next_item : Item
+        def read
+          current = next_item
+          consume(current)
+        end
+      end
+      class Stream
+        def each_frame(& : Frame ->)
+        end
+      end
+      def process(stream : Stream)
+        stream.each_frame do |frame|
+          observe(frame)
+          kind = frame.class
+          case frame
+          when Packet
+            publish(frame)
+            concrete = frame.class
+          when Header
+            decode(frame)
+          end
+        end
+      rescue error : Exception
+        report(error)
+      end
+      CRYSTAL
+    path = "/tmp/virtual_values.cr"
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
+    query.virtual_type_name("Empty").should eq("Empty")
+    lines = source.lines
+    {
+      {"next_item : Item", "Item", "Item"},
+      {"current = next_item", "next_item", "Item#next_item() : Item+"},
+      {"consume(current)", "current", "current : Item+"},
+      {"observe(frame)", "frame", "frame : Frame+"},
+      {"kind = frame.class", "class", "Object#class() : Frame+.class"},
+      {"kind = frame.class", "kind", "kind : Frame+.class"},
+      {"publish(frame)", "frame", "frame : Packet"},
+      {"concrete = frame.class", "class", "Object#class() : Packet.class"},
+      {"decode(frame)", "frame", "frame : Header"},
+      {"error : Exception", "Exception", "Exception.class"},
+      {"report(error)", "error", "error : Exception+"},
+    }.each do |fragment, name, expected|
+      row = lines.index!(&.includes?(fragment))
+      column = lines[row].index!(name)
+      hover = Marmennill::Lightweight::Hover.hover(source, row, column, query, filename: path)
+      hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should eq(expected)
     end
   end
 end

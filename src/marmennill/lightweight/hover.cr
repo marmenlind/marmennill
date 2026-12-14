@@ -261,10 +261,6 @@ module Marmennill::Lightweight
           false
         when Crystal::Macro
           !outside_line?(node)
-        when Crystal::Rescue
-          with_type_args { node.types.try &.each &.accept(self) }
-          node.body.accept(self)
-          false
         when Crystal::Generic
           node.name.accept(self)
           with_type_args do
@@ -582,6 +578,7 @@ module Marmennill::Lightweight
       type_names, class_method = inference.self_types
       return if type_names.empty?
 
+      type_names = type_names.map { |name| @query.virtual_type_name(name, abstract_only: true) } unless class_method
       names = type_names.map { |name| display_type(name) }.uniq.join(" | ")
       label = class_method ? "self : #{names}.class" : "self : #{names}"
       doc = type_names.size == 1 ? @query.find_type(type_names.first).try(&.doc) : nil

@@ -167,8 +167,7 @@ module Marmennill::Lightweight
       when Crystal::Call, Crystal::If, Crystal::Unless, Crystal::Case, Crystal::And, Crystal::Or, Crystal::ExceptionHandler
         return result_expression(arg, returns || [] of String) || [] of String
       end
-      types = normalized_types(infer_types(arg))
-      types = types.map { |type| "#{type}.class" } if class_receiver?(arg.single_expression)
+      types = normalized_types(argument_value_types(arg))
       return types unless returns && types.empty?
       result_expression(arg, returns) || types
     end
@@ -273,7 +272,14 @@ module Marmennill::Lightweight
                    used ? types : [] of String
                  end
                when Crystal::OpAssign
-                 if node.target.is_a?(Crystal::Var)
+                 if node.op == "||" && (field = node.target.as?(Crystal::ClassVar))
+                   if result_field_types(field)
+                     write = Crystal::Assign.new(field, node.value)
+                     result_short_circuit(Crystal::Or.new(field, write), returns, used)
+                   elsif node.value.as?(Crystal::HashLiteral).try(&.of)
+                     result_assignment(Crystal::Assign.new(field, node.value), returns, used)
+                   end
+                 elsif node.target.is_a?(Crystal::Var)
                    if node.op.in?("&&", "||")
                      write = Crystal::Assign.new(node.target, node.value)
                      condition = node.op == "||" ? Crystal::Or.new(node.target, write) : Crystal::And.new(node.target, write)
@@ -582,6 +588,23 @@ module Marmennill::Lightweight
 
     private def result_leaf(node, returns) : Array(String)?
       case node
+      when Crystal::HashLiteral
+        return if node.name
+        keys = [] of String
+        values = [] of String
+        node.entries.each do |entry|
+          key = result_expression(entry.key, returns) || return
+          return key if key == ["NoReturn"]
+          value = result_expression(entry.value, returns) || return
+          return value if value == ["NoReturn"]
+          keys |= key
+          values |= value
+        end
+        if of = node.of
+          body_type_names("::Hash(#{of.key}, #{of.value})")
+        elsif !keys.empty? && !values.empty?
+          ["Hash(#{join_union_types(keys)}, #{join_union_types(values)})"]
+        end
       when Crystal::ArrayLiteral
         return if node.name
         elements = [] of String
@@ -622,8 +645,7 @@ module Marmennill::Lightweight
         types = result_self_types
         types unless types.empty?
       when Crystal::Path, Crystal::Generic
-        types = normalized_types(infer_types(node))
-        types = types.map { |type| "#{type}.class" } if class_receiver?(node)
+        types = normalized_types(argument_value_types(node))
         types unless types.empty?
       when Crystal::NilLiteral, Crystal::Nop, Crystal::BoolLiteral, Crystal::NumberLiteral,
            Crystal::CharLiteral, Crystal::StringLiteral, Crystal::StringInterpolation,
@@ -700,8 +722,10 @@ module Marmennill::Lightweight
                   ["NoReturn"]
                 elsif method.returns_block
                   result_block_types(method, call, receiver)
-                elsif method.return_type
+                elsif method.return_type || metaclass_primitive?(method)
                   method_return_types(method, call, receiver)
+                elsif call.name.in?("[]", "[]?") && call.args.size == 1 && Lightweight.stdlib_source?(method.location.try(&.original_filename), "hash.cr")
+                  container_call_types(receiver, call.name)
                 elsif arg = method.returned_argument(call)
                   result_expression(arg, returns)
                 elsif reflected = result_reflected_identity(method, call, returns)

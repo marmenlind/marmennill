@@ -215,6 +215,9 @@ module Marmennill::Lightweight
 
     private def resolve_type_name_uncached(name : String, namespace : String?, free_vars : Array(String)? = nil, bindings : Hash(String, String)? = nil) : String?
       normalized = name.strip
+      if normalized.ends_with?(".class")
+        return resolve_type_name(normalized.rchop(".class"), namespace, free_vars: free_vars, bindings: bindings).try { |base| "#{base}.class" }
+      end
       if normalized.ends_with?('+')
         return resolve_type_name(TypeUtils.lookup_name(normalized), namespace, free_vars: free_vars, bindings: bindings).try { |base| "#{base}+" }
       end
@@ -335,8 +338,10 @@ module Marmennill::Lightweight
       return trimmed if trimmed.size == 1 && trimmed[0].ascii_uppercase? && declared_type_name(trimmed).nil?
 
       if resolved = resolve_type_name(trimmed, namespace: namespace, free_vars: free_vars, bindings: bindings)
+        return virtual_type_name(resolved) if resolved.ends_with?(".class")
         return resolved if find_type_info(resolved).try(&.kind) != TypeKind::Constant
       end
+      return trimmed if trimmed.ends_with?(".class") && type_parameter?(trimmed, namespace, free_vars)
       if namespace && !trimmed.starts_with?("::")
         if root = resolve_type_name("::#{trimmed}")
           return root if find_type_info(root).try(&.kind) != TypeKind::Constant
@@ -347,7 +352,7 @@ module Marmennill::Lightweight
 
     def type_parameter?(name : String, namespace : String?, free_vars : Array(String)? = nil) : Bool
       return false unless free_vars.try(&.any?) || namespace.try(&.includes?('('))
-      head = name.partition("::").first
+      head = name.rchop(".class").partition("::").first
       return true if free_vars.try(&.includes?(head))
       return false unless namespace && enclosing_generic_params(namespace).includes?(head)
       template = generic_template_name(namespace.partition('(').first)
@@ -897,7 +902,7 @@ module Marmennill::Lightweight
 
       raw_types.uniq.flat_map do |raw|
         TypeUtils.expand_type_names(resolve_type_name_deep(raw, template_owner, bindings: mapping)).map do |resolved|
-          annotations.includes?(raw) && !type_parameter?(resolved, owner) ? virtual_type_name(resolved) : resolved
+          annotations.includes?(raw) && !type_parameter?(resolved, owner) ? virtual_type_name(resolved, require_subclass: true) : resolved
         end
       end.uniq
     end
