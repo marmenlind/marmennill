@@ -8,7 +8,7 @@ module Marmennill::Lightweight::SnapshotCodec
   # and references into the shared UTF-8 pool are all UInt32. Derived lookup
   # caches are rebuilt, never serialized. Changes to field order or types
   # require a schema bump.
-  MAGIC  = "MPRJ\x01"
+  MAGIC  = "MPRJ\x02"
   FORMAT = IO::ByteFormat::LittleEndian
   record Table, count : Int32, bytes : Int64
   record Stats, tables : Hash(String, Table) do
@@ -163,7 +163,7 @@ module Marmennill::Lightweight::SnapshotCodec
         raise ArgumentError.new("Deferred tables require a memory buffer") if @deferred
         @stream = @io
       end
-      raise ArgumentError.new("Invalid project snapshot header") unless read_string(MAGIC.bytesize) == MAGIC
+      raise ArgumentError.new("Invalid project snapshot header") unless read_string(MAGIC.bytesize).in?(MAGIC, "MPRJ\x01")
       size = read(UInt32)
       raise ArgumentError.new("Snapshot pool too large") if size > MAX_STRING_POOL_BYTES
       offset = 0_u32

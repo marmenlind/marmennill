@@ -236,7 +236,7 @@ module Marmennill::Lightweight
       return unless return_type = typed_def.type? || typed_def.body.type?
 
       summary_type = ensure_type(owner_name)
-      name_location, name_size = Lightweight.method_name_origin(typed_def)
+      name_location, name_size, origin = Lightweight.method_name_origin(typed_def)
       method = MethodInfo.new(
         name: typed_def.name.to_s,
         owner: owner_name,
@@ -251,6 +251,7 @@ module Marmennill::Lightweight
         location: Lightweight.source_location(typed_def.location),
         name_location: name_location,
         name_size: name_size,
+        origin: origin,
         yields: !!typed_def.block_arity,
       )
 

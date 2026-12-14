@@ -29,6 +29,7 @@ describe "Lightweight compiler snapshots" do
     typed_method = summary.types["Snapshot"].methods.find { |item| item.name == "value" }.not_nil!
     typed_method.return_type.should eq("String")
     {method, typed_method}.each do |accessor|
+      accessor.origin.accessor?.should be_true
       accessor.name_location.should be(original.expanded_location)
       accessor.name_size.should eq("getter".size)
     end

@@ -1075,7 +1075,7 @@ module Marmennill::Lightweight
         end
         selected = candidates.first if candidates.size == 1
       end
-      return unless selected && !selected.backing_ivar && selected.accepts?(call) && (site = MethodSite.for(selected))
+      return unless selected && selected.infer_return_from_body? && selected.accepts?(call) && (site = MethodSite.for(selected))
       site.definition_in(ast) if site.filename == (@filename || "")
     end
 

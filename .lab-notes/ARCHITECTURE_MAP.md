@@ -9,7 +9,7 @@ Marmennill pairs the official Crystal 1.22.3 parser and semantic compiler with a
 - `src/marmennill/controller.cr` (188): LSP request router and startup warm-up (`PreludeIndex`, `recalculate_dependencies`, initial `compile`).
 - `src/marmennill/workspace.cr` tracks open documents, assembles queries, invalidates caches on edits and saves, and coordinates compilation and fallback.
 - `src/marmennill/diagnostics.cr` (74): Diagnostic collection and `publishDiagnostics` formatting.
-- `src/marmennill/project.cr` (155), `text_document.cr` (130), `result_cache.cr` (44), `broken_source_fixer.cr` (898).
+- `src/marmennill/project.cr` owns the installed project snapshot and the separate source index. `text_document.cr` tracks an open buffer and `broken_source_fixer.cr` prepares incomplete code for parsing.
 
 ### Official Compiler Integration
 - `src/marmennill/analysis/analysis.cr` (289): Dedicated compile context (`@@compile_context`), `top_level_semantic` and `error_tolerant_compile`, AST cursor lookups.
@@ -22,13 +22,14 @@ Marmennill pairs the official Crystal 1.22.3 parser and semantic compiler with a
 - `argument_seeding.cr`: Infers method parameter types from restrictions, defaults, and calls in the same file. It also handles the fallback to nearby declarations and assignments with the same parameter name.
 - `exact_receiver_tracking.cr`: Tracks when a receiver is known to be a particular concrete type, including after branches join.
 - `conditional_flow.cr` (138): Narrows types in `if` and `unless` branches and merges their local types after the conditional.
-- `index.cr` (1609): Extracts `TypeInfo` and `MethodInfo` from both `Crystal::Program` and source ASTs.
+- `index.cr` builds and merges `TypeInfo` and `MethodInfo` from parsed source and compiler declarations. It records field declarations and writes on the owning type.
+- `source_accessors.cr` reopens `Index` for `record`, getters, setters and properties. These calls share one method builder. `Lightweight.record_type_path` also tells inference and definition lookup when a block belongs to a record.
 - `query.cr`: Merges project index, per-file dirty overlay, secondary prelude index, type name resolution, constructor synthesis, and method collection (`collect_methods`).
 - `query_dispatch.cr`: Reopens `Query` with method lookup and virtual dispatch (`methods_for`, `methods_named`, `dispatch_methods`, `subtype_methods_for`, `applicable_block_methods`).
 - `query_hierarchy.cr`: Reopens `Query` with hierarchy queries (`subtypes_for`, `type_hierarchy_depths`, `subtype_of?`, `type_family`, `var_owner_family`, `class_method_receiver_short_names`).
 - `resolver.cr` maps cursor tokens, binary operators, and receiver expressions to receiver types. It uses `DocumentFacts` to recognize token characters and find token bounds.
 - `definitions.cr`, `completion.cr`, `hover.cr`: Interactive LSP feature handlers built on `Query` + `Resolver` + `Inference`. Sigil completion (`@`) uses `Query#visible_fields_for` across the receiver hierarchy, including indexed field writes recorded by `Index`, and excludes unrelated owners and cursor-only tokens.
-- `prelude_index.cr` (374), `contracts.cr` (302), `type_utils.cr` (292), `summary.cr` (132): Disk-cached stdlib index, enumerable/block contracts, type parsing, restriction summaries.
+- `prelude_index.cr` loads and caches the standard library index. `contracts.cr` handles block contracts, `type_utils.cr` parses type names and `summary.cr` records compiled method and field types.
 - Additional lightweight features: `semantic_tokens.cr` (399), `signature_help.cr` (393), `occurrences.cr` (284), `selection_range.cr` (192), `workspace_symbol.cr` (143), `folding_range.cr` (123), `document_highlight.cr` (24).
 
 ## Crystal 1.22.3 Reference Source
@@ -48,17 +49,17 @@ Named array and hash literals use the named type's constructor. The lightweight 
 
 ## Compiler State Ownership
 
-`Workspace` owns the latest compile result in `ResultCache`, the last successful semantic result in `@semantic_cache`, and `@project_generation`. Edits, closes, and saves invalidate `ResultCache` while keeping `@semantic_cache` guarded by dirty flags and source modification times. Document saves and closes also reset `Project#source_index`, increment `@project_generation`, and clear `@query_cache`. Publishing a top-level or full project snapshot updates `Project#semantic_summary` and `Project#lightweight_index`, increments `@project_generation`, clears `@query_cache`, and warms open-document queries.
+`Workspace` schedules compilation through `CompileScheduler`. The worker runs `Analysis.compile_worker` and builds a `ProjectSnapshot` from the compiler program. The server receives serialized data. `Project#install_snapshot` checks the epoch, target, flags and generation before publishing it. `Project#lightweight_index`, `semantic_summary` and `detached_snapshot` read from that same snapshot. Saves and closes clear the separate parsed source index.
 
 ## Startup Handoff and Prelude Publication
 
-`Controller#when_ready` starts `PreludeIndex.ensure_loaded` on the compile context and attempts disk restoration for all projects. Cold projects run `Workspace#recalculate_dependencies` first. Cold and warm-stale projects then run a full `Workspace#compile` per entry point.
+`Controller#when_ready` attempts disk restoration for all projects before starting `PreludeIndex.ensure_loaded`. Cold projects run `Workspace#recalculate_dependencies`. Projects without an exact cache hit then compile their entry point.
 
-Before `ensure_loaded` finishes loading the binary cache or generating the full prelude index, interactive requests call `PreludeIndex.available`. When `@@index` is still empty, `available` acquires `@@early_mutex` and parses `EARLY_SOURCE_FILES` plus `uri/**/*.cr` once, publishing that early index only if `@@index` is still nil so it can never overwrite a concurrently published full prelude. When `ensure_loaded` later publishes the full prelude index, `@@generation` increments. `Workspace#lightweight_query_for` keys `@query_cache` on document version, prelude generation, and `@project_generation`, and skips caching if `@project_generation` or the document version changed while building the query.
+Before a full project compile, `PreludeIndex.available` can publish an early source index under a lock. A full project snapshot already includes its compiled standard library, so those queries use `PreludeIndex.snapshot`. Publishing a prelude advances its generation. `Workspace#lightweight_query_for` checks the project snapshot ID, prelude generation and document lifetime before caching a query. Per-document entries also check the open token and version.
 
 On a cold cache LavinMQ probe, the first request before startup compilation still runs `Project#source_index` across 487 files (measured at 287 ms total in a release probe and 415 ms unoptimized for `source_index` alone versus 78 ms for early prelude parsing), while subsequent cached lightweight requests stay under 16 ms. Targeted `prelude_index_spec.cr` and `workspace_interactive_spec.cr` pass all 26 examples after removing 89 net lines from `prelude_index.cr` and `workspace.cr`.
 
-Before a project snapshot publishes, `Workspace#lightweight_query_for` uses `Workspace#relative_require_indexes` with the project's source snapshot when available. It copies the open buffers under `@documents_mutex`, then follows relative `require` paths from the requested file. The traversal tracks visited paths and uses open buffers ahead of disk contents. Opening, editing, saving, or closing a project document increments `@project_generation` and clears `@query_cache` so dependent queries refresh.
+Before a project snapshot is available, `Workspace#relative_require_indexes` copies the open buffers under the document lock. `RelativeRequires` follows relative imports using open buffers ahead of disk contents. Opening, editing, saving or closing a document advances `@document_lifetime` and clears the document and clean project query caches.
 
 `Project` owns a parsed source index for cold requests, a compiler-derived index, and a semantic summary. Queries share those snapshots and overlay individual dirty documents. `PreludeIndex` owns the shared standard library index and its publication generation. `Index.merge` copies type records and their mutable collections before merging reopened types, so combining indexes preserves the cached inputs across edits.
 
@@ -70,7 +71,13 @@ Each `Query` instance is immutable after construction and owns its per-query loo
 
 Compiler aliases and summaries record virtual types with their `+` marker, including inside unions and containers. Crystal's default type printer omits the marker in those positions, so `TypeUtils.semantic_type_name` reads the members from the compiler types. Splitting a union or projecting a tuple field keeps the marker. `Query` uses the base name for member lookup. Inside a method, a compiler field type with a virtual member takes precedence over a type guessed from an initializer.
 
-Lightweight indexes and summaries store source locations without compiler macro objects. A compiler `Location` can reference a `VirtualFile`, whose macro owner leads back to the compiler program. `Lightweight.source_location` follows that location to the source file. The compiler index and summary share `Lightweight.method_name_origin` for a method name's start and width. A direct standard library accessor expansion uses the macro token at the call site. The syntax index records the same token from the parsed call. Compiler AST locations remain intact for semantic fallback.
+Lightweight indexes and summaries keep physical source locations. A compiler `VirtualFile` can hold the entire program through the macro owner. `Lightweight.source_location` follows the expansion back to the source file. `Lightweight.method_name_origin` returns the location, width and method origin. A direct standard library accessor uses the macro token at the call site. The original compiler locations stay intact.
+
+## Accessors and Field Ownership
+
+`MethodInfo#origin` distinguishes definitions, generated constructors and generated accessors. A handwritten reader can have a `backing_ivar`, and an accessor with an initializer or block can have none. `Index.merge` keeps the handwritten definition when it matches an accessor in another file. Editor replacements compare origin even when the location and backing field stay the same.
+
+`TypeInfo#add_var` separates instance and class fields by their sigils. `Query#visible_fields_for` walks the receiver hierarchy and uses declarations, initializers and writes. `TypeInfo#defines_var?` also recognizes compiled accessors when checking which owners share a field. Reading a field alone does not declare it. `Query#fill_backing_ivar_returns` uses verified field types for both kinds of readers after substituting generic parameters.
 
 Source indexing keeps member macros in a temporary owner-aware table while walking a file. Calls expand only when their arguments can be resolved as simple literal syntax, and the lookup stops when a same-name method blocks an inherited macro. Macro loops use the same member expansion for supported generated methods and keep the source-mapped parser path for other loop bodies. The table is cleared after the file walk so the index does not retain macro ASTs.
 
@@ -160,5 +167,7 @@ The optimized build passed and the snapshot resources, result cache, and workspa
 ## Persistent Disk Snapshot Cache (`v6.4.1`)
 
 `SnapshotCache` stores up to 16 committed `CompleteSemantic` full-project snapshots under `CachePaths.root_dir/snapshots`. A background writer reuses the worker payload, checks the publication again under the store lock, and atomically replaces the file. The project keeps only decoded data. Set `MARMENNILL_SNAPSHOT_CACHE_DIR` to override the directory or `MARMENNILL_SNAPSHOT_CACHE=0` to disable reads and writes.
+
+The project codec uses `MPRJ\x02` and the prelude cache uses version 28. Method origin occupies the former constructor flag byte. The previous encodings for definitions (0) and generated constructors (1) still decode. New accessors use 2. Readers accept the previous payload formats, which lack the accessor tag. The project disk cache keys include the codec version so older project entries are rebuilt.
 
 `Workspace#restore_cached_snapshot` rejects corrupt entries and mismatches in compiler, server, codec, project settings, manifest, lockfile or search paths. It assigns a fresh snapshot ID in the current process, rebinds the snapshot and its detached view to the project epoch and clears editor versions. An exact hit requires matching source digests, require resolutions, tracked macro environment and GC probe, with no opaque macros or divergent open dependencies. Otherwise a compatible entry supplies a warm-stale index with live source overlays. Compiled sites, call diagnostics and compile reuse remain unavailable until a fresh publication.

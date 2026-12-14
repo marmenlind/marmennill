@@ -614,7 +614,7 @@ module Marmennill::Lightweight
           args: [] of ArgInfo,
           return_type: receiver_type,
           class_method: true,
-          generated_new: true,
+          origin: MethodOrigin::GeneratedNew,
         )
       end
 
@@ -717,7 +717,7 @@ module Marmennill::Lightweight
         double_splat: double_splat,
         block_arg: block_arg,
         yields: init.yields,
-        generated_new: true,
+        origin: MethodOrigin::GeneratedNew,
       )
     end
 
@@ -745,7 +745,6 @@ module Marmennill::Lightweight
         block_restriction: block_restriction,
         double_splat: double_splat,
         block_arg: block_arg,
-        generated_new: false,
       )
     end
 
@@ -1169,7 +1168,7 @@ module Marmennill::Lightweight
         template_owner = resolve_type_entry(owner).try(&.[1]) || owner
         {@overlay, @index, @secondary}.each do |layer|
           next unless layer && (info = layer.types[template_owner]?)
-          info.each_defined_var(class_var: class_var, include_readers: false) do |name|
+          info.each_defined_var(class_var: class_var) do |name|
             fields[name] ||= [] of String
           end
         end
@@ -1215,9 +1214,9 @@ module Marmennill::Lightweight
           normalize_ivar_keys(summary_vars, class_var: class_var).each do |name, types|
             next if (existing = result[name]?) && !existing.empty?
             next if !class_var && overlay && (overlay.unverified_ivars.try(&.includes?(name)) ||
-                                              overlay.declared_ivars.try(&.has_key?(name)) ||
-                                              overlay.shorthand_ivars.try(&.has_key?(name)) ||
-                                              overlay.ivar_initializers.try(&.has_key?(name)))
+                    overlay.declared_ivars.try(&.has_key?(name)) ||
+                    overlay.shorthand_ivars.try(&.has_key?(name)) ||
+                    overlay.ivar_initializers.try(&.has_key?(name)))
             result[name] = types
           end
         end
@@ -1329,7 +1328,8 @@ module Marmennill::Lightweight
             existing = methods[existing_index]
             if existing.location != method.location || existing.block_restriction != method.block_restriction ||
                existing.yield_body != method.yield_body || existing.return_type != method.return_type ||
-               existing.backing_ivar != method.backing_ivar || existing.abstract_def != method.abstract_def
+               existing.backing_ivar != method.backing_ivar || existing.abstract_def != method.abstract_def ||
+               existing.origin != method.origin
               methods[existing_index] = method
             end
           else

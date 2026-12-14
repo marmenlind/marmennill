@@ -88,7 +88,8 @@ module Marmennill::Lightweight
     end
 
     private def instantiate_source_result(method : MethodInfo, call : Crystal::Call, receiver : String, arguments = result_arguments(method, call)) : Array(String)?
-      return if method.macro || method.abstract_def || method.backing_ivar || method.double_splat || method.args.any? { |arg| arg.splat && !arg.name.empty? }
+      return unless method.infer_return_from_body?
+      return if method.double_splat || method.args.any? { |arg| arg.splat && !arg.name.empty? }
       return if call.args.any? { |arg| arg.is_a?(Crystal::Splat | Crystal::DoubleSplat) }
       return unless (lookup = @call_result_lookup) && lookup.step? && (site = MethodSite.for(method))
       receiver = "::" if method.owner == "::"

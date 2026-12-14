@@ -3,15 +3,12 @@ require "./type_utils"
 require "./type_evidence"
 require "./yield_body"
 require "./macro_source"
+require "./source_accessors"
 require "./member_sources"
 require "../require_graph"
 require "../utils"
 
 module Marmennill::Lightweight
-  def self.record_type_path(call : Crystal::Call) : Crystal::Path?
-    call.args.first?.as?(Crystal::Path) if !call.obj && call.name == "record"
-  end
-
   def self.source_location(location : Crystal::Location?) : Crystal::Location?
     if location && location.filename.is_a?(Crystal::VirtualFile)
       Utils.definition_origin(location)
@@ -82,22 +79,23 @@ module Marmennill::Lightweight
     stdlib_source?(filename, "raise.cr")
   end
 
-  def self.method_name_origin(definition : Crystal::Def | Crystal::Macro) : {Crystal::Location?, Int32}
+  def self.method_name_origin(definition : Crystal::Def | Crystal::Macro) : {Crystal::Location?, Int32, MethodOrigin}
     location = definition.location
     name = definition.name
     if location && (file = location.filename.as?(Crystal::VirtualFile)) && (origin = location.expanded_location)
       if loop = file.macro.body.as?(Crystal::MacroFor)
         if source_origin = MacroSource.method_name_origin(loop, name.to_s)
-          return {source_origin, name.size}
+          return {source_origin, name.size, MethodOrigin::Definition}
         end
       end
       macro_def = file.macro
-      if origin.same?(file.expanded_location) && stdlib_source?(macro_def.location.try(&.original_filename), "object/properties.cr")
-        name = macro_def.name
+      if stdlib_source?(macro_def.location.try(&.original_filename), "object/properties.cr")
+        name = macro_def.name if origin.same?(file.expanded_location)
+        return {origin, name.size, MethodOrigin::Accessor}
       end
-      return {origin, name.size}
+      return {origin, name.size, MethodOrigin::Definition}
     end
-    {source_location(definition.name_location), name.size}
+    {source_location(definition.name_location), name.size, MethodOrigin::Definition}
   end
 
   enum TypeKind
@@ -124,6 +122,12 @@ module Marmennill::Lightweight
     end
   end
 
+  enum MethodOrigin : UInt8
+    Definition   = 0
+    GeneratedNew = 1
+    Accessor     = 2
+  end
+
   class MethodInfo
     getter name : String
     getter owner : String
@@ -142,7 +146,7 @@ module Marmennill::Lightweight
     getter block_arg : ArgInfo?
     getter yields : Bool
     getter returns_block : Bool
-    getter generated_new : Bool
+    getter origin : MethodOrigin
     getter yield_body : String?
     getter original_owner : String?
     getter macro_origin : DetachedSpan?
@@ -171,7 +175,7 @@ module Marmennill::Lightweight
       @block_arg : ArgInfo? = nil,
       @yields : Bool = false,
       @returns_block : Bool = false,
-      @generated_new : Bool = false,
+      @origin : MethodOrigin = MethodOrigin::Definition,
       @yield_body : String? = nil,
       @original_owner : String? = nil,
       @returned_arg : String? = nil,
@@ -183,6 +187,15 @@ module Marmennill::Lightweight
       @declaration_id : DetachedSymbolId? = nil,
       @name_end_location : Crystal::Location? = nil,
     )
+    end
+
+    def generated_new : Bool
+      origin.generated_new?
+    end
+
+    def infer_return_from_body? : Bool
+      return false if self.macro || abstract_def || backing_ivar
+      !origin.accessor? || !expanded_source.nil?
     end
 
     def_clone
@@ -212,6 +225,14 @@ module Marmennill::Lightweight
 
     def signature_key : Signature
       {name, class_method, yields, args, double_splat}
+    end
+
+    def preferred_over?(current : MethodInfo) : Bool
+      return !origin.accessor? if origin.accessor? != current.origin.accessor?
+      return true if current.return_type.nil? && return_type
+      return false unless restriction = block_restriction
+      previous = current.block_restriction
+      !restriction.includes?('_') && (previous.nil? || previous.includes?('_'))
     end
 
     def same_source_signature?(other : MethodInfo) : Bool
@@ -312,12 +333,8 @@ module Marmennill::Lightweight
       @delegates = @delegates.dup
     end
 
-    def add_var_name(name : String, *, class_var : Bool = false) : Nil
-      (class_var ? @class_vars : @ivars)[name] ||= [] of String
-    end
-
-    def add_var_type(name : String, type_name : String, *, class_var : Bool = false) : Nil
-      append_unique_var(class_var ? @class_vars : @ivars, name, type_name)
+    def add_var(name : String, type_name : String? = nil) : Nil
+      append_unique_var(name.starts_with?("@@") ? @class_vars : @ivars, name, type_name)
     end
 
     def add_declared_ivar(name : String, type_name : String) : Nil
@@ -334,34 +351,31 @@ module Marmennill::Lightweight
       list << initializer unless list.includes?(initializer)
     end
 
-    private def append_unique_var(map : Hash(String, Array(String)), name : String, type_name : String) : Nil
-      list = (map[name] ||= [] of String)
-      list << type_name unless list.includes?(type_name)
+    private def append_unique_var(map : Hash(String, Array(String)), name : String, type_name : String?) : Nil
+      list = map[name] ||= [] of String
+      list << type_name if type_name && !list.includes?(type_name)
     end
 
     def mark_unverified_ivar(name : String) : Nil
       (@unverified_ivars ||= Set(String).new) << name
     end
 
-    def each_defined_var(*, class_var : Bool, include_readers : Bool = true, & : String ->) : Nil
+    def each_defined_var(*, class_var : Bool, & : String ->) : Nil
       (class_var ? @class_vars : @ivars).each_key { |name| yield name }
       {@declared_ivars, @shorthand_ivars}.each do |map|
         map.try(&.each_key { |name| yield name if name.starts_with?("@@") == class_var })
       end
       @ivar_initializers.try(&.each_key { |name| yield name }) unless class_var
       @unverified_ivars.try(&.each { |name| yield name if name.starts_with?("@@") == class_var })
-      if include_readers
-        methods.each do |method|
-          yield method.backing_ivar.not_nil! if method.class_method == class_var && method.backing_ivar
-        end
-      end
     end
 
     def defines_var?(var_name : String, *, class_var : Bool) : Bool
       each_defined_var(class_var: class_var) do |name|
         return true if name == var_name
       end
-      false
+      methods.any? do |method|
+        method.origin.accessor? && method.class_method == class_var && method.backing_ivar == var_name
+      end
     end
 
     def add_declaration(location : Crystal::Location?, name_location : Crystal::Location?, name_end_location : Crystal::Location? = nil)
@@ -415,21 +429,8 @@ module Marmennill::Lightweight
           if existing = merged.types[name]?
             type.methods.reverse_each do |method|
               if existing_index = existing.methods.index { |m| same_method?(m, method) }
-                # The compiled (semantic) def often drops the block
-                # restriction (`(T -> _)`); the source-derived one carries
-                # the real declaration. Prefer the richer method.
-                existing_restriction = existing.methods[existing_index].block_restriction
-                if existing_restriction.nil? || existing_restriction.includes?('_')
-                  new_restriction = method.block_restriction
-                  if new_restriction && !new_restriction.includes?('_')
-                    existing.methods[existing_index] = method
-                  end
-                end
-                # The semantic def also drops typed return types on free-var
-                # methods (`group_by` keeps `(T -> U)` but loses
-                # `Hash(U, Array(T))`): the source declaration wins.
                 current = existing.methods[existing_index]
-                if (current.return_type.nil? && method.return_type) || (current.backing_ivar && method.backing_ivar.nil?)
+                if method.preferred_over?(current)
                   existing.methods[existing_index] = method
                 end
               else
@@ -475,6 +476,7 @@ module Marmennill::Lightweight
     # The location is deliberately not compared: a same-signature method
     # from a newer source wins when its location differs.
     def self.same_method?(left : MethodInfo, right : MethodInfo) : Bool
+      return left.same_source_signature?(right) if left.origin.accessor? || right.origin.accessor?
       left.owner == right.owner && left.macro == right.macro && left.signature_key == right.signature_key
     end
 
@@ -639,7 +641,7 @@ module Marmennill::Lightweight
         index_syntax_type_body(type_info, node.body, type_name)
         # `new` is compiler-synthesized from `initialize`: synthesize a
         # class method so `Class.` completion and hovers offer it.
-        index_new_method(type_info, type_name)
+        index_new_method(type_info)
       when Crystal::ModuleDef
         type_name = qualify_type_name(generic_type_name(node.name, node.type_vars), namespace)
         type_info = source_type(type_name, TypeKind::Module, node)
@@ -969,7 +971,7 @@ module Marmennill::Lightweight
     private def index_source_method(type : TypeInfo, node : Crystal::Def)
       method = method_info_for(node, owner: type.name, class_method: !node.receiver.nil?)
       type.methods.reject! do |previous|
-        (!@macro_source || previous.backing_ivar) && method.same_source_signature?(previous)
+        (!@macro_source || previous.origin.accessor?) && method.same_source_signature?(previous)
       end
       type.methods << method
     end
@@ -1053,9 +1055,10 @@ module Marmennill::Lightweight
     # Records class-level ivar declarations (`@x : T`), so receivers resolve
     # from the very first keystroke, before any compile.
     private def index_ivar_declaration(node : Crystal::TypeDeclaration, type_info : TypeInfo)
-      return unless (declared_type = node.declared_type) && ((var = node.var).is_a?(Crystal::InstanceVar) || var.is_a?(Crystal::ClassVar))
-      type_name = declared_type.to_s
-      type_info.add_var_type(var.name, type_name, class_var: var.is_a?(Crystal::ClassVar))
+      var = node.var
+      return unless var.is_a?(Crystal::InstanceVar) || var.is_a?(Crystal::ClassVar)
+      type_name = node.declared_type.to_s
+      type_info.add_var(var.name, type_name)
       type_info.add_declared_ivar(var.name, type_name)
     end
 
@@ -1071,13 +1074,22 @@ module Marmennill::Lightweight
         type_info.mark_unverified_ivar(target.name)
       end
       return unless (value_type = syntax_value_type_name(node.value))
-      type_info.add_var_type(target.name, value_type, class_var: target.is_a?(Crystal::ClassVar))
+      type_info.add_var(target.name, value_type)
+    end
+
+    private def collection_literal_type(node : Crystal::ArrayLiteral | Crystal::HashLiteral) : String?
+      case node
+      when Crystal::ArrayLiteral
+        node.of.try { |of| "Array(#{of})" }
+      when Crystal::HashLiteral
+        node.of.try { |entry| "Hash(#{entry.key}, #{entry.value})" }
+      end
     end
 
     private def ivar_initializer(value : Crystal::ASTNode, in_initialize : Bool) : IvarInitializer?
       type_name = case value
                   when Crystal::ArrayLiteral, Crystal::HashLiteral
-                    accessor_initializer_type(value) unless value.name
+                    collection_literal_type(value) unless value.name
                   when Crystal::Call
                     constant_value_type_name(value)
                   end
@@ -1107,15 +1119,9 @@ module Marmennill::Lightweight
       when Crystal::NumberLiteral then Lightweight.number_kind_name(node.kind)
       when Crystal::NilLiteral    then "Nil"
       when Crystal::ArrayLiteral
-        # `@array = [] of Item(V)` — the `of` clause names the element
-        # type so delegated/typed receivers resolve (`Array(Item(V))`).
-        node.of.try { |of| "Array(#{of})" } || "Array"
+        collection_literal_type(node) || "Array"
       when Crystal::HashLiteral
-        if entry = node.of
-          "Hash(#{entry.key}, #{entry.value})"
-        else
-          "Hash"
-        end
+        collection_literal_type(node) || "Hash"
       when Crystal::TupleLiteral      then "Tuple"
       when Crystal::NamedTupleLiteral then "NamedTuple"
       when Crystal::RangeLiteral      then "Range"
@@ -1191,12 +1197,10 @@ module Marmennill::Lightweight
 
       private def record_indexed_write(target)
         if target.is_a?(Crystal::InstanceVar) || target.is_a?(Crystal::ClassVar)
-          @type.add_var_name(target.name, class_var: target.is_a?(Crystal::ClassVar))
+          @type.add_var(target.name)
         end
       end
     end
-
-    ACCESSOR_MACROS = %w[getter setter property getter? setter? property? class_getter class_setter class_property class_getter? class_setter? class_property? getter! setter! property! class_getter! class_setter! class_property!]
 
     # `include Foo` / `extend Foo` make the module's methods available on
     # the type: record it as a parent so methods_for walks into it
@@ -1210,7 +1214,8 @@ module Marmennill::Lightweight
     # `new` is compiler-synthesized from `initialize`: synthesize a class
     # method so `Class.` completion and hovers offer it. Args come from
     # the class's own `initialize` when present, otherwise `new` is bare.
-    private def index_new_method(type_info : TypeInfo, type_name : String)
+    private def index_new_method(type_info : TypeInfo)
+      type_name = type_info.name
       initializers = type_info.methods.select { |m| !m.class_method && !m.macro && m.name == "initialize" }
       if initializers.empty?
         return if type_info.methods.any? { |m| m.class_method && m.name == "new" }
@@ -1220,9 +1225,7 @@ module Marmennill::Lightweight
           args: [] of ArgInfo,
           return_type: type_name,
           class_method: true,
-          doc: nil,
-          location: nil,
-          generated_new: true,
+          origin: MethodOrigin::GeneratedNew,
         )
         return
       end
@@ -1244,7 +1247,7 @@ module Marmennill::Lightweight
           double_splat: init.double_splat,
           block_arg: init.block_arg,
           yields: init.yields,
-          generated_new: true,
+          origin: MethodOrigin::GeneratedNew,
         )
         next if type_info.methods.any? { |existing| Index.same_method?(existing, method) }
         type_info.methods << method
@@ -1258,10 +1261,7 @@ module Marmennill::Lightweight
     # the def name, an ivar receiver, no block, and every argument to be a
     # bare splat var — anything else is a real method body.
     private def delegate_passthrough_target(definition : Crystal::Def) : String?
-      body = definition.body
-      body = body.expressions.first? if body.is_a?(Crystal::Expressions) && body.expressions.size == 1
-      call = body.as?(Crystal::Call)
-      return unless call
+      return unless call = definition.body.single_expression.as?(Crystal::Call)
       return unless call.name == definition.name.to_s
       return if call.block
       obj = call.obj
@@ -1282,132 +1282,6 @@ module Marmennill::Lightweight
                       end
                     end
       "@#{obj.name.lchop('@')}"
-    end
-
-    # `record Foo, x : Int32, y : String` parses as a call to the `record`
-    # macro: synthesize a type with the fields as getters so receivers of
-    # records resolve (`Crystal::Compiler::Result#node` etc.).
-    private def index_record_call(call : Crystal::Call, type_name : String?)
-      return unless first = Lightweight.record_type_path(call)
-
-      record_name = qualify_type_name(first.to_s, type_name.try { |owner| TypeUtils.lexical_namespace(owner) })
-      record_info = (@types[record_name] ||= TypeInfo.new(record_name, TypeKind::Struct, call.doc, call.location, first.name_location))
-
-      fields = [] of ArgInfo
-      call.args[1..].each do |arg|
-        field_name = case arg
-                     when Crystal::Arg
-                       arg.name.to_s
-                     when Crystal::TypeDeclaration
-                       var = arg.var
-                       var.is_a?(Crystal::Var) ? var.name : nil
-                     end
-        next unless field_name
-        restriction = arg.is_a?(Crystal::TypeDeclaration) ? arg.declared_type.to_s : arg.as(Crystal::Arg).restriction.try(&.to_s)
-        optional = arg.is_a?(Crystal::TypeDeclaration) ? !arg.value.nil? : !arg.as(Crystal::Arg).default_value.nil?
-        fields << ArgInfo.new(field_name, restriction, optional: optional)
-        if restriction
-          record_info.add_var_type("@#{field_name}", restriction)
-          record_info.add_declared_ivar("@#{field_name}", restriction)
-        else
-          record_info.add_var_name("@#{field_name}")
-        end
-        next if record_info.methods.any? { |m| m.name == field_name }
-        record_info.methods << MethodInfo.new(
-          name: field_name,
-          owner: record_name,
-          args: [] of ArgInfo,
-          return_type: restriction,
-          backing_ivar: restriction ? "@#{field_name}" : nil,
-          class_method: false,
-          doc: nil,
-          location: call.location,
-        )
-      end
-
-      unless record_info.methods.any? { |m| !m.class_method && m.name == "initialize" }
-        record_info.methods << MethodInfo.new(
-          name: "initialize",
-          owner: record_name,
-          args: fields,
-          return_type: nil,
-          class_method: false,
-          doc: nil,
-          location: call.location,
-        )
-      end
-
-      call.block.try { |block| index_syntax_type_body(record_info, block.body, record_name) }
-      index_new_method(record_info, record_name)
-    end
-
-    # Synthesize method entries for `getter`/`setter`/`property` macro calls,
-    # which the source index cannot expand without compiling.
-    protected def index_accessor_call(call : Crystal::Call, type_info : TypeInfo)
-      return if call.obj
-      macro_name = call.name
-      return unless ACCESSOR_MACROS.includes?(macro_name)
-
-      class_method = macro_name.starts_with?("class_")
-      base_name = macro_name.lchop("class_")
-      predicate = base_name.ends_with?("?")
-      kind = base_name.rchop("?").rchop("!")
-      name_end = macro_name_end(call.name_location)
-
-      call.args.each do |arg|
-        name, restriction = accessor_arg_info(arg)
-        next unless name
-        field_name = class_method ? "@@#{name}" : "@#{name}"
-        type_info.add_var_name(field_name, class_var: class_method)
-
-        if kind == "getter" || kind == "property"
-          method_name = predicate ? "#{name}?" : name
-          backing_ivar = call.block.nil? && !arg.is_a?(Crystal::Assign) ? field_name : nil
-          backing_non_nil = !backing_ivar.nil? && base_name.ends_with?('!')
-          method = MethodInfo.new(
-            name: method_name,
-            owner: type_info.name,
-            args: [] of ArgInfo,
-            return_type: restriction,
-            class_method: class_method,
-            doc: call.doc,
-            location: call.location,
-            name_location: call.name_location,
-            name_end_location: name_end,
-            name_size: macro_name.size,
-            backing_ivar: backing_ivar,
-            backing_non_nil: backing_non_nil,
-          )
-          unless type_info.methods.any? { |m| Index.same_method?(m, method) }
-            type_info.methods << method
-          end
-
-          if restriction
-            type_info.add_var_type(field_name, restriction, class_var: class_method)
-            if arg.is_a?(Crystal::TypeDeclaration)
-              declared_type = base_name.ends_with?('!') || call.block ? "#{restriction} | ::Nil" : restriction
-              type_info.add_declared_ivar(field_name, declared_type)
-            end
-          elsif arg.is_a?(Crystal::Assign)
-            type_info.mark_unverified_ivar(field_name)
-          end
-        end
-
-        if kind == "setter" || kind == "property"
-          type_info.methods << MethodInfo.new(
-            name: "#{name}=",
-            owner: type_info.name,
-            args: [ArgInfo.new(name: "value", restriction: restriction)],
-            return_type: restriction,
-            class_method: class_method,
-            doc: call.doc,
-            location: call.location,
-            name_location: call.name_location,
-            name_end_location: name_end,
-            name_size: macro_name.size,
-          )
-        end
-      end
     end
 
     # Synthesize delegate records for `delegate foo, bar, to: @array` and
@@ -1476,7 +1350,7 @@ module Marmennill::Lightweight
 
       if restriction = arg.restriction
         name = restriction.to_s
-        type_info.add_var_type(target_name, name, class_var: is_cvar)
+        type_info.add_var(target_name, name)
         type_info.add_shorthand_ivar(target_name, name)
       elsif initializer && !is_cvar && (default = arg.default_value) && (fact = ivar_initializer(default, true))
         type_info.add_ivar_initializer(target_name, fact)
@@ -1484,52 +1358,6 @@ module Marmennill::Lightweight
         type_info.mark_unverified_ivar(target_name)
       end
       true
-    end
-
-    private def accessor_arg_info(arg : Crystal::ASTNode) : {String?, String?}
-      case arg
-      when Crystal::TypeDeclaration
-        {accessor_target_name(arg.var), arg.declared_type.to_s}
-      when Crystal::Assign
-        # `getter projects = [] of Project`: the initializer names the var
-        # and its `of` clause names the element/key-value types.
-        {accessor_target_name(arg.target), accessor_initializer_type(arg.value)}
-      when Crystal::Call
-        # A bare name parses as a zero-argument call.
-        {arg.obj ? nil : arg.name.to_s, nil}
-      when Crystal::SymbolLiteral
-        {arg.value, nil}
-      else
-        {nil, nil}
-      end
-    end
-
-    private def accessor_target_name(target : Crystal::ASTNode) : String?
-      case target
-      when Crystal::Var         then target.name
-      when Crystal::InstanceVar then target.name.lchop('@')
-      when Crystal::ClassVar    then target.name.lchop("@@")
-      else                           nil
-      end
-    end
-
-    # `getter x = [] of T` / `= {} of K => V`: the initializer's `of`
-    # clause declares the element (or key/value) type of the getter.
-    private def accessor_initializer_type(node : Crystal::ASTNode) : String?
-      case node
-      when Crystal::ArrayLiteral
-        node.of.try { |of| "Array(#{of})" }
-      when Crystal::HashLiteral
-        if entry = node.of
-          "Hash(#{entry.key}, #{entry.value})"
-        end
-      when Crystal::Call
-        # `getter requires = Set(String).new`: the receiver of `new`
-        # names the getter's type (a Generic or a Path).
-        if node.name == "new"
-          node.obj.try(&.to_s)
-        end
-      end
     end
 
     protected def index_nested_type(node : Crystal::ClassDef | Crystal::ModuleDef | Crystal::EnumDef | Crystal::AnnotationDef | Crystal::Alias | Crystal::LibDef, type_info : TypeInfo, type_name : String)
@@ -1681,12 +1509,11 @@ module Marmennill::Lightweight
     end
 
     def self.arguments_for(definition : Crystal::Def | Crystal::Macro)
-      splat_index = definition.responds_to?(:splat_index) ? definition.splat_index : nil
       definition.args.map_with_index do |arg, index|
         ArgInfo.new(
           name: arg.name.to_s,
           restriction: arg.restriction.try(&.to_s),
-          splat: splat_index == index,
+          splat: definition.splat_index == index,
           optional: !!arg.default_value,
           external_name: arg.external_name == arg.name ? nil : arg.external_name,
         )
@@ -1696,8 +1523,8 @@ module Marmennill::Lightweight
     protected def method_info_for(definition : Crystal::Def | Crystal::Macro, *, owner : String, class_method = false, is_macro = false)
       args = Index.arguments_for(definition)
 
-      double_splat = definition.responds_to?(:double_splat) ? definition.double_splat.try { |arg| arg_info_for(arg) } : nil
-      block_arg = definition.responds_to?(:block_arg) ? definition.block_arg.try { |arg| arg_info_for(arg) } : nil
+      double_splat = definition.double_splat.try { |arg| arg_info_for(arg) }
+      block_arg = definition.block_arg.try { |arg| arg_info_for(arg) }
 
       generated_new = class_method && definition.is_a?(Crystal::Def) && definition.new?
       return_type = definition.responds_to?(:return_type) ? definition.return_type.try(&.to_s) : nil
@@ -1726,9 +1553,9 @@ module Marmennill::Lightweight
       end
 
       free_vars = definition.responds_to?(:free_vars) ? (definition.free_vars || [] of String).map(&.to_s) : [] of String
-      block_restriction = definition.responds_to?(:block_arg) ? definition.block_arg.try(&.restriction.try(&.to_s)) : nil
+      block_restriction = block_arg.try(&.restriction)
 
-      name_location, name_size = Lightweight.method_name_origin(definition)
+      name_location, name_size, origin = Lightweight.method_name_origin(definition)
 
       if return_type.nil? && definition.is_a?(Crystal::Def) && definition.location.try(&.filename).is_a?(Crystal::VirtualFile)
         source = definition.to_s
@@ -1753,7 +1580,7 @@ module Marmennill::Lightweight
         yields: yields,
         yield_body: definition.is_a?(Crystal::Def) && yields && !block_restriction ? YieldBody.capture(definition) : nil,
         returns_block: yields && return_type.nil? && returns_block?(definition.body),
-        generated_new: generated_new,
+        origin: generated_new ? MethodOrigin::GeneratedNew : origin,
         returned_arg: returned_arg,
         abstract_def: definition.is_a?(Crystal::Def) && definition.abstract?,
         backing_ivar: backing_ivar,
@@ -1764,17 +1591,13 @@ module Marmennill::Lightweight
     end
 
     private def simple_backing_ivar_body(body : Crystal::ASTNode) : {String?, Bool}
-      node = body
-      while node.is_a?(Crystal::Expressions) && node.expressions.size == 1
-        node = node.expressions.first
-      end
-      case node
+      case node = body.single_expression
       when Crystal::InstanceVar, Crystal::ClassVar
         {node.name, false}
       when Crystal::If
         cond = node.cond
         if cond.is_a?(Crystal::Call) && cond.name == "nil?" && cond.args.empty?
-          inner = (obj = cond.obj).is_a?(Crystal::Expressions) && obj.expressions.size == 1 ? obj.expressions.first : obj
+          inner = cond.obj.try(&.single_expression)
           if inner.is_a?(Crystal::Assign) && (val = inner.value) && (val.is_a?(Crystal::InstanceVar) || val.is_a?(Crystal::ClassVar)) &&
              node.else.is_a?(Crystal::Var) && inner.target.is_a?(Crystal::Var) &&
              node.else.as(Crystal::Var).name == inner.target.as(Crystal::Var).name &&

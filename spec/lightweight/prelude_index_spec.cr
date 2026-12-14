@@ -101,8 +101,8 @@ end
 
 describe "Marmennill::Lightweight::PreludeIndex cache" do
   it "round trips splat, double splat and block arguments" do
-    index = Marmennill::Lightweight::Index.new
-    type = Marmennill::Lightweight::TypeInfo.new("CacheProbe", Marmennill::Lightweight::TypeKind::Class)
+    index = Marmennill::Lightweight::Index.from_source("class CacheProbe; getter label; end").not_nil!
+    type = index.types["CacheProbe"]
     type.methods << Marmennill::Lightweight::MethodInfo.new(
       name: "each_entry",
       owner: "CacheProbe",
@@ -116,7 +116,6 @@ describe "Marmennill::Lightweight::PreludeIndex cache" do
       double_splat: Marmennill::Lightweight::ArgInfo.new(name: "options", restriction: "String"),
       block_arg: Marmennill::Lightweight::ArgInfo.new(name: "block", restriction: "Int32"),
     )
-    index.types["CacheProbe"] = type
     index.top_level_methods << Marmennill::Lightweight::MethodInfo.new(
       name: "top_level_probe",
       owner: "::",
@@ -135,7 +134,11 @@ describe "Marmennill::Lightweight::PreludeIndex cache" do
       Marmennill::Lightweight::PreludeIndex.save_to_cache_for_test(index, path)
       loaded = Marmennill::Lightweight::PreludeIndex.load_from_cache_for_test(path).not_nil!
 
-      method = loaded.types["CacheProbe"].methods.first
+      cached = loaded.types["CacheProbe"]
+      cached.methods_named("label").first.origin.accessor?.should be_true
+      cached.methods_named("new").first.generated_new.should be_true
+      method = cached.methods_named("each_entry").first
+      method.origin.definition?.should be_true
       method.args.map { |arg| {arg.name, arg.splat} }.should eq([{"name", false}, {"values", true}])
       method.args.first.optional.should be_true
       method.args.first.external_name.should eq("with")

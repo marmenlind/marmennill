@@ -19,7 +19,7 @@ module Marmennill::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 27_u8
+    FORMAT_VERSION = 28_u8
 
     EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr concurrent.cr dir.cr enumerable.cr exception.cr fiber.cr file.cr file_utils.cr hash.cr http.cr http/cookie.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr named_tuple.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/error.cr openssl/lib_ssl.cr openssl/lib_crypto.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
 
@@ -126,7 +126,7 @@ module Marmennill::Lightweight
 
       io = IO::Memory.new(File.read(path))
       return unless io.read_string(4) == MAGIC
-      return unless io.read_bytes(UInt8) == FORMAT_VERSION
+      return unless io.read_bytes(UInt8).in?(FORMAT_VERSION, 27_u8)
 
       index = Index.new
       type_count = io.read_bytes(UInt32)
@@ -276,7 +276,7 @@ module Marmennill::Lightweight
         block_arg: read_optional_arg(io),
         yields: io.read_bytes(UInt8) == 1,
         returns_block: io.read_bytes(UInt8) == 1,
-        generated_new: io.read_bytes(UInt8) == 1,
+        origin: MethodOrigin.from_value(io.read_bytes(UInt8)),
         yield_body: (length = io.read_bytes(UInt32)) > 0 ? io.read_string(length) : nil,
         returned_arg: read_optional_string(io),
         abstract_def: io.read_bytes(UInt8) == 1,
@@ -304,7 +304,7 @@ module Marmennill::Lightweight
       write_optional_arg(io, method.block_arg)
       io.write_bytes(method.yields ? 1_u8 : 0_u8)
       io.write_bytes(method.returns_block ? 1_u8 : 0_u8)
-      io.write_bytes(method.generated_new ? 1_u8 : 0_u8)
+      io.write_bytes(method.origin.value)
       body = method.yield_body
       io.write_bytes((body.try(&.bytesize) || 0).to_u32)
       io << body if body
