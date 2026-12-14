@@ -28,6 +28,7 @@ module Marmennill
     definition_provider: true,
     type_definition_provider: true,
     references_provider: true,
+    rename_provider: LSP::RenameOptions.new(prepare_provider: true),
     document_symbol_provider: true,
     workspace_symbol_provider: true,
     document_highlight_provider: true,

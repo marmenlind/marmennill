@@ -118,6 +118,10 @@ class Marmennill::Controller
     when LSP::TypeDefinitionRequest
       file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.type_definitions(@server, file_uri, message.params.position, cancelled: cancelled)
+    when LSP::PrepareRenameRequest, LSP::RenameRequest
+      file_uri = navigation_uri(message.params.text_document.uri, cancelled)
+      new_name = message.params.new_name if message.is_a?(LSP::RenameRequest)
+      @documents_lock.synchronize { workspace.rename(file_uri, message.params.position, new_name, cancelled: cancelled) }
     when LSP::ReferencesRequest
       file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.references(@server, file_uri, message.params.position, include_declaration: message.params.context.include_declaration, cancelled: cancelled)

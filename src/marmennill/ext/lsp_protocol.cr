@@ -70,6 +70,14 @@ module LSP
 end
 
 module LSP
+  # Server#on_exception rescues ::Exception, bypassing the shard's narrower overload.
+  struct ResponseError
+    def initialize(e : ::Exception)
+      previous_def
+      @code, @data = e.code.value, nil if e.is_a?(LSP::Exception)
+    end
+  end
+
   struct ResponseMessage(Result)
     def to_json(json : ::JSON::Builder)
       json.object do

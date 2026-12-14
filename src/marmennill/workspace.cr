@@ -11,6 +11,7 @@ require "./lightweight/completion"
 require "./lightweight/hover"
 require "./lightweight/definitions"
 require "./lightweight/inlay_hints"
+require "./lightweight/rename"
 require "./lightweight/snapshot_cache"
 require "./analysis/*"
 
@@ -1343,6 +1344,25 @@ class Marmennill::Workspace
           open_token: document.open_token, version: document.version?,
           saved_contents: document.saved_contents, current_contents: document.contents)
       end
+    end
+  end
+
+  def rename(file_uri : URI, position : LSP::Position, new_name : String? = nil, *, cancelled : (-> Bool)? = nil)
+    document = @opened_documents[file_uri.to_s]?
+    project = project_for_file(file_uri, require_dependency: false)
+    unless document && project && file_uri.scheme == "file" && document.path.ends_with?(".cr")
+      return unless new_name
+      raise LSP::Exception.new(code: :invalid_params, message: "Open a Crystal file in the workspace to rename a symbol.")
+    end
+
+    Lightweight::Rename.new(document, position, project, @opened_documents.values, cancelled).run(new_name) do |ast|
+      state = request_state(document, project)
+      if !state.compiled && (snap = state.snapshot)
+        changed_dependencies(project, snap).each { |doc| state.external[doc.path] = doc.contents }
+      end
+      query = request_query(document, state, parsed_ast: ast) if state.snapshot
+      edges = state.snapshot.try(&.compiled_edges) if state.compiled
+      {query, edges}
     end
   end
 
