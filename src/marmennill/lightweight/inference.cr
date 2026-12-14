@@ -1595,13 +1595,7 @@ module Marmennill::Lightweight
       process_node(body, apply_cursor_bounds: apply_cursor_bounds)
       return if apply_cursor_bounds && contains_cursor?(body)
 
-      body_state = current_state
-
-      restore_state(base_state)
-      @local_types = merge_branch_types(base_state[0], base_state[0], body_state[0])
-      @instance_var_types = merge_branch_types(base_state[1], base_state[1], body_state[1])
-      @class_var_types = merge_branch_types(base_state[2], base_state[2], body_state[2])
-      @exact_locals = merge_branch_exact_types(base_state[0], base_state[0], body_state[0], base_state[3], base_state[3], body_state[3])
+      adopt_state(merge_branch_states(base_state, base_state, current_state))
     end
 
     private def process_macro_if(node : Crystal::MacroIf, *, apply_cursor_bounds : Bool)
@@ -1665,143 +1659,6 @@ module Marmennill::Lightweight
       set_local_types(name, type_names) unless type_names.empty?
     end
 
-    private def case_assignment(subject : Crystal::ASTNode?)
-      while subject.is_a?(Crystal::Call)
-        subject = subject.obj.try(&.single_expression)
-      end
-      subject.as?(Crystal::Assign)
-    end
-
-    # A subject-based `case expr when TypeA, TypeB` narrows the subject
-    # to the when-types inside each branch (`case node when Crystal::Def`
-    # types `node` as `Crystal::Def` in the branch body), mirroring the
-    # if/unless branch merge for the remaining locals.
-    private def process_case(node : Crystal::Case, *, apply_cursor_bounds : Bool)
-      subject = node.cond
-      if apply_cursor_bounds && subject && contains_cursor?(subject)
-        process_node(subject)
-        return
-      end
-      if apply_cursor_bounds
-        node.whens.each do |arm|
-          if cond = arm.conds.find { |c| contains_cursor?(c) }
-            @implicit_obj_types = subject ? infer_types(subject) : nil
-            process_node(cond, apply_cursor_bounds: true)
-            return
-          end
-        end
-      end
-
-      subject = subject.try(&.single_expression)
-      if evaluated = @call_replay ? subject : case_assignment(subject)
-        process_node(evaluated, apply_cursor_bounds: false)
-        return if pending_calls_resolved?
-      end
-      base_state = current_state
-
-      var = (subject.is_a?(Crystal::Assign) ? subject.target : subject).as?(Crystal::Var)
-      incoming = types_for(var.name) if var
-      remaining = incoming unless incoming.try(&.empty?)
-      selected = node.whens.find { |arm| contains_cursor?(arm.body) } if apply_cursor_bounds
-      in_else = apply_cursor_bounds && node.else.try { |branch| contains_cursor?(branch) }
-      branch_states = [] of typeof(current_state)
-      node.whens.each do |arm|
-        previous = remaining
-        active = !in_else && (!selected || selected.same?(arm))
-        if var && (previous || active)
-          patterns = arm.conds.map { |cond| case_pattern(cond) }
-          remaining = previous.try &.reject { |type| patterns.any? { |pattern| pattern && matches_case_type?(type, pattern) } }
-          next unless active
-          narrowed = case_arm_types(previous, patterns, base_state[3][var.name]?)
-          if narrowed && narrowed.empty?
-            return if selected
-            next
-          end
-        end
-        next unless active
-        restore_state(base_state)
-        if @call_replay
-          arm.conds.each { |cond| process_node(cond, apply_cursor_bounds: false) }
-          return if pending_calls_resolved?
-        end
-        set_reference_types(var, narrowed) if var && narrowed
-        process_node(arm.body, apply_cursor_bounds: apply_cursor_bounds)
-        return if selected || pending_calls_resolved?
-        branch_states << current_state
-      end
-
-      if (else_branch = node.else) && !remaining.try(&.empty?)
-        restore_state(base_state)
-        set_reference_types(var, remaining) if var && remaining
-        process_node(else_branch, apply_cursor_bounds: apply_cursor_bounds)
-        return if in_else || pending_calls_resolved?
-        branch_states << current_state
-      elsif in_else
-        return
-      end
-
-      restore_state(base_state)
-      merged_local = base_state[0]
-      merged_ivar = base_state[1]
-      merged_cvar = base_state[2]
-      merged_exact = base_state[3]
-      branch_states.each do |branch_state|
-        merged_exact = merge_branch_exact_types(base_state[0], merged_local, branch_state[0], base_state[3], merged_exact, branch_state[3])
-        merged_local = merge_branch_types(base_state[0], merged_local, branch_state[0])
-        merged_ivar = merge_branch_types(base_state[1], merged_ivar, branch_state[1])
-        merged_cvar = merge_branch_types(base_state[2], merged_cvar, branch_state[2])
-      end
-      if var && incoming.try(&.empty?)
-        merged_local.delete(var.name)
-        merged_exact.delete(var.name)
-      end
-      @local_types = merged_local
-      @instance_var_types = merged_ivar
-      @class_var_types = merged_cvar
-      @exact_locals = merged_exact
-    end
-
-    private def case_arm_types(current, patterns, exact)
-      return current if patterns.any?(&.nil?)
-      types = patterns.compact
-      return types.map(&.[0]).uniq unless current
-
-      types.flat_map do |pattern|
-        current.compact_map do |type|
-          next type if matches_case_type?(type, pattern)
-          next if exact.try(&.includes?(type))
-          pattern_name = pattern[0]
-          next pattern_name if matches_case_type?(pattern_name, {type, false})
-          subject_kind = @query.find_type_info(type).try(&.kind)
-          if !subject_kind || subject_kind.module? || subject_kind.alias? || @query.find_type_info(pattern_name).try(&.kind.module?)
-            pattern_name
-          end
-        end
-      end.uniq
-    end
-
-    private def case_pattern(cond) : {String, Bool}?
-      return {"Nil", false} if cond.is_a?(Crystal::NilLiteral)
-      return unless cond.is_a?(Crystal::Path | Crystal::Generic)
-      return unless name = @query.resolve_type_name(cond.to_s, namespace: @current_type_name)
-      return unless (info = @query.find_type_info(name)) && !info.kind.constant?
-      if info.kind.alias?
-        return unless target = @query.resolve_alias_target(name)
-        return unless resolved = @query.resolve_type_name(target[0], namespace: target[1])
-        return {resolved, false}
-      end
-      {name, cond.is_a?(Crystal::Path)}
-    end
-
-    private def matches_case_type?(type, pattern)
-      name, bare = pattern
-      name = TypeUtils.lookup_name(name)
-      return true if type == name || name == "Object"
-      ancestors = @query.type_hierarchy_depths(type)
-      return true if ancestors.has_key?(name)
-      bare && name.includes?('(') && ancestors.any? { |ancestor, _| ancestor.partition('(').first == name.partition('(').first }
-    end
-
     private def body_type_names(name : String) : Array(String)
       specialized_body_types(name) || resolve_type_names(name, free_vars: @current_def.try(&.free_vars))
     end
@@ -1821,10 +1678,11 @@ module Marmennill::Lightweight
     end
 
     private def restore_state(state)
-      @local_types = state[0].dup
-      @instance_var_types = state[1].dup
-      @class_var_types = state[2].dup
-      @exact_locals = state[3].dup
+      adopt_state({state[0].dup, state[1].dup, state[2].dup, state[3].dup})
+    end
+
+    private def adopt_state(state)
+      @local_types, @instance_var_types, @class_var_types, @exact_locals = state
     end
 
     private def reference_types(node : Crystal::ASTNode) : Array(String)?
@@ -2025,5 +1883,6 @@ module Marmennill::Lightweight
 end
 
 require "./conditional_flow"
+require "./case_flow"
 require "./yield_inference"
 require "./inference_block_arguments"

@@ -284,63 +284,45 @@ describe Marmennill::Lightweight::Inference do
     inference.not_nil!.types_for("flag").should eq(["String"])
   end
 
-  it "narrows case subjects in when branches" do
+  it "narrows case subjects and removes only fully matched types from else" do
     index = build_lightweight_index <<-CRYSTAL
-      class Greeter
-        def shout : String
-          "!"
-        end
+      abstract class Greeting
+      end
+
+      class Greeter < Greeting
       end
 
       class Wrapper
-        def hello : String
-          "hi"
-        end
       end
     CRYSTAL
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude_index)
 
-    case_source = <<-CRYSTAL
-      def demo(candidate : Greeter | Wrapper)
-        case candidate
-        when Greeter
-          narrowed = candidate
-          narrowed
+    {
+      "Greeter | Wrapper" => ["Wrapper"],
+      "Greeting"          => ["Greeting"],
+      "Greeter"           => [] of String,
+    }.each do |restriction, remaining|
+      source = <<-CRYSTAL
+        def demo(candidate : #{restriction})
+          case candidate
+          when Greeter
+            narrowed = candidate
+            narrowed
+          else
+            other = candidate
+            other
+          end
         end
-      end
-    CRYSTAL
+        CRYSTAL
 
-    case_inference = Marmennill::Lightweight::Inference.for(
-      case_source,
-      5,
-      1,
-      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
-    )
+      branch = Marmennill::Lightweight::Inference.for(source, 5, 5, query).not_nil!
+      branch.types_for("candidate").should eq(["Greeter"])
+      branch.types_for("narrowed").should eq(["Greeter"])
 
-    case_inference.should_not be_nil
-    case_inference = case_inference.not_nil!
-    case_inference.types_for("candidate").should eq(["Greeter"])
-    case_inference.types_for("narrowed").should eq(["Greeter"])
-
-    # A subtype when narrows an abstract subject to the when-type.
-    union_source = <<-CRYSTAL
-      def demo(candidate : Greeter)
-        case candidate
-        when Greeter
-          narrowed = candidate
-          narrowed
-        end
-      end
-    CRYSTAL
-
-    union_inference = Marmennill::Lightweight::Inference.for(
-      union_source,
-      4,
-      11,
-      Marmennill::Lightweight::Query.new(index, secondary: prelude_index),
-    )
-    union_inference.should_not be_nil
-    union_inference = union_inference.not_nil!
-    union_inference.types_for("candidate").should eq(["Greeter"])
+      fallback = Marmennill::Lightweight::Inference.for(source, 8, 5, query).not_nil!
+      fallback.types_for("other").should eq(remaining)
+      fallback.types_for("narrowed").should be_empty
+    end
   end
 
   it "resolves inherited methods from bare-named parents" do

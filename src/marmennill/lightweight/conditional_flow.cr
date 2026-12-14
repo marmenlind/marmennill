@@ -31,20 +31,22 @@ module Marmennill::Lightweight
         return if pending_calls_resolved?
         merged = merge_select_branch(base, merged, branch)
       end
-      restore_state(merged || base)
+      adopt_state(merged || base)
     end
 
     private def merge_select_branch(base, merged, body)
       return merged if branch_exits?(body)
 
       state = current_state
-      return state unless merged
+      merged ? merge_branch_states(base, merged, state) : state
+    end
 
+    private def merge_branch_states(base, left, right)
       {
-        merge_branch_types(base[0], merged[0], state[0]),
-        merge_branch_types(base[1], merged[1], state[1]),
-        merge_branch_types(base[2], merged[2], state[2]),
-        merge_branch_exact_types(base[0], merged[0], state[0], base[3], merged[3], state[3]),
+        merge_branch_types(base[0], left[0], right[0]),
+        merge_branch_types(base[1], left[1], right[1]),
+        merge_branch_types(base[2], left[2], right[2]),
+        merge_branch_exact_types(base[0], left[0], right[0], base[3], left[3], right[3]),
       }
     end
 
@@ -94,10 +96,7 @@ module Marmennill::Lightweight
       elsif else_exits && !then_exits
         restore_state(then_state)
       else
-        @local_types = merge_branch_types(base_state[0], then_state[0], else_state[0])
-        @instance_var_types = merge_branch_types(base_state[1], then_state[1], else_state[1])
-        @class_var_types = merge_branch_types(base_state[2], then_state[2], else_state[2])
-        @exact_locals = merge_branch_exact_types(base_state[0], then_state[0], else_state[0], base_state[3], then_state[3], else_state[3])
+        adopt_state(merge_branch_states(base_state, then_state, else_state))
       end
     end
 

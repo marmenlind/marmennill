@@ -378,43 +378,32 @@ module Marmennill::Lightweight
       return if incoming.try(&.empty?)
       return incoming if incoming == ["NoReturn"]
       base = current_state
-      target = (subject.is_a?(Crystal::Assign) ? subject.target : subject).as?(Crystal::Var | Crystal::InstanceVar | Crystal::ClassVar)
+      target = case_target(subject)
+      exact = base[3][target.name]? if target.is_a?(Crystal::Var)
       remaining = incoming
 
       out_types = [] of String
       live_states = [] of typeof(base)
-      node.whens.each do |arm|
+      each_case_branch(node) do |conds, body|
         break if remaining.try(&.empty?)
-        patterns = arm.conds.map do |cond|
-          pattern = case_pattern(cond)
-          return unless pattern || cond.simple_literal? || (incoming && enum_case_member?(cond, incoming))
-          pattern
+        if conds
+          patterns = conds.map do |cond|
+            pattern = case_pattern(cond)
+            return unless pattern || cond.simple_literal? || (incoming && enum_case_member?(cond, incoming))
+            pattern
+          end
+          narrowed, remaining = split_case_types(remaining, patterns, exact)
+          next if narrowed.try(&.empty?)
+        else
+          narrowed = remaining
         end
-        exact_set = target.is_a?(Crystal::Var) ? base[3][target.name]? : nil
-        narrowed = case_arm_types(remaining, patterns, exact_set)
-        remaining = remaining.try(&.reject { |type| patterns.any? { |p| p && matches_case_type?(type, p) } })
-        next if narrowed && narrowed.empty?
         restore_state(base)
         set_reference_types(target, narrowed) if target && narrowed
-        arm_types = result_expression(arm.body, returns, used: used) || return
-        if arm_types != ["NoReturn"]
-          out_types |= arm_types
-          live_states << current_state
-        end
-      end
-
-      if (node.else || !node.exhaustive?) && !remaining.try(&.empty?)
-        restore_state(base)
-        set_reference_types(target, remaining) if target && remaining
-        else_types = if else_branch = node.else
-                       result_expression(else_branch, returns, used: used) || return
-                     else
-                       ["Nil"]
-                     end
-        if else_types != ["NoReturn"]
-          out_types |= else_types
-          live_states << current_state
-        end
+        types = body ? result_expression(body, returns, used: used) : ["Nil"]
+        return unless types
+        next if types == ["NoReturn"]
+        out_types |= types
+        live_states << current_state
       end
 
       if first_live = live_states.first?

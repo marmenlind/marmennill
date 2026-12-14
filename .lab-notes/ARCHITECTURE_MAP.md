@@ -21,7 +21,8 @@ Marmennill pairs the official Crystal 1.22.3 parser and semantic compiler with a
 - `inference_block_arguments.cr`: Shares block-argument seeding across blocks and `&->` proc literals (`with_call_block`, `seed_block_arg_types`). Binds arguments from the selected method's yield body or block contract first, then uses receiver and collection fallbacks. Tuple unpacking and local scope cleanup are handled here.
 - `argument_seeding.cr`: Infers method parameter types from restrictions, defaults, and calls in the same file. It also handles the fallback to nearby declarations and assignments with the same parameter name.
 - `exact_receiver_tracking.cr`: Tracks when a receiver is known to be a particular concrete type, including after branches join.
-- `conditional_flow.cr` (138): Narrows types in `if` and `unless` branches and merges their local types after the conditional.
+- `conditional_flow.cr` handles `if`, `unless` and `select`. Its `merge_branch_states` combines locals, instance variables, class variables and exact receiver types for these branches, loops and `case`.
+- `case_flow.cr` walks `case` statements for cursor queries and caller argument inference. It shares the branch order, pattern matching and type narrowing with `call_result.cr`, which infers the values returned by method bodies.
 - `index.cr` builds and merges `TypeInfo` and `MethodInfo` from parsed source and compiler declarations. It records field declarations and writes on the owning type.
 - `source_accessors.cr` reopens `Index` for `record`, getters, setters and properties. These calls share one method builder. `Lightweight.record_type_path` also tells inference and definition lookup when a block belongs to a record.
 - `query.cr`: Merges project index, per-file dirty overlay, secondary prelude index, type name resolution, constructor synthesis, and method collection (`collect_methods`).
@@ -41,6 +42,10 @@ When fixing Crystal type lookup, method dispatch, generic instantiation, or macr
 Crystal's `type_assign` visits the right-hand expression before binding its type to the local target. The lightweight walker shares type recording for plain and compound assignments. While the cursor is inside the right-hand expression, the walker visits it with the incoming local types. At the start of a plain local target, it infers the assigned type for hover and restores the incoming types. Hover uses the start of the selected token for this lookup. After the statement, reads use the recorded type when inference found one.
 
 The walker visits conditions and case subjects with cursor bounds when the cursor is inside them. Branches continue to narrow the types they receive from a completed condition. A loop merges its body types with the incoming types after the cursor has left the body.
+
+For `case`, `Inference#split_case_types` returns the types visible inside the arm and the types still possible in later arms. A full match removes a type from later arms. A subtype pattern can narrow a parent inside the arm while leaving the parent available later. An exact parent rules out that subtype. If a condition is unknown, the arm keeps its incoming types and only known matches are removed from later arms.
+
+The cursor walk uses the subject as the implicit receiver in conditions such as `when .empty?`. When replaying callers it visits the subject first, then each reachable arm's conditions before narrowing the local for the body. `Inference#result_case` also handles fields. It checks subject effects and accepts only known type patterns, simple literals and verified enum members. It merges only branches that can continue. A reachable fallthrough without an explicit `else` contributes `Nil` for `when` and no value for exhaustive `in`.
 
 Named array and hash literals use the named type's constructor. The lightweight walker uses the existing constructor lookup when the type is known and skips inference for named literals whose type arguments must be derived from the elements.
 
