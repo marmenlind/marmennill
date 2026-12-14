@@ -1104,3 +1104,93 @@ describe "Abstract library receivers" do
     end
   end
 end
+
+describe "Generic contract callers" do
+  it "keeps each receiver's evidence separate through edits and ignores unreachable callers" do
+    source = <<-CRYSTAL
+      require "./routes"
+      class Packet
+      end
+      class Reply
+      end
+      module Builder
+        abstract def build(input)
+      end
+      module Session(T)
+        def prepared
+          Adapter(T).new(self)
+        end
+        struct Adapter(T)
+          include Builder
+          def initialize(@session : T)
+          end
+          def build(input)
+            @session.submit(input)
+          end
+        end
+      end
+      class First
+        include Session(First)
+        def submit(payload)
+          first_result = payload
+        end
+      end
+      class Second
+        include Session(Second)
+        def submit(payload)
+          second_result = payload
+        end
+      end
+      CRYSTAL
+    routes = <<-CRYSTAL
+      def send_first(receiver : First, value : Packet)
+        receiver.prepared.build(value)
+      end
+      def send_second(receiver : Second, value : Reply)
+        receiver.prepared.build(value)
+      end
+      CRYSTAL
+    with_temp_project do |root|
+      File.write(File.join(root, "shard.yml"), "name: example\nversion: 0.1.0\n")
+      path = File.join(root, "src", "example.cr")
+      provider = File.join(root, "src", "routes.cr")
+      File.write(path, source)
+      File.write(provider, routes)
+      File.write(File.join(root, "src", "unused.cr"), "First.new.prepared.build(Reply.new)")
+      Marmennill::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      uri = Marmennill::Utils.parse_file_uri(path)
+      {path, provider}.each do |file|
+        workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+          text_document: LSP::TextDocumentItem.new(uri: Marmennill::Utils.path_to_uri(file), language_id: "crystal", version: 1, text: File.read(file))))
+      end
+      check = ->(fragment : String, type : String?) do
+        row = source.lines.index!(&.includes?(fragment))
+        pos = LSP::Position.new(line: row, character: source.lines[row].index!("payload"))
+        hover = workspace.hover(server, uri, pos)
+        hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]?).should eq(type.try { |name| "payload : #{name}" }), fragment
+        targets = workspace.type_definitions(server, uri, pos)
+        expected = type ? [source.lines.index!(&.includes?("class #{type}"))] : [] of Int32
+        targets.map(&.range.start.line).should eq(expected)
+      end
+      check.call("first_result", "Packet")
+      check.call("second_result", "Reply")
+      {
+        routes.sub("value : Packet", "value : Reply")                                              => "Reply",
+        routes + "\nFirst.new.prepared.build(Reply.new)"                                           => nil,
+        routes + "\nFirst.new.prepared.build(unknown)"                                             => nil,
+        routes.sub("receiver : First", "receiver : Second").sub("value : Packet", "value : Reply") => nil,
+        routes                                                                                     => "Packet",
+      }.each_with_index do |(text, expected), version|
+        workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+          text_document: LSP::VersionedTextDocumentIdentifier.new(uri: Marmennill::Utils.path_to_uri(provider), version: version + 2),
+          content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: text)]))
+        check.call("first_result", expected)
+        check.call("second_result", "Reply")
+      end
+    ensure
+      workspace.try(&.shutdown)
+    end
+  end
+end

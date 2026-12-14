@@ -467,3 +467,171 @@ describe "Lexical parameter evidence" do
     end
   end
 end
+
+describe "Inherited helper arguments" do
+  it "checks the selected instance method for implicit calls in external subclasses" do
+    source = <<-CRYSTAL
+      class Packet
+      end
+      class Decoy
+      end
+      abstract class Base
+        private def deliver(payload)
+          received = payload
+        end
+        protected def unpack(payload)
+          processed = payload
+        end
+      end
+      CRYSTAL
+    routes = <<-CRYSTAL
+      class Routes < Base
+        def register(&block : Packet -> Nil)
+          yield Packet.new
+        end
+        def route
+          register do |value|
+            deliver(value)
+            unpack(value)
+          end
+        end
+        def self.route
+          deliver(Decoy.new)
+        end
+      end
+      class Other < Base
+        private def deliver(payload : Decoy)
+        end
+        def route
+          deliver(Decoy.new)
+        end
+      end
+      class Unrelated
+        def route
+          deliver(Decoy.new)
+          unpack(Decoy.new)
+        end
+      end
+      Routes.new.deliver(Decoy.new)
+      CRYSTAL
+    path = "/tmp/base.cr"
+    {
+      routes                                                                   => ["Packet"],
+      routes.sub("deliver(value)", "deliver(unknown)")                         => [] of String,
+      routes.sub("deliver(value)", "deliver(value)\n      deliver(Decoy.new)") => [] of String,
+      routes.sub("deliver(value)", "self.deliver(value)")                      => ["Packet"],
+      routes.sub("deliver(value)", (["deliver(value)"] * 25).join("\n      ")) => [] of String,
+    }.each do |caller, expected|
+      query = forwarding_query({path => source, "/tmp/routes.cr" => caller})
+      forwarded_types(source, path, query, "received", "payload").should eq(expected)
+      forwarded_types(source, path, query, "processed", "payload").should eq(["Packet"])
+    end
+  end
+
+  it "keeps the included contract through two helpers despite unrelated calls" do
+    source = <<-CRYSTAL
+      class Context
+      end
+      class Different
+      end
+      module Handler
+        abstract def call(context : Context)
+      end
+      class Local
+        include Handler
+        def call(context)
+          check(context)
+        end
+        private def check(value)
+          decode(value)
+        end
+        protected def decode(payload)
+          received = payload
+        end
+      end
+      class Other
+        def call(context)
+        end
+      end
+      Other.new.call(Different.new)
+      CRYSTAL
+    path = "/tmp/handler.cr"
+    {source => ["Context"], source + "\nLocal.new.call(Different.new)" => ["Different"]}.each do |text, expected|
+      query = forwarding_query({path => text})
+      forwarded_types(text, path, query, "received", "payload").should eq(expected)
+    end
+  end
+end
+
+describe "Conditional helper inputs" do
+  it "excludes unreachable sibling classes but keeps possible descendants in calls and results" do
+    source = <<-CRYSTAL
+      class Parent
+      end
+      class Child < Parent
+      end
+      class Sibling < Parent
+      end
+      class Driver
+        def choose(item)
+          selected = item.is_a?(Sibling) ? Sibling.new : Child.new
+          selected
+        end
+        def run(item : Child)
+          result = choose(item)
+          deliver(Sibling.new) if item.is_a?(Sibling)
+          deliver(Child.new)
+          observed = result
+        end
+        def deliver(value)
+          received = value
+        end
+      end
+      CRYSTAL
+    path = "/tmp/related.cr"
+    {
+      source                                      => ["Child"],
+      source.sub("item : Child", "item : Parent") => ["Child", "Sibling"],
+    }.each do |text, expected|
+      query = forwarding_query({path => text})
+      forwarded_types(text, path, query, "observed", "result").sort.should eq(expected)
+      forwarded_types(text, path, query, "received", "value").sort.should eq(expected)
+    end
+  end
+
+  it "refines an assignment from its incoming value and preserves a numeric shorthand default" do
+    source = <<-CRYSTAL
+      class Start
+      end
+      class Frame
+        getter interval
+        def initialize(@interval = 60_u16)
+        end
+      end
+      class Driver
+        def step(value : Start) : Frame?
+          Frame.new
+        end
+        def step(value : Frame) : Start
+          Start.new
+        end
+        def run
+          value = Start.new
+          if value = step(value)
+            process(value)
+          end
+        end
+        private def process(frame)
+          duration = frame.interval
+          {frame, duration}
+        end
+      end
+      CRYSTAL
+    path = "/tmp/guard.cr"
+    query = forwarding_query({path => source})
+    forwarded_types(source, path, query, "{frame", "frame").should eq(["Frame"])
+    forwarded_types(source, path, query, "{frame", "duration").should eq(["UInt16"])
+    conflicting = source.sub("getter interval", "getter interval\n  def reset\n    @interval = 1\n  end")
+    forwarding_query({path => conflicting}).backing_ivar_types("Frame", "@interval").should be_empty
+  end
+end

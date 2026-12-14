@@ -1088,6 +1088,8 @@ module Marmennill::Lightweight
 
     private def ivar_initializer(value : Crystal::ASTNode, in_initialize : Bool) : IvarInitializer?
       type_name = case value
+                  when Crystal::NumberLiteral
+                    Lightweight.number_kind_name(value.kind)
                   when Crystal::ArrayLiteral, Crystal::HashLiteral
                     collection_literal_type(value) unless value.name
                   when Crystal::Call

@@ -492,10 +492,14 @@ module Marmennill::Lightweight
         return left if left == node.is_a?(Crystal::Or)
         result_predicate(node.right)
       when Crystal::IsA
-        return unless node.nil_check? && (var = node.obj.as?(Crystal::Var))
-        types = types_for(var.name)
-        return true if types == ["Nil"]
-        false if TypeUtils.tuple_element_types(types)
+        if node.nil_check?
+          return unless var = node.obj.as?(Crystal::Var)
+          types = types_for(var.name)
+          return true if types == ["Nil"]
+          false if TypeUtils.tuple_element_types(types)
+        elsif disjoint_class_test?(node)
+          false
+        end
       when Crystal::Call
         return unless node.name == "empty?" && (var = node.obj.as?(Crystal::Var)) && !node.has_any_args? && !node.block
         types = types_for(var.name)

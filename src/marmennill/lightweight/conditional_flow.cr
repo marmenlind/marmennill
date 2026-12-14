@@ -49,34 +49,40 @@ module Marmennill::Lightweight
     end
 
     private def process_conditional(cond : Crystal::ASTNode, then_branch : Crystal::ASTNode, else_branch : Crystal::ASTNode, *, then_truthy : Bool, apply_cursor_bounds : Bool)
+      if @call_replay && (test = cond.single_expression.as?(Crystal::IsA)) && disjoint_class_test?(test)
+        process_node(then_truthy ? else_branch : then_branch, apply_cursor_bounds: false)
+        return
+      end
       if apply_cursor_bounds
         if contains_cursor?(cond)
           process_node(cond)
           return
         elsif contains_cursor?(then_branch)
           process_node(cond, apply_cursor_bounds: false)
-          apply_condition_refinement(cond, truthy: then_truthy)
+          refine_result_condition(cond.single_expression, then_truthy)
           process_node(then_branch, apply_cursor_bounds: true)
           return
         elsif contains_cursor?(else_branch)
           process_node(cond, apply_cursor_bounds: false)
-          apply_condition_refinement(cond, truthy: !then_truthy)
+          refine_result_condition(cond.single_expression, !then_truthy)
           process_node(else_branch, apply_cursor_bounds: true)
           return
         end
       end
 
       base_state = current_state
-      restore_state(base_state)
       process_node(cond, apply_cursor_bounds: false)
-      apply_condition_refinement(cond, truthy: then_truthy)
+      return if pending_calls_resolved?
+      after_condition = current_state
+      refine_result_condition(cond.single_expression, then_truthy)
       process_node(then_branch, apply_cursor_bounds: apply_cursor_bounds)
+      return if pending_calls_resolved?
       then_state = current_state
 
-      restore_state(base_state)
-      process_node(cond, apply_cursor_bounds: false)
-      apply_condition_refinement(cond, truthy: !then_truthy)
+      restore_state(after_condition)
+      refine_result_condition(cond.single_expression, !then_truthy)
       process_node(else_branch, apply_cursor_bounds: apply_cursor_bounds)
+      return if pending_calls_resolved?
       else_state = current_state
 
       restore_state(base_state)
@@ -93,6 +99,23 @@ module Marmennill::Lightweight
         @class_var_types = merge_branch_types(base_state[2], then_state[2], else_state[2])
         @exact_locals = merge_branch_exact_types(base_state[0], then_state[0], else_state[0], base_state[3], then_state[3], else_state[3])
       end
+    end
+
+    private def disjoint_class_test?(test : Crystal::IsA) : Bool
+      return false unless (var = test.obj.as?(Crystal::Var)) && test.const.is_a?(Crystal::Path)
+      types = types_for(var.name)
+      return false unless types.size == 1
+      source = TypeUtils.lookup_name(types.first)
+      return false unless target = @query.resolve_type_name(test.const.to_s, namespace: @current_type_name)
+      {source, target}.each do |name|
+        return false if name.includes?('(') || name.ends_with?(".class") || type_parameter?(name)
+        return false unless @query.find_type_info(name).try(&.kind.class?)
+      end
+      ancestors = @query.type_hierarchy_depths(source)
+      return false if ancestors.has_key?(target)
+      parents = @query.type_hierarchy_depths(target)
+      return false if parents.has_key?(source)
+      ancestors.each_key.any? { |name| parents.has_key?(name) && @query.find_type_info(name).try(&.kind.class?) }
     end
 
     private def terminating_call?(node : Crystal::ASTNode) : Bool
