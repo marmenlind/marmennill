@@ -121,6 +121,19 @@ describe Marmennill::CompletionContext do
     context.replace_end.should eq(4)
   end
 
+  it "recognizes partial and complete operator names directly after a receiver dot" do
+    ["=", "==", "!=", "<<", "[", "[]?", "/", "%"].each do |operator|
+      line = "foo.#{operator}(arg)"
+      context = Marmennill::CompletionContext.detect(line, 4 + operator.size, nil).not_nil!
+      context.trigger_character.should eq(".")
+      context.analysis_prefix.should eq("foo")
+      context.typed_fragment.should eq(operator)
+    end
+
+    infix = Marmennill::CompletionContext.detect("foo.bar <<", 10, nil).not_nil!
+    infix.trigger_character.should be_nil
+  end
+
   it "infers the dot trigger when the reported trigger is an identifier character" do
     # Clients register the identifier characters as completion triggers:
     # typing `foo.a` arrives with trigger "a", but the receiver analysis

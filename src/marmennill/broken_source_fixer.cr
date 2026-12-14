@@ -43,7 +43,7 @@ class Marmennill::BrokenSourceFixer
     return fixed unless error_line
 
     if cursor_line && cursor_dot && (line = lines[cursor_line]?) && line[cursor_dot]? == '.' &&
-       line[cursor_dot + 1..].matches?(/\A[a-zA-Z_]\w*[?!]?\z/) && !line.ends_with?(".placeholder")
+       line[cursor_dot + 1..].matches?(/\A(?:[a-zA-Z_]\w*[?!]?|=)\z/) && !line.ends_with?(".placeholder")
       lines[cursor_line] = replace_trailing_dot(line[0..cursor_dot], cursor_dot)
       fixed = lines.join("\n")
       error_line = parse_error_line(fixed)

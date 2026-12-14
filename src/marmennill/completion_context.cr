@@ -28,14 +28,22 @@ class Marmennill::CompletionContext
     # (fragments, token spans, analysis column) is character-based.
     @cursor = PositionUtils.utf16_to_char_index(@line, @cursor)
 
-    fragment_start, fragment_end = identifier_fragment_bounds
-    @replace_start = fragment_start
-    @replace_end = fragment_end
-
     tokens, in_delimited_literal = lex_line
     mask = SourceMask.new(@line)
     return if mask.comment_or_string?(0, @cursor)
     return if !mask.inside_interpolation?(0, @cursor) && (inside_comment?(tokens) || in_delimited_literal)
+
+    if token = receiver_operator(tokens)
+      @trigger_character = "."
+      @analysis_column = token.start_char - 1
+      @replace_start = token.start_char
+      @replace_end = token.end_char
+      return self
+    end
+
+    fragment_start, fragment_end = identifier_fragment_bounds
+    @replace_start = fragment_start
+    @replace_end = fragment_end
 
     trigger = @trigger_character
     if trigger.nil? || trigger.matches?(/\A[A-Za-z]\z/) || trigger == "_"
@@ -133,6 +141,13 @@ class Marmennill::CompletionContext
     {start_char, end_char}
   end
 
+  private def receiver_operator(tokens : Array(TokenSpan)) : TokenSpan?
+    token = tokens.reverse_each.find { |span| span.start_char < @cursor }
+    return unless token && @cursor <= token.end_char && token.type.operator?
+    return unless token.type.op_eq? || Crystal::Parser::AtomicWithMethodCheck.includes?(token.type)
+    token if preceding_period(tokens, token.start_char)
+  end
+
   private def lex_line : {Array(TokenSpan), Bool}
     lexer = Crystal::Lexer.new(@line)
     lexer.comments_enabled = true
@@ -144,7 +159,11 @@ class Marmennill::CompletionContext
 
     begin
       loop do
-        token = lexer.next_token
+        token = if prev_type.try(&.op_period?)
+                  lexer.wants_def_or_macro_name { lexer.next_token }
+                else
+                  lexer.next_token
+                end
         break if token.type.eof? || token.type.newline?
 
         if token.type.delimiter_start? || token.type.string_array_start? || token.type.symbol_array_start?
