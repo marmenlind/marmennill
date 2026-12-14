@@ -56,6 +56,19 @@ class Marmennill::TextDocument
     @contents ||= @inner_contents.join
   end
 
+  def contents(range : LSP::Range) : String
+    lines = @inner_contents[range.start.line...range.end.line]
+    if range.end.character > 0
+      last = @inner_contents[range.end.line].chomp
+      lines << last[...PositionUtils.utf16_to_char_index(last, range.end.character)]
+    end
+    if range.start.character > 0
+      first = lines.first
+      lines[0] = first[PositionUtils.utf16_to_char_index(first.chomp, range.start.character)..]
+    end
+    lines.join
+  end
+
   def content_sha256 : String
     @content_sha256 ||= Digest::SHA256.hexdigest(contents)
   end

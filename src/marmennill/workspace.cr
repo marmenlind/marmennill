@@ -197,10 +197,18 @@ class Marmennill::Workspace
   def format_document(params : LSP::DocumentRangeFormattingParams) : {String, TextDocument}?
     @opened_documents[params.text_document.uri]?.try { |document|
       range = params.range
-      contents_lines = document.contents.lines(chomp: false)[range.start.line..range.end.line]
-      contents_lines[-1] = contents_lines.last[...range.end.character] if range.end.character > 0
-      contents_lines[0] = contents_lines.first[range.start.character...]
-      {Crystal.format(contents_lines.join), document}
+      source = document.contents(range)
+      return {source, document} if source.blank?
+
+      formatted = Crystal.format(source)
+      if range.start.character > 0
+        leading = source.size - source.lstrip.size
+        formatted = source[...leading] + formatted
+      end
+      if range.end.character > 0
+        formatted = formatted.chomp + source[source.rstrip.size..]
+      end
+      {formatted, document}
     }
   rescue e
     # swallow exceptions silently
