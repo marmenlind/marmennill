@@ -99,6 +99,18 @@ describe Marmennill::Lightweight::CodeActions do
     fixes("run(other(values: 1))", diag).should be_empty
   end
 
+  it "corrects a missing required label only for a unique matching declaration" do
+    diag = action_diag("missing argument: value\n\nOverloads are:\n - DB.fetch(name, value : Bool)", 3, 3, 5)
+    source = "module DB\n  def self.fetch(name, value : Bool); end\nend\nDB.fetch(1, values: true)"
+    applied(source, fixes(source, diag).first).should eq(source.sub("values:", "value:"))
+    fixes(source.sub("values:", "valid:"), diag).should be_empty
+    fixes(source.sub("values:", "value:"), diag).should be_empty
+    fixes(source.sub("DB.fetch", "DB.other"), diag).should be_empty
+    fixes(source.sub("DB.fetch", "Foo.fetch"), diag).should be_empty
+    fixes(source.sub("value : Bool", "values : Bool"), diag).should be_empty
+    fixes(source.sub("end\nend", "end; def self.fetch(name, values : Bool); end\nend"), diag).should be_empty
+  end
+
   it "honors UTF-16 at both edges after emoji and multi-byte characters" do
     source = %("🐟é🦐"; café.siz)
     diag = action_diag("undefined method 'siz'\nDid you mean 'size'?", 0, 14, 3)
@@ -367,6 +379,17 @@ describe "project code actions" do
       actions = fixes(source, diag, project: project, path: path)
       actions.map(&.title).should eq([%(Require "./models/widget")])
       applied(source, actions.first).should eq(source.sub("\n\n", "\nrequire \"./models/widget\"\n\n"))
+    end
+  end
+
+  it "recognizes a second top-level require group after a library namespace" do
+    action_project({"src/db/adapter.cr" => "module DB; class Adapter; end; end"}) do |project, path|
+      source = "require \"uri\"\nmodule DB; end\nrequire \"./db/pool\"\nDB::Adapter.new\nputs %(forgot to require a driver?)\n"
+      diag = action_diag("undefined constant DB::Adapter", 3)
+      action = fixes(source, diag, project: project, path: path).first
+      applied(source, action).should eq(source.sub("DB::Adapter", "require \"./db/adapter\"\nDB::Adapter"))
+      conditional = source.sub("module DB; end", "{% if flag?(:linux) %}").sub("DB::Adapter", "{% end %}\nDB::Adapter")
+      fixes(conditional, action_diag("undefined constant DB::Adapter", 4), project: project, path: path).should be_empty
     end
   end
 

@@ -212,6 +212,44 @@ describe Marmennill::Lightweight::Rename do
 end
 
 describe "rename safety" do
+  it "refuses names that collide at the declaration or capture a bare use in a mixin" do
+    source = <<-CRYSTAL
+      module DB
+        struct PoolStatement; end
+        struct Other; end
+        module Session(T)
+          struct Prepared(T); end
+        end
+        class Database
+          include Session(String)
+          def build; PoolStatement.new; end
+        end
+      end
+      CRYSTAL
+    rename_project({"src/main.cr" => source}) do |workspace, dir, _|
+      uri = open_rename(workspace, File.join(dir, "src/main.cr"), source)
+      pos = rename_position(1, 9)
+      workspace.rename(uri, pos).should be_a(LSP::PrepareRenameResult)
+      %w[Other Prepared].each do |name|
+        ex = expect_raises(LSP::Exception) { workspace.rename(uri, pos, name) }
+        ex.code.should eq(LSP::ErrorCodes::InvalidParams)
+      end
+      workspace.rename(uri, pos, "PooledQuery").as(LSP::WorkspaceEdit).changes[uri.to_s].size.should eq(2)
+    end
+  end
+
+  it "rejects a parameter name already taken by another parameter or external label" do
+    source = "def fetch(name, from source, default = false); default; end"
+    rename_project({"src/main.cr" => source}) do |workspace, dir, _|
+      uri = open_rename(workspace, File.join(dir, "src/main.cr"), source)
+      pos = rename_position(0, source.index!("default"))
+      %w[name from source].each do |name|
+        ex = expect_raises(LSP::Exception) { workspace.rename(uri, pos, name) }
+        ex.code.should eq(LSP::ErrorCodes::InvalidParams)
+      end
+    end
+  end
+
   it "refuses keywords, punctuation, literals, comments and strings" do
     ["«def f; end", "x = «true", "x = «123", "x = 0 # «x", %(x = 0; puts "«x"), "x = 0; x «+ 1", "x = 0; «:x"].each do |source|
       check_refusal(source)
@@ -386,6 +424,29 @@ describe "rename over JSON-RPC" do
 end
 
 describe "authored rename sites" do
+  it "maps compiled default-argument expansions back to the authored method and label" do
+    source = "def store(frame, dirty = false, sync = true)\n  p dirty\nend\nstore(1, dirty: true)\nstore(2)\n"
+    rename_project({"src/main.cr" => source}) do |workspace, dir, _|
+      path = File.join(dir, "src/main.cr")
+      uri = open_rename(workspace, path, source)
+      project = workspace.projects.first
+      query = Marmennill::Lightweight::Query.new(project.source_index.not_nil!)
+      id = query.reference_id(query.top_level_methods.first).not_nil!
+      # Crystal anchors expanded defs at 'def' and encodes labels in the name.
+      calls = ["store:dirty", "store"].map_with_index do |name, i|
+        target = id.copy_with(name: name, name_span: Marmennill::Lightweight::DetachedSpan.new(path, 0, 0, 0, name.size))
+        site = Marmennill::Lightweight::DetachedSpan.new(path, 3 + i, 0, 3 + i, 5)
+        Marmennill::Lightweight::ResolvedEdge.new(path, site, target)
+      end
+      edges = Marmennill::Lightweight::ReferenceIndex::CompiledEdges.new(calls, {path => Digest::SHA256.hexdigest(source)})
+      [{0, 17, "modified", [0, 1, 3]}, {3, 0, "persist", [0, 3, 4]}].each do |row, col, name, rows|
+        provider = Marmennill::Lightweight::Rename.new(workspace.opened_documents[uri.to_s], rename_position(row, col), project, workspace.opened_documents.values)
+        edit = provider.run(name) { {query, edges} }.as(LSP::WorkspaceEdit)
+        edit.changes[uri.to_s].map(&.range.start.line).should eq(rows)
+      end
+    end
+  end
+
   it "distinguishes unpacked block arguments from outer variables" do
     check_rename("a = 1; [{2,3}].each { |(«a», b)| puts «a», b }; p a", "first")
   end

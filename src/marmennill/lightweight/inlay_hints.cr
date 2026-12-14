@@ -186,6 +186,8 @@ module Marmennill::Lightweight
           end
         when Crystal::Expressions
           node.expressions.size == 1 && obvious?(node.expressions.first)
+        when Crystal::Assign
+          obvious?(node.value)
         else
           literal?(node)
         end
@@ -273,7 +275,7 @@ module Marmennill::Lightweight
         return if names.empty?
         types = names.map { |name| TypeUtils.lookup_name(name.lchop("::")) }.uniq
         label = types.join(" | ")
-        return if label.size > 60 || label.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
+        return if label.size + ": ".size > 60 || label.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
         return unless types.all? { |type| clean_type?(type) }
 
         if value.is_a?(Crystal::Call) && value.name == "new" && (obj = value.obj).is_a?(Crystal::Path | Crystal::Generic)
@@ -304,7 +306,7 @@ module Marmennill::Lightweight
           return if formal.splat || (name && name != formal.keyword)
           name = formal.keyword
         end
-        return unless name && name.matches?(/\A[a-zA-Z]\w*\z/)
+        return unless name && name.matches?(/\A[a-zA-Z]\w+\z/)
         case actual = call.args[arg.index]
         when Crystal::Var, Crystal::InstanceVar, Crystal::ClassVar, Crystal::Call
           leaf = actual.name.lstrip('@').rchop('?').rchop('!').downcase

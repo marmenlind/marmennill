@@ -1,5 +1,6 @@
 require "lsp/server"
 require "lsp/base/workspace_edit"
+require "levenshtein"
 require "../text_document"
 require "./query"
 
@@ -48,6 +49,7 @@ module Marmennill::Lightweight
 
     private CONSTANT   = /\b(?:undefined|uninitialized) constant ['`"]?((?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)['`"]?(?=\s|$|[.,])/
     private NAMED      = /\b(?:no parameter named|(?:unknown|unexpected|invalid) named argument)[: ]+['`"]?([a-z_]\w*):?['`"]?(?=\s|$|[.,])/
+    private MISSING    = /\Amissing argument: ([a-z_]\w*)\n\nOverloads are:\n - ([A-Z]\w*(?:::[A-Z]\w*)*)\.([a-z_]\w*[?!]?)\([^\n]*\)\s*\z/
     private IDENTIFIER = /\b(?:method|(?:local |instance |class )?variable) ['`"](@{0,2}[\p{L}_][\p{L}\p{N}_]*[!?]?)['`"]/
     private ABSTRACT   = /abstract ['`"]def ([\w:]+)([#.])([^\s('`"]+)(\([^\n]*\))?['`"] must be implemented by ['`"]?([\w:]+)['`"]?(?=\s|$)/
     private PATH       = /\A(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\z/
@@ -89,6 +91,8 @@ module Marmennill::Lightweight
             replacements(diag, token, :constant)
             missing_require(diag, token.name, ast) if @project
           end
+        elsif match = diag.message.match(MISSING)
+          missing_label(diag, match, syntax, ast)
         elsif diag.message.includes?("Did you mean")
           if match = diag.message.match(NAMED)
             kind = :named
@@ -240,8 +244,38 @@ module Marmennill::Lightweight
       names.uniq
     end
 
-    private def replacements(diag, token, kind)
-      names = suggestions(diag.message)
+    # For required parameters Crystal can report only the missing label.
+    # Limit this case to one qualified call, one label, and one declaration
+    # whose argument list accepts the correction but not the original.
+    private def missing_label(diag, match, syntax, ast)
+      return if @document.dirty?
+      expected, owner, name = match[1], match[2], match[3]
+      candidates = syntax.tokens.select do |token|
+        next false unless (call = token.call) && call.name == name && call.named_args.try(&.size) == 1
+        next false unless call.obj.as?(Crystal::Path).try(&.to_s.lchop("::")) == owner
+        next false unless loc = call.name_location
+        range = edit_range(loc.line_number - 1, loc.column_number - 1, name.size)
+        point(range.start) == point(diag.range.start) && point(range.end) == point(diag.range.end)
+      end
+      return unless candidates.size == 1
+      token = candidates.first
+      return unless Levenshtein.distance(token.name, expected) == 1
+      return unless verified_token(syntax, diag, token.name, :named) == token
+      call = token.call.not_nil!
+      methods = query(ast).methods_named(owner, name, class_method: true)
+      return unless methods.size == 1
+      method = methods.first
+      return unless method.class_method && method.owner == owner
+      return if method.double_splat || method.args.any? { |arg| arg.splat || arg.keyword == token.name }
+      return unless method.args.any? { |arg| arg.keyword == expected && !arg.optional }
+      return if call.args.any? { |arg| arg.is_a?(Crystal::Splat | Crystal::DoubleSplat) }
+      fixed = call.clone
+      fixed.named_args.not_nil!.first.name = expected
+      return unless method.accepts?(fixed)
+      replacements(diag, token, :named, [expected])
+    end
+
+    private def replacements(diag, token, kind, names = suggestions(diag.message))
       names.each do |suggestion|
         name = token.name
         case kind
@@ -310,19 +344,21 @@ module Marmennill::Lightweight
       paths = RequirePaths.new({path => @document.contents}, Crystal::CrystalPath.new([] of String))
       return unless paths.find(relative, path) == [file]
 
-      # Only extend a simple, unconditional preamble. Never split a
-      # declaration's docs or insert a second import via a wildcard.
+      # Libraries can load their children after declaring the namespace.
+      # Only extend unconditional top-level groups preceding the use.
+      nodes = ast.is_a?(Crystal::Expressions) ? ast.expressions : [ast]
+      imports = nodes.compact_map do |node|
+        node.location.try(&.line_number) if node.is_a?(Crystal::Require)
+      end
       row = @lines.first?.try(&.starts_with?("#!")) ? 1 : 0
-      preamble = true
       @lines.each_with_index do |line, i|
         next if line.blank? || line.lstrip.starts_with?('#')
         if match = line.match(/\Arequire\s+"([^"]+)"\s*(?:#.*)?\z/)
-          return unless preamble
+          return unless imports.includes?(i + 1)
           return if paths.find(match[1], path).includes?(file)
-          row = i + 1
+          row = i + 1 if i < diag.range.start.line
         else
-          return if line.matches?(/\brequire\b/)
-          preamble = false
+          return if line.matches?(/\brequire\s*["%(]/)
         end
       end
       return if row >= @lines.size

@@ -22,11 +22,11 @@ module Marmennill::Lightweight
     @buffers : Hash(String, String)
     @sources = {} of String => String
     @entries = {} of String => Entry
+    @syntax = {} of {String, String} => Syntax
     @plan = {} of String => Array(Candidate)
     @definitions = {} of String => Definitions
     @index : ReferenceIndex
     @edges : ReferenceIndex::CompiledEdges?
-    @files : Set(String)?
     @root : String
     @real_root : String
 
@@ -51,7 +51,7 @@ module Marmennill::Lightweight
       name = token[0]
       refuse if RESERVED.includes?(name)
       cursor = Location.new(path, row + 1, token.begin + 1)
-      syntax = Syntax.new(entry, name.lstrip('@'))
+      syntax = sites_for(path, name.lstrip('@'))
       refuse if syntax.template?(cursor)
       binding = syntax.bindings.find(&.uses.includes?(cursor))
       refuse("Crystal constructors cannot be renamed.") if !binding && name == "initialize"
@@ -143,6 +143,10 @@ module Marmennill::Lightweight
       @entries[path] ||= @index.parsed_file(path, source(path)) || refuse(UNSAFE)
     end
 
+    private def sites_for(path, name)
+      @syntax[{path, name}] ||= Syntax.new(parsed(path), name)
+    end
+
     private def check_cancelled
       raise LSP::Exception.new(code: :request_cancelled, message: "Request cancelled") if @cancelled.try(&.call)
     end
@@ -150,27 +154,29 @@ module Marmennill::Lightweight
     # Include dependencies in the search. Filtering them out up front would
     # turn an external declaration or use into a misleading partial rename.
     private def files
-      @files ||= begin
-        paths = Dir.glob(Path[@root, "*.cr"]).to_set
-        %w[src spec lib].each do |dir|
-          Dir.glob(Path[@root, dir, "**", "*.cr"]) { |path| paths << path }
-        end
-        @project.dependencies.each do |path|
-          paths << path if path.ends_with?(".cr") && !path.starts_with?("/usr/share/crystal/")
-        end
-        paths.concat(@buffers.keys.select(&.ends_with?(".cr")))
-        paths
+      paths = Dir.glob(Path[@root, "*.cr"]).to_set
+      %w[src spec lib].each do |dir|
+        Dir.glob(Path[@root, dir, "**", "*.cr"]) { |path| paths << path }
       end
+      @project.dependencies.each do |path|
+        paths << path if path.ends_with?(".cr") && !path.starts_with?("/usr/share/crystal/")
+      end
+      paths.concat(@buffers.keys.select(&.ends_with?(".cr")))
+      paths
     end
 
-    private def matching_files(name, &)
+    # Keep only candidate files alive. A shorthand field and its constructor
+    # labels share this scan, but never reuse it across editor requests.
+    private def matching_files(name)
+      matches = {} of String => String
       pattern = Regex.new("(?<![a-zA-Z0-9_])#{Regex.escape(name)}(?![a-zA-Z0-9_])")
       files.each do |path|
         check_cancelled
-        text = source(path)
+        text = @sources[path]? || @buffers[path]? || File.read(path)
         next unless text.includes?(name) && text.matches?(pattern)
-        yield path, text
+        matches[path] = @sources[path] = text
       end
+      matches
     end
 
     private def add(loc : Location?, old, replacement)
@@ -238,8 +244,11 @@ module Marmennill::Lightweight
       getter template_owners = Set(String).new
       getter indirect = [] of Crystal::ReadInstanceVar
       getter defs = [] of DetachedSymbolId
+      getter def_starts = {} of {Int32, Int32} => DetachedSymbolId
       getter calls = [] of Crystal::Call
+      getter named_calls = [] of Crystal::Call
       getter declarations = [] of {String, Location}
+      getter path_owners = {} of Location => String
       @templates = [] of Crystal::ASTNode
       @owner = "::"
       @binding : Binding?
@@ -272,10 +281,17 @@ module Marmennill::Lightweight
           declare(node.target.as(Crystal::Path)) if node.target.is_a?(Crystal::Path)
         when Crystal::TypeDeclaration
           declare(node.var.as(Crystal::Path)) if node.var.is_a?(Crystal::Path)
+        when Crystal::Path
+          if !node.global? && node.names.first == @name && (loc = node.location)
+            @path_owners[loc] = @owner
+          end
         when Crystal::Def
           owner = node.receiver.as?(Crystal::Path).try { |path| qualify(path) } || @owner
           if node.name == @name && (id = DetachedSymbolId.for_def(node, owner, !!node.receiver))
             @defs << id
+            if loc = node.location
+              @def_starts[{loc.line_number - 1, loc.column_number - 1}] = id
+            end
           end
           scope(owner, node) { node.accept_children(self) }
           return false
@@ -326,6 +342,7 @@ module Marmennill::Lightweight
             return false
           end
           @calls << node if node.name == @name
+          @named_calls << node if node.named_args.try(&.any? { |arg| arg.name == @name })
         end
         true
       end
@@ -438,9 +455,11 @@ module Marmennill::Lightweight
           family.concat(query.var_owner_family(parent, name, class_var: class_var))
         end
       end
-      matching_files(core) do |path, text|
+      matches = matching_files(core)
+      matches.each do |path, text|
+        check_cancelled
         next unless text.includes?(name) || text.matches?(/\b(?:class_)?(?:getter|setter|property)\b/)
-        sites = Syntax.new(parsed(path), core)
+        sites = sites_for(path, core)
         refuse(ACCESSOR) if sites.accessors.any? { |type, side| side == class_var && family.includes?(type) }
         refuse(UNSAFE) if sites.template_owners.any? { |type| family.includes?(type) }
         unless class_var
@@ -450,9 +469,9 @@ module Marmennill::Lightweight
             context = Inference.for(text, start.line_number, start.column_number, query, filename: path, ast: parsed(path).ast)
             receivers = context.try(&.receiver_types(read.obj)) || refuse(UNSAFE)
             refuse(UNSAFE) if receivers.empty?
-            matches = receivers.count { |type| family.includes?(type.partition('(').first) }
-            next if matches == 0
-            refuse(UNSAFE) unless matches == receivers.size
+            matching_receivers = receivers.count { |type| family.includes?(type.partition('(').first) }
+            next if matching_receivers == 0
+            refuse(UNSAFE) unless matching_receivers == receivers.size
             add(start, name, replacement)
           end
         end
@@ -464,7 +483,7 @@ module Marmennill::Lightweight
           new_core = replacement.lstrip('@')
           binding.uses.each { |use| add(use, core, new_core) }
           if method = binding.parameter
-            named_arguments(query, method, core, new_core)
+            named_arguments(query, method, core, new_core, matches)
           end
         end
       end
@@ -474,22 +493,25 @@ module Marmennill::Lightweight
     # lexical namespace lookups). Require an actual declaration in the result,
     # then check the unscoped index too: navigation can omit lib/ reopenings.
     private def types(query, name, replacement)
-      sources = {} of String => String
-      matching_files(name) { |path, text| sources[path] = text }
+      sources = matching_files(name)
       locations = References.references(@document.contents, @document.uri, @position.line, @position.character,
         query, @project, @buffers, fallback_files: sources, cancelled: @cancelled)
       declared = {} of String => Array(Location)
+      scopes = Set(String).new
       locations.group_by(&.uri).each do |uri, refs|
         path = Utils.uri_to_path(uri)
         check_owned(path)
         entry = parsed(path)
-        syntax = Syntax.new(entry, name)
+        syntax = sites_for(path, name)
         refs.each do |ref|
           range = ref.range
           row = range.start.line
           col = PositionUtils.utf16_to_char_index(entry.lines[row], range.start.character)
           loc = Location.new(path, row + 1, col + 1)
           refuse(UNSAFE) if syntax.template?(loc)
+          if owner = syntax.path_owners[loc]?
+            scopes << owner unless owner == "::"
+          end
           syntax.declarations.each do |full, declaration|
             (declared[full] ||= [] of Location) << loc if loc == declaration
           end
@@ -498,6 +520,15 @@ module Marmennill::Lightweight
       end
       refuse(UNSAFE) unless declared.size == 1
       full, declarations = declared.first
+      if name != replacement
+        # A bare reference can bind to a different type in an included
+        # module even if the new name is free beside the declaration.
+        destination = full.rchop(name) + replacement
+        refuse("A declaration named #{destination} already exists.") if query.type_declarations(destination)
+        scopes.each do |scope|
+          refuse("The name #{replacement} is already in scope in #{scope}.") if type_in_scope?(query, scope, replacement)
+        end
+      end
       query.type_declarations(full).try &.each do |entry|
         loc = entry.name_location
         path = loc.filename.as?(String) || refuse(UNSAFE)
@@ -506,11 +537,19 @@ module Marmennill::Lightweight
       end
     end
 
+    private def type_in_scope?(query, scope, name)
+      return true if query.reference_path_item(name, scope, lexical: true)
+      # Look up nested types on the generic module declaration.
+      query.type_hierarchy_depths(scope).any? do |parent, _|
+        query.type_declarations("#{TypeUtils.lexical_namespace(parent)}::#{name}")
+      end
+    end
+
     private def targets(query, loc : Location)
       path = loc.filename.as(String)
       row, col = loc.line_number - 1, loc.column_number - 1
       if (edges = @edges) && (ids = @index.targets_at(edges, path, row, col))
-        return ids
+        return ids.map { |id| authored_target(id) }
       end
       entry = parsed(path)
       resolver = @definitions[path] ||= Definitions.new(source(path), Utils.parse_file_uri(path), query,
@@ -518,22 +557,38 @@ module Marmennill::Lightweight
       resolver.method_targets_at(row, PositionUtils.char_to_utf16_index(entry.lines[row], col))
     end
 
-    private def named_arguments(query, method, name, replacement)
+    # Crystal gives default-argument expansions names like "store:dirty"
+    # and anchors them on the def keyword. Recover the exact declaration
+    # from that AST location, never by the method name alone.
+    private def authored_target(id)
+      return id unless id.kind.method? && !id.macro_origin && inside?(id.file, @root)
+      name = id.name.partition(':').first
+      span = id.name_span
+      site = {span.start_line, span.start_col}
+      if original = sites_for(id.file, name).def_starts[site]?
+        return original if original.class_method == id.class_method
+      end
+      id
+    end
+
+    private def named_arguments(query, method, name, replacement, matches = matching_files(name))
+      if name != replacement && method.args.any? { |arg| arg.name == replacement || arg.external_name == replacement }
+        refuse("A parameter named #{replacement} already exists.")
+      end
       declaration = DetachedSpan.from_location(method.name_location, method.name.size) || refuse(UNSAFE)
       names = [method.name, "super"]
       names << "new" if method.name == "initialize"
-      matching_files(name) do |path, text|
+      matches.each do |path, text|
+        check_cancelled
         next unless text.includes?("#{name}:") && names.any? { |word| text.includes?(word) }
-        names.each do |word|
-          next unless text.includes?(word)
-          Syntax.new(parsed(path), word).calls.each do |call|
-            next unless label = call.named_args.try(&.find { |arg| arg.name == name })
-            loc = call.name_location || refuse(UNSAFE)
-            resolved = targets(query, loc)
-            next unless resolved.any? { |id| id.name_span == declaration }
-            refuse(UNSAFE) unless resolved.all? { |id| id.name_span == declaration }
-            add(label.location, name, replacement)
-          end
+        sites_for(path, name).named_calls.each do |call|
+          next unless names.includes?(call.name)
+          next unless label = call.named_args.try(&.find { |arg| arg.name == name })
+          loc = call.name_location || refuse(UNSAFE)
+          resolved = targets(query, loc)
+          next unless resolved.any? { |id| id.name_span == declaration }
+          refuse(UNSAFE) unless resolved.all? { |id| id.name_span == declaration }
+          add(label.location, name, replacement)
         end
       end
     end
@@ -578,8 +633,9 @@ module Marmennill::Lightweight
 
       declarations = Set(DetachedSpan).new
       calls = {} of DetachedSpan => Location
-      matching_files(name) do |path, _|
-        sites = Syntax.new(parsed(path), name)
+      matching_files(name).each_key do |path|
+        check_cancelled
+        sites = sites_for(path, name)
         refuse(UNSAFE) if sites.template_owners.any? { |type| family.includes?(type) }
         sites.defs.each do |id|
           next unless family.includes?(id.owner) && id.class_method == side

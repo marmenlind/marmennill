@@ -123,6 +123,10 @@ describe Marmennill::Lightweight::InlayHints do
     inlay_hints(source, hint_range(3)).map(&.position.line).should eq([6])
   end
 
+  it "skips every binding of a chained literal assignment" do
+    inlay_hints("ready = unacked = 0_u64").should be_empty
+  end
+
   it "suppresses generic constructors but preserves a factory returning a different type" do
     source = <<-CRYSTAL
       class Box(T)
@@ -165,6 +169,11 @@ describe Marmennill::Lightweight::InlayHints do
       z = enormous
       CRYSTAL
     inlay_hints(source).should be_empty
+  end
+
+  it "includes the type prefix in the 60-character limit" do
+    name = "X" * 59
+    inlay_hints("class #{name}; end\ndef load : #{name}; #{name}.new; end\nitem = load").should be_empty
   end
 
   it "keeps exactly the anchors in the half-open UTF-16 range" do
@@ -236,6 +245,15 @@ describe Marmennill::Lightweight::InlayHints do
       notify(user: "b", timeout: 10, secure: false)
       CRYSTAL
     inlay_hints(source).map(&.label).should eq(["secure:"])
+  end
+
+  it "omits one-letter parameters without hiding useful two-letter labels" do
+    source = <<-CRYSTAL
+      def write(x, i, io, to, label); end
+      io = STDOUT
+      "🎉"; write(1, 2, io, 4, label: "ok")
+      CRYSTAL
+    inlay_hints(source).select(&.kind.==(2)).map(&.label).should eq(["to:"])
   end
 
   it "keeps useful non-literal arguments of a multi-argument call and external names" do
