@@ -134,7 +134,7 @@ module Marmennill::Lightweight
 
     private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, @query, filename: @filename, read_source: @read_source)
-      effective_name = !method_name.ends_with?("=") && call.try(&.name) == "#{method_name}=" ? "#{method_name}=" : method_name
+      effective_name = Resolver.call_name(method_name, call)
       block_call = call && call.name == effective_name && (call.block || call.block_arg)
       type_names = ["::"] if call && call.name == effective_name && !call.obj && (call.global? || type_names.empty?)
       arm_results = [] of Array(String)

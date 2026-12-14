@@ -157,7 +157,7 @@ module Marmennill::Lightweight
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query, filename: @filename, ast: @parsed_ast, read_source: @read_source)
       return if type_names.empty?
 
-      effective_name = !method_name.ends_with?("=") && call.try(&.name) == "#{method_name}=" ? "#{method_name}=" : method_name
+      effective_name = Resolver.call_name(method_name, call)
       exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, effective_name, call, inference, query)
       enclosing_name = receiver == "self" ? inference.try(&.current_def).try(&.name) : nil
       method_infos = type_names.flat_map do |type_name|

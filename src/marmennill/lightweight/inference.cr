@@ -241,8 +241,17 @@ module Marmennill::Lightweight
         node.args.empty? && node.named_args.nil? && node.block.nil? && node.block_arg.nil? && !node.obj.nil?
     end
 
-    private def metaclass_primitive?(method : MethodInfo) : Bool
-      method.name == "class" && !method.class_method && Lightweight.stdlib_source?(method.location.try(&.original_filename), "primitives.cr")
+    private def primitive_return_type(method : MethodInfo, receiver : String) : String?
+      case method.name
+      when "class"
+        return if method.class_method
+        return unless Lightweight.stdlib_source?(method.location.try(&.original_filename), "primitives.cr")
+        "#{@query.virtual_type_name(receiver, abstract_only: true)}.class"
+      when "malloc"
+        return unless method.class_method && method.owner.starts_with?("Pointer(")
+        return unless Lightweight.stdlib_source?(method.location.try(&.original_filename), "primitives.cr")
+        receiver
+      end
     end
 
     private def set_local_types(name : String, types : Array(String), exact : Set(String)? = nil)
@@ -721,6 +730,11 @@ module Marmennill::Lightweight
       with_call_block(node) do |block, body|
         in_block = block.is_a?(Crystal::Block) ? block_contains_cursor?(block) : contains_cursor?(block)
         return unless !apply_cursor_bounds || in_block || before_cursor?(node)
+        if block.is_a?(Crystal::Block) && !(apply_cursor_bounds && in_block)
+          effects = BlockEffects.new(@local_types, @call_replay.try(&.calls))
+          block.accept(effects)
+          return if effects.safe? && effects.writes.empty?
+        end
 
         saved_local_types = @local_types.dup
         saved_exact_locals = @exact_locals.dup
@@ -731,6 +745,8 @@ module Marmennill::Lightweight
             @local_types.delete(name)
             @exact_locals.delete(name)
           end
+          @local_types.select! { |name, _| saved_local_types.has_key?(name) }
+          @exact_locals.select! { |name, _| saved_local_types.has_key?(name) }
           @exact_locals = merge_branch_exact_types(saved_local_types, saved_local_types, @local_types, saved_exact_locals, saved_exact_locals, @exact_locals)
           @local_types = saved_local_types.merge(@local_types) { |_, old_value, new_value| old_value | new_value }
         end
@@ -760,14 +776,16 @@ module Marmennill::Lightweight
     def specialize_call_return?(method : MethodInfo, call : Crystal::Call, receiver : String) : Bool
       has_block = !!(call.block || call.block_arg)
       return true if has_block && (method.returns_block || enumerable_block_method?(method))
-      return true if metaclass_primitive?(method)
+      return true if primitive_return_type(method, receiver)
       return true if method.generated_new && receiver.ends_with?('+')
-      return true if method.return_type.nil? && method.returned_arg
+      return true if method.returns_argument?
       !unbound_call_type_vars(method, call, receiver).empty?
     end
 
-    def method_return_types(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
-      return ["#{@query.virtual_type_name(receiver, abstract_only: true)}.class"] if metaclass_primitive?(method)
+    def method_return_types(method : MethodInfo, call : Crystal::Call, receiver : String, *, single_method = true, returns : Array(String)? = nil) : Array(String)
+      if primitive = primitive_return_type(method, receiver)
+        return [primitive]
+      end
       if call.block || call.block_arg
         if method.returns_block
           return block_output_types(call, receiver, method)
@@ -776,9 +794,8 @@ module Marmennill::Lightweight
           return types
         end
       end
-      if method.return_type.nil? && (arg = method.returned_argument(call))
-        types = argument_value_types(arg)
-        return types unless types.empty?
+      if single_method && (types = returned_argument_types(method, call, receiver, returns))
+        return types
       end
       return_type = method.return_type
       return [] of String unless return_type
@@ -795,6 +812,24 @@ module Marmennill::Lightweight
       types = expanded_return_types(return_type, receiver, namespace)
       return types unless method.abstract_def
       types.map { |type| @query.virtual_type_name(type, abstract_only: true) }
+    end
+
+    private def returned_argument_types(method, call, receiver, returns)
+      return unless method.returns_argument? && method.name == call.name && method.accepts?(call)
+      return unless arg = method.returned_argument(call)
+      types = if returns
+                result_expression(arg, returns)
+              elsif method.origin.accessor?
+                accessor_value_types(arg)
+              else
+                argument_value_types(arg)
+              end
+      return if !types || types.empty?
+      return types if types == ["NoReturn"]
+      if method.origin.accessor? && (restriction = method.args.first.restriction)
+        return unless @query.accepts_argument_types?(method, receiver, restriction, types)
+      end
+      types
     end
 
     private def instantiate_type(template, receiver, namespace, type_vars, bindings) : Array(String)
@@ -848,6 +883,7 @@ module Marmennill::Lightweight
     end
 
     def call_site_return_types(method : MethodInfo, call : Crystal::Call, receiver : String, read_source : Proc(String, String?)?, *, single_method : Bool, include_declared : Bool = false) : Array(String)
+      return [] of String if !single_method && method.returns_argument?
       specialize = specialize_call_return?(method, call, receiver)
       source_result = single_method && method.return_type.nil?
       return [] of String unless specialize || include_declared || source_result
@@ -1102,8 +1138,13 @@ module Marmennill::Lightweight
     end
 
     private def resolved_call_return_types(methods : Array(MethodInfo), call : Crystal::Call, receiver : String, *, allow_unannotated : Bool = true) : Array(String)
-      types = methods.flat_map { |method| method_return_types(method, call, receiver) }
-      if types.empty? && allow_unannotated && methods.size == 1
+      single_method = methods.size == 1
+      types = methods.flat_map do |method|
+        result = method_return_types(method, call, receiver, single_method: single_method)
+        return [] of String if !single_method && result.empty? && method.returns_argument?
+        result
+      end
+      if types.empty? && allow_unannotated && single_method
         types = inferred_unannotated_return_types(methods.first, call, receiver)
       end
       types

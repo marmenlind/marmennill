@@ -40,6 +40,10 @@ module Marmennill::Lightweight
       end
     end
 
+    def returns_argument? : Bool
+      !!returned_arg && (return_type.nil? || origin.accessor?)
+    end
+
     def returned_argument(call : Crystal::Call) : Crystal::ASTNode?
       return unless param = returned_arg
       call.named_args.try &.each do |arg|
@@ -54,6 +58,10 @@ module Marmennill::Lightweight
   end
 
   class Query
+    def accepts_argument_types?(method : MethodInfo, receiver : String, restriction : String, types : Array(String)) : Bool
+      types.all? { |type| arg_specificity(type, type_hierarchy_depths(type), method, receiver, restriction, strict: true) }
+    end
+
     def match_super(receiver : String, name : String, class_method : Bool, call : Crystal::Call, &infer : Crystal::ASTNode -> Array(String)) : MethodInfo?
       matches = match_receiver_methods(receiver, call, class_method: class_method, super_name: name, &infer)
       matches.first if matches.size == 1

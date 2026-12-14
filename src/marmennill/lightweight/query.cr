@@ -1373,18 +1373,31 @@ module Marmennill::Lightweight
       end
     end
 
-    private def raw_methods_for(type_name : String, *, class_method : Bool, include_macros : Bool, visiting : Set(String)) : {Array(MethodInfo), Bool}
+    def union_member_methods(type_name : String, name : String) : Array(MethodInfo)
+      type_name = TypeUtils.lookup_name(type_name)
+      if Query.subtype_fallback_type?(type_name) || @methods_cache.try(&.has_key?("#{type_name}:false:false"))
+        return methods_named(type_name, name, class_method: false)
+      end
+      methods, _ = raw_methods_for(type_name, class_method: false, include_macros: false, visiting: Set(String).new, method_name: name)
+      fill_backing_ivar_returns(fill_summary_returns(methods, type_name, name))
+    end
+
+    private def raw_methods_for(type_name : String, *, class_method : Bool, include_macros : Bool, visiting : Set(String), method_name : String? = nil) : {Array(MethodInfo), Bool}
       type_name = TypeUtils.lookup_name(type_name)
       visit_key = "#{type_name}:#{class_method}:#{include_macros}"
       if cached = (@raw_methods_cache ||= {} of String => Array(MethodInfo))[visit_key]?
-        return {cached, false}
+        return {method_name ? cached.select { |method| method.name == method_name } : cached, false}
+      end
+      if method_name
+        visit_key += ":#{method_name}"
+        return {cached, false} if cached = @raw_methods_cache.not_nil![visit_key]?
       end
       return {[] of MethodInfo, true} unless visiting.add?(visit_key)
 
       begin
         parent_cycle = false
-        methods, delegate_cycle = collect_methods(type_name, class_method, include_macros, visiting) do |parent, on_class|
-          inherited, cycle = raw_methods_for(parent, class_method: on_class, include_macros: include_macros, visiting: visiting)
+        methods, delegate_cycle = collect_methods(type_name, class_method, include_macros, visiting, method_name) do |parent, on_class|
+          inherited, cycle = raw_methods_for(parent, class_method: on_class, include_macros: include_macros, visiting: visiting, method_name: method_name)
           parent_cycle ||= cycle
           inherited
         end
@@ -1402,6 +1415,7 @@ module Marmennill::Lightweight
       include_macros : Bool,
       visiting : Set(String),
       method_name : String? = nil,
+      concrete_only = false,
       & : String, Bool -> Array(MethodInfo)
     ) : {Array(MethodInfo), Bool}
       owner = type_name
@@ -1419,10 +1433,11 @@ module Marmennill::Lightweight
       methods = type ? specialize_methods(select_methods(type, class_method, include_macros, method_name), type_name, mapping) : [] of MethodInfo
       hit_cycle = false
       if delegating_type
-        if method_name
+        if method_name && concrete_only
           append_delegated_named_methods(delegating_type, methods, method_name, class_method, include_macros, visiting, mapping, type_name)
         else
           hit_cycle = merge_delegated_methods(delegating_type, methods, class_method, include_macros, visiting, mapping, type_name)
+          methods.select! { |method| method.name == method_name } if method_name
         end
       end
 
@@ -1446,7 +1461,7 @@ module Marmennill::Lightweight
           end
         end
       end
-      methods.reject!(&.abstract_def) if method_name
+      methods.reject!(&.abstract_def) if concrete_only
 
       inherited_signatures = nil
       if class_method
@@ -1466,7 +1481,7 @@ module Marmennill::Lightweight
       summary_types_for(type_name).each do |summary_type|
         candidates = method_name ? summary_type.methods_named(method_name) : summary_type.methods
         instances = candidates.select do |method|
-          method.class_method == class_method && !(method_name && method.abstract_def) && !superseded_method?(method, summary: true)
+          method.class_method == class_method && !(concrete_only && method.abstract_def) && !superseded_method?(method, summary: true)
         end
         unless instances.empty?
           generic_sites = Set(MethodSite).new
@@ -1490,7 +1505,13 @@ module Marmennill::Lightweight
       end
 
       if methods.empty?
-        if type_name.includes?('(')
+        if method_name && !concrete_only
+          if type_name.includes?('(') || !generic_candidate_names(type_name).empty?
+            all, cycle = raw_methods_for(type_name, class_method: class_method, include_macros: include_macros, visiting: visiting)
+            hit_cycle ||= cycle
+            methods = all.select { |method| method.name == method_name }
+          end
+        elsif type_name.includes?('(')
           base = type_name.partition('(').first
           methods = yield base, class_method unless base.empty?
         else
@@ -1714,7 +1735,7 @@ module Marmennill::Lightweight
       visit_key = "#{type_name}:#{class_method}:#{include_macros}"
       return [] of MethodInfo unless visited.add?(visit_key)
 
-      methods, _ = collect_methods(type_name, class_method, include_macros, visited, method_name) do |parent, on_class|
+      methods, _ = collect_methods(type_name, class_method, include_macros, visited, method_name, concrete_only: true) do |parent, on_class|
         concrete_methods_named(parent, method_name, class_method: on_class, include_macros: include_macros, visited: visited)
       end
       methods = fill_summary_returns(methods, type_name, method_name)
@@ -1816,6 +1837,9 @@ module Marmennill::Lightweight
       base_name = normalized.byte_slice(0, open)
       actual_args = TypeUtils.split_top_level(normalized.byte_slice(open + 1, normalized.bytesize - open - 2), ',')
 
+      if base_name == "Proc" && actual_args.last?.in?("Void", "::Void")
+        actual_args[-1] = "Nil"
+      end
       if base_name == "Tuple" && (tuple = yield base_name)
         return {tuple, {"*T" => actual_args.join(", ")}}
       end
@@ -1828,6 +1852,10 @@ module Marmennill::Lightweight
         if candidate = yield candidate_name
           return {candidate, mapping}
         end
+      end
+
+      if base_name == "Proc" && (proc_type = yield base_name) && (mapping = build_generic_mapping(%w(*T R), actual_args))
+        return {proc_type, mapping}
       end
 
       nil

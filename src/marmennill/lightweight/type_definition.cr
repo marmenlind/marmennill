@@ -207,6 +207,7 @@ module Marmennill::Lightweight
 
     private def locations_for_method_return(receiver : String, method_name : String, analysis_column : Int32, query : Query) : Array(LSP::Location)?
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query, filename: @filename, read_source: @read_source)
+      method_name = Resolver.call_name(method_name, call)
       block_call = call && call.name == method_name && (call.block || call.block_arg)
       type_names = ["::"] if call && call.name == method_name && !call.obj && (call.global? || type_names.empty?)
       return nil if type_names.empty?

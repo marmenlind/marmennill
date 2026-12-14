@@ -44,6 +44,10 @@ module Marmennill::Lightweight
       finder.call
     end
 
+    def call_name(token : String, call : Crystal::Call?) : String
+      call && !token.ends_with?('=') && call.name == "#{token}=" ? call.name : token
+    end
+
     def super_at(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil, ast : Crystal::ASTNode? = nil) : MethodInfo?
       return unless inference = Inference.for(source, line + 1, column + 1, query, filename: filename, ast: ast)
       call_at(inference, line + 1, column + 1).try { |call| inference.super_method(call) }

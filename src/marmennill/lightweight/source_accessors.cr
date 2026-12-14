@@ -81,6 +81,7 @@ module Marmennill::Lightweight
         owner: type.name,
         args: writer ? [ArgInfo.new("value", restriction)] : [] of ArgInfo,
         return_type: restriction,
+        returned_arg: writer ? "value" : nil,
         origin: MethodOrigin::Accessor,
         class_method: class_method,
         doc: record ? nil : call.doc,
