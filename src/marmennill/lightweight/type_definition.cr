@@ -6,6 +6,7 @@ require "./document_facts"
 require "./type_evidence"
 require "./query"
 require "./resolver"
+require "./occurrences"
 
 module Marmennill::Lightweight
   class TypeDefinition
@@ -146,7 +147,10 @@ module Marmennill::Lightweight
       if Resolver.local_name?(token)
         if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
           if local_types = inference.local_at_cursor(token)
-            return {nil, "unresolved parameter"} if local_types.empty?
+            if local_types.empty?
+              return {nil, "unresolved parameter"} unless Occurrences.positional_rest_at?(inference.current_def, token, @line_number + 1, start_index + 1)
+              local_types = ["::Tuple"]
+            end
             locs = locations_for_type_names(local_types, query, namespace: inference.current_type_name, free_vars: inference.current_def.try(&.free_vars))
             return {locs, locs ? "resolved local typeDefinition" : "no local type declarations"}
           end

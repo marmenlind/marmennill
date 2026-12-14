@@ -6,6 +6,12 @@ module Marmennill::Lightweight
     MAX_WITNESS_FILES = 12
     MAX_WITNESS_SITES = 24
 
+    def self.positional_rest(definition : Crystal::Def) : Crystal::Arg?
+      return unless index = definition.splat_index
+      arg = definition.args[index]
+      arg unless arg.name.empty?
+    end
+
     private class CallSiteSeed
       getter definition : Crystal::Def
       getter parameters : Array(Crystal::Arg)
@@ -23,10 +29,7 @@ module Marmennill::Lightweight
       end
 
       def rest
-        if index = definition.splat_index
-          arg = definition.args[index]
-          arg unless arg.name.empty?
-        end
+        ArgumentSeeding.positional_rest(definition)
       end
 
       def accepts_contract_argument?

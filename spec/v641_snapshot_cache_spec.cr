@@ -109,6 +109,35 @@ private def with_cached_target(files, &)
 end
 
 describe Marmennill::Lightweight::SnapshotCache do
+  it "rechecks the positional rest binding after an exact restore and signature edits" do
+    source = <<-'CRYSTAL'
+      class Packet
+        def pack(*items)
+          items
+        end
+      end
+      CRYSTAL
+    with_cached_target({"src/sample.cr" => source}) do |root, server, ws, project, _|
+      ws.restore_cached_snapshot(server, project).should eq(SnapCache::RestoreKind::ExactHit)
+      uri = open_snap_doc(ws, File.join(root, "src/sample.cr"))
+      position = LSP::Position.new(line: 2, character: source.lines[2].index!("items"))
+      targets = -> { ws.type_definitions(server, uri, position).map { |loc| File.basename(loc.uri) } }
+      targets.call.should eq(["tuple.cr"])
+      ws.hover(server, uri, position).should be_nil
+
+      edit_snap_doc(ws, server, uri, source.sub("*items", "items : Packet"), 2)
+      targets.call.should eq(["sample.cr"])
+      edit_snap_doc(ws, server, uri, source.sub("*items", "**items"), 3)
+      targets.call.should be_empty
+      edit_snap_doc(ws, server, uri, source + "\nPacket.new.pack(1, true)\n", 4)
+      targets.call.should eq(["tuple.cr"])
+      ws.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1].should eq("items : Tuple(Int32, Bool)")
+      edit_snap_doc(ws, server, uri, source, 5)
+      targets.call.should eq(["tuple.cr"])
+      ws.hover(server, uri, position).should be_nil
+    end
+  end
+
   it "saves complete semantic snapshots, restores exact hits across restarts, and hits reusable_compile" do
     sample_cr = <<-CR
       require "./helper"
