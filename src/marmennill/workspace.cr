@@ -449,7 +449,8 @@ class Marmennill::Workspace
             if config && (data = result.fingerprint_data)
               inputs = Project::CompileFingerprint.from_data(outcome, config, data)
             end
-            committed = commit_dispatch(project, generation, inputs) do
+            saved_path = Utils.uri_to_path(file_uri) if dispatch && entry_point && !top_level
+            committed = commit_dispatch(project, generation, inputs, saved_path: saved_path) do
               next false if compile_invalidated?(key, started) || progress.cancelled? || cancel.closed? ||
                             @scheduler.superseded?(coalesce_key, generation.id)
               next false if project && snapshot && !project.install_snapshot(snapshot, generation.project_epoch, macro_env: data.try(&.macro_env))
@@ -542,15 +543,13 @@ class Marmennill::Workspace
   end
 
   private def current_doc_versions_locked : Hash(String, DiagnosticStore::DocumentVersion)
-    versions = {} of String => DiagnosticStore::DocumentVersion
-    @opened_documents.each do |raw_uri, document|
-      key = diagnostic_key(raw_uri, document.uri)
-      versions[key] = DiagnosticStore::DocumentVersion.new(document.open_token, document.version?, document.unsaved?)
+    @opened_documents.to_h do |raw_uri, document|
+      version = DiagnosticStore::DocumentVersion.new(document.open_token, document.version?, document.unsaved?)
+      {diagnostic_key(raw_uri, document.uri), version}
     end
-    versions
   end
 
-  private def commit_dispatch(project, dispatch, inputs, *, dependencies_only = false, &)
+  private def commit_dispatch(project, dispatch, inputs, *, dependencies_only = false, saved_path : String? = nil, &)
     @documents_mutex.synchronize do
       return yield unless project
       project.synchronize do
@@ -561,16 +560,18 @@ class Marmennill::Workspace
         dependencies = inputs.try(&.dependencies) || project.dependencies
         dependencies.each do |path|
           key = Utils.path_to_uri(path)
-          return false if dispatch.doc_versions[key]?.try(&.unsaved) || docs[key]?.try(&.unsaved)
-          next if @diagnostic_store.snapshot_valid?(dispatch, project.epoch, docs, key)
-          # A dependency first discovered by this pass can be resynced while
-          # compiling. Accept only the same open buffer and consumed bytes.
-          # Versioned reports still require the original version below.
-          return false unless dependencies_only || !project.dependencies.includes?(path)
-          return false unless current = docs[key]?
-          return false unless current.open_token == dispatch.doc_versions[key]?.try(&.open_token)
+          captured = dispatch.doc_versions[key]?
+          current = docs[key]?
+          if captured.try(&.unsaved) || current.try(&.unsaved)
+            return false unless current && current == captured
+            return false unless saved_path && path != saved_path && inputs && inputs.digests.has_key?(saved_path)
+          else
+            next if @diagnostic_store.snapshot_valid?(dispatch, project.epoch, docs, key)
+            return false unless dependencies_only || !project.dependencies.includes?(path)
+            return false unless current && current.open_token == captured.try(&.open_token)
+          end
           return false unless document = @opened_documents.each_value.find { |doc| doc.open_token == current.open_token }
-          return false unless inputs && inputs.digests[path]? == Digest::SHA256.hexdigest(document.contents)
+          return false unless inputs && inputs.digests[path]? == document.saved_sha256
         end
         return false if inputs && !inputs.inputs_current?
         yield

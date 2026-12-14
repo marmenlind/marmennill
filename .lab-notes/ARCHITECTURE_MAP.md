@@ -51,6 +51,14 @@ Named array and hash literals use the named type's constructor. The lightweight 
 
 `Workspace` schedules compilation through `CompileScheduler`. The worker runs `Analysis.compile_worker` and builds a `ProjectSnapshot` from the compiler program. The server receives serialized data. `Project#install_snapshot` checks the epoch, target, flags and generation before publishing it. `Project#lightweight_index`, `semantic_summary` and `detached_snapshot` read from that same snapshot. Saves and closes clear the separate parsed source index.
 
+### Saving with other files open
+
+`Workspace#prepare_save_compile` reads the saved file from disk. Under the document lock, `capture_dispatch_locked` records each open document's token, version and unsaved state. The project worker reads disk sources, including new files selected by wildcard requires.
+
+`Workspace#commit_dispatch` can accept a project save alongside an unsaved sibling when the worker read the saved file, the sibling still matches all three recorded fields and the worker read the sibling's last saved bytes. The compile fingerprint also checks the files and require paths again before publication. A clean file first discovered during compilation can still change version if the same open document contains the bytes the worker read.
+
+The project snapshot describes disk contents. Queries apply open edits over that snapshot. The workspace skips direct compiler reports for unsaved buffers and refreshes their local diagnostics against the new snapshot. The save regression in `spec/v640_gate3b_spec.cr` checks hover, diagnostics and changes made between dispatch and compilation.
+
 ## Startup Handoff and Prelude Publication
 
 `Controller#when_ready` attempts disk restoration for all projects before starting `PreludeIndex.ensure_loaded`. Cold projects run `Workspace#recalculate_dependencies`. Projects without an exact cache hit then compile their entry point.
