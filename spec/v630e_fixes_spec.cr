@@ -32,6 +32,52 @@ describe "v6.3.0e fixes" do
     end
   end
 
+  it "restores expression nesting before a require after a tolerant assignment error" do
+    dir = File.join(Dir.tempdir, "marmennill_nesting_#{Random::Secure.hex(4)}")
+    FileUtils.mkdir_p(dir)
+    begin
+      main = File.join(dir, "main.cr")
+      sibling = File.join(dir, "sibling.cr")
+      File.write(sibling, "module Sibling\nend\n")
+      broken = "value = MissingEntry.call\nrequire \"./sibling\"\n"
+      compiler = Crystal::Compiler.new
+      compiler.prelude = "empty"
+      compiler.no_cleanup = true
+      compiler.no_codegen = true
+      errors = ->(source : String) do
+        program = compiler.error_tolerant_compile(Crystal::Compiler::Source.new(main, source), "").program
+        program.semantic_failure.should be_nil
+        program.error_stack.map { |error| {error.true_filename, error.message} }
+      end
+
+      entry_error = {main, "undefined constant MissingEntry"}
+      errors.call(broken).should eq([entry_error])
+      errors.call(broken.sub("MissingEntry.call", "1")).should be_empty
+
+      File.write(sibling, "module Sibling\n  other = MissingSibling.call\nend\n")
+      errors.call(broken).should eq([entry_error, {sibling, "undefined constant MissingSibling"}])
+      expect_raises(Crystal::TypeException, "undefined constant MissingEntry") do
+        compiler.compile(Crystal::Compiler::Source.new(main, broken), "")
+      end
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "keeps the enclosing assignment active when its call fails" do
+    program = Crystal::Program.new
+    program.error_tolerant = true
+    visitor = Crystal::MainVisitor.new(program)
+    assignment = Crystal::Parser.parse("value = MissingEntry.call").as(Crystal::Assign)
+
+    visitor.visit_any(assignment)
+    assignment.value.accept(visitor)
+    program.error_stack.size.should eq(1)
+    visitor.inside_exp?.should be_true
+    visitor.end_visit_any(assignment)
+    visitor.inside_exp?.should be_false
+  end
+
   it "anchors abstract, private, and protected type definitions on the type name (#2)" do
     dir = File.join(Dir.tempdir, "marmennill_abstract_def_#{Random::Secure.hex(4)}")
     FileUtils.mkdir_p(File.join(dir, "src"))
