@@ -9,6 +9,7 @@ class Marmennill::TextDocument
   @inner_contents : Array(String) = [] of String
   @contents : String?
   @content_sha256 : String? = nil
+  @saved_sha256 : String?
   getter! version : Int32
 
   # The client-assigned version, or 0 when the client never sent one.
@@ -73,6 +74,11 @@ class Marmennill::TextDocument
     @content_sha256 ||= Digest::SHA256.hexdigest(contents)
   end
 
+  def saved_sha256 : String?
+    return unless saved = @saved_contents
+    @saved_sha256 ||= saved == contents ? content_sha256 : Digest::SHA256.hexdigest(saved)
+  end
+
   def lines_nb : Int32
     @inner_contents.size
   end
@@ -116,6 +122,7 @@ class Marmennill::TextDocument
 
   def mark_saved(saved : String? = contents)
     @saved_contents = saved
+    @saved_sha256 = nil
     @dirty = contents != saved
   end
 

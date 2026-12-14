@@ -32,7 +32,7 @@ class Marmennill::Controller
       end
 
       # Let requests woken by publication run before spawning a refresh worker.
-      Fiber.yield
+      Fiber.yield if startup.any?(&.[1])
       next if workspace.shutting_down?
       prelude_ready = Lightweight::PreludeIndex.ensure_loaded(scheduler: workspace.scheduler)
       startup.each do |project, restored|

@@ -41,6 +41,7 @@ module Marmennill::Lightweight::SnapshotCache
     kind : RestoreKind,
     snapshot : ProjectSnapshot,
     fingerprint : Project::CompileFingerprint?,
+    macro_env : Hash(String, String?)?,
     cache_path : String
 
   def self.enabled? : Bool
@@ -303,9 +304,10 @@ module Marmennill::Lightweight::SnapshotCache
 
     fingerprint = Project::CompileFingerprint.from_data(meta.outcome, config, meta.fingerprint_data)
     exact_hit = fingerprint.matches?(config)
+    macro_env = meta.fingerprint_data.macro_env if exact_hit || fingerprint.macro_inputs_match?
     return if cancel.try(&.closed?)
     kind = exact_hit ? RestoreKind::ExactHit : RestoreKind::WarmStale
-    Restored.new(kind, snapshot, exact_hit ? fingerprint : nil, path)
+    Restored.new(kind, snapshot, exact_hit ? fingerprint : nil, macro_env, path)
   rescue SnapshotCodec::CancelledError
     nil
   rescue ex : ArgumentError | IO::EOFError

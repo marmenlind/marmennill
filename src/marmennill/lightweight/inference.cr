@@ -38,8 +38,38 @@ module Marmennill::Lightweight
         parser.parse
       end
       @ast = ast
-
       locate_context(ast)
+      infer_locals(ast)
+      self
+    rescue Crystal::SyntaxException
+      nil
+    end
+
+    def self_call_declarations(name : String, ast : Crystal::ASTNode, *, virtual : Bool) : Array(MethodInfo)
+      @ast = ast
+      locate_context(ast)
+      return [] of MethodInfo unless receiver = @current_type_name
+      call = Resolver.call_at(self, @line, @column)
+      inferred = false
+      @query.dispatch_methods(receiver, name, class_method: class_method_context?,
+        virtual: virtual && !class_method_context?, enclosing_def_name: @current_def.try(&.name)) do |methods, owner|
+        next methods unless call
+        if methods.size > 1 && (id = @query.reference_id(methods.first)) && methods.all? { |method| @query.reference_id(method) == id }
+          next [methods.first]
+        end
+        @query.applicable_methods(methods, owner, call) do |arg|
+          unless inferred
+            infer_locals(ast)
+            inferred = true
+          end
+          infer_types(arg)
+        end
+      end
+    rescue Crystal::SyntaxException
+      [] of MethodInfo
+    end
+
+    private def infer_locals(ast)
       if current_def = @current_def
         @method_body = body = @query.method_body(current_def, @filename, @current_type_name)
         seed_arg_types(current_def, ast, body, respect_cursor: !@eager_args)
@@ -74,9 +104,6 @@ module Marmennill::Lightweight
         # that appear before the cursor.
         process_node(ast)
       end
-      self
-    rescue Crystal::SyntaxException
-      nil
     end
 
     def mark_caller_witness_var(name : String)

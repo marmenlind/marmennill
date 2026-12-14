@@ -19,7 +19,6 @@ module Marmennill::Lightweight
 
     @earlier_candidates = Set(String).new
     @dynamic_requires = Resolutions.new
-    @watched_source_digests = [] of {String, String}
 
     getter id : UInt64
     getter generation : AnalysisGeneration
@@ -47,10 +46,7 @@ module Marmennill::Lightweight
       @generation = @generation.clone
       @dependencies = @dependencies.dup
       @compiled_requires = @compiled_requires.transform_values(&.dup)
-      if prepare_parent_caches
-        prepare_require_checks
-        prepare_watched_source_digests
-      end
+      prepare_require_checks if prepare_parent_caches
     end
 
     # The digest pass validates the selected files. For ordinary requires,
@@ -83,31 +79,14 @@ module Marmennill::Lightweight
       end
     end
 
-    private def prepare_watched_source_digests
-      temp_root = File.expand_path(Dir.tempdir)
-      temp_prefix = Utils.directory_prefix(temp_root)
-      target = File.expand_path(@generation.target)
-      stdlib_prefixes = @search_paths.compact_map do |expanded|
-        next unless File.file?(File.join(expanded, "prelude.cr"))
-        next if expanded == temp_root || expanded.starts_with?(temp_prefix)
-        prefix = Utils.directory_prefix(expanded)
-        next if target.starts_with?(prefix)
-        prefix
-      end
-      @generation.each_source_digest do |file, digest|
-        next if stdlib_prefixes.any? { |prefix| file.starts_with?(prefix) }
-        @watched_source_digests << {file, digest}
-      end
-    end
-
     # Reuse the read buffer and OpenSSL context across the closure. Allocating
     # a new copy of every source for every cursor is expensive.
-    def changed_inputs(external : Hash(String, String)) : Bool
+    def changed_inputs(external : Hash(String, String)?) : Bool
       scratch = Bytes.new(16 * 1024)
       hex = Bytes.new(64)
       sha = Digest::SHA256.new
       stale = false
-      @watched_source_digests.each do |(file, digest)|
+      @generation.each_source_digest do |file, digest|
         begin
           sha.reset
           File.open(file) do |input|
@@ -118,10 +97,11 @@ module Marmennill::Lightweight
           end
           sha.hexfinal(hex)
           next if hex == digest.to_slice
-          external[file] = File.read(file) if includes?(file)
+          external[file] = File.read(file) if external && includes?(file)
         rescue IO::Error
-          external[file] = "" if includes?(file)
+          external[file] = "" if external && includes?(file)
         end
+        return true unless external
         stale = true
       end
       stale

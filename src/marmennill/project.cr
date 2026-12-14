@@ -14,6 +14,8 @@ class Marmennill::Project
   # The project root filesystem uri.
   getter root_uri : URI
   @snapshot : Lightweight::ProjectSnapshot?
+  @snapshot_configuration : Configuration?
+  @snapshot_macro_env : Hash(String, String?)?
   @warm_stale = false
   @lock = Mutex.new(:reentrant)
   @epoch = 0_u64
@@ -71,8 +73,22 @@ class Marmennill::Project
   end
 
   def current_snapshot?(snapshot : Lightweight::ProjectSnapshot) : Bool
+    @lock.synchronize { !@warm_stale && installed?(snapshot) }
+  end
+
+  private def installed?(snapshot)
+    @snapshot.same?(snapshot) && snapshot.generation.epoch == @epoch
+  end
+
+  def editor_snapshot?(snapshot : Lightweight::ProjectSnapshot, external : Hash(String, String)? = nil, &) : Bool
+    return false if snapshot.changed_inputs(external)
+    return false unless yield
+    config = configuration
+    return false unless config.entry_point && config == read_configuration && snapshot.inputs_match?(config.lib_path)
     @lock.synchronize do
-      !@warm_stale && @snapshot.same?(snapshot) && snapshot.generation.epoch == @epoch
+      return false unless env = @snapshot_macro_env
+      installed?(snapshot) && @configuration == config && @snapshot_configuration == config &&
+        @dependencies == snapshot.dependencies && env.all? { |key, value| ENV[key]? == value }
     end
   end
 
@@ -127,11 +143,13 @@ class Marmennill::Project
     @lock.synchronize { yield }
   end
 
-  def install_snapshot(snapshot : Lightweight::ProjectSnapshot, expected_epoch : UInt64, *, warm_stale : Bool = false) : Bool
+  def install_snapshot(snapshot : Lightweight::ProjectSnapshot, expected_epoch : UInt64, *, warm_stale : Bool = false,
+                       macro_env : Hash(String, String?)? = {} of String => String?) : Bool
     @lock.synchronize do
       generation = snapshot.generation
       return false unless @epoch == expected_epoch && generation.epoch == expected_epoch
       return false unless generation == snapshot.detached_snapshot.generation
+      return false unless generation.compiler_version == Crystal::VERSION
       return false unless generation.flags == flags
       if entry = entry_point?
         return false unless generation.target == Utils.uri_to_path(entry)
@@ -157,6 +175,8 @@ class Marmennill::Project
       @reference_index.load_edges(snapshot.compiled_edges)
       @compile_fingerprint = nil
       @warm_stale = warm_stale
+      @snapshot_configuration = configuration
+      @snapshot_macro_env = macro_env.try(&.dup)
       @snapshot = snapshot
       true
     end
@@ -241,8 +261,12 @@ class Marmennill::Project
       return false unless entry = entry_point
       return false if path && !digests.has_key?(path)
       return false unless digests.has_key?(Utils.uri_to_path(entry))
-      return false unless @macro_env.all? { |key, value| ENV[key]? == value }
+      return false unless macro_inputs_match?
+      inputs_current?(path, contents)
+    end
 
+    def macro_inputs_match? : Bool
+      return false unless @macro_env.all? { |key, value| ENV[key]? == value }
       if version = @gc_version_probe
         output = IO::Memory.new
         status = Process.run("pkg-config", ["bdw-gc", "--silence-errors", "--modversion"], output: output)
@@ -250,7 +274,7 @@ class Marmennill::Project
         return false unless (status.success? ? output.to_s : "0.0.0") == version
       end
 
-      inputs_current?(path, contents)
+      true
     rescue IO::Error
       false
     end

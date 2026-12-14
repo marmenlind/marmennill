@@ -79,6 +79,19 @@ module Marmennill::Lightweight
       !@summary.nil?
     end
 
+    def reference_id(method : MethodInfo) : DetachedSymbolId?
+      return method.declaration_id if method.declaration_id
+      if (owner = method.original_owner) && (location = method.location) && (type = @index.types[owner]?) &&
+         !@overlay.try(&.source_files.includes?(location.original_filename))
+        declarations = type.methods_named(method.name).select do |candidate|
+          candidate.location == location && candidate.class_method == method.class_method &&
+            candidate.macro == method.macro && candidate.macro_origin == method.macro_origin
+        end
+        method = declarations.first if declarations.size == 1
+      end
+      DetachedSymbolId.for_method(method)
+    end
+
     def parsed_yield_def(body : String) : Crystal::Def?
       cache = (@parsed_yield_defs ||= {} of String => Crystal::Def?)
       return cache[body] if cache.has_key?(body)

@@ -134,28 +134,11 @@ module Marmennill::Lightweight
         # A bare method name may be a self-call: resolve it against the
         # enclosing type before falling back to top-level methods.
         if query = @query
-          if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, ast: @parsed_ast, read_source: @read_source)
-            if type_names = inference.self_types[0]?
-              unless type_names.empty?
-                call = Resolver.call_at(inference, @line_number + 1, start_index + 1)
-                enclosing_name = inference.current_def.try(&.name)
-                method_infos = type_names.flat_map do |type_name|
-                  query.dispatch_methods(
-                    type_name,
-                    token,
-                    class_method: inference.class_method_context?,
-                    virtual: !inference.class_method_context?,
-                    enclosing_def_name: enclosing_name,
-                  ) do |found, owner|
-                    call ? inference.applicable_methods(found, owner, call) : found
-                  end
-                end
-                if locations = build_locations(method_infos)
-                  return {locations, "resolved self-call"}
-                end
-              end
-            end
+          context = Inference.new(@source, @line_number + 1, start_index + 1, query, @filename, @read_source)
+          if locations = build_locations(context.self_call_declarations(token, parsed_ast, virtual: true))
+            return {locations, "resolved self-call"}
           end
+          inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, ast: @parsed_ast, read_source: @read_source)
         end
 
         definitions = locations_for_top_level_method(token, inference, start_index)
@@ -577,7 +560,7 @@ module Marmennill::Lightweight
     private def build_locations(definitions) : Array(LSP::Location)?
       locations = definitions.compact_map do |definition|
         if (targets = @method_targets) && definition.is_a?(MethodInfo)
-          DetachedSymbolId.for_method(definition).try { |id| targets << id }
+          @query.try(&.reference_id(definition)).try { |id| targets << id }
         end
         size = definition.name_size.zero? ? definition.name.size : definition.name_size
         finish = definition.name_end_location if definition.responds_to?(:name_end_location)
