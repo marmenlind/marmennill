@@ -795,14 +795,15 @@ class Marmennill::Workspace
       end
     end
     query = if project && snap
-              overlay = project_overlay(document, completion_source, project, snap, external, parsed_ast: parsed_ast)
+              edited = Lightweight::MemberSources.new
+              overlay = project_overlay(document, completion_source, project, snap, external, edited, parsed_ast: parsed_ast)
               if overlay.nil? && !completion_source
                 clean = true
                 shared_clean_query(project, snap, prelude, generation, hierarchy)
               else
                 replaced = external.keys.to_set unless external.empty?
                 Lightweight::Query.new(snap.index, snap.summary, overlay: overlay, secondary: prelude,
-                  base_hierarchy: hierarchy, replaced_files: replaced)
+                  base_hierarchy: hierarchy, replaced_files: replaced, completion_overlay: !!completion_source)
               end
             else
               base, overlay = relative_require_indexes(document, completion_source, project.try(&.source_snapshot))
@@ -827,7 +828,7 @@ class Marmennill::Workspace
         project.member_body(definition, filename, owner, source_changes.call, prelude)
       end
       query.source_callers = ->(filename : String, method : String) do
-        project.sources_calling(filename, method, source_changes.call, prelude.try(&.imports))
+        project.sources_calling(filename, method, source_changes.call, prelude.try(&.imports), edited)
       end
     end
     if root && hierarchy && query
@@ -959,7 +960,7 @@ class Marmennill::Workspace
     end
   end
 
-  private def project_overlay(document : TextDocument, completion_source : String?, project : Project, snap, external, *, parsed_ast : Crystal::ASTNode? = nil) : Lightweight::Index?
+  private def project_overlay(document : TextDocument, completion_source : String?, project : Project, snap, external, edited, *, parsed_ast : Crystal::ASTNode? = nil) : Lightweight::Index?
     path = document.path
     sources = external.merge(changed_dependencies(project, snap).to_h { |opened| {opened.path, opened.contents} })
     if document.dirty? || completion_source || !snap.includes?(path) || external.has_key?(path)
@@ -967,10 +968,10 @@ class Marmennill::Workspace
     end
     indexes = sources.map do |file, contents|
       if file == path && parsed_ast
-        Lightweight::Index.from_source(contents, file, ast: parsed_ast) || Lightweight::Index.new.tap(&.source_files.add(file))
+        Lightweight::Index.from_source(contents, file, members: edited, ast: parsed_ast) || Lightweight::Index.new.tap(&.source_files.add(file))
       else
         fixed_contents = (file == path && completion_source) ? contents : fix_source(contents)
-        Lightweight::Index.from_source(fixed_contents, file) || Lightweight::Index.new.tap(&.source_files.add(file))
+        Lightweight::Index.from_source(fixed_contents, file, members: edited) || Lightweight::Index.new.tap(&.source_files.add(file))
       end
     end
     indexes.size <= 1 ? indexes.first? : Lightweight::Index.merge(indexes)

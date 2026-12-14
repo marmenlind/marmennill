@@ -123,6 +123,21 @@ module Marmennill::Lightweight
       normalized_types(types)
     end
 
+    def parameter?(name : String) : Bool
+      return false unless definition = @current_def
+      definition.args.any? { |arg| arg.name == name } ||
+        definition.block_arg.try(&.name) == name || definition.double_splat.try(&.name) == name
+    end
+
+    def local_at_cursor(name : String) : Array(String)?
+      if parameter?(name)
+        return if Resolver.call_at(self, @line, @column).try(&.name) == name
+        return types_for(name, at_cursor: true)
+      end
+      types = types_for(name, at_cursor: true)
+      types unless types.empty?
+    end
+
     def types_for_instance_var(name : String) : Array(String)
       # Recorded types may carry unions (`URI?`, `URI | ::Nil`): expand
       # them so receiver lookups see plain, known type names.
@@ -478,7 +493,7 @@ module Marmennill::Lightweight
           self_types[0]
         else
           local_types = types_for(node.name)
-          if local_types.empty? && !@local_types.has_key?(node.name) && (type_name = @current_type_name)
+          if local_types.empty? && !@local_types.has_key?(node.name) && !parameter?(node.name) && (type_name = @current_type_name)
             # A bare name may be a getter/method on the enclosing type
             # (`handlers.each` where `handlers` is a `getter`).
             @query.methods_for(type_name, class_method: class_method_context?).each do |method|
@@ -589,7 +604,7 @@ module Marmennill::Lightweight
           join_union_types(element_types)
         end
         resolved_parts = tuple_part_types.compact
-        return ["Tuple"] if resolved_parts.empty?
+        return ["Tuple"] if resolved_parts.empty? || (@witness_search && resolved_parts.size != node.elements.size)
 
         # An unresolvable element drops out of the tuple type rather than
         # collapsing the whole literal: `{a, b, c}` keeps typing `t[0]`
@@ -1084,7 +1099,14 @@ module Marmennill::Lightweight
     private def constructor_types(target : String, call : Crystal::Call) : Array(String)
       return [] of String unless @query.find_type(target)
       found = @query.methods_named(target, "new", class_method: true)
-      types = applicable_methods(found, target, call).flat_map { |method| method_return_types(method, call, target) }
+      matches = applicable_methods(found, target, call)
+      if target == "Tuple" && !call.named_args && matches.size == 1 && matches.first.accepts?(call) &&
+         Lightweight.stdlib_source?(matches.first.location.try(&.original_filename), "tuple.cr")
+        if tuple = positional_tuple(call.args)
+          return [tuple]
+        end
+      end
+      types = matches.flat_map { |method| method_return_types(method, call, target) }
       types.empty? ? [target] : types
     end
 
@@ -1252,7 +1274,9 @@ module Marmennill::Lightweight
           next
         end
         key = node.args.first?
-        if node.name.in?("[]", "[]?") && node.args.size == 1 && key.is_a?(Crystal::SymbolLiteral | Crystal::StringLiteral) && TypeUtils.named_tuple_type?(type_name)
+        if node.name == "[]" && node.args.size == 1 && key.is_a?(Crystal::NumberLiteral) && (index = key.value.to_i?) && (tuple = TypeUtils.tuple_element_types(type_name))
+          tuple[index]?.try { |types| return_types.concat(types) }
+        elsif node.name.in?("[]", "[]?") && node.args.size == 1 && key.is_a?(Crystal::SymbolLiteral | Crystal::StringLiteral) && TypeUtils.named_tuple_type?(type_name)
           if field = TypeUtils.named_tuple_value_types(type_name, key.value)
             return_types.concat(field)
           elsif node.name == "[]?"

@@ -139,8 +139,8 @@ module Marmennill::Lightweight
       # Local, parameter, self-call, or top-level call
       if Resolver.local_name?(token)
         if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
-          local_types = inference.types_for(token, at_cursor: true)
-          unless local_types.empty?
+          if local_types = inference.local_at_cursor(token)
+            return {nil, "unresolved parameter"} if local_types.empty?
             locs = locations_for_type_names(local_types, query, namespace: inference.current_type_name, free_vars: inference.current_def.try(&.free_vars))
             return {locs, locs ? "resolved local typeDefinition" : "no local type declarations"}
           end

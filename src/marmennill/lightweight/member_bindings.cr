@@ -279,16 +279,7 @@ module Marmennill::Lightweight
       end
 
       private def bound_type?(name : String) : Bool
-        TypeUtils.expand_type_names(name).all? do |part|
-          next false if @query.type_parameter?(part, @scope.owner, @scope.definition.try(&.free_vars))
-          part = TypeUtils.lookup_name(part)
-          base = part.partition('(').first
-          if args = TypeUtils.generic_type_arguments(part, base, nil)
-            @query.find_type_info(base) && args.all? { |arg| bound_type?(arg) }
-          else
-            @query.find_type(part).try(&.name) == part
-          end
-        end
+        @query.bound_type?(name, @scope.owner, @scope.definition.try(&.free_vars))
       end
 
       private def inference(scope, node)

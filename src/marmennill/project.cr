@@ -402,11 +402,14 @@ class Marmennill::Project
     cached[2].try(&.for(definition, file, owner))
   end
 
-  def sources_calling(file : String, method : String, changes : Hash(String, String), prelude_imports : Hash(String, Array(String))?) : Hash(String, String)
-    callers = changes.dup
+  def sources_calling(file : String, method : String, changes : Hash(String, String), prelude_imports : Hash(String, Array(String))?, edited : Lightweight::MemberSources? = nil) : Hash(String, String)
+    callers = changes.select do |path, source|
+      data = edited.try(&.files[path]?)
+      !data || data.source != source || data.calls.includes?(method) || (method == "initialize" && data.calls.includes?("new"))
+    end
     if snapshot = source_snapshot
       snapshot.members.files.each do |path, data|
-        callers[path] ||= data.source if data.calls.includes?(method)
+        callers[path] = data.source if data.calls.includes?(method) && !changes.has_key?(path)
       end
     end
     callers.delete(file)

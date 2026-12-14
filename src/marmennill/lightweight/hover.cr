@@ -83,9 +83,12 @@ module Marmennill::Lightweight
       end
 
       if Resolver.local_name?(token)
-        hover = hover_for_variable(token, start_index) { |inference| inference.types_for(token, at_cursor: true) } ||
-                hover_for_method("self", token, start_index - 1) ||
-                hover_for_top_level_method(token)
+        hover = hover_for_variable(token, start_index) do |inference|
+          types = inference.local_at_cursor(token)
+          return {nil, "unresolved parameter '#{token}'"} if types && types.empty?
+          types || [] of String
+        end
+        hover ||= hover_for_method("self", token, start_index - 1) || hover_for_top_level_method(token)
         return {hover, hover ? "resolved" : "could not infer local or top-level method '#{token}'"}
       end
 

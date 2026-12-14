@@ -68,7 +68,7 @@ module Marmennill::Lightweight
     property source_member_body : Proc(Crystal::Def, String, String, Summary::MethodBody?)?
     property source_callers : Proc(String, String, Hash(String, String))?
 
-    def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil, @base_hierarchy : BaseHierarchyCache? = nil, @replaced_files : Set(String)? = nil)
+    def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil, @base_hierarchy : BaseHierarchyCache? = nil, @replaced_files : Set(String)? = nil, @completion_overlay = false)
     end
 
     def overlay? : Bool
@@ -973,6 +973,10 @@ module Marmennill::Lightweight
 
     private def arg_specificity(arg_type : String, arg_depths : Hash(String, Int32), method : MethodInfo, receiver_type : String, restriction : String?, *, strict = false) : Int32?
       return 1 if restriction.nil? || restriction.empty? || restriction == "_"
+      if restriction.starts_with?('*')
+        return 1 if method.free_vars.includes?(restriction.lchop('*'))
+        return 1 if receiver_type == "Tuple" && Lightweight.stdlib_source?(method.location.try(&.original_filename), "tuple.cr")
+      end
 
       parts = TypeUtils.expand_type_names(restriction)
       parts.compact_map { |part| restriction_part_specificity(arg_type, arg_depths, part, method, receiver_type, parts.size == 1, Set(String).new, strict) }.max?
@@ -1159,8 +1163,9 @@ module Marmennill::Lightweight
       end
     end
 
-    def summary_method_arguments(definition : Crystal::Def, filename : String?) : Summary::MethodBody?
-      return unless filename && @overlay && (summary = @summary)
+    def completion_argument_hints(definition : Crystal::Def, filename : String?) : Summary::MethodBody?
+      return unless @completion_overlay && filename && (overlay = @overlay) && (summary = @summary)
+      return unless overlay.source_files.size == 1 && overlay.source_files.includes?(filename)
       if site = MethodSite.for(definition, filename)
         summary.method_body(site)
       end
@@ -1168,6 +1173,19 @@ module Marmennill::Lightweight
 
     def generic_bindings_for(owner : String) : Hash(String, String)
       generic_template_for(owner).try(&.[1]) || {} of String => String
+    end
+
+    def bound_type?(name : String, namespace : String?, free_vars : Array(String)? = nil) : Bool
+      TypeUtils.expand_type_names(name).all? do |part|
+        next false if type_parameter?(part, namespace, free_vars)
+        part = TypeUtils.lookup_name(part)
+        base = part.partition('(').first
+        if args = TypeUtils.generic_type_arguments(part, base, nil)
+          find_type_info(base) && args.all? { |arg| bound_type?(arg, namespace, free_vars) }
+        else
+          find_type(part).try(&.name) == part
+        end
+      end
     end
 
     def instance_vars_for(type_name : String) : Hash(String, Array(String))

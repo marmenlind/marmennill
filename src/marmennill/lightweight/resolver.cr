@@ -736,7 +736,7 @@ module Marmennill::Lightweight
             [] of String
           end
         }.uniq
-        return {local_types, false} unless local_types.empty?
+        return {local_types, false} if !local_types.empty? || inference.parameter?(receiver)
       end
 
       # The receiver may be a self-call (e.g. a `getter!` used without an
