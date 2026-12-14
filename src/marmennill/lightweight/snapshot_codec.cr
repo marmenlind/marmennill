@@ -94,32 +94,16 @@ module Marmennill::Lightweight::SnapshotCodec
   # A disk entry owns its buffer and string pool. Keep validated portions
   # of that buffer for infrequently used tables. Never share a cursor or
   # carry the startup cancellation token into subsequent requests.
-  class Deferred(T)
-    @value : T?
-    @lock = Mutex.new
-
+  private class TableSlice(T) < Deferred(T)
     def initialize(@bytes : Bytes, @strings : Array(String))
     end
 
-    def self.read_snapshot(reader)
-      reader.defer(T)
-    end
-
-    def get : T
-      get { }
-    end
-
-    def get(&) : T
-      @lock.synchronize do
-        @value ||= begin
-          reader = Reader.new(@bytes, @strings)
-          value = reader.read(T)
-          reader.finish("Trailing snapshot table data")
-          value.prepare_method_lookup if value.responds_to?(:prepare_method_lookup)
-          yield value
-          value
-        end
-      end
+    protected def decode : T
+      reader = Reader.new(@bytes, @strings)
+      value = reader.read(T)
+      reader.finish("Trailing snapshot table data")
+      value.prepare_method_lookup if value.responds_to?(:prepare_method_lookup)
+      value
     end
   end
 
@@ -201,7 +185,7 @@ module Marmennill::Lightweight::SnapshotCodec
     def defer(type : T.class) : Deferred(T) forall T
       start = @pos
       validate(type)
-      Deferred(T).new(@buffer[start, @pos - start], @strings)
+      TableSlice(T).new(@buffer[start, @pos - start], @strings)
     end
 
     # Traverse the same field schema as read, checking every flag, enum,

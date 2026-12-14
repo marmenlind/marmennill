@@ -5,6 +5,7 @@ require "./yield_body"
 require "./macro_source"
 require "./source_accessors"
 require "./member_sources"
+require "./snapshot_deferred"
 require "../require_graph"
 require "../utils"
 

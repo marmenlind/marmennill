@@ -114,13 +114,11 @@ module Marmennill::Lightweight
       @cached_bodies.try(&.[site]?).try(&.get) || @method_bodies[site]?
     end
 
-    @visited_types = Set(Crystal::Type).new.compare_by_identity
-    @method_index = {} of {String, String} => Array(Int32)
-
     def self.from_result(result : Crystal::Compiler::Result, *, prepare_lookups : Bool = true) : self
       new.tap do |summary|
-        summary.process_type(result.program)
-        summary.clear_extraction_caches
+        visited = Set(Crystal::Type).new.compare_by_identity
+        method_index = {} of {String, String} => Array(Int32)
+        summary.process_type(result.program, visited, method_index)
         summary.read_method_bodies(result.program)
         if prepare_lookups
           summary.prepare_lookup_tables
@@ -129,36 +127,31 @@ module Marmennill::Lightweight
       end
     end
 
-    protected def clear_extraction_caches : Nil
-      @visited_types.clear
-      @method_index.clear
-    end
-
     def type(name : String) : SummaryType?
       @cached_types.try(&.[name]?).try(&.get) || @types[name]?
     end
 
-    protected def process_type(type : Crystal::Type)
+    protected def process_type(type : Crystal::Type, visited, method_index)
       # The type graph can contain cycles (metaclasses, generic
       # instantiations): never process the same type twice.
-      return unless @visited_types.add?(type)
+      return unless visited.add?(type)
       if type.is_a?(Crystal::NamedType) || type.is_a?(Crystal::Program) || type.is_a?(Crystal::FileModule)
         type.types?.try &.each_value do |inner_type|
-          process_type(inner_type)
+          process_type(inner_type, visited, method_index)
         end
       end
 
       if type.is_a?(Crystal::GenericType)
         type.each_instantiated_type do |instance|
-          process_type(instance)
+          process_type(instance, visited, method_index)
         end
       end
 
       summarize_type(type)
-      process_type(type.metaclass) if type.metaclass != type
+      process_type(type.metaclass, visited, method_index) if type.metaclass != type
 
       if type.is_a?(Crystal::DefInstanceContainer)
-        type.def_instances.each_value { |typed_def| summarize_typed_def(type, typed_def) }
+        type.def_instances.each_value { |typed_def| summarize_typed_def(type, typed_def, method_index) }
       end
     end
 
@@ -231,7 +224,7 @@ module Marmennill::Lightweight
       end
     end
 
-    private def summarize_typed_def(type : Crystal::Type, typed_def : Crystal::Def)
+    private def summarize_typed_def(type : Crystal::Type, typed_def : Crystal::Def, method_index)
       owner_name, class_method = owner_info(type)
       return unless return_type = typed_def.type? || typed_def.body.type?
 
@@ -255,7 +248,7 @@ module Marmennill::Lightweight
         yields: !!typed_def.block_arity,
       )
 
-      indices = (@method_index[{owner_name, method.name}] ||= [] of Int32)
+      indices = (method_index[{owner_name, method.name}] ||= [] of Int32)
       existing_index = indices.find { |idx| Index.same_method?(summary_type.methods[idx], method) }
 
       if existing_index

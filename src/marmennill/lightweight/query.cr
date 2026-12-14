@@ -30,35 +30,6 @@ module Marmennill::Lightweight
     @hierarchy_depths_cache : Hash(String, Hash(String, Int32))? = nil
     @subtype_methods_cache : Hash(String, Array(MethodInfo))? = nil
     @subtypes_index : Hash(String, Array(String))? = nil
-    record ReverseParents, subtypes : Hash(String, Array(String)), aliases : Hash(String, Array(String))
-
-    class BaseHierarchyCache
-      @lock = Mutex.new
-      @index : Index? = nil
-      @secondary : Index? = nil
-      @known_bases : Set(String)? = nil
-      @reverse_parents : ReverseParents? = nil
-
-      def get(index : Index, secondary : Index?, &block : -> {Set(String), ReverseParents}) : {Set(String), ReverseParents}
-        @lock.synchronize do
-          if @index.same?(index) && @secondary.same?(secondary) && (bases = @known_bases) && (rev = @reverse_parents)
-            return {bases, rev}
-          end
-        end
-        bases, rev = yield
-        @lock.synchronize do
-          @index = index
-          @secondary = secondary
-          @known_bases = bases
-          @reverse_parents = rev
-        end
-        {bases, rev}
-      end
-    end
-
-    @reverse_parents : ReverseParents? = nil
-    @known_type_bases_cache : Set(String)? = nil
-    @base_hierarchy : BaseHierarchyCache? = nil
     @parsed_yield_defs : Hash(String, Crystal::Def?)? = nil
     @backing_ivar_types : Hash({String, String}, Array(String))? = nil
     alias UntypedArgKey = {String, String?, Int32, Int32}
@@ -1590,147 +1561,6 @@ module Marmennill::Lightweight
       {collected, hit_cycle}
     end
 
-    private def known_type_bases : Set(String)
-      @known_type_bases_cache ||= if cache = @base_hierarchy
-                                    base_bases, _ = cached_base_hierarchy(cache)
-                                    if (overlay = @overlay).nil? || overlay.types.each_key.all? { |name| base_bases.includes?(name.partition('(').first) }
-                                      base_bases
-                                    else
-                                      compute_known_type_bases(include_overlay: true)
-                                    end
-                                  else
-                                    compute_known_type_bases(include_overlay: true)
-                                  end
-    end
-
-    protected def compute_known_type_bases(*, include_overlay : Bool) : Set(String)
-      bases = Set(String).new
-      @overlay.try(&.types.each_key { |name| bases << name.partition('(').first }) if include_overlay
-      @index.types.each_key { |name| bases << name.partition('(').first }
-      if !@index.types.has_key?("Object") && (secondary = @secondary)
-        secondary.types.each_key { |name| bases << name.partition('(').first }
-      end
-      bases
-    end
-
-    private def cached_base_hierarchy(cache : BaseHierarchyCache) : {Set(String), ReverseParents}
-      cache.get(@index, @secondary) do
-        base_query = @overlay.nil? ? self : Query.new(@index, @summary, secondary: @secondary)
-        bases = base_query.compute_known_type_bases(include_overlay: false)
-        rev = base_query.compute_reverse_parents(bases, include_overlay: false)
-        {bases, rev}
-      end
-    end
-
-    private def resolve_reverse_parent_base(parent : String, type_name : String, known_bases : Set(String), compiled_program : Bool, *, include_overlay : Bool) : String
-      resolved = resolve_indexed_parent_name(parent, type_name, known_bases)
-      base = resolved.partition('(').first
-      alias_info = (include_overlay ? @overlay.try(&.types[base]?) : nil) || @index.types[base]?
-      alias_info ||= @secondary.try(&.types[base]?) unless compiled_program
-      if alias_info.try(&.kind.alias?) && (target = resolve_alias_target(resolved))
-        base = resolve_indexed_parent_name(target[0], target[1] || "", known_bases).partition('(').first
-      end
-      base
-    end
-
-    private def overlay_preserves_hierarchy?(overlay : Index, base_bases : Set(String), base_rev : ReverseParents) : Bool
-      compiled_program = @index.types.has_key?("Object")
-      overlay.types.each do |name, info|
-        return false unless base_bases.includes?(name.partition('(').first)
-        base_info = @index.types[name]?
-        base_info ||= @secondary.try(&.types[name]?) unless compiled_program
-        return false unless base_info && info.kind == base_info.kind
-        case info.kind
-        when .alias?
-          return false unless info.parent_types == base_info.parent_types
-        when .class?, .struct?, .module?, .enum?
-          if sup = info.superclass
-            base_sup = base_info.superclass || @secondary.try(&.types[name]?.try(&.superclass))
-            resolved_sup = resolve_reverse_parent_base(sup, name, base_bases, compiled_program, include_overlay: false)
-            if base_sup
-              resolved_base_sup = resolve_reverse_parent_base(base_sup, name, base_bases, compiled_program, include_overlay: false)
-              return false unless resolved_sup == resolved_base_sup
-            elsif !NON_VIRTUAL_ROOT_TYPES.includes?(resolved_sup)
-              return false unless base_rev.subtypes[resolved_sup]?.try(&.includes?(name))
-            end
-          end
-          info.parent_types.each do |parent|
-            resolved_parent = resolve_reverse_parent_base(parent, name, base_bases, compiled_program, include_overlay: false)
-            next if NON_VIRTUAL_ROOT_TYPES.includes?(resolved_parent)
-            return false unless base_rev.subtypes[resolved_parent]?.try(&.includes?(name))
-          end
-        end
-      end
-      true
-    end
-
-    private def resolve_indexed_parent_name(parent_type : String, type_name : String, known_bases : Set(String)) : String
-      normalized = parent_type.strip
-      global = normalized.starts_with?("::")
-      normalized = normalized.lchop("::")
-      base = normalized.partition('(').first
-      suffix = normalized[base.size..]
-      if !global && !(namespace = type_name.partition('(').first.rpartition("::").first).empty?
-        namespace_candidates(namespace).each do |prefix|
-          candidate = "#{prefix}::#{base}"
-          return "#{candidate}#{suffix}" if known_bases.includes?(candidate)
-        end
-      end
-      return "#{base}#{suffix}" if known_bases.includes?(base)
-      normalized
-    end
-
-    private def reverse_parents : ReverseParents
-      @reverse_parents ||= if cache = @base_hierarchy
-                             base_bases, base_rev = cached_base_hierarchy(cache)
-                             if (overlay = @overlay).nil? || overlay_preserves_hierarchy?(overlay, base_bases, base_rev)
-                               @known_type_bases_cache ||= base_bases
-                               base_rev
-                             else
-                               compute_reverse_parents(known_type_bases, include_overlay: true)
-                             end
-                           else
-                             compute_reverse_parents(known_type_bases, include_overlay: true)
-                           end
-    end
-
-    protected def compute_reverse_parents(known_bases : Set(String), *, include_overlay : Bool) : ReverseParents
-      subtypes = {} of String => Array(String)
-      aliases = {} of String => Array(String)
-      compiled_program = @index.types.has_key?("Object")
-      seen = Set(String).new
-
-      { {include_overlay ? @overlay : nil, false}, {@index, false}, {@secondary, true} }.each do |layer, from_secondary|
-        next unless layer
-        layer.types.each do |name, info|
-          next unless seen.add?(name)
-          case info.kind
-          when .alias?
-            parent_types_for(name).each do |target|
-              TypeUtils.expand_type_names(target).each do |part|
-                base = resolve_indexed_parent_name(part, name, known_bases).partition('(').first
-                next if base.empty?
-                list = (aliases[base] ||= [] of String)
-                list << name unless list.includes?(name)
-              end
-            end
-          when .class?, .struct?, .module?, .enum?
-            next if from_secondary && compiled_program
-            parents, explicit_count = parent_types_with_explicit_count(name)
-            explicit_count.times do |i|
-              base = resolve_reverse_parent_base(parents[i], name, known_bases, compiled_program, include_overlay: include_overlay)
-              next if NON_VIRTUAL_ROOT_TYPES.includes?(base)
-              next if from_secondary && name.starts_with?("Crystal::") && !base.starts_with?("Crystal::")
-              list = (subtypes[base] ||= [] of String)
-              list << name unless list.includes?(name)
-            end
-          end
-        end
-      end
-
-      ReverseParents.new(subtypes, aliases)
-    end
-
     private def concrete_methods_named(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool, visited : Set(String) = Set(String).new) : Array(MethodInfo)
       visit_key = "#{type_name}:#{class_method}:#{include_macros}"
       return [] of MethodInfo unless visited.add?(visit_key)
@@ -2016,3 +1846,5 @@ end
 
 require "./query_dispatch"
 require "./query_hierarchy"
+require "./query_hierarchy_cache"
+require "./member_bindings"

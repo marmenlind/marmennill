@@ -90,7 +90,7 @@ module Marmennill::Lightweight
 
     private def direct_subtypes_for(type_name : String) : Array(String)?
       base = type_name.partition('(').first
-      candidates = reverse_parents.subtypes[base]?
+      candidates = hierarchy.subtypes[base]?
       return candidates unless candidates && type_name.includes?('(')
 
       candidates.select { |sub| compatible_generic_subtype?(sub, type_name, base) }
@@ -99,7 +99,7 @@ module Marmennill::Lightweight
     private def compatible_generic_subtype?(sub_name : String, target_type : String, base : String) : Bool
       sub_params = enclosing_generic_params(sub_name)
       parents, explicit_count = parent_types_with_explicit_count(sub_name)
-      known_bases = known_type_bases
+      known_bases = hierarchy.bases
       explicit_count.times do |i|
         resolved = resolve_indexed_parent_name(parents[i], sub_name, known_bases)
         next unless resolved.partition('(').first == base
@@ -125,7 +125,7 @@ module Marmennill::Lightweight
         end
       end
 
-      parents = reverse_parents
+      parents = hierarchy
       while current = queue.shift?
         alias_children = include_aliases ? parents.aliases[current]? : nil
         {parents.subtypes[current]?, alias_children}.each do |children|

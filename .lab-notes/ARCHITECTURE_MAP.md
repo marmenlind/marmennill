@@ -27,6 +27,7 @@ Marmennill pairs the official Crystal 1.22.3 parser and semantic compiler with a
 - `query.cr`: Merges project index, per-file dirty overlay, secondary prelude index, type name resolution, constructor synthesis, and method collection (`collect_methods`).
 - `query_dispatch.cr`: Reopens `Query` with method lookup and virtual dispatch (`methods_for`, `methods_named`, `dispatch_methods`, `subtype_methods_for`, `applicable_block_methods`).
 - `query_hierarchy.cr`: Reopens `Query` with hierarchy queries (`subtypes_for`, `type_hierarchy_depths`, `subtype_of?`, `type_family`, `var_owner_family`, `class_method_receiver_short_names`).
+- `query_hierarchy_cache.cr` reopens `Query` to build the type hierarchy and check whether an editor change can reuse the project's cached hierarchy.
 - `resolver.cr` maps cursor tokens, binary operators, and receiver expressions to receiver types. It uses `DocumentFacts` to recognize token characters and find token bounds.
 - `definitions.cr`, `completion.cr`, `hover.cr`: Interactive LSP feature handlers built on `Query` + `Resolver` + `Inference`. Sigil completion (`@`) uses `Query#visible_fields_for` across the receiver hierarchy, including indexed field writes recorded by `Index`, and excludes unrelated owners and cursor-only tokens.
 - `prelude_index.cr` loads and caches the standard library index. `contracts.cr` handles block contracts, `type_utils.cr` parses type names and `summary.cr` records compiled method and field types.
@@ -105,7 +106,9 @@ When a required, untyped instance method parameter still has no type and the fil
 
 `Query#collect_methods` combines project declarations, secondary declarations, and editor replacements in that order. Both full and named lookup specialize methods and follow parents through this routine. Indexes and compiler summaries prepare method groups by name while keeping the original method order for full lookup. Concrete lookup applies editor replacements first, then removes abstract declarations at each level before merging inherited methods. Delegates keep using the raw target lookup and its cycle checks.
 
-`Query` builds the reverse maps for inheritance and alias targets in one pass over the overlay, project index, and prelude. Compiled queries take inheritance links from the project and overlay, and can still follow aliases from the prelude. Inheritance links exclude the roots in `Query::NON_VIRTUAL_ROOT_TYPES`.
+`Workspace` shares a `Query::BaseHierarchyCache` across edits for the same project snapshot and prelude generation. The cache checks the identity of both indexes and stores the known type names, direct subtypes and aliases together. Even when the first request has an edit, only a query without that edit builds the shared entry. Each query keeps its own result. A change to an alias, superclass or included module can require new links while leaving the set of names unchanged.
+
+`Query#build_hierarchy` visits the overlay first, then the project and the prelude. When the project index contains `Object`, prelude aliases still count but prelude classes do not add inheritance links. The roots in `Query::NON_VIRTUAL_ROOT_TYPES` are excluded. The separate `subtypes_index` in `query.cr` keeps both written parent names and their last segments for abstract class narrowing and method lookup.
 
 `Query#type_family` walks descendants for class method receivers and variable references. Class method lookups use `Query#class_method_receiver_short_names`, which also follows aliases. References skip receiver filtering for methods owned by `Class` or one of the root types. Variable references call `Query#var_owner_family`, which uses `TypeInfo#defines_var?`, includes the starting owner's ancestors, and includes the mixins reached through descendants. Starting from a module leads through a descendant's class ancestor to its other subclasses only when that ancestor defines the variable.
 
@@ -177,6 +180,8 @@ The optimized build passed and the snapshot resources, result cache, and workspa
 - `src/marmennill/lightweight/reference_index.cr` extracts compiled method reference edges for `DetachedSnapshot`. Each project keeps a `ReferenceIndex` for lookups and parsed source caching. `references.cr` reuses that index throughout a request and shares a bounded parsed source cache across requests without a project. References verify the live source for edited or uncompiled files and check for cancellation during the scan.
 
 ## Persistent Disk Snapshot Cache (`v6.4.1`)
+
+`index.cr` loads `snapshot_deferred.cr` so standalone features can use the index without loading the project snapshot or the server. `SnapshotCodec::Deferred` guards the first read with a lock. Only `snapshot_codec.cr` decodes the validated bytes with a fresh reader. `Summary.from_result` keeps the compiler types it visits and its temporary method index local to extraction.
 
 `SnapshotCache` stores up to 16 committed `CompleteSemantic` full-project snapshots under `CachePaths.root_dir/snapshots`. A background writer reuses the worker payload, checks the publication again under the store lock, and atomically replaces the file. The project keeps only decoded data. Set `MARMENNILL_SNAPSHOT_CACHE_DIR` to override the directory or `MARMENNILL_SNAPSHOT_CACHE=0` to disable reads and writes.
 

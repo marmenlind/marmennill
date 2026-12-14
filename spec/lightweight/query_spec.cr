@@ -472,22 +472,18 @@ describe "query lookup caching and delegation" do
           2
         end
       end
-    CRYSTAL
 
-    body_edit = <<-CRYSTAL
-      class Base
-        def run
-          10
-        end
+      class Other
       end
 
-      class ExistingSub < Base
-        def run
-          2
-        end
+      alias Chosen = Base
+
+      class Indirect < Chosen
       end
     CRYSTAL
 
+    body_edit = base_source.sub("1", "10")
+    alias_edit = base_source.sub("Chosen = Base", "Chosen = Other")
     hierarchy_edit = <<-CRYSTAL
       class Base
         def run
@@ -505,8 +501,11 @@ describe "query lookup caching and delegation" do
     base_index = Marmennill::Lightweight::Index.from_source(base_source, "/tmp/base.cr").not_nil!
     cache = Marmennill::Lightweight::Query::BaseHierarchyCache.new
 
-    clean_query = Marmennill::Lightweight::Query.new(base_index, base_hierarchy: cache)
-    clean_query.virtual_type_name("Base").should eq("Base+")
+    alias_overlay = Marmennill::Lightweight::Index.from_source(alias_edit, "/tmp/base.cr").not_nil!
+    alias_query = Marmennill::Lightweight::Query.new(base_index, overlay: alias_overlay, base_hierarchy: cache)
+    alias_query.type_family(["Base"], include_aliases: true).should eq(Set{"Base", "ExistingSub"})
+    alias_query.type_family(["Other"]).should eq(Set{"Other", "Indirect"})
+    alias_query.type_family(["Other"], include_aliases: true).should eq(Set{"Other", "Chosen", "Indirect"})
 
     body_overlay = Marmennill::Lightweight::Index.from_source(body_edit, "/tmp/base.cr").not_nil!
     body_query = Marmennill::Lightweight::Query.new(base_index, overlay: body_overlay, base_hierarchy: cache)
@@ -516,6 +515,11 @@ describe "query lookup caching and delegation" do
     hierarchy_overlay = Marmennill::Lightweight::Index.from_source(hierarchy_edit, "/tmp/new_sub.cr").not_nil!
     hierarchy_query = Marmennill::Lightweight::Query.new(base_index, overlay: hierarchy_overlay, base_hierarchy: cache)
     hierarchy_query.dispatch_methods("Base", "run", class_method: false) { |c, _| c }.map(&.owner).sort.should eq(["Base", "ExistingSub", "NewSub"])
+
+    restored = Marmennill::Lightweight::Query.new(base_index, base_hierarchy: cache)
+    restored.virtual_type_name("Base").should eq("Base+")
+    restored.type_family(["Base"], include_aliases: true).should eq(Set{"Base", "ExistingSub", "Chosen", "Indirect"})
+    restored.type_family(["Other"], include_aliases: true).should eq(Set{"Other"})
   end
 
   it "skips caller-witness seeding when untyped parameters are unused at the cursor" do
@@ -550,7 +554,7 @@ describe "query lookup caching and delegation" do
     prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     caller_lookups = 0
 
-    make_query = ->do
+    make_query = -> do
       q = Marmennill::Lightweight::Query.new(index, secondary: prelude)
       q.source_callers = ->(_filename : String, _method : String) do
         caller_lookups += 1
