@@ -8,6 +8,16 @@ module Marmennill::Lightweight
       end
     end
 
+    def with_block_arguments(node : Crystal::Call, block : Crystal::Block, &)
+      saved = current_state
+      begin
+        seed_block_arg_types(node, block)
+        yield
+      ensure
+        restore_state(saved)
+      end
+    end
+
     private def seed_block_arg_types(node : Crystal::Call, block, object_types : Array(String)? = nil, method : MethodInfo? = nil, *, inputs : Array(Array(String))? = nil) : Array(String)
       case block
       when Crystal::ProcLiteral

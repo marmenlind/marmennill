@@ -1668,6 +1668,7 @@ describe Marmennill::Workspace do
           shared_methods.includes?(inner).should eq(second_visit)
         end
 
+        shared.call.should eq(expected)
         workspace.recalculate_dependencies(server, workspace.projects.first)
         2.times { shared.call.should eq(expected) }
         check_members.call("inner_member")

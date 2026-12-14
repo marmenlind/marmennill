@@ -141,7 +141,7 @@ module Marmennill::Lightweight
         if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
           local_types = inference.types_for(token, at_cursor: true)
           unless local_types.empty?
-            locs = locations_for_type_names(local_types, query, namespace: inference.current_type_name, expand_aliases: true)
+            locs = locations_for_type_names(local_types, query, namespace: inference.current_type_name, free_vars: inference.current_def.try(&.free_vars))
             return {locs, locs ? "resolved local typeDefinition" : "no local type declarations"}
           end
         end
@@ -162,7 +162,7 @@ module Marmennill::Lightweight
     private def resolve_type_or_constant(type_token : String, start_index : Int32, query : Query) : {Array(LSP::Location)?, String}
       inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
       namespace = inference.try(&.current_type_name)
-      resolved = query.resolve_type_name(type_token, namespace: namespace)
+      resolved = query.resolve_type_name(type_token, namespace: namespace, free_vars: inference.try(&.current_def).try(&.free_vars))
       return {nil, "unknown type '#{type_token}'"} unless resolved
 
       type_info = query.find_type(resolved)
@@ -263,6 +263,7 @@ module Marmennill::Lightweight
           ns = method.original_owner || method.owner
           TypeUtils.expand_type_names(return_type).each do |part|
             resolved_part = part == "self" ? receiver_type : query.resolve_type_name_deep(part, ns, method.free_vars, preserve_root: true)
+            next if query.type_parameter?(resolved_part, ns, method.free_vars)
             collected << resolved_part unless collected.includes?(resolved_part)
           end
         end
@@ -297,12 +298,13 @@ module Marmennill::Lightweight
       *,
       namespace : String? = nil,
       expand_aliases : Bool = true,
+      free_vars : Array(String)? = nil,
     ) : Array(LSP::Location)?
       arms = [] of String
       visited_aliases = Set(String).new
 
       raw_names.each do |raw|
-        collect_expanded_arms(raw, query, namespace, expand_aliases, visited_aliases, arms)
+        collect_expanded_arms(raw, query, namespace, expand_aliases, visited_aliases, arms, free_vars)
       end
       return nil if arms.empty?
 
@@ -313,9 +315,8 @@ module Marmennill::Lightweight
       seen_keys = Set({String, Int32, Int32, Int32, Int32}).new
       lines_cache = {} of String => Array(String)
 
-      type_params = generic_type_params(namespace)
       target_arms.each do |arm|
-        next if arm.empty? || arm == "Void" || arm == "NoReturn" || arm == "_" || type_params.includes?(arm)
+        next if arm.empty? || arm == "Void" || arm == "NoReturn" || arm == "_"
         resolved = query.resolve_type_name(arm, namespace: namespace) || arm.lchop("::")
         if (type_info = query.find_type(resolved)) && !type_info.kind.constant?
           append_type_locations(resolved, type_info, query, locations, seen_keys, lines_cache)
@@ -336,6 +337,7 @@ module Marmennill::Lightweight
       expand_aliases : Bool,
       visited_aliases : Set(String),
       out_arms : Array(String),
+      free_vars : Array(String)? = nil,
     ) : Nil
       TypeUtils.split_top_level(raw.strip, '|').each do |part|
         item = part.strip
@@ -348,7 +350,7 @@ module Marmennill::Lightweight
         item = item.rchop(".class") if item.ends_with?(".class")
         item = item.rchop(":Module") if item.ends_with?(":Module")
         item = item.strip
-        next if item.empty?
+        next if item.empty? || query.type_parameter?(item, namespace, free_vars)
 
         if expand_aliases
           resolved = query.resolve_type_name(item, namespace: namespace)
@@ -412,21 +414,6 @@ module Marmennill::Lightweight
         next unless seen_keys.add?(key)
         locations << loc
       end
-    end
-
-    private def generic_type_params(namespace : String?) : Set(String)
-      params = Set(String).new
-      return params unless namespace
-      if idx = namespace.index('(')
-        if ridx = namespace.rindex(')')
-          inner = namespace[(idx + 1)...ridx]
-          inner.split(',').each do |part|
-            p = part.strip.lchop('*').strip
-            params << p unless p.empty?
-          end
-        end
-      end
-      params
     end
 
     private def literal_type_for_token(token : String, char_col : Int32) : String?

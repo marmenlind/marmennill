@@ -179,12 +179,12 @@ module Marmennill::Lightweight
           mapping = {} of String => String
           if scope && !scope.unbound?
             scope.type_vars.each do |name, value|
-              mapping[name] = value.type.to_s if value.is_a?(Crystal::Var) && value.type?
+              mapping[name] = TypeUtils.semantic_type_name(value.type) if value.is_a?(Crystal::Var) && value.type?
             end
           end
           definition.free_vars.try &.each { |name| mapping.delete(name) }
           free_vars.try &.each do |name, value|
-            mapping[name] = value.to_s if value.is_a?(Crystal::Type) && !value.unbound?
+            mapping[name] = TypeUtils.semantic_type_name(value) if value.is_a?(Crystal::Type) && !value.unbound?
           end
           body.bindings << mapping unless body.bindings.includes?(mapping)
         end

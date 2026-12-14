@@ -220,6 +220,7 @@ module Marmennill::Lightweight
       if query = @query
         col = analysis_column >= 0 ? analysis_column : PositionUtils.utf16_to_char_index(@lines[@line_number]? || "", @column_number)
         if inference = Inference.for(@source, @line_number + 1, col + 1, query, filename: @filename, ast: @parsed_ast, read_source: @read_source)
+          return if inference.type_parameter?(type_name)
           if resolved = query.resolve_type_name(type_name, namespace: inference.current_type_name)
             if type_info = query.find_type(resolved)
               if declarations = query.type_declarations(resolved, @scope)

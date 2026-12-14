@@ -350,6 +350,11 @@ module Marmennill::Lightweight::TypeUtils
     end
   end
 
+  def generic_type_name(node : Crystal::ClassDef | Crystal::ModuleDef) : String
+    return node.name.to_s unless (params = node.type_vars) && !params.empty?
+    "#{node.name}(#{params.join(", ")})"
+  end
+
   def last_top_level_segment(value : String) : String
     bytes = value.to_slice
     paren = 0

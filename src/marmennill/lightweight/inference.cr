@@ -56,9 +56,6 @@ module Marmennill::Lightweight
         end
         @instance_var_types.merge!(preserved_fields)
         @method_body = body
-        if body && !body.bindings.empty? && body.fields.empty?
-          @instance_var_types.transform_values! { |types| types.flat_map { |type| specialized_body_types(type) || [type] }.uniq }
-        end
         if fields = body.try(&.instance_vars)
           @instance_var_types.merge!(fields)
         end
@@ -111,7 +108,12 @@ module Marmennill::Lightweight
     # records the getter method, so fall back to its return type.
     def instance_var_types_for(name : String) : Array(String)
       local_types = types_for_instance_var(name)
-      return local_types unless local_types.empty?
+      unless local_types.empty?
+        if (body = @method_body) && body.fields.empty? && !body.bindings.empty?
+          return local_types.flat_map { |type| specialized_body_types(type) || [type] }.uniq
+        end
+        return local_types
+      end
 
       if type_name = @current_type_name
         inherited = @query.instance_var_types_for(type_name, name)
@@ -152,7 +154,11 @@ module Marmennill::Lightweight
     end
 
     def receiver_types(node : Crystal::ASTNode) : Array(String)
-      normalized_types(infer_types(node))
+      normalized_types(infer_types(node)).reject! { |name| type_parameter?(name) }
+    end
+
+    def type_parameter?(name : String) : Bool
+      @query.type_parameter?(name, @current_type_name, @current_def.try(&.free_vars))
     end
 
     private def normalized_types(types : Array(String)) : Array(String)
@@ -471,7 +477,7 @@ module Marmennill::Lightweight
         if specialized = specialized_body_types(node.to_s)
           return specialized
         end
-        if type_name = @query.resolve_type_name(node.to_s, namespace: @current_type_name)
+        if type_name = @query.resolve_type_name(node.to_s, namespace: @current_type_name, free_vars: @current_def.try(&.free_vars))
           if (type = @query.find_type_info(type_name)) && type.kind == TypeKind::Constant
             resolve_type_names(@query.constant_types(type_name) || [] of String, type_name.rpartition("::").first?)
           else
@@ -1106,16 +1112,16 @@ module Marmennill::Lightweight
       end
     end
 
-    private def resolve_type_names(type_names : Array(String), namespace : String? = @current_type_name) : Array(String)
+    private def resolve_type_names(type_names : Array(String), namespace : String? = @current_type_name, free_vars : Array(String)? = nil) : Array(String)
       type_names.map do |type_name|
-        @query.resolve_type_name_deep(type_name, namespace)
+        @query.resolve_type_name_deep(type_name, namespace, free_vars)
       end
     end
 
     private def type_expression_name(node : Crystal::ASTNode) : String?
       case node
       when Crystal::Path, Crystal::Generic
-        @query.resolve_type_name(node.to_s, namespace: @current_type_name)
+        @query.resolve_type_name(node.to_s, namespace: @current_type_name, free_vars: @current_def.try(&.free_vars))
       else
         nil
       end
@@ -1241,7 +1247,7 @@ module Marmennill::Lightweight
           if specialized = specialized_body_types("Array(#{of_type})")
             return specialized
           end
-          resolved_types = resolve_type_names(of_type.to_s)
+          resolved_types = resolve_type_names(of_type.to_s, free_vars: @current_def.try(&.free_vars))
           return ["Array(#{join_union_types(resolved_types)})"] unless resolved_types.empty?
         end
         return ["Array"]
@@ -1348,7 +1354,7 @@ module Marmennill::Lightweight
       walker = ->(current : Crystal::ASTNode, type_name : String?, type_body : Crystal::ASTNode?) do
         case current
         when Crystal::ClassDef, Crystal::ModuleDef
-          qualified_name = Inference.qualify_type_name(current.name.to_s, type_name)
+          qualified_name = Inference.qualify_type_name(TypeUtils.generic_type_name(current), type_name)
           if contains_cursor?(current.body) || starts_before_or_at_cursor?(current.body)
             if contains_cursor?(current.body)
               @current_type_name = qualified_name
@@ -1663,15 +1669,16 @@ module Marmennill::Lightweight
     end
 
     private def body_type_names(name : String) : Array(String)
-      specialized_body_types(name) || resolve_type_names(name)
+      specialized_body_types(name) || resolve_type_names(name, free_vars: @current_def.try(&.free_vars))
     end
 
     private def specialized_body_types(name : String) : Array(String)?
       return unless body = @method_body
       return if body.bindings.empty? || body.bindings.all?(&.empty?)
       return unless body.bindings.any? { |map| TypeUtils.substitute_generic_params(name, map) != name }
+      free_vars = @current_def.try(&.free_vars)
       body.bindings.flat_map do |mapping|
-        TypeUtils.expand_type_names(@query.resolve_type_name_deep(name, @current_type_name, bindings: mapping))
+        TypeUtils.expand_type_names(@query.resolve_type_name_deep(name, @current_type_name, free_vars, bindings: mapping))
       end.uniq
     end
 
@@ -1759,8 +1766,8 @@ module Marmennill::Lightweight
       merged
     end
 
-    private def resolve_type_names(type_name : String, namespace : String? = @current_type_name) : Array(String)
-      resolve_type_names(TypeUtils.expand_type_names(type_name), namespace).uniq
+    private def resolve_type_names(type_name : String, namespace : String? = @current_type_name, free_vars : Array(String)? = nil) : Array(String)
+      resolve_type_names(TypeUtils.expand_type_names(type_name), namespace, free_vars).uniq
     end
 
     private def expanded_return_types(return_type : String, self_type : String, namespace : String? = nil) : Array(String)
@@ -1796,12 +1803,12 @@ module Marmennill::Lightweight
         end
         type.ivars.each do |name, type_names|
           next if (existing = @instance_var_types[name]?) && !existing.empty?
-          @instance_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(type_name) }.uniq
+          @instance_var_types[name] = type_names.flat_map { |raw| resolve_type_names(raw, namespace: type.name) }.uniq
         end
       end
       type.class_vars.each do |name, type_names|
         next if (existing = @class_var_types[name]?) && !existing.empty?
-        @class_var_types[name] = type_names.flat_map { |type_name| resolve_type_names(type_name) }.uniq
+        @class_var_types[name] = type_names.flat_map { |raw| resolve_type_names(raw, namespace: type.name) }.uniq
       end
     end
 
@@ -1827,7 +1834,7 @@ module Marmennill::Lightweight
 
     protected def self.qualify_type_name(name : String, parent_type_name : String?) : String
       return name.lchop("::") if name.includes?("::") || parent_type_name.nil?
-      "#{parent_type_name}::#{name}"
+      "#{TypeUtils.lexical_namespace(parent_type_name)}::#{name}"
     end
 
     private def contains_cursor?(node : Crystal::ASTNode)

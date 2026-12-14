@@ -34,6 +34,18 @@ private def build_syntax_hover_query(source : String)
   Marmennill::Lightweight::Query.new(index)
 end
 
+private def member_hover_query(source, path, prelude, summary = nil)
+  members = Marmennill::Lightweight::MemberSources.new
+  index = Marmennill::Lightweight::Index.from_source(source, path, members: members).not_nil!
+  syntax = Marmennill::Lightweight::Query.new(index, secondary: prelude)
+  bindings = Marmennill::Lightweight::MemberBindings.new(members, Set{path}, syntax)
+  query = Marmennill::Lightweight::Query.new(index, summary, secondary: prelude)
+  query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
+    bindings.for(definition, filename, owner)
+  end
+  query
+end
+
 private def prelude_index : Marmennill::Lightweight::Index
   Marmennill::Lightweight::PreludeIndex.ensure_loaded
   until (index = Marmennill::Lightweight::PreludeIndex.get)
@@ -1426,5 +1438,288 @@ describe Marmennill::Lightweight::Hover do
     typed_hover = Marmennill::Lightweight::Hover.hover(source, 2, 8, query)
     typed_hover.should_not be_nil
     hover_value(typed_hover.not_nil!).lines[1]?.should eq("typeof(1)")
+  end
+
+  it "keeps owner and method parameters lexical in fields, returns and type tokens" do
+    source = <<-CRYSTAL
+      module Away
+        class Payload
+          def mark : Bool
+            true
+          end
+        end
+        enum Category
+          Tag
+        end
+      end
+
+      module App
+        class Box(Payload)
+          @nested = {} of String => Array(Payload)
+
+          def initialize(@value : Payload)
+          end
+
+          def read : Payload
+            @value
+          end
+
+          def check
+            @value.mark
+          end
+
+          def echo(item : Tag) : Tag forall Tag
+            item
+          end
+
+          def replace(item : Payload) : Payload forall Payload
+            item
+          end
+
+          def qualified
+            ::Away::Category::Tag
+          end
+        end
+
+        class Envelope(T)
+          def initialize(@item : T)
+          end
+        end
+
+        struct Pair(K, V)
+          def initialize(@left : K, @right : V)
+          end
+        end
+      end
+      CRYSTAL
+
+    path = File.join(Dir.tempdir, "marmennill-lexical-#{Random::Secure.hex(8)}.cr")
+    File.write(path, source)
+    begin
+      Marmennill::EnvironmentConfig.run
+      uri = Marmennill::Utils.parse_file_uri(path)
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      result = Marmennill::Analysis.compile(server, uri, lib_path: File.join(Dir.current, "lib"), ignore_diagnostics: true).not_nil!
+      early = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+      index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+      compiled = Marmennill::Lightweight::Index.from_program(result.program)
+      summary = Marmennill::Lightweight::Summary.from_result(result)
+      queries = [
+        Marmennill::Lightweight::Query.new(index, secondary: early),
+        Marmennill::Lightweight::Query.new(compiled, summary, secondary: early),
+        Marmennill::Lightweight::Query.new(compiled, summary, overlay: index, secondary: early),
+      ]
+
+      queries.each do |query|
+        hover = ->(fragment : String, token : String) do
+          row = source.lines.index!(&.includes?(fragment))
+          col = source.lines[row].index!(token)
+          value = Marmennill::Lightweight::Hover.hover(source, row, col, query, filename: path)
+          value.try { |h| hover_value(h).lines[1] }
+        end
+        hover.call("@item : T", "@item").should eq("@item : T")
+        hover.call("@right : V", "@right").should eq("@right : V")
+        hover.call("@value : Payload", "@value").should eq("@value : Payload")
+        hover.call("@value : Payload", "Payload").should be_nil
+        hover.call("def read", "read").should eq("App::Box(Payload)#read() : Payload")
+        hover.call("@value.mark", "mark").should be_nil
+        hover.call("def echo", "item").should eq("item : Tag")
+        hover.call("def echo", "Tag").should be_nil
+        hover.call("::Away::Category::Tag", "Tag").should eq("Away::Category")
+
+        {"Int32", "Away::Payload", "Int32"}.each do |actual|
+          owner = "App::Box(#{actual})"
+          vars = query.instance_vars_for(owner)
+          vars["@value"].should eq([actual])
+          vars["@nested"].should eq(["Hash(String, Array(#{actual}))"])
+          query.backing_ivar_types(owner, "@nested").should eq(vars["@nested"])
+          query.methods_named(owner, "read", class_method: false).first.return_type.should eq(actual)
+          query.methods_named(owner, "replace", class_method: false).first.return_type.should eq("Payload")
+        end
+        query.instance_vars_for("App::Box(Payload)")["@nested"].should eq(["Hash(String, Array(Payload))"])
+        {"@value : Payload", "@value.mark", "def echo"}.each do |fragment|
+          row = source.lines.index!(&.includes?(fragment))
+          col = source.lines[row].index!(fragment == "def echo" ? "Tag" : "@value")
+          targets = Marmennill::Lightweight::TypeDefinition.type_definitions(source, uri, row, col, query, filename: path)
+          targets.try(&.empty?).should_not be_false
+        end
+      end
+    ensure
+      File.delete?(path)
+    end
+  end
+
+  it "binds inherited initializers and collection receivers without changing template declarations" do
+    source = <<-CRYSTAL
+      abstract class Resource
+        def close
+          return if @closed
+          @closed = true
+        end
+
+        def closed? : Bool
+          @closed
+        end
+      end
+
+      class Lost(Item)
+        def initialize(@resource : Item)
+          @resource.close
+        end
+      end
+
+      class ConnectionLost < Lost(Resource)
+      end
+
+      class Pool(Item)
+        @total = [] of Item
+
+        def checkout : Item
+          @total.first
+        end
+
+        def dispose
+          @total.each &.close
+        end
+
+        def release(resource : Item)
+          resource.closed?
+        rescue Lost(Item)
+        end
+      end
+
+      class Cache(T)
+        @contents = {} of String => T
+
+        def copies : Array(Hash(String, T))
+          [@contents]
+        end
+
+        def each_value(&)
+          @contents.each { |_, value| yield value }
+        end
+      end
+
+      class Client
+        @pool : Pool(Resource)
+        @cache = Cache(Resource).new
+
+        def initialize
+          @pool = Pool(Resource).new
+        end
+
+        def run
+          value = @pool.checkout
+          @pool.release(value)
+          @pool.dispose
+          snapshots = @cache.copies
+          @cache.each_value &.close
+        end
+      end
+      CRYSTAL
+
+    path = File.join(Dir.tempdir, "marmennill-owners-#{Random::Secure.hex(8)}.cr")
+    uri = Marmennill::Utils.parse_file_uri(path)
+    File.write(path, source)
+    begin
+      prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+      summary = Marmennill::Lightweight::Summary.new
+      cache = Marmennill::Lightweight::SummaryType.new("Cache(T)")
+      cache.instance_vars["@contents"] = ["Hash(String, T)"]
+      summary.types[cache.name] = cache
+      query = member_hover_query(source, path, prelude, summary)
+      hover = ->(fragment : String, token : String) do
+        row = source.lines.index!(&.includes?(fragment))
+        col = source.lines[row].index!(token)
+        value = Marmennill::Lightweight::Hover.hover(source, row, col, query, filename: path)
+        value.try { |h| hover_value(h).lines[1] }
+      end
+
+      hover.call("def initialize(@resource", "@resource").should eq("@resource : Resource+")
+      hover.call("@resource.close", "@resource").should eq("@resource : Resource+")
+      hover.call("value = @pool", "value").should eq("value : Resource+")
+      hover.call("@total.first", "@total").should eq("@total : Array(Item)")
+      hover.call("@contents.each", "@contents").should eq("@contents : Hash(String, T)")
+      hover.call("resource.closed?", "closed?").should eq("Resource#closed?() : Bool")
+      hover.call("snapshots = @cache", "snapshots").should eq("snapshots : Array(Hash(String, Resource))")
+      hover.call("snapshots = @cache", "copies").should eq("Cache(Resource)#copies() : Array(Hash(String, Resource))")
+      query.methods_named("Cache(Resource)", "copies", class_method: false).first.return_type.should eq("Array(Hash(String, Resource+))")
+      query.instance_var_types_for("Cache(Resource)", "@contents").should eq(["Hash(String, Resource+)"])
+      query.instance_var_types_for("Cache(String)", "@contents").should eq(["Hash(String, String)"])
+      cache.instance_vars["@contents"].should eq(["Hash(String, T)"])
+
+      close = source.lines.index!(&.includes?("def close"))
+      {"@resource.close", "@total.each", "@cache.each_value"}.each do |fragment|
+        hover.call(fragment, "close").should eq("Resource#close() : Bool | Nil")
+        row = source.lines.index!(&.includes?(fragment))
+        line = source.lines[row]
+        col = line.index!("close")
+        targets, _ = Marmennill::Lightweight::Definitions.definitions_and_reason(source, uri, row, col, query, filename: path)
+        targets.not_nil!.map(&.range.start.line).should eq([close])
+        context = Marmennill::CompletionContext.detect(line, col + 2, nil).not_nil!
+        items, _ = Marmennill::Lightweight::Completion.complete_and_reason(source, row, context, query, filename: path)
+        items.not_nil!.any?(&.insert_text.==("close")).should be_true
+      end
+      row = source.lines.index!(&.includes?("@resource.close"))
+      col = source.lines[row].index!("@resource")
+      types = Marmennill::Lightweight::TypeDefinition.type_definitions(source, uri, row, col, query, filename: path)
+      types.not_nil!.map(&.range.start.line).should eq([0])
+    ensure
+      File.delete?(path)
+    end
+  end
+
+  it "replays selected inherited methods inside a collection without leaking the block receiver" do
+    source = <<-CRYSTAL
+      class Part
+        def ping : Bool
+          true
+        end
+      end
+
+      class Crate(Element)
+        def initialize(@item : Element)
+        end
+
+        def visit
+          @item.ping
+        end
+
+        def unused
+          @item.ping
+        end
+      end
+
+      class Child < Crate(Part)
+      end
+
+      child = Child.new(Part.new)
+      [child].each { |entry| entry.visit }
+      CRYSTAL
+    path = File.join(Dir.tempdir, "marmennill-collection.cr")
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    {"Child", "Crate(Part)", "Crate"}.each do |constructor|
+      contents = source.sub("Child.new", "#{constructor}.new")
+      query = member_hover_query(contents, path, prelude)
+      visit = contents.lines.index!(&.includes?("def visit")) + 1
+      unused = contents.lines.index!(&.includes?("def unused")) + 1
+      col = contents.lines[visit].index!("ping")
+      selected = Marmennill::Lightweight::Hover.hover(contents, visit, col, query, filename: path)
+      selected.try { |h| hover_value(h).lines[1] }.should eq("Part#ping() : Bool"), constructor
+      Marmennill::Lightweight::Hover.hover(contents, unused, col, query, filename: path).should be_nil
+    end
+
+    template = source.partition("class Child").first
+    {
+      "class Child < Crate(Part)\nend\nclass Other < Crate(String)\nend",
+      "class Child < Crate(Part)\n  def initialize\n    @item = Part.new\n  end\nend",
+    }.each do |subclasses|
+      contents = template + subclasses
+      query = member_hover_query(contents, path, prelude)
+      row = template.lines.index!(&.includes?("def initialize"))
+      col = template.lines[row].index!("@item")
+      item = Marmennill::Lightweight::Hover.hover(contents, row, col, query, filename: path)
+      item.try { |h| hover_value(h).lines[1] }.should eq("@item : Element")
+    end
   end
 end

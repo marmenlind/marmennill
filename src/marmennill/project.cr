@@ -151,6 +151,7 @@ class Marmennill::Project
           @startup_files = nil
         end
       end
+      @member_cache = nil
       @dependencies = dependencies
       @require_graph = graph
       @reference_index.load_edges(snapshot.compiled_edges)
@@ -365,7 +366,9 @@ class Marmennill::Project
 
   def member_body(definition, file, owner, changes, prelude)
     return unless site = Lightweight::MethodSite.for(definition, file)
-    return @lock.synchronize { @startup_members.try(&.[site]?) } if changes.empty?
+    if changes.empty? && (prepared = @lock.synchronize { @startup_members })
+      return prepared[site]?
+    end
     return unless snapshot = source_snapshot
     return unless snapshot.members.files.has_key?(file) || changes.has_key?(file)
     cached = @member_cache

@@ -633,7 +633,7 @@ module Marmennill::Lightweight
         end
         index_syntax_node(node.exp, namespace)
       when Crystal::ClassDef
-        type_name = qualify_type_name(generic_type_name(node.name, node.type_vars), namespace)
+        type_name = qualify_type_name(TypeUtils.generic_type_name(node), namespace)
         kind = node.struct? ? TypeKind::Struct : TypeKind::Class
         type_info = source_type(type_name, kind, node)
         type_info.superclass ||= node.superclass.try(&.to_s)
@@ -643,7 +643,7 @@ module Marmennill::Lightweight
         # class method so `Class.` completion and hovers offer it.
         index_new_method(type_info)
       when Crystal::ModuleDef
-        type_name = qualify_type_name(generic_type_name(node.name, node.type_vars), namespace)
+        type_name = qualify_type_name(TypeUtils.generic_type_name(node), namespace)
         type_info = source_type(type_name, TypeKind::Module, node)
         index_syntax_type_body(type_info, node.body, type_name)
       when Crystal::EnumDef
@@ -1373,13 +1373,6 @@ module Marmennill::Lightweight
       "#{namespace}::#{name}"
     end
 
-    # `class Set(T)` parses with the type vars detached from the name: rebuild
-    # the generic form (`Set(T)`) so source generics match compiled keys.
-    protected def generic_type_name(name : Crystal::Path, type_vars : Array(String)?)
-      return name.to_s unless type_vars && type_vars.any?
-      "#{name}(#{type_vars.join(", ")})"
-    end
-
     protected def index_type(type : Crystal::NamedType)
       type_name = type.to_s
       type_info = (@types[type_name] ||= TypeInfo.new(type_name, kind_for(type), type.doc))
@@ -1611,6 +1604,12 @@ module Marmennill::Lightweight
       end
     end
 
+    private def nil_return_guard?(node : Crystal::ASTNode) : Bool
+      return false unless node.is_a?(Crystal::If | Crystal::Unless) && node.else.is_a?(Crystal::Nop)
+      return false unless exit = node.then.as?(Crystal::Return)
+      exit.exp.nil? || exit.exp.is_a?(Crystal::NilLiteral)
+    end
+
     private def returned_local_value(body : Crystal::ASTNode) : Crystal::ASTNode?
       expressions = body.as?(Crystal::Expressions).try(&.expressions)
       last = expressions.try(&.last?) || body
@@ -1664,7 +1663,11 @@ module Marmennill::Lightweight
     private def syntax_return_type_name(node : Crystal::ASTNode, ivars : Hash(String, Array(String)), owner : String? = nil, class_method : Bool = false) : String?
       case node
       when Crystal::Expressions
-        node.expressions.last?.try { |last| syntax_return_type_name(last, ivars, owner, class_method) }
+        return unless last = node.expressions.last?
+        return unless result = syntax_return_type_name(last, ivars, owner, class_method)
+        return result unless node.expressions.any? { |exp| nil_return_guard?(exp) }
+        parts = TypeUtils.expand_type_names(result)
+        parts.any? { |part| part.lchop("::") == "Nil" } ? result : "#{result} | Nil"
       when Crystal::Return
         node.exp ? syntax_return_type_name(node.exp.not_nil!, ivars, owner, class_method) : "Nil"
       when Crystal::Assign

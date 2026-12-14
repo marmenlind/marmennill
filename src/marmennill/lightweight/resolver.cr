@@ -686,7 +686,7 @@ module Marmennill::Lightweight
       )
 
       if type_name?(receiver) || generic_type_name?(receiver)
-        resolved_name = query.resolve_type_name(receiver, namespace: inference.try(&.current_type_name))
+        resolved_name = query.resolve_type_name(receiver, namespace: inference.try(&.current_type_name), free_vars: inference.try(&.current_def).try(&.free_vars))
         if resolved_name
           # A compiled constant (`LSP::Log = ::Log.for(self)`) is recorded
           # as a Constant-kind shell whose parent is the value's type: the
@@ -715,21 +715,11 @@ module Marmennill::Lightweight
         return inference.try(&.self_types) || {[] of String, false}
       end
 
-      if instance_var_name?(receiver)
-        return {
-          (inference ? inference.instance_var_types_for(receiver) : [] of String).select { |type_name| receiver_type_known?(type_name, query) },
-          false,
-        }
-      end
-
-      if class_var_name?(receiver)
-        # A class var holds an instance value (`@@compilation_lock =
-        # Mutex.new`), so its methods are instance methods — unlike a
-        # type-path receiver.
-        return {
-          (inference ? inference.types_for_class_var(receiver) : [] of String).select { |type_name| receiver_type_known?(type_name, query) },
-          false,
-        }
+      if instance_var_name?(receiver) || class_var_name?(receiver)
+        return {[] of String, false} unless inference
+        types = receiver.starts_with?("@@") ? inference.types_for_class_var(receiver) : inference.instance_var_types_for(receiver)
+        known = types.select { |type| !inference.type_parameter?(type) && receiver_type_known?(type, query) }
+        return {known, false}
       end
 
       return {[] of String, false} unless local_name?(receiver)
@@ -737,6 +727,7 @@ module Marmennill::Lightweight
       if inference
         namespace = inference.current_type_name
         local_types = inference.types_for(receiver).flat_map { |type_name|
+          next [] of String if inference.type_parameter?(type_name)
           if receiver_type_known?(type_name, query)
             [type_name]
           elsif resolved = query.resolve_type_name(type_name, namespace: namespace)

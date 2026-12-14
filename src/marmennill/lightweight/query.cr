@@ -196,9 +196,15 @@ module Marmennill::Lightweight
       end
       global = normalized.starts_with?("::")
       normalized = normalized.lchop("::")
+      unless global
+        if bound = bindings.try(&.[normalized]?)
+          return bound == normalized ? nil : bound
+        end
+        return nil if type_parameter?(normalized, namespace, free_vars)
+      end
       if (open = normalized.byte_index('(')) && TypeUtils.simple_generic_suffix?(normalized, open)
         base_raw = normalized.byte_slice(0, open)
-        if resolved_base_raw = resolve_type_name(global ? "::#{base_raw}" : base_raw, namespace: namespace)
+        if resolved_base_raw = resolve_type_name(global ? "::#{base_raw}" : base_raw, namespace: namespace, free_vars: free_vars, bindings: bindings)
           resolved_base = resolved_base_raw.partition('(').first
           args_raw = TypeUtils.split_top_level(normalized.byte_slice(open + 1, normalized.bytesize - open - 2), ',')
           resolved_args = args_raw.map { |arg| resolve_generic_arg(arg, namespace, free_vars, bindings) }
@@ -313,6 +319,15 @@ module Marmennill::Lightweight
         end
       end
       (bindings ? TypeUtils.substitute_generic_params(trimmed, bindings) : trimmed).lchop("::")
+    end
+
+    def type_parameter?(name : String, namespace : String?, free_vars : Array(String)? = nil) : Bool
+      return false unless free_vars.try(&.any?) || namespace.try(&.includes?('('))
+      head = name.partition("::").first
+      return true if free_vars.try(&.includes?(head))
+      return false unless namespace && enclosing_generic_params(namespace).includes?(head)
+      template = generic_template_name(namespace.partition('(').first)
+      !template || namespace == template || generic_bindings_for(namespace)[head]? == head
     end
 
     private def enclosing_generic_params(namespace : String) : Array(String)
@@ -812,10 +827,9 @@ module Marmennill::Lightweight
       class_var = var_name.starts_with?("@@")
       overlaid = type_overlaid?(owner)
       unless overlaid
-        summary_types_for(owner).each do |summary_type|
-          vars = class_var ? summary_type.class_vars : summary_type.instance_vars
+        each_summary_vars(owner, class_var) do |vars, mapping|
           if raw = vars[var_name]? || vars[var_name.lchop('@').lchop('@')]?
-            return raw unless raw.empty?
+            return mapped_field_types(raw, mapping) unless raw.empty?
           end
         end
       end
@@ -852,10 +866,8 @@ module Marmennill::Lightweight
       end
 
       raw_types.uniq.flat_map do |raw|
-        substituted = mapping ? (substitute_type_vars(raw, mapping) || raw) : raw
-        TypeUtils.expand_type_names(substituted).map do |part|
-          resolved = resolve_type_name_deep(part, template_owner)
-          annotations.includes?(raw) ? virtual_type_name(resolved) : resolved
+        TypeUtils.expand_type_names(resolve_type_name_deep(raw, template_owner, bindings: mapping)).map do |resolved|
+          annotations.includes?(raw) && !type_parameter?(resolved, owner) ? virtual_type_name(resolved) : resolved
         end
       end.uniq
     end
@@ -1119,12 +1131,7 @@ module Marmennill::Lightweight
     end
 
     def class_var_types_for(type_name : String, var_name : String) : Array(String)
-      summary_types_for(type_name).each do |summary_type|
-        if types = summary_type.class_vars[var_name]?
-          return types
-        end
-      end
-      [] of String
+      class_vars_for(type_name)[var_name]? || [] of String
     end
 
     def method_body(definition : Crystal::Def, filename : String?, owner : String? = nil) : Summary::MethodBody?
@@ -1134,7 +1141,7 @@ module Marmennill::Lightweight
           return body
         end
       end
-      if owner && (lookup = @source_member_body) && generic_template_name(owner)
+      if owner && (lookup = @source_member_body) && generic_template_name(owner.partition('(').first)
         lookup.call(definition, filename, owner)
       end
     end
@@ -1178,9 +1185,8 @@ module Marmennill::Lightweight
 
     private def vars_for(type_name : String, *, class_var : Bool) : Hash(String, Array(String))
       if @summary && !type_overlaid?(type_name)
-        summary_types_for(type_name).each do |summary_type|
-          vars = class_var ? summary_type.class_vars : summary_type.instance_vars
-          return normalize_ivar_keys(vars, class_var: class_var) if vars.any?
+        each_summary_vars(type_name, class_var) do |vars, mapping|
+          return normalize_ivar_keys(vars, class_var, mapping)
         end
       end
 
@@ -1193,11 +1199,10 @@ module Marmennill::Lightweight
       result = vars.to_h do |name, types|
         if type.declared_ivars.try(&.has_key?(name)) || type.shorthand_ivars.try(&.has_key?(name))
           backed = backing_ivar_types(type_name, name)
-          next {name, backed} if backed.any?(&.ends_with?('+'))
+          next {name, backed} unless backed.empty?
         end
-        mapped = types.map do |raw|
-          substituted = mapping ? (substitute_type_vars(raw, mapping) || raw) : raw
-          resolve_type_name(substituted, namespace: template_owner) || substituted
+        mapped = types.flat_map do |raw|
+          TypeUtils.expand_type_names(resolve_type_name_deep(raw, template_owner, bindings: mapping))
         end.uniq
         {name, mapped}
       end
@@ -1208,10 +1213,8 @@ module Marmennill::Lightweight
       end
       if @summary && type_overlaid?(type_name)
         overlay = overlay_type(type_name)
-        summary_types_for(type_name).each do |summary_type|
-          summary_vars = class_var ? summary_type.class_vars : summary_type.instance_vars
-          next if summary_vars.empty?
-          normalize_ivar_keys(summary_vars, class_var: class_var).each do |name, types|
+        each_summary_vars(type_name, class_var) do |summary_vars, mapping|
+          normalize_ivar_keys(summary_vars, class_var, mapping).each do |name, types|
             next if (existing = result[name]?) && !existing.empty?
             next if !class_var && overlay && (overlay.unverified_ivars.try(&.includes?(name)) ||
                     overlay.declared_ivars.try(&.has_key?(name)) ||
@@ -1226,8 +1229,23 @@ module Marmennill::Lightweight
 
     # The compiled program keys ivars without the `@` prefix; the inference
     # looks them up with it. Normalize so both sources line up.
-    private def normalize_ivar_keys(vars : Hash(String, Array(String)), *, class_var : Bool) : Hash(String, Array(String))
-      vars.transform_keys { |key| key.starts_with?("@") ? key : (class_var ? "@@#{key}" : "@#{key}") }.transform_values(&.dup)
+    private def normalize_ivar_keys(vars, class_var, mapping) : Hash(String, Array(String))
+      vars.to_h do |key, types|
+        name = key.starts_with?("@") ? key : (class_var ? "@@#{key}" : "@#{key}")
+        {name, mapped_field_types(types, mapping)}
+      end
+    end
+
+    private def mapped_field_types(types, mapping)
+      return types.dup unless mapping
+      types.flat_map { |raw| TypeUtils.expand_type_names(TypeUtils.substitute_generic_params(raw, mapping)) }.uniq
+    end
+
+    private def each_summary_vars(type_name, class_var, &)
+      each_summary_type(type_name) do |type, mapping|
+        vars = class_var ? type.class_vars : type.instance_vars
+        yield vars, mapping unless vars.empty?
+      end
     end
 
     private def all_type_names : Array(String)
@@ -1252,16 +1270,21 @@ module Marmennill::Lightweight
 
     private def summary_types_for(type_name : String) : Array(SummaryType)
       types = [] of SummaryType
-      if summary_type = @summary.try(&.type(type_name))
-        types << summary_type
-      end
-
-      if specialization = generic_summary_specialization_for(type_name)
-        summary_type, _ = specialization
-        types << summary_type unless types.includes?(summary_type)
-      end
-
+      each_summary_type(type_name) { |type, _| types << type }
       types
+    end
+
+    private def each_summary_type(type_name, &)
+      return unless summary = @summary
+      if exact = summary.type(type_name)
+        yield exact, nil
+      end
+      if (specialization = generic_template_for(type_name)) && specialization[0] != type_name
+        template, mapping = specialization
+        if type = summary.type(template)
+          yield type, mapping
+        end
+      end
     end
 
     private def raw_methods_for(type_name : String, *, class_method : Bool, include_macros : Bool, visiting : Set(String)) : {Array(MethodInfo), Bool}
@@ -1687,12 +1710,6 @@ module Marmennill::Lightweight
       end
     end
 
-    private def generic_summary_specialization_for(type_name : String) : {SummaryType, Hash(String, String)}?
-      generic_specialization(type_name) do |candidate_name|
-        @summary.try(&.type(candidate_name))
-      end
-    end
-
     private def generic_specialization(type_name : String, &resolver : String -> T?) forall T
       normalized = type_name.strip
       return unless open = normalized.byte_index('(')
@@ -1720,11 +1737,18 @@ module Marmennill::Lightweight
       nil
     end
 
+    private def generic_argument(param : String, value : String) : String
+      return value if param == value || value.ends_with?('+')
+      name = value.lchop("::")
+      type = overlay_type(name) || @index.types[name]? || @secondary.try(&.types[name]?)
+      type && type.kind.class? && type.abstract_type ? "#{value}+" : value
+    end
+
     private def build_generic_mapping(candidate_params : Array(String), actual_args : Array(String)) : Hash(String, String)?
       if candidate_params.size == actual_args.size
         mapping = {} of String => String
         candidate_params.each_with_index do |param, index|
-          mapping[param] = actual_args[index]
+          mapping[param] = generic_argument(param, actual_args[index])
         end
         return mapping
       end
@@ -1738,7 +1762,7 @@ module Marmennill::Lightweight
         mapping = {} of String => String
         mapping[splat_param] = actual_args[0, actual_args.size - trailing].join(" | ")
         candidate_params[1..].each_with_index do |param, index|
-          mapping[param] = actual_args[actual_args.size - trailing + index]
+          mapping[param] = generic_argument(param, actual_args[actual_args.size - trailing + index])
         end
         return mapping
       end
