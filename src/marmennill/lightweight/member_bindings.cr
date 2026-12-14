@@ -8,6 +8,7 @@ module Marmennill::Lightweight
 
     getter bodies = Bodies.new
     getter required : Set(String)
+    @factory_instances = {} of String => Array(String)
 
     def initialize(@sources : MemberSources, @required : Set(String), @query : Query)
       @computed = Set(String).new
@@ -23,7 +24,30 @@ module Marmennill::Lightweight
 
     def prepare(template : TypeInfo)
       return unless @computed.add?(template.name)
-      @bodies.merge!(ReceiverUses.new(template, @sources, @required, @query).run)
+      uses = ReceiverUses.new(template, @sources, @required, @query)
+      @bodies.merge!(uses.run)
+      if instances = uses.factory_instances
+        @factory_instances[template.name] = instances
+      end
+    end
+
+    def module_instances(owner : String, enclosing : String)
+      @query.module_instances(owner, enclosing, @required) do |template|
+        prepare(template)
+        @factory_instances[template.name]?
+      end
+    end
+
+    def contract_callers(file : String, method : MethodInfo)
+      return unless contract = @query.abstract_signature(method)
+      names = {method.owner, contract.owner}.map { |name| name.partition('(').first.rpartition("::").last }
+      callers = {} of String => String
+      @sources.files.each do |path, data|
+        next if path == file || !@required.includes?(path) || !data.calls.includes?(method.name)
+        next unless names.any? { |name| data.names.includes?(name) }
+        callers[path] = data.source
+      end
+      callers
     end
 
     private class ReceiverUses < Crystal::Visitor
@@ -36,6 +60,8 @@ module Marmennill::Lightweight
       @factory_names = Set(String).new
       @factory_calls = Set(UInt64).new
       @possible = Set(String).new
+      @module_allocations = Set(String).new
+      getter factory_instances : Array(String)?
       @subclasses = {} of String => String
       @escaped = Set(String).new
       @factories = Set(MethodSite).new
@@ -85,6 +111,7 @@ module Marmennill::Lightweight
           replay(root, state)
         end
         record_inherited_initializers if @possible.size == 1
+        record_module_allocations unless @module_allocations.empty?
         instantiated = @found.keys.to_set
         dispatch_field_calls unless @possible.empty?
         result = Bodies.new
@@ -102,6 +129,7 @@ module Marmennill::Lightweight
             end
           end
         end
+        @factory_instances = @module_allocations.to_a if !@module_allocations.empty? && @possible == @module_allocations
         result
       rescue Crystal::SyntaxException
         Bodies.new
@@ -114,6 +142,15 @@ module Marmennill::Lightweight
               (@found[site] ||= Set(String).new) << ancestor
             end
           end
+        end
+      end
+
+      private def record_module_allocations
+        @template.methods.each do |method|
+          next if method.class_method || method.abstract_def || method.macro
+          next unless (site = MethodSite.for(method)) && @templates.has_key?(site)
+          next unless @query.abstract_signature(method)
+          (@found[site] ||= Set(String).new).concat(@module_allocations)
         end
       end
 
@@ -234,6 +271,7 @@ module Marmennill::Lightweight
           end
         elsif !(args == @params && @scope.owner == @template.name)
           defn = @scope.definition
+          return visit_children(node) if defn && module_allocation?(defn, node)
           if defn && (body = defn.body.as?(Crystal::Call)) && body.name == "new" && body.obj.try(&.to_s) == node.to_s &&
              defn.return_type.try(&.to_s) == node.to_s && (node.same?(defn.return_type) || node.same?(body.obj)) && (site = MethodSite.for(defn))
             @factories << site
@@ -243,6 +281,27 @@ module Marmennill::Lightweight
           end
         end
         visit_children(node)
+      end
+
+      private def module_allocation?(definition, node)
+        return false unless (owner = @scope.owner) && owner.includes?('(') && !definition.receiver
+        return false unless (call = definition.body.single_expression.as?(Crystal::Call)) && call.name == "new" && call.obj.same?(node)
+        return false unless call.args.size == 1 && call.args.first.as?(Crystal::Var).try(&.name) == "self"
+        return false if call.named_args || call.block || call.block_arg || definition.free_vars.try(&.any?)
+        instances = @query.module_instances(owner, definition.name, @required) { nil }
+        return false unless instances
+        allocations = instances.map do |receiver, parent|
+          bindings = @query.generic_bindings_for(parent)
+          type = @query.resolve_type_name_deep(node.to_s, owner, bindings: bindings)
+          return false unless @query.bound_type?(type, owner)
+          constructors = @query.methods_named(type, "new", class_method: true)
+          selected = @query.applicable_methods(constructors, type, call, strict: true) { [receiver] }
+          return false unless selected.size == 1 && selected.first.generated_new
+          type
+        end
+        @possible.concat(allocations)
+        @module_allocations.concat(allocations)
+        true
       end
 
       @allocation_assignment : Crystal::Assign?

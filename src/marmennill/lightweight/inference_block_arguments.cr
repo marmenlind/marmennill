@@ -114,9 +114,13 @@ module Marmennill::Lightweight
       class_method = class_receiver?(node.obj)
       inputs = [] of Array(String)
       object_types = ["::"] if !node.obj && object_types.empty?
-      object_types.each do |receiver|
+      implementations = contract_implementations(node) unless selected_method
+      object_types = implementations.map(&.[0]) if implementations
+      object_types.each_with_index do |receiver, i|
         selected = if selected_method
                      [selected_method]
+                   elsif implementations
+                     [implementations[i][1]]
                    else
                      @query.applicable_block_methods(receiver, node, class_method: class_method) { |arg| infer_types(arg) }
                    end

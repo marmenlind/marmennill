@@ -51,19 +51,23 @@ module Marmennill::Lightweight
       return [] of MethodInfo unless receiver = @current_type_name
       call = Resolver.call_at(self, @line, @column)
       inferred = false
+      argument_types = ->(arg : Crystal::ASTNode) do
+        unless inferred
+          infer_locals(ast)
+          inferred = true
+        end
+        infer_types(arg)
+      end
+      if call && (implementations = contract_implementations(call, &argument_types))
+        return implementations.map(&.[1])
+      end
       @query.dispatch_methods(receiver, name, class_method: class_method_context?,
         virtual: virtual && !class_method_context?, enclosing_def_name: @current_def.try(&.name)) do |methods, owner|
         next methods unless call
         if methods.size > 1 && (id = @query.reference_id(methods.first)) && methods.all? { |method| @query.reference_id(method) == id }
           next [methods.first]
         end
-        @query.applicable_methods(methods, owner, call) do |arg|
-          unless inferred
-            infer_locals(ast)
-            inferred = true
-          end
-          infer_types(arg)
-        end
+        @query.applicable_methods(methods, owner, call, &argument_types)
       end
     rescue Crystal::SyntaxException
       [] of MethodInfo
@@ -193,6 +197,17 @@ module Marmennill::Lightweight
       else
         {[] of String, false}
       end
+    end
+
+    def contract_implementations(call : Crystal::Call)
+      contract_implementations(call) { |arg| infer_types(arg) }
+    end
+
+    private def contract_implementations(call : Crystal::Call, &infer : Crystal::ASTNode -> Array(String))
+      return if class_method_context? || @yield_receiver || @result_self_type || call.global?
+      return if call.obj && call.obj.as?(Crystal::Var).try(&.name) != "self"
+      return unless (owner = @current_type_name) && owner.includes?('(') && (definition = @current_def)
+      @query.contract_implementations(owner, definition.name, call, &infer)
     end
 
     def receiver_types(node : Crystal::ASTNode) : Array(String)
@@ -947,6 +962,15 @@ module Marmennill::Lightweight
       if node.super?
         type = super_method(node).try(&.return_type)
         return type ? TypeUtils.expand_type_names(type) : [] of String
+      end
+      if implementations = contract_implementations(node)
+        results = [] of String
+        implementations.each do |receiver, method|
+          types = resolved_call_return_types([method], node, receiver)
+          return [] of String if types.empty?
+          results |= types
+        end
+        return results
       end
       if node.name == "new"
         targets = if (object = node.obj).is_a?(Crystal::Path | Crystal::Generic)

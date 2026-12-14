@@ -38,6 +38,94 @@ module Marmennill::Lightweight
 
     private MAX_RESULT_RECEIVERS = 32
 
+    def abstract_signature(method : MethodInfo) : MethodInfo?
+      signature = method.signature_key
+      type_hierarchy_depths(method.owner).each_key do |ancestor|
+        next if ancestor == method.owner
+        methods_named(ancestor, method.name, class_method: false).each do |candidate|
+          return candidate if candidate.abstract_def && candidate.signature_key == signature
+        end
+      end
+      nil
+    end
+
+    def declared_signature?(method : MethodInfo, signature : MethodInfo::Signature) : Bool
+      site = MethodSite.for(method) || return false
+      direct_type_methods(method.owner, replace_overlaid: true).any? do |declaration|
+        !declaration.abstract_def && declaration.signature_key == signature && MethodSite.for(declaration) == site
+      end
+    end
+
+    def module_instances(template : String, enclosing : String, required : Set(String)? = nil, &specialize : TypeInfo -> Array(String)?) : Array({String, String})?
+      info = find_type(template)
+      return unless info && info.kind.module? && template.includes?('(')
+      base = template.partition('(').first
+      return unless generic_template_name(base) == template
+      receivers, _ = collect_dispatch_hierarchy(base, info, enclosing_def_name: enclosing, limit: MAX_RESULT_RECEIVERS, open_module: true)
+      instances = [] of {String, String}
+      receivers.each do |name|
+        next unless reference_type_name(name)
+        type = find_type(name) || return
+        next if required && type.declaration_locations.none? { |location| required.includes?(location.location.original_filename) }
+        types = name.includes?('(') ? specialize.call(type) : [name]
+        return unless types && !types.empty?
+        types.each do |receiver|
+          parents = type_hierarchy_depths(receiver).keys.select { |parent| parent.partition('(').first == base }
+          next if parents.empty?
+          return unless parents.size == 1 && bound_type?(parents.first, template)
+          return if instances.size >= MAX_RESULT_RECEIVERS
+          instances << {receiver, parents.first}
+        end
+      end
+      instances unless instances.empty?
+    end
+
+    def contract_implementations(owner : String, enclosing : String, call : Crystal::Call, &infer : Crystal::ASTNode -> Array(String))
+      return unless find_type(owner).try(&.kind.module?)
+      declarations = methods_named(owner, call.name, class_method: false).select(&.accepts?(call))
+      return unless declarations.size == 1 && declarations.first.abstract_def
+      instances = if lookup = @source_members
+                    lookup.call.try(&.module_instances(owner, enclosing))
+                  else
+                    module_instances(owner, enclosing) { nil }
+                  end
+      return unless instances
+      arguments = {} of UInt64 => Array(String)
+      instances.map do |receiver, parent|
+        matches = match_receiver_methods(receiver, call, class_method: false) do |arg|
+          arguments[arg.object_id] ||= infer.call(arg)
+        end
+        return unless matches.size == 1
+        method = matches.first
+        contract = specialize_method(declarations.first, owner_name: parent, mapping: generic_bindings_for(parent))
+        return unless implements_contract?(method, contract)
+        {receiver, method}
+      end
+    end
+
+    private def implements_contract?(method, contract)
+      return false if method.abstract_def || !method.free_vars.empty?
+      return false unless method.args.size == contract.args.size
+      method.args.zip(contract.args) do |arg, param|
+        return false unless arg.splat == param.splat && arg.keyword == param.keyword
+        next unless restriction = arg.restriction
+        return false unless expected = param.restriction
+        return false unless resolve_type_name_deep(restriction, method.owner) == resolve_type_name_deep(expected, contract.owner)
+      end
+      if (restriction = method.block_restriction) && (expected = contract.block_restriction)
+        actual_inputs = Contracts.split_proc_restriction(restriction).try(&.first) || return false
+        promised_inputs = Contracts.split_proc_restriction(expected).try(&.first) || return false
+        return false unless actual_inputs.size == promised_inputs.size
+        actual_inputs.zip(promised_inputs) do |actual, promised|
+          return false unless resolve_type_name_deep(actual, method.owner) == resolve_type_name_deep(promised, contract.owner)
+        end
+      end
+      return true unless (result = method.return_type) && (expected = contract.return_type)
+      actual = TypeUtils.lookup_name(resolve_type_name_deep(result, method.owner))
+      promised = TypeUtils.lookup_name(resolve_type_name_deep(expected, contract.owner))
+      actual == promised || subtype_of?(actual, promised)
+    end
+
     def result_implementations(type_name : String, call : Crystal::Call, *, class_method : Bool, &infer : Crystal::ASTNode -> Array(String))
       results = [] of {String, MethodInfo}
       return results unless abstract_or_module?(type_name)
@@ -132,7 +220,7 @@ module Marmennill::Lightweight
       end
     end
 
-    private def collect_dispatch_hierarchy(type_name : String, info : TypeInfo, *, enclosing_def_name : String? = nil, limit : Int32? = nil) : {Array(String), Array(String)}
+    private def collect_dispatch_hierarchy(type_name : String, info : TypeInfo, *, enclosing_def_name : String? = nil, limit : Int32? = nil, open_module = false) : {Array(String), Array(String)}
       concrete = [] of String
       descendants = [] of String
       visited = Set{type_name}
@@ -149,12 +237,11 @@ module Marmennill::Lightweight
           next
         end
         descendants << sub_name
-        if ((sub_info.kind.class? || sub_info.kind.struct?) && !sub_info.abstract_type) || sub_info.kind.enum?
+        children = direct_subtypes_for(open_module ? sub_name.partition('(').first : sub_name)
+        if ((sub_info.kind.class? || sub_info.kind.struct?) && (!sub_info.abstract_type || (open_module && !children))) || sub_info.kind.enum?
           concrete << sub_name
         end
-        if children = direct_subtypes_for(sub_name)
-          queue.concat(children)
-        end
+        queue.concat(children) if children
       end
 
       {concrete, descendants}

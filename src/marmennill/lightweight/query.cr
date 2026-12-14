@@ -66,6 +66,7 @@ module Marmennill::Lightweight
     @untyped_arg_types : Hash(UntypedArgKey, UntypedArgEntry)? = nil
 
     property source_member_body : Proc(Crystal::Def, String, String, Summary::MethodBody?)?
+    property source_members : Proc(MemberBindings?)?
     property source_callers : Proc(String, String, Hash(String, String))?
 
     def initialize(@index : Index, @summary : Summary? = nil, @overlay : Index? = nil, @secondary : Index? = nil, @base_hierarchy : BaseHierarchyCache? = nil, @replaced_files : Set(String)? = nil, @completion_overlay = false)
@@ -698,7 +699,12 @@ module Marmennill::Lightweight
     end
 
     private def type_parents(name : String, class_method : Bool)
-      layers = [@overlay.try(&.types[name]?), @index.types[name]?, @secondary.try(&.types[name]?)].compact
+      indexed = @index.types[name]?
+      if (overlay = @overlay) && indexed && !@completion_overlay && !indexed.declaration_locations.empty? &&
+         indexed.declaration_locations.all? { |location| overlay.source_files.includes?(location.location.original_filename) }
+        indexed = nil
+      end
+      layers = [@overlay.try(&.types[name]?), indexed, @secondary.try(&.types[name]?)].compact
       parents = layers.reverse_each.reduce([] of String) do |acc, layer|
         mixins = class_method ? layer.extended_modules : layer.parent_types
         (mixins - acc) + acc

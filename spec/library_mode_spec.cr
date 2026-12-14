@@ -617,3 +617,192 @@ describe "Tuple evidence across files" do
     end
   end
 end
+
+describe "Abstract receivers in library bodies" do
+  it "selects each included contract before merging nested block inputs" do
+    source = <<-'CRYSTAL'
+      class Receipt
+        def stamp
+        end
+      end
+      class Invoice
+        def stamp
+        end
+      end
+      module Stream(T)
+        abstract def deliver(& : T -> Nil)
+        def replay
+          self.deliver do |item|
+            item.stamp
+          end
+        end
+      end
+      module Forward(U)
+        include Stream(U)
+      end
+      abstract class Left
+        include Forward(Receipt)
+        def deliver(& : Receipt -> Nil)
+          yield Receipt.new
+        end
+      end
+      class Right
+        include Stream(Invoice)
+        def deliver(& : Invoice -> Nil)
+          yield Invoice.new
+        end
+      end
+      class Other
+        def deliver(& : Other -> Nil)
+          yield self
+        end
+        def stamp
+        end
+      end
+      CRYSTAL
+    path = "/tmp/stream.cr"
+    uri = Marmennill::Utils.parse_file_uri(path)
+    lines = source.lines
+    row = lines.index!(&.includes?("self.deliver"))
+    col = lines[row].index!("deliver")
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
+    implementations = Marmennill::Lightweight::Definitions.definitions(source, uri, row, col, query)
+    implementations.not_nil!.map(&.range.start.line).sort.should eq([21, 27])
+    targets = Marmennill::Lightweight::Definitions.definitions(source, uri, row + 1, lines[row + 1].index!("stamp"), query)
+    targets.not_nil!.map(&.range.start.line).sort.should eq([1, 5])
+
+    {"class Missing\n  include Stream(Unknown)\nend", "class Open(V)\n  include Stream(V)\nend",
+     "class Wrong\n  include Stream(Invoice)\n  def deliver(& : Receipt -> Nil)\n  end\nend",
+     "class Conflict\n  include Stream(Invoice)\n  include Stream(Receipt)\nend"}.each do |extra|
+      text = "#{source}\n#{extra}"
+      query = Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.from_source(text, path).not_nil!)
+      Marmennill::Lightweight::Definitions.definitions(text, uri, row + 1, lines[row + 1].index!("stamp"), query).should be_nil
+    end
+  end
+
+  it "requires a unique implementation for each receiver before replaying a block argument" do
+    source = <<-'CRYSTAL'
+      class Message
+        def each(& : Label -> Nil)
+          yield Label.new
+        end
+      end
+      class Label
+      end
+      abstract class Endpoint
+        abstract def push(value)
+      end
+      class Sink < Endpoint
+        def push(value)
+          value.each do |label|
+            label
+          end
+        end
+      end
+      class Peer < Endpoint
+        def push(value)
+        end
+      end
+      class Other
+        def push(value)
+        end
+      end
+      abstract class Feed
+        abstract def each(& : Message -> Nil)
+      end
+      CRYSTAL
+    caller = <<-'CRYSTAL'
+      def forward(feed : Feed, target : Endpoint)
+        feed.each do |message|
+          target.push(message)
+        end
+      end
+      CRYSTAL
+    path = "/tmp/sink.cr"
+    {
+      {source, caller, ["Label"]},
+      {"#{source}\n#{caller}", "", ["Label"]},
+      {"#{source}\n#{caller}", caller.sub("target.push(message)", "target.push(Other.new)"), [] of String},
+      {source, caller.sub("target : Endpoint", "target : Other"), [] of String},
+      {source, caller.sub("target : Endpoint", "target : Endpoint | Other"), [] of String},
+      {source, caller.sub("target.push(message)", "target.push(message)\n    target.push(Other.new)"), [] of String},
+      {source, caller.sub("target.push(message)", "target.push(unknown)"), [] of String},
+      {source, caller.sub("target.push(message)", "target.push(message)\n    target.push(unknown)"), [] of String},
+      {source, caller.sub("target.push(message)", (["target.push(message)"] * 25).join("\n    ")), [] of String},
+      {source.sub("class Peer < Endpoint", "class Peer < Endpoint\n  def push(value : Message)\n  end"), caller, [] of String},
+      {source + "\nclass Missing < Endpoint\nend", caller, [] of String},
+    }.each do |text, calls, expected|
+      files = {path => text, "/tmp/forward.cr" => calls}
+      index = Marmennill::Lightweight::Index.merge(files.map { |file, body| Marmennill::Lightweight::Index.from_source(body, file).not_nil! })
+      query = Marmennill::Lightweight::Query.new(index)
+      query.source_callers = ->(file : String, name : String) { files.reject { |other, _| other == file } }
+      row = text.lines.index! { |line| line.strip == "label" }
+      inference = Marmennill::Lightweight::Inference.for(text, row + 1, 7, query, filename: path).not_nil!
+      inference.types_for("label").should eq(expected), calls
+      next unless text == source && calls == caller
+      {"Sink", "Peer"}.each do |owner|
+        methods = index.types[owner].methods
+        method = methods.find!(&.name.==("push"))
+        methods << method.copy_with(args: [method.args.first.copy_with(restriction: "Message")])
+      end
+      index.prepare_method_lookup
+      compiled = Marmennill::Lightweight::Query.new(index)
+      compiled.source_callers = query.source_callers
+      inference = Marmennill::Lightweight::Inference.for(text, row + 1, 7, compiled, filename: path).not_nil!
+      inference.types_for("label").should eq(["Label"])
+    end
+  end
+
+  it "narrows a guarded block receiver only when the selected helper cannot return" do
+    source = <<-'CRYSTAL'
+      class Delivery
+      end
+      class ChannelSource
+        def read(& : Delivery -> Nil)
+          yield Delivery.new
+        end
+      end
+      class Other
+      end
+      class Controller < Parent
+        def handle(input : ChannelSource | Other)
+          unless input.is_a?(ChannelSource)
+            reject("unsupported")
+          end
+          input.read do |delivery|
+            delivery
+          end
+        end
+      end
+      CRYSTAL
+    provider = <<-'CRYSTAL'
+      abstract class Parent
+        private def reject(message)
+          stop(message)
+        end
+        private def stop(message)
+          raise message
+        end
+      end
+      CRYSTAL
+    path = "/tmp/controller.cr"
+    dep = "/tmp/guard.cr"
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test
+    base = Marmennill::Lightweight::Index.merge([Marmennill::Lightweight::Index.from_source(source, path).not_nil!,
+                                                 Marmennill::Lightweight::Index.from_source(provider, dep).not_nil!])
+    {
+      {provider, ["Delivery"]},
+      {provider.sub("raise message", "nil"), [] of String},
+      {provider.sub("raise message", "return if unknown\n    raise message"), [] of String},
+      {provider, ["Delivery"]},
+    }.each do |text, expected|
+      overlay = Marmennill::Lightweight::Index.from_source(text, dep) if text != provider
+      query = Marmennill::Lightweight::Query.new(base, overlay: overlay, secondary: prelude)
+      reader = ->(file : String) { text if file == dep }
+      row = source.lines.index! { |line| line.strip == "delivery" }
+      inference = Marmennill::Lightweight::Inference.for(source, row + 1, 7, query, filename: path, read_source: reader).not_nil!
+      inference.types_for("delivery").should eq(expected), text
+    end
+  end
+end

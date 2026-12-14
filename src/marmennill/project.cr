@@ -393,13 +393,17 @@ class Marmennill::Project
     if changes.empty? && (prepared = @lock.synchronize { @startup_members })
       return prepared[site]?
     end
+    member_bindings(changes, prelude, file).try(&.for(definition, file, owner))
+  end
+
+  def member_bindings(changes, prelude, file : String? = nil)
     return unless snapshot = source_snapshot
-    return unless snapshot.members.files.has_key?(file) || changes.has_key?(file)
+    return if file && !snapshot.members.files.has_key?(file) && !changes.has_key?(file)
     cached = @member_cache
     unless cached && cached[0] == changes && cached[1].same?(prelude) && cached[3].same?(snapshot.index)
       cached = @member_cache = {changes, prelude, member_context(snapshot, changes, prelude), snapshot.index}
     end
-    cached[2].try(&.for(definition, file, owner))
+    cached[2]
   end
 
   def sources_calling(file : String, method : String, changes : Hash(String, String), prelude_imports : Hash(String, Array(String))?, edited : Lightweight::MemberSources? = nil) : Hash(String, String)
@@ -445,7 +449,7 @@ class Marmennill::Project
     root = Utils.directory_prefix(root_path)
     return if required.any? { |file| file.starts_with?(root) && !members.files.has_key?(file) }
     overlay = Lightweight::Index.merge(indexes) unless indexes.empty?
-    query = Lightweight::Query.new(snapshot.index, overlay: overlay, secondary: prelude)
+    query = Lightweight::Query.new(snapshot.index, overlay: overlay, secondary: prelude, replaced_files: overlay.try(&.source_files))
     Lightweight::MemberBindings.new(members, required, query)
   end
 

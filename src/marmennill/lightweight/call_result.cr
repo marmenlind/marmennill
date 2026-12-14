@@ -60,6 +60,7 @@ module Marmennill::Lightweight
 
     @call_result_lookup : CallResultLookup?
     @same_file_result_lookup : CallResultLookup?
+    @guard_lookup : CallResultLookup?
     @result_self_type : String?
     @result_yield_types : Array(String)?
 
@@ -82,9 +83,13 @@ module Marmennill::Lightweight
 
     private def same_file_call_return_types(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
       lookup = @same_file_result_lookup ||= CallResultLookup.new(@filename, @ast, nil, budget: 25.milliseconds)
+      with_result_lookup(lookup) { source_call_return_types(method, call, receiver, nil) }
+    end
+
+    private def with_result_lookup(lookup, &)
       saved = @call_result_lookup
       @call_result_lookup = lookup
-      source_call_return_types(method, call, receiver, nil)
+      yield
     ensure
       @call_result_lookup = saved
     end

@@ -827,3 +827,185 @@ describe "Restored library calls" do
     end
   end
 end
+
+describe "Library contract dispatch" do
+  it "replays a typed block argument through a virtual receiver across provider changes" do
+    source = <<-'CRYSTAL'
+      class Receipt
+      end
+      class Invoice
+      end
+      class Parcel(T)
+        def each(& : T -> Nil)
+        end
+      end
+      abstract class Endpoint
+        abstract def push(value)
+      end
+      class Sink < Endpoint
+        def push(value)
+          value.each do |label|
+            label
+          end
+        end
+      end
+      class Peer < Endpoint
+        def push(value)
+        end
+      end
+      CRYSTAL
+    provider = <<-'CRYSTAL'
+      abstract class Feed
+        abstract def each(& : Parcel(Receipt) -> Nil)
+      end
+      def forward(feed : Feed, target : Endpoint)
+        feed.each do |message|
+          target.push(message)
+        end
+      end
+      CRYSTAL
+    files = {"src/sample.cr" => "require \"./sink\"\nrequire \"./noise/*\"\nrequire \"./runner\"\n",
+             "src/sink.cr" => source, "src/runner.cr" => provider}
+    13.times do |i|
+      files["src/noise/n#{i}.cr"] = "def append#{i}(list : Array(Int32))\n  list.push(42)\nend"
+    end
+    with_snap_project(files) do |root, _|
+      server = snap_test_server
+      first = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      uri = open_snap_doc(first, File.join(root, "src/sink.cr"))
+      pos = LSP::Position.new(line: source.lines.index! { |line| line.strip == "label" }, character: 7)
+      check = ->(ws : Marmennill::Workspace, type : String) {
+        ws.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.lines[1].should eq("label : #{type}")
+        ws.type_definitions(server, uri, pos).map(&.range.start.line).should eq([source.lines.index!("class #{type}")])
+      }
+      check.call(first, "Receipt")
+      first.compile(server, first.projects.first.entry_point?.not_nil!, wants_doc: true).not_nil!.committed.should be_true
+      check.call(first, "Receipt")
+      first.shutdown
+
+      ws = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      ws.restore_cached_snapshot(server, ws.projects.first).should eq(SnapCache::RestoreKind::ExactHit)
+      open_snap_doc(ws, File.join(root, "src/sink.cr"))
+      dep = open_snap_doc(ws, File.join(root, "src/runner.cr"))
+      check.call(ws, "Receipt")
+      edit_snap_doc(ws, server, dep, provider.sub("Receipt", "Invoice"), 2)
+      check.call(ws, "Invoice")
+      edit_snap_doc(ws, server, dep, provider.sub("target.push(message)", "target.push(message)\n    target.push(Parcel(Invoice).new)"), 3)
+      ws.hover(server, uri, pos).should be_nil
+      ws.type_definitions(server, uri, pos).should be_empty
+      edit_snap_doc(ws, server, dep, provider, 4)
+      check.call(ws, "Receipt")
+    ensure
+      ws.try(&.shutdown)
+    end
+  end
+
+  it "rechecks module inclusions and nested factories after an exact restore" do
+    source = <<-'CRYSTAL'
+      module Batch(T)
+        abstract def open(key) : T
+        def submit(key, *items, label = nil)
+          open(key).write(*items, label: label)
+        end
+      end
+
+      module Session(Owner, Value)
+        include Batch(Value)
+        abstract def create(key) : Value
+        def open(key) : Value
+          create(key)
+        end
+        def cached
+          Cached(Owner, Value).new(self)
+        end
+        struct Cached(S, U)
+          include Batch(U)
+          def initialize(@session : S)
+          end
+          def open(key) : U
+            @session.create(key)
+          end
+        end
+      end
+      CRYSTAL
+    types = <<-'CRYSTAL'
+      class Paper
+        def write(*items, label = nil)
+        end
+      end
+      class Screen
+        def write(*items, label = nil)
+        end
+      end
+      class Disk
+        def write(*items, label = nil)
+        end
+      end
+      class Unrelated
+        def create(key) : Disk
+          Disk.new
+        end
+      end
+      CRYSTAL
+    provider = <<-'CRYSTAL'
+      abstract class Printer
+        include Session(Printer, Paper)
+        def create(key) : Paper
+          Paper.new
+        end
+      end
+      class Display
+        include Session(Display, Screen)
+        def create(key) : Screen
+          Screen.new
+        end
+      end
+      CRYSTAL
+    entry = "require \"./types\"\nrequire \"./batch\"\nrequire \"./providers\"\n"
+    with_snap_project({"src/sample.cr" => entry, "src/types.cr" => types, "src/batch.cr" => source, "src/providers.cr" => provider}) do |root, _|
+      server = snap_test_server
+      first = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      uri = open_snap_doc(first, File.join(root, "src/batch.cr"))
+      dep = open_snap_doc(first, File.join(root, "src/providers.cr"))
+      at = ->(line : Int32, token : String) { LSP::Position.new(line: line, character: source.lines[line].index!(token)) }
+      check = ->(ws : Marmennill::Workspace, expected : Int32, offset : Int32) {
+        targets = ->(line : Int32, token : String) {
+          locations = ws.definitions(server, uri, at.call(line, token)).as(Array(LSP::Location))
+          locations.map { |loc| {File.basename(loc.uri), loc.range.start.line} }.sort
+        }
+        targets.call(3, "open").should eq([{"batch.cr", 10}, {"batch.cr", 20}])
+        targets.call(3, "write").should eq([{"types.cr", 1}, {"types.cr", expected}])
+        {11, 21}.each do |row|
+          targets.call(row, "create").should eq([{"providers.cr", 2 + offset}, {"providers.cr", 8 + offset}])
+        end
+        ws.hover(server, uri, at.call(3, "key")).should be_nil
+        references = ws.references(server, uri, at.call(11, "create"))
+        references.select(&.uri.==(dep.to_s)).map(&.range.start.line).sort.should eq([2 + offset, 8 + offset])
+        {2, 8}.each do |row|
+          refs = ws.references(server, dep, LSP::Position.new(line: row + offset, character: 6), include_declaration: false)
+          refs.select(&.uri.==(uri.to_s)).map(&.range.start.line).sort.should eq([11, 21])
+        end
+      }
+      check.call(first, 5, 0)
+      first.compile(server, first.projects.first.entry_point?.not_nil!, wants_doc: true).not_nil!.committed.should be_true
+      check.call(first, 5, 0)
+      first.shutdown
+
+      ws = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      ws.restore_cached_snapshot(server, ws.projects.first).should eq(SnapCache::RestoreKind::ExactHit)
+      open_snap_doc(ws, File.join(root, "src/batch.cr"))
+      open_snap_doc(ws, File.join(root, "src/providers.cr"))
+      check.call(ws, 5, 0)
+      edit_snap_doc(ws, server, dep, "\n" + provider.gsub("Screen", "Disk"), 2)
+      check.call(ws, 9, 1)
+      conflict = provider.sub("include Session(Display, Screen)", "include Session(Display, Screen)\n  include Session(Display, Disk)")
+      edit_snap_doc(ws, server, dep, conflict, 3)
+      ws.definitions(server, uri, at.call(3, "write")).should be_nil
+      ws.definitions(server, uri, at.call(21, "create")).should be_nil
+      edit_snap_doc(ws, server, dep, provider, 4)
+      check.call(ws, 5, 0)
+    ensure
+      ws.try(&.shutdown)
+    end
+  end
+end

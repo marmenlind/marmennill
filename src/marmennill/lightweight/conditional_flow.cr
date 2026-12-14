@@ -80,8 +80,9 @@ module Marmennill::Lightweight
       else_state = current_state
 
       restore_state(base_state)
-      then_exits = branch_exits?(then_branch)
-      else_exits = branch_exits?(else_branch)
+      type_guard = cond.single_expression.is_a?(Crystal::IsA)
+      then_exits = branch_exits?(then_branch) || (type_guard && terminating_call?(then_branch))
+      else_exits = branch_exits?(else_branch) || (type_guard && terminating_call?(else_branch))
       if then_exits && !else_exits
         restore_state(else_state)
       elsif else_exits && !then_exits
@@ -92,6 +93,23 @@ module Marmennill::Lightweight
         @class_var_types = merge_branch_types(base_state[2], then_state[2], else_state[2])
         @exact_locals = merge_branch_exact_types(base_state[0], then_state[0], else_state[0], base_state[3], then_state[3], else_state[3])
       end
+    end
+
+    private def terminating_call?(node : Crystal::ASTNode) : Bool
+      return false unless (call = node.single_expression.as?(Crystal::Call)) && !call.obj && !call.global?
+      return false if call.block || call.block_arg || class_method_context? || @yield_receiver
+      return false unless receiver = @current_type_name
+      methods = @query.dispatch_methods(receiver, call.name, class_method: false, enclosing_def_name: @current_def.try(&.name)) do |candidates, owner|
+        @query.applicable_methods(candidates, owner, call, strict: true) { |arg| infer_types(arg) }
+      end
+      return false unless methods.size == 1 && !methods.first.abstract_def
+      method = methods.first
+      return false unless verified_restrictions?(method, call)
+      if type = method.return_type
+        return type == "NoReturn"
+      end
+      lookup = @guard_lookup ||= CallResultLookup.new(@filename, @ast, @read_source, budget: 25.milliseconds)
+      with_result_lookup(lookup) { source_call_return_types(method, call, receiver, @read_source) == ["NoReturn"] }
     end
 
     private def branch_exits?(node : Crystal::ASTNode) : Bool

@@ -827,6 +827,7 @@ class Marmennill::Workspace
       query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
         project.member_body(definition, filename, owner, source_changes.call, prelude)
       end
+      query.source_members = -> { project.member_bindings(source_changes.call, prelude) }
       query.source_callers = ->(filename : String, method : String) do
         project.sources_calling(filename, method, source_changes.call, prelude.try(&.imports), edited)
       end
@@ -873,6 +874,7 @@ class Marmennill::Workspace
       query.source_member_body = ->(definition : Crystal::Def, filename : String, owner : String) do
         project.member_body(definition, filename, owner, empty_changes, prelude)
       end
+      query.source_members = -> { project.member_bindings(empty_changes, prelude) }
       query.source_callers = ->(filename : String, method : String) do
         project.sources_calling(filename, method, empty_changes, prelude.try(&.imports))
       end

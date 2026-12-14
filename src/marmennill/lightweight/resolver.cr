@@ -52,6 +52,9 @@ module Marmennill::Lightweight
     def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query, *, filename : String? = nil, read_source : Proc(String, String?)? = nil, ast : Crystal::ASTNode? = nil)
       inference = Inference.for(source, line + 1, column + 2, query, filename: filename, ast: ast, read_source: read_source)
       call = call_at(inference, line + 1, column + 2)
+      if receiver == "self" && call && inference && (implementations = inference.contract_implementations(call))
+        return {implementations.map(&.[0]), false, call, inference}
+      end
       if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || (obj.is_a?(Crystal::Var) && obj.name.starts_with?("__arg")) || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral))
         types = inference.receiver_types(obj)
         return {types, inference.class_receiver?(obj.single_expression), call, inference} unless types.empty?
