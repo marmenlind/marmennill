@@ -72,14 +72,9 @@ module Marmennill::Lightweight
         return {hover, hover ? "resolved" : "unknown lightweight type '#{type_token}'"}
       end
 
-      if Resolver.instance_var_name?(token)
-        hover = hover_for_variable(token, start_index) { |inference| inference.types_for_instance_var(token) }
-        return {hover, hover ? "resolved" : "could not infer instance var '#{token}'"}
-      end
-
-      if Resolver.class_var_name?(token)
-        hover = hover_for_variable(token, start_index) { |inference| inference.types_for_class_var(token) }
-        return {hover, hover ? "resolved" : "could not infer class var '#{token}'"}
+      if Resolver.instance_var_name?(token) || Resolver.class_var_name?(token)
+        hover = hover_for_variable(token, start_index) { |inference| inference.field_types_at_cursor(token) }
+        return {hover, hover ? "resolved" : "could not infer field '#{token}'"}
       end
 
       if Resolver.local_name?(token)

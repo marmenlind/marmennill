@@ -1156,13 +1156,33 @@ module Marmennill::Lightweight
       contracts
     end
 
-    def instance_var_types_for(type_name : String, var_name : String) : Array(String)
-      type_hierarchy_depths(type_name).each_key do |owner|
-        if (types = vars_for(owner, class_var: false)[var_name]?) && !types.empty?
-          return types
+    def instance_var_types_for(type_name : String, var_name : String, *, verified_only : Bool = false) : Array(String)
+      type_hierarchy_depths(type_name).each do |owner, depth|
+        types = if verified_only
+                  backing_ivar_types(owner, var_name)
+                else
+                  vars_for(owner, class_var: false, inherited: depth > 0)[var_name]?
+                end
+        next unless types && !types.empty?
+        if verified_only && !types.all? { |type| field_type_available?(type, type_name) }
+          return [] of String
         end
+        return types
       end
       [] of String
+    end
+
+    private def field_type_available?(type : String, owner : String) : Bool
+      base = TypeUtils.lookup_name(type.lchop("::")).partition('(').first
+      return true if type_parameter?(base, owner) || reference_type_name(base)
+      !@summary && !@secondary && !resolve_type_name(base)
+    end
+
+    def current_field_reader?(method : MethodInfo) : Bool
+      return true if @completion_overlay
+      return true unless overlay = @overlay
+      return true unless file = method.location.try(&.original_filename)
+      !overlay.source_files.includes?(file) || declared_signature?(method, method.signature_key)
     end
 
     def class_var_types_for(type_name : String, var_name : String) : Array(String)
@@ -1232,8 +1252,9 @@ module Marmennill::Lightweight
       fields
     end
 
-    private def vars_for(type_name : String, *, class_var : Bool) : Hash(String, Array(String))
-      if @summary && !type_overlaid?(type_name)
+    private def vars_for(type_name : String, *, class_var : Bool, inherited : Bool = false) : Hash(String, Array(String))
+      overlaid = @summary && type_overlaid?(type_name)
+      if @summary && !overlaid
         each_summary_vars(type_name, class_var) do |vars, mapping|
           return normalize_ivar_keys(vars, class_var, mapping)
         end
@@ -1260,7 +1281,7 @@ module Marmennill::Lightweight
           result[name] = backing_ivar_types(type_name, name)
         end)
       end
-      if @summary && type_overlaid?(type_name)
+      if overlaid && (!inherited || @completion_overlay)
         overlay = overlay_type(type_name)
         each_summary_vars(type_name, class_var) do |summary_vars, mapping|
           normalize_ivar_keys(summary_vars, class_var, mapping).each do |name, types|
@@ -1292,9 +1313,20 @@ module Marmennill::Lightweight
 
     private def each_summary_vars(type_name, class_var, &)
       each_summary_type(type_name) do |type, mapping|
-        vars = class_var ? type.class_vars : type.instance_vars
+        vars = class_var ? type.class_vars : current_instance_vars(type_name, type.instance_vars)
         yield vars, mapping unless vars.empty?
       end
+    end
+
+    private def current_instance_vars(type_name, vars)
+      return vars if vars.empty? || !@overlay || @completion_overlay
+      type_hierarchy_depths(type_name).each do |ancestor, depth|
+        next if depth == 0 || !type_overlaid?(ancestor)
+        each_summary_type(ancestor) do |parent, _|
+          vars = vars.reject { |name, _| parent.instance_vars.has_key?(name) }
+        end
+      end
+      vars
     end
 
     private def all_type_names : Array(String)

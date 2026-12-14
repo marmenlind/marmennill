@@ -148,11 +148,13 @@ module Marmennill::Lightweight
       normalized_types(@instance_var_types[name]? || [] of String)
     end
 
-    # Ivar reads without a recorded assignment still resolve when the
-    # enclosing type declares the ivar through an accessor-with-initializer
-    # (`getter local_types = {} of String => Array(String)`): the index
-    # records the getter method, so fall back to its return type.
-    def instance_var_types_for(name : String) : Array(String)
+    def field_types_at_cursor(name : String) : Array(String)
+      return types_for_class_var(name) if name.starts_with?("@@")
+      return [] of String if class_method_context?
+      instance_var_types_for(name, verified_only: true)
+    end
+
+    def instance_var_types_for(name : String, *, verified_only : Bool = false) : Array(String)
       local_types = types_for_instance_var(name)
       unless local_types.empty?
         if (body = @method_body) && body.fields.empty? && !body.bindings.empty?
@@ -161,28 +163,24 @@ module Marmennill::Lightweight
         return local_types
       end
 
-      if type_name = @current_type_name
-        inherited = @query.instance_var_types_for(type_name, name)
-        return inherited unless inherited.empty?
-        @query.methods_for(type_name, class_method: class_method_context?).each do |method|
-          if method.name == name.lchop('@') && (return_type = method.return_type)
-            return resolve_type_names(return_type)
-          end
-        end
-      end
-      [] of String
+      return local_types unless owner = @current_type_name
+      inherited = @query.instance_var_types_for(owner, name, verified_only: verified_only)
+      return normalized_types(inherited) if verified_only
+      return inherited unless inherited.empty?
+      field_reader_types(owner, name.lchop('@'), class_method: class_method_context?)
     end
 
     def class_var_types_for(name : String) : Array(String)
       local_types = types_for_class_var(name)
-      return local_types unless local_types.empty?
+      return local_types unless local_types.empty? && (owner = @current_type_name)
+      field_reader_types(owner, name.lchop("@@"), class_method: true)
+    end
 
-      if type_name = @current_type_name
-        @query.methods_for(type_name, class_method: true).each do |method|
-          if method.name == name.lchop("@@") && (return_type = method.return_type)
-            return resolve_type_names(return_type)
-          end
-        end
+    private def field_reader_types(owner : String, name : String, *, class_method : Bool) : Array(String)
+      @query.methods_for(owner, class_method: class_method).each do |method|
+        next unless method.name == name && (return_type = method.return_type)
+        next unless class_method || method.owner == owner || @query.current_field_reader?(method)
+        return resolve_type_names(return_type)
       end
       [] of String
     end

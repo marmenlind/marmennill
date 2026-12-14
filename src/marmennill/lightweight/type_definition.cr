@@ -125,11 +125,17 @@ module Marmennill::Lightweight
       end
 
       # Instance var or class var
-      if Resolver.instance_var_name?(token) || Resolver.class_var_name?(token)
+      class_var = Resolver.class_var_name?(token)
+      if class_var || Resolver.instance_var_name?(token)
         if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
-          type_names = Resolver.class_var_name?(token) ? inference.types_for_class_var(token) : inference.types_for_instance_var(token)
+          type_names = inference.field_types_at_cursor(token)
+          if class_var
+            namespace = inference.current_type_name
+          else
+            type_names = type_names.reject { |type| inference.type_parameter?(type) }
+          end
           unless type_names.empty?
-            locs = locations_for_type_names(type_names, query, namespace: inference.current_type_name, expand_aliases: true)
+            locs = locations_for_type_names(type_names, query, namespace: namespace)
             return {locs, locs ? "resolved ivar typeDefinition" : "no ivar type declarations"}
           end
         end

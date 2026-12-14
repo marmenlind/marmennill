@@ -87,6 +87,10 @@ Lightweight indexes and summaries keep physical source locations. A compiler `Vi
 
 `TypeInfo#add_var` separates instance and class fields by their sigils. `Query#visible_fields_for` walks the receiver hierarchy and uses declarations, initializers and writes. `TypeInfo#defines_var?` also recognizes compiled accessors when checking which owners share a field. Reading a field alone does not declare it. `Query#fill_backing_ivar_returns` uses verified field types for both kinds of readers after substituting generic parameters.
 
+Hover and type definition share `Inference#field_types_at_cursor`. A local assignment takes precedence. When there is no local type for an instance variable, `Query#instance_var_types_for` follows the same ancestors as expression inference and checks each owner's `backing_ivar_types`. Only expression inference can fall back to a method with the same name. After an edit it checks that the inherited reader still exists. Type definition keeps the name resolved in the declaring owner's namespace, even when the child has a different type with the same name. Class variables keep their separate lookup.
+
+Crystal includes inherited fields in a child's compiled summary. When a parent file changes, `Query#current_instance_vars` filters that parent's old fields out of the child's summary for the current query. The next lookup reads the edited parent. The stored snapshot stays intact. The cross-file example in `spec/library_mode_spec.cr` checks both requests before and after compilation, including replacement, removal and restoration of the parent field.
+
 Source indexing keeps member macros in a temporary owner-aware table while walking a file. Calls expand only when their arguments can be resolved as simple literal syntax, and the lookup stops when a same-name method blocks an inherited macro. Macro loops use the same member expansion for supported generated methods and keep the source-mapped parser path for other loop bodies. The table is cleared after the file walk so the index does not retain macro ASTs.
 
 ## Receiver Tracking and Method Lookup

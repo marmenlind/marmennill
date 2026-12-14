@@ -806,3 +806,114 @@ describe "Abstract receivers in library bodies" do
     end
   end
 end
+
+describe "Inherited library fields" do
+  it "keeps hover and type definition on the declaring owner's types across provider edits" do
+    provider = <<-CRYSTAL
+      module Portal
+        class Endpoint
+        end
+      end
+      module Domain
+        class Payload
+        end
+        class Replacement
+        end
+        class Owner
+          @selected : Payload?
+          def initialize(@param : Payload, @endpoint : ::Portal::Endpoint)
+          end
+          def param : Replacement
+            Replacement.new
+          end
+        end
+      end
+      CRYSTAL
+    consumer = <<-CRYSTAL
+      require "./owner"
+      module Client
+        class Payload
+        end
+        module Portal
+          class Endpoint
+          end
+        end
+        class Child < ::Domain::Owner
+          @@param : Payload = Payload.new
+          def read(param : Payload)
+            copied = @param
+            @selected = ::Domain::Payload.new
+            {param, @param, @endpoint, @selected, @@param, copied}
+          end
+        end
+      end
+      CRYSTAL
+    with_temp_project do |root|
+      previous_cache = ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"]?
+      ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = File.join(root, ".snapshots")
+      File.write(File.join(root, "shard.yml"), "name: example\nversion: 0.1.0\n")
+      path = File.join(root, "src", "example.cr")
+      owner = File.join(root, "src", "owner.cr")
+      File.write(path, consumer)
+      File.write(owner, provider)
+      Marmennill::EnvironmentConfig.run
+      server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+      workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      uri = Marmennill::Utils.parse_file_uri(path)
+      {path, owner}.each do |file|
+        workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+          text_document: LSP::TextDocumentItem.new(uri: Marmennill::Utils.path_to_uri(file), language_id: "crystal", version: 1, text: File.read(file))))
+      end
+      row = consumer.lines.index!(&.includes?("{param"))
+      check = ->(token : String, type : String?) do
+        position = LSP::Position.new(line: row, character: consumer.lines[row].index!(token))
+        hover = workspace.hover(server, uri, position)
+        hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]?).should eq(type.try { |name| "#{token} : #{name}" })
+        targets = workspace.type_definitions(server, uri, position)
+        if type
+          file, source = type.starts_with?("Client::") ? {path, consumer} : {owner, provider}
+          line = source.lines.index! { |text| text.strip == "class #{type.rpartition("::").last}" }
+          targets.map { |target| {target.uri, target.range.start.line} }.should eq([{Marmennill::Utils.path_to_uri(file), line}])
+        else
+          targets.should be_empty
+        end
+      end
+      edit = ->(source : String, version : Int32) do
+        workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+          text_document: LSP::VersionedTextDocumentIdentifier.new(uri: Marmennill::Utils.path_to_uri(owner), version: version),
+          content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: source)]))
+      end
+      original = -> do
+        check.call("@param", "Domain::Payload")
+        check.call("copied", "Domain::Payload")
+        check.call("@endpoint", "Portal::Endpoint")
+        check.call("@selected", "Domain::Payload")
+        check.call("param", "Client::Payload")
+        check.call("@@param", "Client::Payload")
+      end
+      original.call
+      workspace.compile(server, uri, wants_doc: true).not_nil!.committed.should be_true
+      original.call
+      edit.call(provider.sub("@param : Payload", "@param : Replacement"), 2)
+      check.call("@param", "Domain::Replacement")
+      check.call("copied", "Domain::Replacement")
+      edit.call(provider.sub("@param", "@removed"), 3)
+      check.call("@param", nil)
+      check.call("copied", "Domain::Replacement")
+      check.call("@endpoint", "Portal::Endpoint")
+      edit.call(provider.sub("@param : Payload", "@param = Payload.build"), 4)
+      check.call("@param", nil)
+      edit.call(provider.sub("@param : Payload", "@param : ::Replacement"), 5)
+      check.call("@param", nil)
+      edit.call(provider.sub("class Payload", "class Removed"), 6)
+      check.call("@param", nil)
+      edit.call(provider.sub("@param", "@removed").sub("def param", "def other"), 7)
+      check.call("copied", nil)
+      edit.call(provider, 8)
+      original.call
+    ensure
+      workspace.try(&.shutdown)
+      ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = previous_cache
+    end
+  end
+end
