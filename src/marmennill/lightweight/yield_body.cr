@@ -58,6 +58,9 @@ module Marmennill::Lightweight::YieldBody
       node.is_a?(Crystal::If) ? Crystal::If.new(node.cond, then_body || Crystal::Nop.new, else_body || Crystal::Nop.new) : Crystal::Unless.new(node.cond, then_body || Crystal::Nop.new, else_body || Crystal::Nop.new)
     when Crystal::Yield
       yield_site?(node) ? node : nil
+    when Crystal::Return
+      value = node.exp.try(&.single_expression)
+      node if value && yield_site?(value)
     when Crystal::ExceptionHandler
       unwrap_exception_handler(node).try { |inner| extract_body(inner) }
     when Crystal::Call

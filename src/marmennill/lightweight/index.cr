@@ -1385,10 +1385,12 @@ module Marmennill::Lightweight
         defs.each_value do |items|
           items.each do |item|
             info = method_info_for(item.def, owner: type_name)
-            if type.is_a?(Crystal::EnumType) && info.return_type.nil? && info.args.empty? && info.name.ends_with?('?')
-              if (pred_call = item.def.body.as?(Crystal::Call)) && pred_call.obj.nil? && pred_call.name == "includes?"
-                info = info.copy_with(return_type: "Bool")
-              end
+            if type.is_a?(Crystal::EnumType) && info.return_type.nil? && info.args.empty? &&
+               (predicate = item.def.body.as?(Crystal::Call)) && predicate.name.in?("==", "includes?") &&
+               predicate.obj.as?(Crystal::Var).try(&.name) == "self" &&
+               (member = predicate.args.first?.as?(Crystal::Path)) && member.location == item.def.location &&
+               info.name == "#{member.to_s.underscore}?"
+              info = info.copy_with(return_type: "Bool")
             end
             type_info.methods << info
             # `delegate` macro-expanded defs are passthroughs
@@ -1530,7 +1532,7 @@ module Marmennill::Lightweight
       if generated_new
         return_type ||= owner
       elsif return_type.nil? && !backing_ivar && definition.is_a?(Crystal::Def)
-        return_type = syntax_return_type_name(definition.body, ivars_for(owner), owner, class_method)
+        return_type = syntax_return_type_name(definition.body, ivars_for(owner), class_method)
         if !return_type && owner == "Int" && !class_method && args.size == 1 &&
            definition.name.in?("//", "%", "tdiv", "remainder", "<<", ">>") &&
            Lightweight.stdlib_source?(definition.location.try(&.original_filename), "int.cr")
@@ -1540,7 +1542,7 @@ module Marmennill::Lightweight
           if value.is_a?(Crystal::Var)
             returned_arg = value.name if args.any? { |arg| !arg.splat && arg.name == value.name }
           else
-            return_type = syntax_return_type_name(value, ivars_for(owner), owner, class_method)
+            return_type = syntax_return_type_name(value, ivars_for(owner), class_method)
           end
         end
       end
@@ -1660,26 +1662,32 @@ module Marmennill::Lightweight
     # Best-effort return type of an untyped def, from the body's last
     # expression. Conservative by design: anything it cannot type returns
     # nil, and the caller keeps no return type at all.
-    private def syntax_return_type_name(node : Crystal::ASTNode, ivars : Hash(String, Array(String)), owner : String? = nil, class_method : Bool = false) : String?
+    private def syntax_return_type_name(node : Crystal::ASTNode, ivars : Hash(String, Array(String)), class_method : Bool = false) : String?
       case node
       when Crystal::Expressions
         return unless last = node.expressions.last?
-        return unless result = syntax_return_type_name(last, ivars, owner, class_method)
-        return result unless node.expressions.any? { |exp| nil_return_guard?(exp) }
+        return unless result = syntax_return_type_name(last, ivars, class_method)
+        gatherer = Crystal::ReturnGatherer.new
+        nil_guard = false
+        node.expressions.each do |exp|
+          if nil_return_guard?(exp)
+            nil_guard = true
+          elsif !exp.same?(last)
+            exp.accept(gatherer)
+            return unless gatherer.returns.empty?
+          end
+        end
+        return result unless nil_guard
         parts = TypeUtils.expand_type_names(result)
         parts.any? { |part| part.lchop("::") == "Nil" } ? result : "#{result} | Nil"
       when Crystal::Return
-        node.exp ? syntax_return_type_name(node.exp.not_nil!, ivars, owner, class_method) : "Nil"
+        node.exp ? syntax_return_type_name(node.exp.not_nil!, ivars, class_method) : "Nil"
       when Crystal::Assign
-        syntax_return_type_name(node.value, ivars, owner, class_method)
+        syntax_return_type_name(node.value, ivars, class_method)
       when Crystal::If
-        then_type = node.then ? syntax_return_type_name(node.then.not_nil!, ivars, owner, class_method) : nil
-        else_type = node.else ? syntax_return_type_name(node.else.not_nil!, ivars, owner, class_method) : nil
-        if then_type && else_type && then_type != else_type
-          "#{then_type} | #{else_type}"
-        else
-          then_type || else_type
-        end
+        then_type = syntax_return_type_name(node.then, ivars, class_method) || return
+        else_type = syntax_return_type_name(node.else, ivars, class_method) || return
+        then_type == else_type ? then_type : "#{then_type} | #{else_type}"
       when Crystal::StringLiteral, Crystal::StringInterpolation
         "String"
       when Crystal::Var
@@ -1704,13 +1712,13 @@ module Marmennill::Lightweight
       when Crystal::TupleLiteral
         # `{@nodes, @context}` — a tuple-valued last expression: record
         # the element types so multi-assigns (`a, b = ...`) split them.
-        parts = node.elements.compact_map { |element| syntax_return_type_name(element, ivars, owner) }
+        parts = node.elements.compact_map { |element| syntax_return_type_name(element, ivars) }
         parts.empty? ? nil : "Tuple(#{parts.join(", ")})"
       when Crystal::ArrayLiteral
         if of = node.of
           "Array(#{of.to_s})"
         elsif element = node.elements.first?
-          element_type = syntax_return_type_name(element, ivars, owner)
+          element_type = syntax_return_type_name(element, ivars)
           element_type ? "Array(#{element_type})" : "Array"
         else
           "Array"
@@ -1724,13 +1732,13 @@ module Marmennill::Lightweight
       when Crystal::InstanceVar
         ivars[node.name]?.try(&.first?)
       when Crystal::Call
-        syntax_call_return_type_name(node, ivars, owner, class_method)
+        syntax_call_return_type_name(node, ivars, class_method)
       else
         nil
       end
     end
 
-    private def syntax_call_return_type_name(node : Crystal::Call, ivars : Hash(String, Array(String)), owner : String? = nil, class_method : Bool = false) : String?
+    private def syntax_call_return_type_name(node : Crystal::Call, ivars : Hash(String, Array(String)), class_method : Bool = false) : String?
       if class_method && node.obj.nil? && node.name == "new"
         return "self"
       end
@@ -1740,7 +1748,7 @@ module Marmennill::Lightweight
       end
 
       if node.name.in?("try", "tap", "itself", "not_nil!")
-        receiver_type = node.obj ? syntax_return_type_name(node.obj.not_nil!, ivars, owner) : nil
+        receiver_type = node.obj ? syntax_return_type_name(node.obj.not_nil!, ivars) : nil
         return nil unless receiver_type
         if node.name == "try" && node.block
           # `x.try { ... }` returns the block's value, never x: do not
@@ -1763,17 +1771,6 @@ module Marmennill::Lightweight
           return value_types.join(" | ")
         elsif element_types = TypeUtils.array_element_types(ivar_type)
           return element_types.join(" | ")
-        end
-      end
-
-      if node.obj.nil? && owner
-        # A bare call as the last expression (`def italic; mode Mode::Italic;
-        # end`): resolve the callee's recorded return through the owner's
-        # entry so self-returning style setters keep the chain alive.
-        if owner_type = @types[owner]?
-          if callee = owner_type.methods.find { |m| m.name == node.name && !m.class_method && m.return_type }
-            return callee.return_type
-          end
         end
       end
 

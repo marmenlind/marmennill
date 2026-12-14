@@ -157,3 +157,250 @@ describe "Demand-driven Library Mode" do
     hover.contents.as(LSP::MarkupContent).value.should contain("@value : T")
   end
 end
+
+private def with_library_results(source : String, &)
+  with_temp_project do |dir|
+    path = File.join(dir, "src", "entries.cr")
+    uri = Marmennill::Utils.parse_file_uri(path)
+    File.write(path, source)
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
+    query = Marmennill::Lightweight::Query.new(index, secondary: prelude)
+    lines = source.lines
+    yield ->(fragment : String, token : String) {
+      row = lines.index!(&.includes?(fragment))
+      col = lines[row].index!(token)
+      hover = Marmennill::Lightweight::Hover.hover(source, row, col, query, filename: path)
+      targets = Marmennill::Lightweight::TypeDefinition.type_definitions(source, uri, row, col, query, filename: path)
+      signature = hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]?)
+      files = targets.try(&.map { |target| File.basename(target.uri) }) || [] of String
+      {signature, files}
+    }
+  end
+end
+
+describe "Source library call results" do
+  it "keeps unmatched string values, assigned locals and implicit nil branches" do
+    source = <<-'CRYSTAL'
+      module Labels
+        def self.decode(text, fallback)
+          case (original = text).try(&.downcase)
+          when nil then fallback
+          when "on", "yes" then true
+          when "off" then false
+          else raise "invalid"
+          end
+        end
+
+        def self.saved(text)
+          normalized : String? = (original = text).try(&.downcase)
+          case normalized
+          when nil then false
+          when "ok" then true
+          else original
+          end
+        end
+
+        def self.partial(text)
+          case text
+          when "valid" then 1
+          end
+        end
+
+        def self.early(text)
+          case text
+          when "yes" then return true
+          when "other" then return "other"
+          end
+          2
+        end
+
+        def self.pattern(text)
+          case text
+          when /ok/ then 1
+          else false
+          end
+        end
+
+        def self.unused(text : String?, missing, flag : Bool)
+          Labels.decode(text, false)
+          Labels.decode(text, missing)
+          Labels.decode(text, flag ? false : missing)
+          Labels.decode(missing, true)
+          Labels.saved(text)
+          Labels.partial("other")
+          Labels.early(text)
+          Labels.pattern(text)
+        end
+      end
+      CRYSTAL
+    with_library_results(source) do |probe|
+      signature, targets = probe.call("Labels.decode(text, false)", "decode")
+      signature.should eq("Labels.decode(text, fallback) : Bool")
+      targets.should contain("bool.cr")
+      signature, targets = probe.call("Labels.saved(text)", "saved")
+      signature.should eq("Labels.saved(text) : Bool | String | Nil")
+      targets.should contain("bool.cr")
+      targets.should contain("string.cr")
+      signature, targets = probe.call("Labels.partial", "partial")
+      signature.should eq("Labels.partial(text) : Int32 | Nil")
+      targets.should contain("int.cr")
+      signature, targets = probe.call("Labels.early(text)", "early")
+      signature.should eq("Labels.early(text) : Bool | String | Int32")
+      targets.should contain("bool.cr")
+      targets.should contain("string.cr")
+      targets.should contain("int.cr")
+      {"Labels.decode(text, missing)", "Labels.decode(text, flag", "Labels.decode(missing, true)", "Labels.pattern(text)"}.each do |call|
+        token = call.partition('.').last.partition('(').first
+        signature, targets = probe.call(call, token)
+        signature.not_nil!.should end_with(")")
+        targets.should be_empty
+      end
+    end
+  end
+
+  it "uses evaluated constants as arguments and enum members as receiver values" do
+    source = <<-'CRYSTAL'
+      module Delivery
+        enum Phase
+          Ready
+          Waiting
+        end
+
+        class Channel
+          @phase = Phase::Waiting
+          SIZE = 4 * 512
+          LIMIT = UInt32::MAX.to_i64
+
+          def ready
+            @phase.ready?
+          end
+
+          def change
+            @phase = Phase::Ready
+          end
+
+          def select_value(first, second)
+            first < second ? first : second
+          end
+
+          def preview
+            select_value(1, SIZE // 8)
+            select_value(1_i64, LIMIT)
+            ready
+          end
+        end
+      end
+      CRYSTAL
+    with_library_results(source) do |probe|
+      {"select_value(1, SIZE // 8)" => "Int32", "select_value(1_i64, LIMIT)" => "Int64"}.each do |call, expected|
+        signature, targets = probe.call(call, "select_value")
+        signature.not_nil!.should end_with(" : #{expected}")
+        targets.should contain("int.cr")
+      end
+      signature, targets = probe.call("      ready", "ready")
+      signature.not_nil!.should end_with(" : Bool")
+      targets.should contain("bool.cr")
+    end
+  end
+
+  it "combines verified implementations and rejects incomplete or ambiguous results" do
+    source = <<-'CRYSTAL'
+      abstract class Endpoint
+        abstract def finish
+        abstract def pending
+      end
+
+      class Writer < Endpoint
+        def finish
+          true
+        end
+
+        def pending
+          true
+        end
+      end
+
+      class Reader < Endpoint
+        def finish
+        end
+
+        def pending
+          unknown_result
+        end
+      end
+
+      class Sender
+        def initialize(@endpoint : Endpoint)
+        end
+
+        def close
+          @endpoint.finish
+        end
+
+        def waiting
+          @endpoint.pending
+        end
+
+        def send(value : String) : Int32
+          1
+        end
+
+        def send(value : Int32) : String
+          "one"
+        end
+
+        def forward(value)
+          send(value)
+        end
+
+        def mark(value : Int32) : Int32
+          1
+        end
+
+        def mark(value : String)
+          unknown_result
+        end
+
+        def select_result(value)
+          case value
+          when nil then false
+          else value
+          end
+        end
+      end
+
+      def unused(sender : Sender, choice : String | Int32, endpoint : Writer | Reader, unknown)
+        sender.close
+        sender.waiting
+        sender.forward(choice)
+        sender.forward(unknown)
+        sender.forward(1)
+        sender.select_result(sender.mark(choice))
+        sender.select_result(sender.mark(unknown))
+        sender.select_result(endpoint.pending)
+        sender.select_result(sender.mark(1))
+      end
+      CRYSTAL
+    with_library_results(source) do |probe|
+      signature, targets = probe.call("sender.close", "close")
+      signature.should eq("Sender#close() : Bool | Nil")
+      targets.should contain("bool.cr")
+      signature, targets = probe.call("sender.forward(1)", "forward")
+      signature.should eq("Sender#forward(value) : String")
+      targets.should contain("string.cr")
+      signature, targets = probe.call("sender.select_result(sender.mark(1))", "select_result")
+      signature.not_nil!.should end_with(" : Int32")
+      targets.should contain("int.cr")
+      {
+        "sender.waiting", "sender.forward(choice)", "sender.forward(unknown)",
+        "sender.select_result(sender.mark(choice))", "sender.select_result(sender.mark(unknown))",
+        "sender.select_result(endpoint.pending)",
+      }.each do |call|
+        signature, targets = probe.call(call, call.partition('.').last.partition('(').first)
+        signature.not_nil!.should end_with(")")
+        targets.should be_empty
+      end
+    end
+  end
+end

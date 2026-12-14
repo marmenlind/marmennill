@@ -713,3 +713,117 @@ describe Marmennill::CachePaths do
     end
   end
 end
+
+describe "Restored library calls" do
+  it "rechecks nested receivers and nonlocal block returns against live sources" do
+    helper = <<-'CRYSTAL'
+      class Receipt
+      end
+
+      class Invoice
+      end
+
+      class Handler
+        def submit : Invoice
+          Invoice.new
+        end
+
+        def submit(*values, urgent = false) : Receipt
+          Receipt.new
+        end
+      end
+
+      class Attempts
+        def perform(&)
+          2.times do
+            return yield
+          end
+          raise "failed"
+        end
+
+        def run(&)
+          perform { yield }
+        end
+      end
+
+      class Scheduler
+        def initialize(@attempts : Attempts)
+        end
+
+        def schedule(&)
+          @attempts.run do
+            return yield Handler.new
+          end
+        end
+
+        def enabled(input)
+          case (original = input).try(&.downcase)
+          when nil then false
+          when "on" then true
+          else raise "invalid"
+          end
+        end
+      end
+      CRYSTAL
+    source = <<-'CRYSTAL'
+      require "./helper"
+
+      def preview(scheduler : Scheduler, text : String?, *items)
+        scheduler.schedule &.submit(*items, urgent: true)
+        scheduler.enabled(text)
+        scheduler.schedule &.submit(*items)
+      end
+      CRYSTAL
+    with_snap_project({"src/sample.cr" => source, "src/helper.cr" => helper}) do |root, _|
+      server = snap_test_server
+      first = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      entry = first.projects.first.entry_point?.not_nil!
+      first.compile(server, entry, wants_doc: true).not_nil!.committed.should be_true
+      first.shutdown
+
+      ws = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      ws.restore_cached_snapshot(server, ws.projects.first).should eq(SnapCache::RestoreKind::ExactHit)
+      uri = open_snap_doc(ws, File.join(root, "src/sample.cr"))
+      dep = open_snap_doc(ws, File.join(root, "src/helper.cr"))
+      probe = ->(row : Int32, token : String) {
+        pos = LSP::Position.new(line: row, character: source.lines[row].rindex(token).not_nil!)
+        signature = ws.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
+        targets = ws.type_definitions(server, uri, pos).map { |location| {File.basename(location.uri), location.range.start.line} }
+        {signature, targets}
+      }
+      check_delivery = ->(result : String) {
+        {"schedule", "submit"}.each do |token|
+          signature, targets = probe.call(3, token)
+          signature.should end_with(" : #{result}")
+          targets.should eq([{"helper.cr", helper.lines.index!("class #{result}")}])
+        end
+      }
+      check_delivery.call("Receipt")
+      signature, targets = probe.call(4, "enabled")
+      signature.should end_with(" : Bool")
+      targets.map(&.[0]).should contain("bool.cr")
+      signature, targets = probe.call(5, "schedule")
+      signature.should end_with(")")
+      targets.should be_empty
+
+      edit_snap_doc(ws, server, uri, source + "\n", 2)
+      check_delivery.call("Receipt")
+      replacement = helper.sub(") : Receipt", ") : Invoice").sub("Receipt.new", "Invoice.new").sub(%(else raise "invalid"), "else 42")
+      edit_snap_doc(ws, server, dep, replacement, 2)
+      check_delivery.call("Invoice")
+      signature, targets = probe.call(4, "enabled")
+      signature.should end_with(" : Bool | Int32")
+      targets.map(&.[0]).should contain("int.cr")
+      targets.map(&.[0]).should contain("bool.cr")
+
+      edit_snap_doc(ws, server, dep, replacement.sub(%(raise "failed"), "nil"), 3)
+      signature, targets = probe.call(3, "schedule")
+      signature.should end_with(")")
+      targets.should be_empty
+      edit_snap_doc(ws, server, dep, helper, 4)
+      check_delivery.call("Receipt")
+    ensure
+      ws.try(&.shutdown)
+    end
+  end
+end

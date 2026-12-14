@@ -36,6 +36,26 @@ module Marmennill::Lightweight
       info.kind.module? || ((info.kind.class? || info.kind.struct?) && info.abstract_type)
     end
 
+    private MAX_RESULT_RECEIVERS = 32
+
+    def result_implementations(type_name : String, call : Crystal::Call, *, class_method : Bool, &infer : Crystal::ASTNode -> Array(String))
+      results = [] of {String, MethodInfo}
+      return results unless abstract_or_module?(type_name)
+      canonical = canonical_dispatch_type(type_name)
+      info = find_type_info(canonical) || return results
+      concrete, _ = collect_dispatch_hierarchy(canonical, info, limit: MAX_RESULT_RECEIVERS)
+      arguments = {} of UInt64 => Array(String)
+      concrete.each do |receiver|
+        candidates = concrete_methods_named(receiver, call.name, class_method: class_method, include_macros: false)
+        matches = applicable_methods(candidates, receiver, call, strict: true) do |arg|
+          arguments[arg.object_id] ||= infer.call(arg)
+        end
+        return results.clear unless matches.size == 1
+        results << {receiver, matches.first}
+      end
+      results
+    end
+
     def dispatch_methods(
       type_name : String,
       method_name : String,
@@ -112,7 +132,7 @@ module Marmennill::Lightweight
       end
     end
 
-    private def collect_dispatch_hierarchy(type_name : String, info : TypeInfo, *, enclosing_def_name : String? = nil) : {Array(String), Array(String)}
+    private def collect_dispatch_hierarchy(type_name : String, info : TypeInfo, *, enclosing_def_name : String? = nil, limit : Int32? = nil) : {Array(String), Array(String)}
       concrete = [] of String
       descendants = [] of String
       visited = Set{type_name}
@@ -121,6 +141,7 @@ module Marmennill::Lightweight
       prune_override = enclosing_def_name && enclosing_def_name != "initialize" ? enclosing_def_name : nil
       queue = (direct_subtypes_for(type_name) || [] of String).dup
       while sub_name = queue.shift?
+        return {[] of String, [] of String} if limit && visited.size > limit
         next unless visited.add?(sub_name)
         sub_info = find_type_info(sub_name)
         next unless sub_info

@@ -73,8 +73,10 @@ module Marmennill::Lightweight
     def source_call_return_types(method : MethodInfo, call : Crystal::Call, receiver : String, read_source : Proc(String, String?)?) : Array(String)
       return [] of String if method.return_type || !method.accepts?(call) || method.name != call.name
       lookup = @call_result_lookup ||= CallResultLookup.new(@filename, @ast, read_source, budget: 40.milliseconds)
-      return [] of String unless lookup.available? && ResultEffects.safe?(call, checking_writes: false)
-      types = instantiate_source_result(method, call, receiver)
+      return [] of String unless lookup.available?
+      exit = returning_block(call)
+      return [] of String unless ResultEffects.safe?(call, checking_writes: false, skipping: exit)
+      types = instantiate_source_result(method, call, receiver, exiting_block: !!exit)
       types && lookup.available? ? nil_last(types) : [] of String
     end
 
@@ -87,29 +89,58 @@ module Marmennill::Lightweight
       @call_result_lookup = saved
     end
 
-    private def instantiate_source_result(method : MethodInfo, call : Crystal::Call, receiver : String, arguments = result_arguments(method, call)) : Array(String)?
+    private def instantiate_source_result(method : MethodInfo, call : Crystal::Call, receiver : String, returns : Array(String)? = nil, *, exiting_block = false) : Array(String)?
+      if exiting_block
+        return if method.abstract_def || method.block_restriction || method.return_type || !method.yields
+        return ["NoReturn"] if method.returns_block
+      end
+      if method.abstract_def
+        return abstract_result(method, call, receiver, returns)
+      end
       return unless method.infer_return_from_body?
       return if method.double_splat || method.args.any? { |arg| arg.splat && !arg.name.empty? }
       return if call.args.any? { |arg| arg.is_a?(Crystal::Splat | Crystal::DoubleSplat) }
       return unless (lookup = @call_result_lookup) && lookup.step? && (site = MethodSite.for(method))
+      arguments = result_arguments(method, call, returns)
+      return ["NoReturn"] if arguments.values.any?(&.==(["NoReturn"]))
       receiver = "::" if method.owner == "::"
       key = {site, receiver}
       return unless lookup.active.add?(key)
       begin
         expanded_source = method.expanded_source unless @query.overlay?
         return unless definition = lookup.definition(site, expanded_source)
-        return if definition.return_type || definition.abstract? || definition.body.is_a?(Crystal::Nop)
+        return if definition.return_type || definition.abstract?
         bindings = @query.generic_bindings_for(method.owner)
         unless method.free_vars.empty?
           free = infer_free_var_bindings(method, call, method.free_vars)
           bindings = bindings.reject { |name, _| method.free_vars.includes?(name) }.merge(free)
         end
         child = Inference.new("", Int32::MAX, Int32::MAX, @query)
-        child.infer_instantiated_body(lookup, definition, method, receiver, bindings,
-          arguments, result_block_types(method, call, receiver))
+        outputs = result_block_types(method, call, receiver) unless exiting_block
+        child.infer_instantiated_body(lookup, definition, method, receiver, bindings, arguments, outputs, exiting_block)
       ensure
         lookup.active.delete(key)
       end
+    end
+
+    private def abstract_result(method, call, receiver, returns) : Array(String)?
+      return unless @call_result_lookup.try(&.step?)
+      methods = @query.result_implementations(receiver, call, class_method: method.class_method) do |arg|
+        result_expression(arg, [] of String) || [] of String
+      end
+      return if methods.empty?
+      results = [] of String
+      methods.each do |owner, target|
+        return if target.abstract_def || !@call_result_lookup.try(&.step?)
+        types = method_return_types(target, call, owner)
+        if types.empty? && !target.return_type
+          types = instantiate_source_result(target, call, owner, returns) || return
+        end
+        return if types.empty?
+        results |= types
+      end
+      results.reject!(&.==("NoReturn")) if results.size > 1
+      results
     end
 
     private def result_arguments(method, call, returns : Array(String)? = nil)
@@ -128,6 +159,10 @@ module Marmennill::Lightweight
     end
 
     private def result_argument(arg, returns)
+      case arg.single_expression
+      when Crystal::Call, Crystal::If, Crystal::Unless, Crystal::Case, Crystal::And, Crystal::Or, Crystal::ExceptionHandler
+        return result_expression(arg, returns || [] of String) || [] of String
+      end
       types = normalized_types(infer_types(arg))
       types = types.map { |type| "#{type}.class" } if class_receiver?(arg.single_expression)
       return types unless returns && types.empty?
@@ -156,7 +191,7 @@ module Marmennill::Lightweight
       arg.name == @current_def.try(&.block_arg.try(&.name)) && !@local_types.has_key?(arg.name)
     end
 
-    protected def infer_instantiated_body(lookup, @current_def : Crystal::Def, method : MethodInfo, receiver : String, bindings, arguments, @result_yield_types) : Array(String)?
+    protected def infer_instantiated_body(lookup, @current_def : Crystal::Def, method : MethodInfo, receiver : String, bindings, arguments, @result_yield_types, exiting_block) : Array(String)?
       @call_result_lookup = lookup
       @current_type_name = method.owner unless method.owner == "::"
       @result_self_type = receiver unless receiver == "::"
@@ -174,10 +209,34 @@ module Marmennill::Lightweight
         set_local_types(arg.name, types || [] of String)
       end
 
+      body = @current_def.not_nil!.body
+      return forwarded_exit(body.single_expression) if exiting_block
       returns = [] of String
-      tail = result_expression(@current_def.not_nil!.body, returns) || return
+      tail = result_expression(body, returns) || return
       types = (returns | tail).reject(&.==("NoReturn"))
       types.empty? ? ["NoReturn"] : types
+    end
+
+    private def returning_block(call : Crystal::Call)
+      block = call.block || return
+      return if block.unpacks || block.splat_index
+      exit = block.body.single_expression.as?(Crystal::Return) || return
+      return if exit.exp.try { |value| !ResultEffects.safe?(value) }
+      block
+    end
+
+    private def forwarded_exit(body : Crystal::ASTNode) : Array(String)?
+      case body
+      when Crystal::Return
+        ["NoReturn"] if body.exp.try(&.single_expression).is_a?(Crystal::Yield)
+      when Crystal::Call
+        return unless body.block.try(&.body.single_expression).is_a?(Crystal::Yield)
+        ["NoReturn"] if result_call(body, [] of String, forwarding_exit: true) == ["NoReturn"]
+      when Crystal::Expressions
+        tail = body.expressions.last?.as?(Crystal::Call) || return
+        return unless tail.name == "raise" && !tail.obj && ResultEffects.only_yield_returns?(body)
+        ["NoReturn"] if result_call(tail, [] of String) == ["NoReturn"]
+      end
     end
 
     private def result_expression(node : Crystal::ASTNode, returns : Array(String), *, used = true) : Array(String)?
@@ -201,6 +260,14 @@ module Marmennill::Lightweight
                  result_short_circuit(node, returns, used)
                when Crystal::Assign
                  result_assignment(node, returns, used)
+               when Crystal::TypeDeclaration
+                 if (var = node.var.as?(Crystal::Var)) && (value = node.value)
+                   types = result_assignment(Crystal::Assign.new(var, value), returns, true) || return
+                   return types if types == ["NoReturn"]
+                   declared = normalized_types(body_type_names(node.declared_type.to_s))
+                   return unless types.all? { |type| declared.includes?(type) }
+                   used ? types : [] of String
+                 end
                when Crystal::OpAssign
                  if node.target.is_a?(Crystal::Var) && !node.op.in?("&&", "||")
                    value = Crystal::Call.new(node.target, node.op, [node.value])
@@ -263,8 +330,8 @@ module Marmennill::Lightweight
       end
     end
 
-    private def enum_case_member?(cond : Crystal::ASTNode, subject_types : Array(String)?) : Bool
-      return false unless cond.is_a?(Crystal::Path) && subject_types && !subject_types.empty?
+    private def enum_case_member?(cond : Crystal::ASTNode, subject_types : Array(String)) : Bool
+      return false unless cond.is_a?(Crystal::Path)
       return false unless subject_types.all? { |t| @query.find_type_info(t).try(&.kind.enum?) }
       return false unless resolved = @query.resolve_type_name(cond.to_s, namespace: @current_type_name)
       return false unless @query.find_type_info(resolved).try(&.kind.constant?)
@@ -273,37 +340,28 @@ module Marmennill::Lightweight
     end
 
     private def result_case(node : Crystal::Case, returns : Array(String), used : Bool) : Array(String)?
-      subject = node.cond || return
-      cond_types = result_expression(subject.single_expression, returns, used: false) || return
-      return cond_types if cond_types == ["NoReturn"]
+      subject = node.cond.try(&.single_expression) || return
+      return unless ResultEffects.safe?(subject, skipping: case_assignment(subject))
+      incoming = result_expression(subject, returns) || return
+      return if incoming.empty?
+      return incoming if incoming == ["NoReturn"]
       base = current_state
-      raw_target = subject.single_expression
-      target = (raw_target.is_a?(Crystal::Assign) ? raw_target.target : raw_target).as?(Crystal::Var | Crystal::InstanceVar | Crystal::ClassVar)
-      incoming = if target
-                   case target
-                   when Crystal::Var
-                     types_for(target.name)
-                   when Crystal::InstanceVar, Crystal::ClassVar
-                     result_field_types(target)
-                   end
-                 else
-                   cond_types
-                 end
-      remaining = incoming unless incoming.try(&.empty?)
+      target = (subject.is_a?(Crystal::Assign) ? subject.target : subject).as?(Crystal::Var | Crystal::InstanceVar | Crystal::ClassVar)
+      remaining = incoming
 
       out_types = [] of String
       live_states = [] of typeof(base)
       node.whens.each do |arm|
-        return unless arm.conds.all? { |c| case_pattern(c) || enum_case_member?(c, incoming) }
-        previous = remaining
-        narrowed = nil
-        if target
-          patterns = arm.conds.map { |c| case_pattern(c) }
-          remaining = previous.try(&.reject { |type| patterns.any? { |p| p && matches_case_type?(type, p) } })
-          exact_set = target.is_a?(Crystal::Var) ? base[3][target.name]? : nil
-          narrowed = case_arm_types(previous, patterns, exact_set)
-          next if narrowed && narrowed.empty?
+        break if remaining.empty?
+        patterns = arm.conds.map do |cond|
+          pattern = case_pattern(cond)
+          return unless pattern || cond.simple_literal? || enum_case_member?(cond, incoming)
+          pattern
         end
+        exact_set = target.is_a?(Crystal::Var) ? base[3][target.name]? : nil
+        narrowed = case_arm_types(remaining, patterns, exact_set)
+        remaining = remaining.reject { |type| patterns.any? { |p| p && matches_case_type?(type, p) } }
+        next if narrowed && narrowed.empty?
         restore_state(base)
         set_reference_types(target, narrowed) if target && narrowed
         arm_types = result_expression(arm.body, returns, used: used) || return
@@ -313,9 +371,9 @@ module Marmennill::Lightweight
         end
       end
 
-      if (node.else || !node.exhaustive?) && (!target || !remaining || !remaining.empty?)
+      if (node.else || !node.exhaustive?) && !remaining.empty?
         restore_state(base)
-        set_reference_types(target, remaining) if target && remaining
+        set_reference_types(target, remaining) if target
         else_types = if else_branch = node.else
                        result_expression(else_branch, returns, used: used) || return
                      else
@@ -546,7 +604,13 @@ module Marmennill::Lightweight
       if (types.nil? || types.empty?) && (name = @current_type_name)
         types = node.is_a?(Crystal::InstanceVar) ? @query.instance_var_types_for(name, node.name) : @query.class_var_types_for(name, node.name)
       end
-      normalized_types(types) if types && !types.empty?
+      return unless types && !types.empty?
+      normalized_types(types).map do |type|
+        next type unless type.includes?("::") && (member = @query.resolve_type_name(type, namespace: @current_type_name))
+        next type unless (parents = @query.constant_types(member)) && parents.size == 1
+        parent = parents.first
+        @query.find_type_info(parent).try(&.kind.enum?) ? parent : type
+      end.uniq
     end
 
     private def result_self_types
@@ -554,9 +618,10 @@ module Marmennill::Lightweight
       metaclass ? types.map { |type| "#{type}.class" } : types
     end
 
-    private def result_call(call, returns) : Array(String)?
-      return unless ResultEffects.safe?(call, checking_writes: false)
-      if call.name == "spawn" && stdlib_spawn_call?(call)
+    private def result_call(call, returns, *, forwarding_exit = false) : Array(String)?
+      exit = returning_block(call)
+      return unless ResultEffects.safe?(call, checking_writes: false, skipping: exit)
+      if call.name == "spawn" && !exit && stdlib_spawn_call?(call)
         return ["Fiber"]
       end
       if call.name == "call" && (block = call.obj.as?(Crystal::Var)) && instantiated_block?(block)
@@ -585,7 +650,16 @@ module Marmennill::Lightweight
         end
         return unless matches.size == 1
         method = matches.first
-        types = if method.returns_block
+        types = if exit || forwarding_exit
+                  return unless instantiate_source_result(method, call, receiver, exiting_block: true) == ["NoReturn"]
+                  if exit
+                    state = current_state
+                    seed_block_arg_types(call, exit, [receiver], method)
+                    result_expression(exit.body, returns) || return
+                    restore_state(state)
+                  end
+                  ["NoReturn"]
+                elsif method.returns_block
                   result_block_types(method, call, receiver)
                 elsif method.return_type
                   method_return_types(method, call, receiver)
@@ -594,9 +668,7 @@ module Marmennill::Lightweight
                 elsif reflected = result_reflected_identity(method, call, returns)
                   reflected
                 else
-                  arguments = result_arguments(method, call, returns)
-                  return ["NoReturn"] if arguments.values.any?(&.==(["NoReturn"]))
-                  instantiate_source_result(method, call, receiver, arguments)
+                  instantiate_source_result(method, call, receiver, returns)
                 end
         return if !types || types.empty?
         result |= types
@@ -626,10 +698,10 @@ module Marmennill::Lightweight
       end
       candidates = @query.methods_named(receiver, call.name, class_method: class_method, include_macros: false)
       matches = match_result_methods(candidates, receiver, call, returns)
-      if matches.empty? && !class_method && @query.abstract_or_module?(receiver)
-        return @query.dispatch_methods(receiver, call.name, class_method: false) do |candidates, owner|
-          match_result_methods(candidates, owner, call, returns)
-        end
+      if matches.empty? && !class_method
+        return @query.result_implementations(receiver, call, class_method: false) do |arg|
+          result_expression(arg, returns) || [] of String
+        end.map(&.[1])
       end
       matches
     end
@@ -676,7 +748,7 @@ module Marmennill::Lightweight
       getter writes = Set(String).new
       @shadowed = [] of Array(String)
 
-      def self.safe?(node, *, checking_writes = true, skipping : Crystal::Block? = nil)
+      def self.safe?(node, *, checking_writes = true, skipping : Crystal::Block | Crystal::Assign | Nil = nil)
         visitor = new(checking_writes, skipping: skipping)
         node.accept(visitor)
         visitor.safe?
@@ -688,7 +760,15 @@ module Marmennill::Lightweight
         visitor.writes if visitor.safe?
       end
 
-      def initialize(@checking_writes : Bool, @skipping : Crystal::Block? = nil, @locals : Hash(String, Array(String))? = nil)
+      getter? returns_yield = false
+
+      def self.only_yield_returns?(body)
+        visitor = new(false, allow_return_yield: true)
+        body.accept(visitor)
+        visitor.safe? && visitor.returns_yield?
+      end
+
+      def initialize(@checking_writes : Bool, @skipping : Crystal::Block | Crystal::Assign | Nil = nil, @locals : Hash(String, Array(String))? = nil, @allow_return_yield = false)
         @remaining = 384
       end
 
@@ -718,12 +798,20 @@ module Marmennill::Lightweight
         @shadowed.pop if @locals && !node.same?(@skipping)
       end
 
-      def visit(node : Crystal::Return | Crystal::Break | Crystal::MacroExpression | Crystal::MacroIf | Crystal::MacroFor)
+      def visit(node : Crystal::Return)
+        if @allow_return_yield && node.exp.try(&.single_expression).is_a?(Crystal::Yield)
+          @returns_yield = true
+        else
+          @safe = false
+        end
+      end
+
+      def visit(node : Crystal::Break | Crystal::MacroExpression | Crystal::MacroIf | Crystal::MacroFor)
         @safe = false
       end
 
       def visit(node : Crystal::Assign | Crystal::OpAssign)
-        check_write(node.target)
+        check_write(node.target) unless node.same?(@skipping)
         @safe
       end
 

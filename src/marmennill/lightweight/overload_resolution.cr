@@ -2,7 +2,10 @@ module Marmennill::Lightweight
   class MethodInfo
     def accepts?(call : Crystal::Call) : Bool
       return false unless yields == !!(call.block || call.block_arg)
-      return true if call.args.any? { |arg| arg.is_a?(Crystal::Splat) || arg.is_a?(Crystal::DoubleSplat) }
+      if call.args.any? { |arg| arg.is_a?(Crystal::Splat | Crystal::DoubleSplat) }
+        return true if double_splat
+        return !call.named_args.try(&.any? { |actual| args.none? { |arg| !arg.splat && arg.keyword == actual.name } })
+      end
       splat = args.index(&.splat)
       count = call.args.size
       limit = splat || args.size

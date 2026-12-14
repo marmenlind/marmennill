@@ -506,7 +506,11 @@ module Marmennill::Lightweight
         end
         if type_name = @query.resolve_type_name(node.to_s, namespace: @current_type_name, free_vars: @current_def.try(&.free_vars))
           if (type = @query.find_type_info(type_name)) && type.kind == TypeKind::Constant
-            resolve_type_names(@query.constant_types(type_name) || [] of String, type_name.rpartition("::").first?)
+            if values = @query.constant_types(type_name)
+              resolve_type_names(values, type_name.rpartition("::").first?)
+            else
+              types_for(node.to_s)
+            end
           else
             [type_name]
           end
@@ -810,7 +814,7 @@ module Marmennill::Lightweight
       source_result = single_method && method.return_type.nil?
       return [] of String unless specialize || include_declared || source_result
       types = specialize || include_declared ? method_return_types(method, call, receiver) : [] of String
-      if types.empty? && source_result && !method.abstract_def
+      if types.empty? && source_result
         types = source_call_return_types(method, call, receiver, read_source)
       end
       types
@@ -1564,6 +1568,13 @@ module Marmennill::Lightweight
       set_local_types(name, type_names) unless type_names.empty?
     end
 
+    private def case_assignment(subject : Crystal::ASTNode?)
+      while subject.is_a?(Crystal::Call)
+        subject = subject.obj.try(&.single_expression)
+      end
+      subject.as?(Crystal::Assign)
+    end
+
     # A subject-based `case expr when TypeA, TypeB` narrows the subject
     # to the when-types inside each branch (`case node when Crystal::Def`
     # types `node` as `Crystal::Def` in the branch body), mirroring the
@@ -1584,11 +1595,9 @@ module Marmennill::Lightweight
         end
       end
 
-      # `case target = node.target` executes the subject assignment once
-      # before any branch: record it so the when-branch narrowing has
-      # base types to intersect (and the merged state keeps the local).
-      if subject && (subject.is_a?(Crystal::Assign) || @call_replay)
-        process_node(subject, apply_cursor_bounds: false)
+      subject = subject.try(&.single_expression)
+      if evaluated = @call_replay ? subject : case_assignment(subject)
+        process_node(evaluated, apply_cursor_bounds: false)
         return if pending_calls_resolved?
       end
       base_state = current_state

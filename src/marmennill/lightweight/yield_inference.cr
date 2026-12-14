@@ -97,6 +97,8 @@ module Marmennill::Lightweight
           collect_yield_inputs(block.body, collected)
           @local_types = saved_locals
         end
+      when Crystal::Return
+        node.exp.try { |value| collect_yield_inputs(value.single_expression, collected) }
       when Crystal::Yield
         inputs = node.exps.map { |exp| yield_value_types(exp) }
         if collected.empty?

@@ -212,6 +212,13 @@ module Marmennill::Lightweight
                     found = query.top_level_methods.select { |m| m.name == method_name }
                     call && inference && call.name == method_name ? inference.applicable_methods(found, type_name, call) : found
                   else
+                    if call && inference && call.name == method_name && query.abstract_or_module?(type_name)
+                      declarations = query.methods_named(type_name, method_name, class_method: class_method).select(&.accepts?(call))
+                      if declarations.size == 1 && declarations.first.abstract_def && declarations.first.return_type.nil?
+                        collect_method_return_types(collected, declarations, type_name, call, inference, query)
+                        next
+                      end
+                    end
                     virtual = !exact_types.includes?(type_name)
                     found = query.dispatch_methods(
                       type_name,
