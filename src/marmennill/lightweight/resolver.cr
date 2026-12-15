@@ -44,6 +44,10 @@ module Marmennill::Lightweight
       finder.call
     end
 
+    def call_name(token : String, call : Crystal::Call?) : String
+      call && !token.ends_with?('=') && call.name == "#{token}=" ? call.name : token
+    end
+
     def super_at(source : String, line : Int32, column : Int32, query : Query, *, filename : String? = nil, ast : Crystal::ASTNode? = nil) : MethodInfo?
       return unless inference = Inference.for(source, line + 1, column + 1, query, filename: filename, ast: ast)
       call_at(inference, line + 1, column + 1).try { |call| inference.super_method(call) }
@@ -52,16 +56,25 @@ module Marmennill::Lightweight
     def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query, *, filename : String? = nil, read_source : Proc(String, String?)? = nil, ast : Crystal::ASTNode? = nil)
       inference = Inference.for(source, line + 1, column + 2, query, filename: filename, ast: ast, read_source: read_source)
       call = call_at(inference, line + 1, column + 2)
-      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || (obj.is_a?(Crystal::Var) && obj.name.starts_with?("__arg")) || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral))
-        types = inference.receiver_types(obj)
-        return {types, inference.class_receiver?(obj.single_expression), call, inference} unless types.empty?
+      if receiver == "self" && call && inference && (implementations = inference.contract_implementations(call))
+        return {implementations.map(&.[0]), false, call, inference}
       end
-      types, class_method = receiver_types(source, line, column, receiver, query, inference)
+      if inference && call && (obj = call.obj)
+        if obj.location.nil? || receiver.empty? || (obj.is_a?(Crystal::Var) && (obj.name.starts_with?("__arg") || call.block || call.block_arg)) ||
+           obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral)
+          inferred = inference.receiver_types(obj)
+          dispatch = TypeUtils.dispatch_receiver(inferred, inference.class_receiver?(obj.single_expression)) unless inferred.empty?
+        end
+      end
+      types, class_method = dispatch || receiver_types(source, line, column, receiver, query, inference)
       if types.empty? && read_source && inference && (receiver_node = call.try(&.obj).as?(Crystal::Call))
         inferred = inference.source_receiver_types(receiver_node, read_source)
-        instances, metaclasses = inferred.partition { |type| !type.ends_with?(".class") }
-        return {instances, false, call, inference} if metaclasses.empty? && !instances.empty?
-        return {metaclasses.map(&.rchop(".class")), true, call, inference} if instances.empty? && !metaclasses.empty?
+        types, class_method = TypeUtils.dispatch_receiver(query.receiver_arms(inferred))
+      end
+      if types.size > 1 && inference && call && (call.block || call.block_arg)
+        types.each do |type|
+          return {[] of String, class_method, call, inference} unless inference.union_block_method(type, call, class_method)
+        end
       end
       {types, class_method, call, inference}
     end
@@ -122,6 +135,7 @@ module Marmennill::Lightweight
       return {[] of String, false} if segments.empty?
 
       type_names, class_method = root_receiver_types(source, line_number, analysis_column, segments.shift, query, inference)
+      type_names, class_method = TypeUtils.dispatch_receiver(query.receiver_arms(type_names), class_method)
       return {[] of String, class_method} if type_names.empty?
 
       index = 0
@@ -176,6 +190,7 @@ module Marmennill::Lightweight
             # is not part of the method name.
             segment = segment.split('(').first? || segment
             type_names, class_method = chained_call_types(type_names, class_method, segment, query)
+            type_names, class_method = TypeUtils.dispatch_receiver(query.receiver_arms(type_names), class_method)
             return {[] of String, class_method} if type_names.empty?
           end
           index += 1
@@ -590,10 +605,10 @@ module Marmennill::Lightweight
       return unless found_call = finder.call
       op_call = OperatorCall.new(found_call.receiver, found_call.name, found_call.argument, found_call.location, found_call.index_call, inference)
 
-      receiver_types = inference.infer_types(op_call.receiver)
+      types = inference.infer_types(op_call.receiver)
+      receiver_types, class_method = TypeUtils.dispatch_receiver(types, inference.class_receiver?(op_call.receiver))
       matches = [] of {String, Array(MethodInfo)}
       unless receiver_types.empty?
-        class_method = inference.class_receiver?(op_call.receiver)
         arg_types = inference.infer_types(op_call.argument)
         receiver_types.each do |type_name|
           methods = if call = op_call.index_call
@@ -686,7 +701,7 @@ module Marmennill::Lightweight
       )
 
       if type_name?(receiver) || generic_type_name?(receiver)
-        resolved_name = query.resolve_type_name(receiver, namespace: inference.try(&.current_type_name))
+        resolved_name = query.resolve_type_name(receiver, namespace: inference.try(&.current_type_name), free_vars: inference.try(&.current_def).try(&.free_vars))
         if resolved_name
           # A compiled constant (`LSP::Log = ::Log.for(self)`) is recorded
           # as a Constant-kind shell whose parent is the value's type: the
@@ -715,21 +730,11 @@ module Marmennill::Lightweight
         return inference.try(&.self_types) || {[] of String, false}
       end
 
-      if instance_var_name?(receiver)
-        return {
-          (inference ? inference.instance_var_types_for(receiver) : [] of String).select { |type_name| receiver_type_known?(type_name, query) },
-          false,
-        }
-      end
-
-      if class_var_name?(receiver)
-        # A class var holds an instance value (`@@compilation_lock =
-        # Mutex.new`), so its methods are instance methods — unlike a
-        # type-path receiver.
-        return {
-          (inference ? inference.types_for_class_var(receiver) : [] of String).select { |type_name| receiver_type_known?(type_name, query) },
-          false,
-        }
+      if instance_var_name?(receiver) || class_var_name?(receiver)
+        return {[] of String, false} unless inference
+        types = receiver.starts_with?("@@") ? inference.types_for_class_var(receiver) : inference.instance_var_types_for(receiver)
+        known = types.select { |type| !inference.type_parameter?(type) && receiver_type_known?(type, query) }
+        return {known, false}
       end
 
       return {[] of String, false} unless local_name?(receiver)
@@ -737,6 +742,7 @@ module Marmennill::Lightweight
       if inference
         namespace = inference.current_type_name
         local_types = inference.types_for(receiver).flat_map { |type_name|
+          next [] of String if inference.type_parameter?(type_name)
           if receiver_type_known?(type_name, query)
             [type_name]
           elsif resolved = query.resolve_type_name(type_name, namespace: namespace)
@@ -745,7 +751,7 @@ module Marmennill::Lightweight
             [] of String
           end
         }.uniq
-        return {local_types, false} unless local_types.empty?
+        return {local_types, false} if !local_types.empty? || inference.local_types.has_key?(receiver) || inference.parameter?(receiver)
       end
 
       # The receiver may be a self-call (e.g. a `getter!` used without an
@@ -788,6 +794,8 @@ module Marmennill::Lightweight
         return {valid_types, true} if method_name == "class"
       elsif method_name == "class"
         return {type_names.select { |type_name| receiver_type_known?(type_name, query) }.uniq, true}
+      elsif projected = TypeUtils.tuple_projection(type_names, method_name)
+        return {resolve_types(projected, type_names.first, query), false}
       end
 
       special_types = type_names.flat_map { |type_name| special_return_type_names(type_name, method_name, query, class_method: class_method) }.uniq
@@ -817,6 +825,7 @@ module Marmennill::Lightweight
     end
 
     private def receiver_type_known?(type_name : String, query : Query) : Bool
+      type_name = type_name.rchop(".class")
       # find_type_info falls back to the first generic specialization
       # (`Dispatcher` → `Dispatcher(T)`), so generic-class receivers like
       # `LSP::RequestMessage` resolve even though the index keys them
@@ -868,34 +877,24 @@ module Marmennill::Lightweight
         when "flatten"
           if TypeUtils.array_element_types(type_name)
             return [type_name]
-          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-            return ["Array(#{resolve_types(tuple_types.flatten.uniq, type_name, query).join(" | ")})"]
+          elsif elements = TypeUtils.enumerable_element_types(type_name)
+            return [] of String if elements.empty?
+            return ["Array(#{resolve_types(elements, type_name, query).join(" | ")})"]
           end
         when "first", "last", "[]", "find!", "reduce"
           if element_types = TypeUtils.array_element_types(type_name)
             return resolve_types(element_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
-          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-            if method_name == "first"
-              return resolve_types(tuple_types.first? || [] of String, type_name, query)
-            elsif method_name == "last"
-              return resolve_types(tuple_types.last? || [] of String, type_name, query)
-            end
-            return resolve_types(tuple_types.flatten.uniq, type_name, query)
+          elsif elements = TypeUtils.enumerable_element_types(type_name)
+            return resolve_types(elements, type_name, query)
           elsif value_types = TypeUtils.hash_value_types(type_name)
             return resolve_types(value_types, type_name, query).select { |item| receiver_type_known?(item, query) || query.find_type(item) != nil }
           end
         when "first?", "last?", "[]?", "find", "dig"
           if element_types = TypeUtils.array_element_types(type_name)
             return (resolve_types(element_types, type_name, query) + ["Nil"]).uniq
-          elsif tuple_types = TypeUtils.tuple_element_types(type_name)
-            selected = if method_name == "first?"
-                         tuple_types.first? || [] of String
-                       elsif method_name == "last?"
-                         tuple_types.last? || [] of String
-                       else
-                         tuple_types.flatten.uniq
-                       end
-            return (resolve_types(selected, type_name, query) + ["Nil"]).uniq
+          elsif elements = TypeUtils.enumerable_element_types(type_name)
+            return [] of String if elements.empty?
+            return (resolve_types(elements, type_name, query) + ["Nil"]).uniq
           elsif value_types = TypeUtils.hash_value_types(type_name)
             return (resolve_types(value_types, type_name, query) + ["Nil"]).uniq
           elsif value_types = TypeUtils.named_tuple_all_value_types(type_name)

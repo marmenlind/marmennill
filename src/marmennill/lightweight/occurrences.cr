@@ -21,6 +21,8 @@ private def collect_unpacked_vars(node : Crystal::ASTNode, acc : Array(ScopeArg)
     node.expressions.each { |child| collect_unpacked_vars(child, acc) }
   when Crystal::TupleLiteral
     node.elements.each { |child| collect_unpacked_vars(child, acc) }
+  when Crystal::Splat
+    collect_unpacked_vars(node.exp, acc)
   end
 end
 
@@ -53,6 +55,14 @@ module Marmennill::Lightweight
     record Occurrence, range : LSP::Range, write : Bool, declaration : Bool = false
 
     getter occurrences : Array(Occurrence)
+
+    def self.positional_rest_at?(definition : Crystal::Def?, name : String, line : Int32, column : Int32) : Bool
+      return false unless definition && (rest = ArgumentSeeding.positional_rest(definition)) && rest.name == name
+      finder = ParameterRead.new(name, line, column)
+      return true if finder.at_cursor?(rest)
+      definition.body.accept(finder)
+      finder.found?
+    end
 
     def self.at(source : String, line_number : Int32, column_number : Int32) : self?
       lines = source.lines(chomp: false)
@@ -162,30 +172,37 @@ module Marmennill::Lightweight
     # Finds an assignment to a name inside a scope body, without entering
     # nested scopes.
     private class DeclarationFinder < Crystal::Visitor
+      @written = false
+
       def initialize(@name : String)
-        @found = false
       end
 
       def find(body : Crystal::ASTNode?) : Bool
         body.try &.accept(self)
-        @found
+        @written
+      end
+
+      def visit_any(node)
+        !@written
       end
 
       def visit(node : Crystal::Assign | Crystal::OpAssign)
-        target = node.target.as?(Crystal::Var)
-        @found = true if target && target.name == @name
-        !@found
+        return true unless writes?(node.target)
+        node.value.accept(self)
+        @written = true
+        false
       end
 
       def visit(node : Crystal::MultiAssign)
-        @found = true if node.targets.any? { |target| (var = target.as?(Crystal::Var)) && var.name == @name }
-        !@found
+        return true unless node.targets.any? { |target| writes?(target) }
+        node.values.each &.accept(self)
+        @written = true
+        false
       end
 
       def visit(node : Crystal::TypeDeclaration)
-        var = node.var.as?(Crystal::Var)
-        @found = true if var && var.name == @name
-        !@found
+        @written = writes?(node.var)
+        !@written
       end
 
       def visit(node : Crystal::Def | Crystal::Block | Crystal::ProcLiteral | Crystal::Macro)
@@ -193,7 +210,49 @@ module Marmennill::Lightweight
       end
 
       def visit(node : Crystal::ASTNode)
-        !@found
+        true
+      end
+
+      private def writes?(target) : Bool
+        target = target.exp if target.is_a?(Crystal::Splat)
+        target.is_a?(Crystal::Var) && target.name == @name
+      end
+    end
+
+    private class ParameterRead < DeclarationFinder
+      getter? found = false
+
+      def initialize(name, @line : Int32, @column : Int32)
+        super(name)
+      end
+
+      def at_cursor?(node) : Bool
+        return false unless location = node.location
+        location.line_number == @line && location.column_number == @column
+      end
+
+      def visit_any(node)
+        !@found && super
+      end
+
+      def visit(node : Crystal::Var)
+        @found = node.name == @name && at_cursor?(node)
+        false
+      end
+
+      def visit(node : Crystal::Block | Crystal::ProcLiteral)
+        args, body = scope_parts(node)
+        body.try &.accept(self) unless args.any? { |arg| arg.name == @name }
+        false
+      end
+
+      def visit(node : Crystal::Rescue)
+        node.name != @name
+      end
+
+      def visit(node : Crystal::UninitializedVar | Crystal::Out)
+        @written = writes?(node.is_a?(Crystal::Out) ? node.exp : node.var)
+        !@written
       end
     end
 

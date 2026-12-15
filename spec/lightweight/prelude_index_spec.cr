@@ -101,8 +101,18 @@ end
 
 describe "Marmennill::Lightweight::PreludeIndex cache" do
   it "round trips splat, double splat and block arguments" do
-    index = Marmennill::Lightweight::Index.new
-    type = Marmennill::Lightweight::TypeInfo.new("CacheProbe", Marmennill::Lightweight::TypeKind::Class)
+    source = <<-CRYSTAL
+      class CacheProbe
+        getter label
+        def maybe(key, & : String -> _)
+          result = nil
+          result = yield key if key
+          result
+        end
+      end
+    CRYSTAL
+    index = Marmennill::Lightweight::Index.from_source(source).not_nil!
+    type = index.types["CacheProbe"]
     type.methods << Marmennill::Lightweight::MethodInfo.new(
       name: "each_entry",
       owner: "CacheProbe",
@@ -112,11 +122,10 @@ describe "Marmennill::Lightweight::PreludeIndex cache" do
       ],
       return_type: "Nil",
       yields: true,
-      returns_block: true,
+      block_result: Marmennill::Lightweight::BlockResult::Forwarded,
       double_splat: Marmennill::Lightweight::ArgInfo.new(name: "options", restriction: "String"),
       block_arg: Marmennill::Lightweight::ArgInfo.new(name: "block", restriction: "Int32"),
     )
-    index.types["CacheProbe"] = type
     index.top_level_methods << Marmennill::Lightweight::MethodInfo.new(
       name: "top_level_probe",
       owner: "::",
@@ -135,12 +144,17 @@ describe "Marmennill::Lightweight::PreludeIndex cache" do
       Marmennill::Lightweight::PreludeIndex.save_to_cache_for_test(index, path)
       loaded = Marmennill::Lightweight::PreludeIndex.load_from_cache_for_test(path).not_nil!
 
-      method = loaded.types["CacheProbe"].methods.first
+      cached = loaded.types["CacheProbe"]
+      cached.methods_named("label").first.origin.accessor?.should be_true
+      cached.methods_named("maybe").first.block_result.nilable?.should be_true
+      cached.methods_named("new").first.generated_new.should be_true
+      method = cached.methods_named("each_entry").first
+      method.origin.definition?.should be_true
       method.args.map { |arg| {arg.name, arg.splat} }.should eq([{"name", false}, {"values", true}])
       method.args.first.optional.should be_true
       method.args.first.external_name.should eq("with")
       method.yields.should be_true
-      method.returns_block.should be_true
+      method.block_result.forwarded?.should be_true
       method.double_splat.not_nil!.name.should eq("options")
       method.double_splat.not_nil!.restriction.should eq("String")
       method.block_arg.not_nil!.name.should eq("block")

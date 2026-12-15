@@ -152,6 +152,8 @@ module Crystal
   end
 
   class SemanticVisitor < Visitor
+    property exp_nest : Int32
+
     # Make it possible to visit in-memory.
     def visit(node : Require)
       if (expanded = node.expanded)
@@ -314,15 +316,11 @@ module Crystal
 
   class ASTNode
     def accept(visitor)
-      if visitor.visit_any self
-        if visitor.visit self
-          accept_children visitor
-        end
-        visitor.end_visit self
-        visitor.end_visit_any self
-      end
+      depth = visitor.exp_nest if visitor.is_a?(SemanticVisitor)
+      previous_def
     rescue e : Crystal::CodeError
       if !visitor.is_a?(Crystal::TopLevelVisitor) && visitor.responds_to? :program && visitor.program.error_tolerant
+        visitor.exp_nest = depth if visitor.is_a?(SemanticVisitor) && depth
         visitor.program.error_stack << e
       else
         ::raise e

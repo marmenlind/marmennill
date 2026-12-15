@@ -32,17 +32,29 @@ private def gate3b_reports(output, uri)
   end
 end
 
-private def gate3b_save(server, workspace, uri, text)
+private def gate3b_change(server, workspace, uri, version, text)
+  workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
+    text_document: LSP::VersionedTextDocumentIdentifier.new(uri: uri.to_s, version: version),
+    content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: text)]))
+end
+
+private def gate3b_prepare_save(server, workspace, uri, text)
   File.write(Marmennill::Utils.uri_to_path(uri), text)
-  dispatch = workspace.prepare_save_compile(server, LSP::DidSaveTextDocumentParams.new(
+  workspace.prepare_save_compile(server, LSP::DidSaveTextDocumentParams.new(
     text_document: LSP::TextDocumentIdentifier.new(uri: uri.to_s), text: text)).not_nil!
+end
+
+private def gate3b_save(server, workspace, uri, text)
+  dispatch = gate3b_prepare_save(server, workspace, uri, text)
   result = Channel(Marmennill::CompileSummary?).new(1)
   spawn { result.send(workspace.compile(server, uri, dispatch: dispatch)) }
   result
 end
 
-private def gate3b_project(&)
-  pending!("Set MARMENNILL_WORKER_BIN to the built executable") unless ENV.has_key?("MARMENNILL_WORKER_BIN")
+private def gate3b_project(*, requires_worker = true, &)
+  if requires_worker && !ENV.has_key?("MARMENNILL_WORKER_BIN")
+    pending!("Set MARMENNILL_WORKER_BIN to the built executable")
+  end
   root = File.join(Dir.tempdir, "marmennill-gate3b-#{Random::Secure.hex(6)}")
   Dir.mkdir_p(File.join(root, "src"))
   File.write(File.join(root, "shard.yml"), "name: example\ntargets:\n  example:\n    main: src/main.cr\n")
@@ -103,6 +115,46 @@ describe Marmennill::CompileScheduler do
     order.should eq([0, 1, 2, 8, 3, 4, 5, 9, 6, 7])
   end
 
+  it "commits a new wildcard dependency with an unchanged dirty sibling and rejects later edits on screen or disk" do
+    gate3b_project(requires_worker: false) do |server, workspace, main, output, root|
+      ext = File.join(root, "src", "ext")
+      Dir.mkdir(ext)
+      File.write(File.join(ext, "seed.cr"), "SEED = 1")
+      saved = %(require "./ext/*"\n)
+      gate3b_save(server, workspace, main, saved).receive.not_nil!.committed.should be_true
+
+      dirty = saved + "1.missing_gate3b\nvalue = App::Fresh.ping\nvalue\n"
+      gate3b_change(server, workspace, main, 2, dirty)
+      fresh = Marmennill::Utils.parse_file_uri(File.join(ext, "fresh.cr"))
+      source = "module App::Fresh\n  def self.ping : Int32\n    77\n  end\nend\n"
+      workspace.open_document(LSP::DidOpenTextDocumentParams.new(
+        text_document: LSP::TextDocumentItem.new(uri: fresh.to_s, language_id: "crystal", version: 1, text: source)))
+      output.clear
+      gate3b_save(server, workspace, fresh, source).receive.not_nil!.committed.should be_true
+
+      project = workspace.projects.first
+      snapshot = project.snapshot.not_nil!
+      document = workspace.opened_documents[main.to_s]
+      snapshot.generation.source_digest(document.path).should eq(Digest::SHA256.hexdigest(saved))
+      document.contents.should eq(dirty)
+      hover = workspace.hover(server, main, LSP::Position.new(line: 3, character: 1))
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("value : Int32")
+      reports = gate3b_reports(output, main)
+      reports.map(&.["version"].as_i).should eq([2])
+      reports.first["diagnostics"].to_s.should contain("missing_gate3b")
+
+      dispatch = gate3b_prepare_save(server, workspace, fresh, source.sub("77", "78"))
+      gate3b_change(server, workspace, main, 3, dirty + "puts value\n")
+      workspace.compile(server, fresh, dispatch: dispatch).should be_nil
+      project.snapshot.should be(snapshot)
+
+      dispatch = gate3b_prepare_save(server, workspace, fresh, source.sub("77", "79"))
+      File.write(document.path, saved + "puts 1\n")
+      workspace.compile(server, fresh, dispatch: dispatch).should be_nil
+      project.snapshot.should be(snapshot)
+    end
+  end
+
   it "cancels overlapping saves, reaps the macro and publishes only the last generation" do
     gate3b_project do |server, workspace, uri, output, root|
       marker = File.join(root, "child")
@@ -142,9 +194,9 @@ describe Marmennill::CompileScheduler do
         reply = gate3b_save(server, workspace, uri, "puts 2")
         gate3b_wait { output.to_s.includes?("publishDiagnostics") }
         pid = workspace.scheduler.active_pid.not_nil!
-{% unless flag?(:win32) %}
-        Process.signal(Signal::KILL, pid)
-{% end %}
+        {% unless flag?(:win32) %}
+          Process.signal(Signal::KILL, pid)
+        {% end %}
         reply.receive.should be_nil
         Process.exists?(pid).should be_false
         reports = gate3b_reports(output, uri)
@@ -185,16 +237,11 @@ describe Marmennill::CompileScheduler do
         text_document: LSP::TextDocumentItem.new(uri: uri, language_id: "crystal", version: 1, text: "1.obsolete")), server: server)
       gate3b_wait { workspace.scheduler.active_pid }
       pid = workspace.scheduler.active_pid.not_nil!
-      change = ->(version : Int32, source : String) {
-        workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
-          text_document: LSP::VersionedTextDocumentIdentifier.new(uri: uri, version: version),
-          content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: source)]))
-      }
-      change.call(2, "2.obsolete")
-      change.call(3, "3.missing_gate3b")
+      gate3b_change(server, workspace, uri, 2, "2.obsolete")
+      gate3b_change(server, workspace, uri, 3, "3.missing_gate3b")
       gate3b_wait { output.to_s.includes?("missing_gate3b") }
       Process.exists?(pid).should be_false
-      change.call(4, "puts 4")
+      gate3b_change(server, workspace, uri, 4, "puts 4")
       gate3b_wait { gate3b_reports(output, uri).last["version"] == 4 }
       reports = gate3b_reports(output, uri)
       reports.map(&.["version"].as_i).should eq([3, 4])

@@ -3,6 +3,60 @@ require "../../src/marmennill/requires"
 require "../../src/marmennill/main"
 
 describe Marmennill::Lightweight::TypeDefinition do
+  it "navigates unwitnessed positional rest bindings without inferring a tuple shape" do
+    source = <<-'CRYSTAL'
+      struct Tuple
+      end
+      class Wrapper
+        struct Tuple
+        end
+        def pack(head, *parts : Int32, **options)
+          forward(*parts)
+          visit { |parts| consume(parts) }
+          visit { consume(parts) }
+          forward(parts: parts)
+          parts = transform(parts)
+          consume(parts)
+        end
+        def replace(*values)
+          values = Wrapper.new
+          values
+        end
+        def ordinary(parts, *, label)
+          consume(parts, label)
+        end
+        def keywords(**parts)
+          consume(parts)
+        end
+      end
+      CRYSTAL
+    file = File.join(Dir.tempdir, "rest_navigation.cr")
+    uri = Marmennill::Utils.parse_file_uri(file)
+    query = Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.from_source(source, file).not_nil!)
+    lines = source.lines
+    targets = ->(row : Int32, token : String) {
+      column = lines[row].index!(token)
+      locations = Marmennill::Lightweight::TypeDefinition.type_definitions(source, uri, row, column, query, filename: file)
+      locations.try(&.map(&.range.start.line)) || [] of Int32
+    }
+
+    {5, 6, 8}.each do |row|
+      targets.call(row, "parts").should eq([0]), lines[row]
+      Marmennill::Lightweight::Hover.hover(source, row, lines[row].index!("parts"), query, filename: file).should be_nil
+    end
+    {9, 10}.each do |row|
+      targets.call(row, "parts)").should eq([0]), lines[row]
+      targets.call(row, "parts").should be_empty, lines[row]
+    end
+    { {5, "head"}, {5, "options"}, {7, "parts"}, {7, "parts)"}, {11, "parts"},
+      {17, "parts"}, {17, "label"}, {18, "parts"}, {20, "parts"}, {21, "parts"} }.each do |row, token|
+      targets.call(row, token).should be_empty, lines[row]
+    end
+    targets.call(13, "values").should eq([0])
+    targets.call(14, "values").should eq([2])
+    targets.call(15, "values").should eq([2])
+  end
+
   it "includes reachable generic reopenings without crossing namespaces or request scope" do
     root = File.join(Dir.tempdir, "tdef_reopenings_#{Random::Secure.hex(4)}")
     Dir.mkdir(root)

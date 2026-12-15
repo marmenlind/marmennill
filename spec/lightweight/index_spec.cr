@@ -57,7 +57,7 @@ describe Marmennill::Lightweight::Index do
     declarations.select { |entry| entry.location.filename == open_path }.map(&.location.line_number).should eq([1])
   end
 
-  it "provides query helpers over the lightweight index" do
+  it "indexes and queries nested types and top-level methods from semantic results" do
     index = build_lightweight_index <<-CRYSTAL
       module Foo
         class Bar
@@ -89,26 +89,6 @@ describe Marmennill::Lightweight::Index do
     class_methods.map(&.name).should contain("make")
 
     query.top_level_methods.map(&.name).should contain("top_level")
-  end
-
-  it "indexes top-level methods and nested types from top-level semantic results" do
-    index = build_lightweight_index <<-CRYSTAL
-      module Foo
-        class Bar
-          def baz(x : Int32) : String
-            x.to_s
-          end
-
-          def self.make(name : String) : Foo::Bar
-            new
-          end
-        end
-      end
-
-      def top_level(value : Bool) : Int32
-        value ? 1 : 0
-      end
-    CRYSTAL
 
     foo = index.types["Foo"]?
     foo.should_not be_nil
@@ -191,6 +171,62 @@ describe Marmennill::Lightweight::Index do
     setter.not_nil!.args.map(&.name).should eq(["value"])
   end
 
+  it "keeps a handwritten reader over a generated getter without declaring the field it reads" do
+    fields = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "fields.cr").not_nil!
+      class Box(T)
+        property value : Int32 = 0
+        getter stored
+        setter label : String = ""
+
+        def initialize(@stored : T)
+        end
+      end
+      CRYSTAL
+    reader = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "reader.cr").not_nil!
+      class Box(T)
+        def value
+          @stored
+        end
+
+        def label=(text : String)
+          @label = text
+        end
+      end
+      CRYSTAL
+
+    [[fields, reader], [reader, fields]].each do |parts|
+      query = Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.merge(parts))
+      methods = query.methods_for("Box(String)")
+      readers = methods.select(&.name.==("value"))
+      readers.map(&.name_location.try(&.filename)).should eq(["reader.cr"])
+      value = readers.first
+      value.origin.accessor?.should be_false
+      value.backing_ivar.should eq("@stored")
+      value.return_type.should eq("String")
+      methods.find(&.name.==("stored")).not_nil!.return_type.should eq("String")
+      methods.find(&.name.==("value=")).not_nil!.args.first.restriction.should eq("Int32")
+      methods.select(&.name.==("label=")).map(&.args.first.name).should eq(["text"])
+    end
+    fields.types["Box(T)"].methods_named("value").first.origin.accessor?.should be_true
+    fields.types["Box(T)"].defines_var?("@value", class_var: false).should be_true
+    reader.types["Box(T)"].defines_var?("@stored", class_var: false).should be_false
+  end
+
+  it "updates the declaration when an overlay replaces a class getter with a reader at the same position" do
+    source = "class Counter\n  class_getter count\nend"
+    edited = source.sub("class_getter count", "def self.count\n    @@count\n  end")
+    base = Marmennill::Lightweight::Index.from_source(source, "counter.cr").not_nil!
+    overlay = Marmennill::Lightweight::Index.from_source(edited, "counter.cr").not_nil!
+    query = Marmennill::Lightweight::Query.new(base, overlay: overlay)
+    method = query.methods_named("Counter", "count", class_method: true).first
+
+    method.origin.accessor?.should be_false
+    method.name_location.try(&.column_number).should eq(12)
+    method.backing_ivar.should eq("@@count")
+    base.types["Counter"].defines_var?("@@count", class_var: true).should be_true
+    overlay.types["Counter"].defines_var?("@@count", class_var: true).should be_false
+  end
+
   it "indexes classes defined in macro bodies" do
     index = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL).should_not be_nil
       module LSP
@@ -230,6 +266,8 @@ describe Marmennill::Lightweight::Index do
     count = store.methods.find(&.name.==("count"))
     count.should_not be_nil
     count.not_nil!.return_type.should be_nil
+    count.not_nil!.origin.accessor?.should be_true
+    count.not_nil!.backing_ivar.should be_nil
   end
 
   it "indexes private and protected defs from source bodies" do
@@ -268,6 +306,7 @@ describe Marmennill::Lightweight::Index do
 
     node = result.methods.find(&.name.==("node"))
     node.should_not be_nil
+    node.not_nil!.origin.accessor?.should be_true
     node.not_nil!.return_type.should eq("ASTNode")
     node.not_nil!.args.should be_empty
 

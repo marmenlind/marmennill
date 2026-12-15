@@ -8,6 +8,16 @@ module Marmennill::Lightweight
       end
     end
 
+    def with_block_arguments(node : Crystal::Call, block : Crystal::Block, &)
+      saved = current_state
+      begin
+        seed_block_arg_types(node, block)
+        yield
+      ensure
+        restore_state(saved)
+      end
+    end
+
     private def seed_block_arg_types(node : Crystal::Call, block, object_types : Array(String)? = nil, method : MethodInfo? = nil, *, inputs : Array(Array(String))? = nil) : Array(String)
       case block
       when Crystal::ProcLiteral
@@ -26,7 +36,8 @@ module Marmennill::Lightweight
 
       arg_types = inputs || block_argument_types(node, object_types, method)
       if params.size > 1 && arg_types.size == 1 && !splat_index
-        arg_types = tuple_block_inputs(arg_types.first) || arg_types
+        arg_types = TypeUtils.tuple_element_types(arg_types.first) || [] of Array(String)
+        arg_types.clear if arg_types.size < params.size
       end
       self_exact = if (node.name == "tap" || node.name == "try") && (obj = node.obj)
                      exact_types(obj).reject(&.==("Nil")).to_set
@@ -37,7 +48,8 @@ module Marmennill::Lightweight
         types = arg_types[index]? || [] of String
         if param_name.empty?
           if unpacked = unpacks.try(&.[index]?)
-            element_types = tuple_block_inputs(types) || [] of Array(String)
+            element_types = TypeUtils.tuple_element_types(types) || [] of Array(String)
+            element_types.clear if element_types.size < unpacked.expressions.size || unpacked.expressions.any?(Crystal::Splat)
             unpacked.expressions.each_with_index do |exp, sub_index|
               next unless sub_name = exp.as?(Crystal::Var).try(&.name)
               set_local_types(sub_name, element_types[sub_index]? || [] of String)
@@ -47,21 +59,16 @@ module Marmennill::Lightweight
         else
           names << param_name
           next if restricted
+          types = types.map { |type| @query.virtual_type_name(type, abstract_only: true) }
           set_local_types(param_name, types, index == 0 ? self_exact : nil)
         end
       end
       names
     end
 
-    private def tuple_block_inputs(types : Array(String)) : Array(Array(String))?
-      tuples = types.map { |type| TypeUtils.tuple_element_types(type) || return }
-      size = tuples.min_of?(&.size) || return
-      Array(Array(String)).new(size) { |i| tuples.flat_map(&.[i]).uniq }
-    end
-
     private def block_argument_types(node : Crystal::Call, object_types : Array(String)? = nil, selected_method : MethodInfo? = nil) : Array(Array(String))
       object_types = object_types || (node.obj.try { |object| infer_types(object) } || self_types[0])
-      object_types = normalized_types(object_types)
+      object_types = @query.receiver_arms(normalized_types(object_types))
 
       inputs = selected_block_inputs(node, object_types, selected_method)
       inputs.empty? ? fallback_block_inputs(node, object_types) : inputs
@@ -105,12 +112,18 @@ module Marmennill::Lightweight
     end
 
     private def selected_block_inputs(node : Crystal::Call, object_types : Array(String), selected_method : MethodInfo?) : Array(Array(String))
-      class_method = class_receiver?(node.obj)
+      object_types, class_method = TypeUtils.dispatch_receiver(object_types, class_receiver?(node.obj))
       inputs = [] of Array(String)
       object_types = ["::"] if !node.obj && object_types.empty?
-      object_types.each do |receiver|
+      implementations = contract_implementations(node) unless selected_method
+      object_types = implementations.map(&.[0]) if implementations
+      object_types.each_with_index do |receiver, i|
         selected = if selected_method
                      [selected_method]
+                   elsif implementations
+                     [implementations[i][1]]
+                   elsif object_types.size > 1
+                     [union_block_method(receiver, node, class_method) || return [[] of String]]
                    else
                      @query.applicable_block_methods(receiver, node, class_method: class_method) { |arg| infer_types(arg) }
                    end
@@ -120,12 +133,13 @@ module Marmennill::Lightweight
                               else
                                 contract_block_inputs(receiver, method, node)
                               end
-          types_by_position.each_with_index do |types, i|
-            if previous = inputs[i]?
-              inputs[i] = previous | types
-            else
-              inputs << types
-            end
+          next if receiver == "Nil" && node.name == "try" && types_by_position.empty?
+          return [[] of String] if (object_types.size > 1 || selected.size > 1) && types_by_position.empty?
+          next if types_by_position.empty?
+          if inputs.empty?
+            inputs.concat(types_by_position)
+          elsif !TypeUtils.merge_positions!(inputs, types_by_position)
+            return [[] of String]
           end
         end
       end

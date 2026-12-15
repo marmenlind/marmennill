@@ -72,20 +72,18 @@ module Marmennill::Lightweight
         return {hover, hover ? "resolved" : "unknown lightweight type '#{type_token}'"}
       end
 
-      if Resolver.instance_var_name?(token)
-        hover = hover_for_variable(token, start_index) { |inference| inference.types_for_instance_var(token) }
-        return {hover, hover ? "resolved" : "could not infer instance var '#{token}'"}
-      end
-
-      if Resolver.class_var_name?(token)
-        hover = hover_for_variable(token, start_index) { |inference| inference.types_for_class_var(token) }
-        return {hover, hover ? "resolved" : "could not infer class var '#{token}'"}
+      if Resolver.instance_var_name?(token) || Resolver.class_var_name?(token)
+        hover = hover_for_variable(token, start_index) { |inference| inference.field_types_at_cursor(token) }
+        return {hover, hover ? "resolved" : "could not infer field '#{token}'"}
       end
 
       if Resolver.local_name?(token)
-        hover = hover_for_variable(token, start_index) { |inference| inference.types_for(token, at_cursor: true) } ||
-                hover_for_method("self", token, start_index - 1) ||
-                hover_for_top_level_method(token)
+        hover = hover_for_variable(token, start_index) do |inference|
+          types = inference.local_at_cursor(token)
+          return {nil, "unresolved parameter '#{token}'"} if types && types.empty?
+          types || [] of String
+        end
+        hover ||= hover_for_method("self", token, start_index - 1) || hover_for_top_level_method(token)
         return {hover, hover ? "resolved" : "could not infer local or top-level method '#{token}'"}
       end
 
@@ -136,7 +134,7 @@ module Marmennill::Lightweight
 
     private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, @query, filename: @filename, read_source: @read_source)
-      effective_name = !method_name.ends_with?("=") && call.try(&.name) == "#{method_name}=" ? "#{method_name}=" : method_name
+      effective_name = Resolver.call_name(method_name, call)
       block_call = call && call.name == effective_name && (call.block || call.block_arg)
       type_names = ["::"] if call && call.name == effective_name && !call.obj && (call.global? || type_names.empty?)
       arm_results = [] of Array(String)
@@ -153,7 +151,11 @@ module Marmennill::Lightweight
                                 @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
                             end
                     if call && inference && call.name == effective_name
-                      inference.applicable_methods(found, type_name, call)
+                      if found.empty? && !class_method && call.obj
+                        @query.result_implementations(type_name, call, class_method: false) { |arg| inference.infer_types(arg) }.map(&.[1])
+                      else
+                        inference.applicable_methods(found, type_name, call)
+                      end
                     else
                       found
                     end
@@ -166,9 +168,6 @@ module Marmennill::Lightweight
             source_result = methods.size == 1 && method.return_type.nil?
             if specialize || single_target || source_result
               types = inference.call_site_return_types(method, call, type_name, @read_source, single_method: methods.size == 1, include_declared: single_target)
-              if types.empty? && source_result && method.abstract_def
-                types = dispatched_abstract_return_types(type_name, effective_name, class_method, call, inference)
-              end
               arm_results << types if single_target
               inferred_return = types.join(" | ") if (specialize || source_result) && !types.empty?
             end
@@ -178,30 +177,10 @@ module Marmennill::Lightweight
         {type_name, entries}
       end
       if arm_results.size > 1 && arm_results.size == type_names.size && arm_results.none?(&.empty?)
-        types = arm_results.flatten.uniq
+        types = arm_results.flatten.map { |name| display_type(name) }.uniq
         call_result = "#{method_name} : #{types.join(" | ")}" if types.size > 1
       end
       build_method_hover(matches, call_result) || SPECIAL_METHOD_HOVERS[method_name]?.try { |signature| build_hover([signature], nil) }
-    end
-
-    private def dispatched_abstract_return_types(type_name : String, method_name : String, class_method : Bool, call : Crystal::Call, inference : Inference) : Array(String)
-      dispatched = @query.dispatch_methods(type_name, method_name, class_method: class_method) do |candidates, owner|
-        inference.applicable_methods(candidates, owner, call)
-      end
-      return [] of String if dispatched.empty?
-      collected = [] of String
-      dispatched.group_by(&.owner).each do |owner, owner_methods|
-        owner_methods.each do |dm|
-          return [] of String if dm.abstract_def
-          dm_types = inference.method_return_types(dm, call, owner)
-          if dm_types.empty? && owner_methods.size == 1 && dm.return_type.nil?
-            dm_types = inference.source_call_return_types(dm, call, owner, @read_source)
-          end
-          return [] of String if dm_types.empty?
-          dm_types.each { |t| collected << t unless collected.includes?(t) }
-        end
-      end
-      collected
     end
 
     private class PathContext < Crystal::Visitor
@@ -209,6 +188,7 @@ module Marmennill::Lightweight
       getter value_position : Bool? = nil
       getter namespace : String? = nil
       getter fallback_namespace : String? = nil
+      getter free_vars : Array(String)? = nil
 
       def initialize(@line : Int32, @column : Int32)
         @in_type_args = 0
@@ -228,15 +208,17 @@ module Marmennill::Lightweight
             end
           end
           false
-        when Crystal::ClassDef
+        when Crystal::ClassDef, Crystal::ModuleDef
           return false if outside_line?(node)
-          with_type_args do
-            node.name.accept(self)
-            node.superclass.try &.accept(self)
+          with_type_args { node.name.accept(self) }
+          unless @found
+            enter_namespace(TypeUtils.generic_type_name(node)) do
+              with_type_args { node.superclass.try &.accept(self) } if node.is_a?(Crystal::ClassDef)
+              node.body.accept(self)
+            end
           end
-          enter_namespace(node.name.to_s) { node.body.accept(self) } unless @found
           false
-        when Crystal::ModuleDef, Crystal::LibDef
+        when Crystal::LibDef
           return false if outside_line?(node)
           with_type_args { node.name.accept(self) }
           enter_namespace(node.name.to_s) { node.body.accept(self) } unless @found
@@ -265,6 +247,8 @@ module Marmennill::Lightweight
           false
         when Crystal::Def
           return false if outside_line?(node)
+          saved_free_vars = @free_vars
+          @free_vars = node.free_vars
           with_type_args do
             node.receiver.try &.accept(self)
             node.return_type.try &.accept(self)
@@ -273,13 +257,10 @@ module Marmennill::Lightweight
           node.double_splat.try &.accept(self)
           node.block_arg.try &.accept(self)
           node.body.accept(self)
+          @free_vars = saved_free_vars unless @found
           false
         when Crystal::Macro
           !outside_line?(node)
-        when Crystal::Rescue
-          with_type_args { node.types.try &.each &.accept(self) }
-          node.body.accept(self)
-          false
         when Crystal::Generic
           node.name.accept(self)
           with_type_args do
@@ -391,7 +372,7 @@ module Marmennill::Lightweight
         qualified = if name.starts_with?("::")
                       name.lchop("::")
                     elsif parent = @namespace_stack.last?
-                      "#{parent}::#{name}"
+                      "#{TypeUtils.lexical_namespace(parent)}::#{name}"
                     else
                       name
                     end
@@ -436,8 +417,8 @@ module Marmennill::Lightweight
     end
 
     private def hover_for_type(type_name : String, start_index : Int32, end_index : Int32, line : String) : LSP::Hover?
-      namespace, ast_value_position = type_path_context(start_index + 1)
-      resolved = @query.resolve_type_name(type_name, namespace: namespace)
+      namespace, ast_value_position, free_vars = type_path_context(start_index + 1)
+      resolved = @query.resolve_type_name(type_name, namespace: namespace, free_vars: free_vars)
       return unless resolved
 
       type = @query.find_type(resolved)
@@ -456,15 +437,15 @@ module Marmennill::Lightweight
       build_hover([label], doc)
     end
 
-    private def type_path_context(column : Int32) : {String?, Bool?}
+    private def type_path_context(column : Int32) : {String?, Bool?, Array(String)?}
       parser = Crystal::Parser.new(@source)
       parser.wants_doc = false
       ast = parser.parse
       finder = PathContext.new(@line_number + 1, column)
       ast.accept(finder)
-      {finder.found? ? finder.namespace : finder.fallback_namespace, finder.value_position}
+      {finder.found? ? finder.namespace : finder.fallback_namespace, finder.value_position, finder.free_vars}
     rescue Crystal::SyntaxException
-      {nil, nil}
+      {nil, nil, nil}
     end
 
     private def render_type_hover(
@@ -597,7 +578,9 @@ module Marmennill::Lightweight
       type_names, class_method = inference.self_types
       return if type_names.empty?
 
-      label = class_method ? "self : #{type_names.uniq.join(" | ")}.class" : "self : #{type_names.uniq.join(" | ")}"
+      type_names = type_names.map { |name| @query.virtual_type_name(name, abstract_only: true) } unless class_method
+      names = type_names.map { |name| display_type(name) }.uniq.join(" | ")
+      label = class_method ? "self : #{names}.class" : "self : #{names}"
       doc = type_names.size == 1 ? @query.find_type(type_names.first).try(&.doc) : nil
       build_hover([label], doc)
     end
@@ -608,8 +591,11 @@ module Marmennill::Lightweight
       type_names = yield inference
       return if type_names.empty?
 
-      doc = type_names.size == 1 ? @query.find_type(type_names.first).try(&.doc) : nil
-      build_hover(["#{name} : #{type_names.uniq.join(" | ")}"], doc)
+      if type_names.size == 1 && !inference.type_parameter?(type_names.first)
+        doc = @query.find_type(type_names.first).try(&.doc)
+      end
+      names = type_names.map { |type| display_type(type) }.uniq
+      build_hover(["#{name} : #{names.join(" | ")}"], doc)
     end
 
     private def hover_for_top_level_method(method_name : String) : LSP::Hover?
@@ -652,7 +638,7 @@ module Marmennill::Lightweight
         prefix = arg.splat ? "*" : ""
         label = arg.external_name ? "#{arg.external_name} #{arg.name}" : arg.name
         if restriction = arg.restriction
-          "#{prefix}#{label} : #{restriction}"
+          "#{prefix}#{label} : #{display_type(restriction)}"
         else
           "#{prefix}#{label}"
         end
@@ -660,7 +646,7 @@ module Marmennill::Lightweight
 
       String.build do |str|
         if include_owner
-          str << (method.original_owner || method.owner)
+          str << display_type(method.original_owner || method.owner)
           str << (method.class_method ? "." : "#")
         end
 
@@ -673,7 +659,8 @@ module Marmennill::Lightweight
           qualified_return = TypeUtils.expand_type_names(return_type).map do |part|
             next receiver_type if receiver_type && part == "self"
             resolved = @query.resolve_type_name_deep(part, namespace, method.free_vars, preserve_root: true)
-            method.generated_new ? resolved : @query.virtual_type_name(resolved, abstract_only: true)
+            next resolved if method.generated_new || @query.type_parameter?(resolved, namespace, method.free_vars)
+            @query.virtual_type_name(resolved, abstract_only: true)
           end.join(" | ")
           str << " : #{format_return_type(qualified_return)}"
         end
@@ -681,7 +668,24 @@ module Marmennill::Lightweight
     end
 
     private def format_return_type(return_type : String) : String
-      TypeUtils.split_top_level(return_type, '|').map { |part| part.lchop("::") }.join(" | ")
+      TypeUtils.split_top_level(return_type, '|').map { |part| display_type(part.lchop("::")) }.uniq.join(" | ")
+    end
+
+    private def display_type(name : String) : String
+      return name unless name.includes?('+') && (open = name.byte_index('(')) && open > 0
+      plain = name.rchop(".class").rchop('+')
+      return name unless TypeUtils.simple_generic_suffix?(plain, open)
+      base, _, contents = plain.partition('(')
+      args = TypeUtils.split_top_level(contents.rchop(')'), ',')
+      rendered = args.join(", ") do |arg|
+        parts = TypeUtils.split_top_level(arg, '|')
+        if parts.size == 1
+          display_type(TypeUtils.lookup_name(arg))
+        else
+          parts.join(" | ") { |part| display_type(part) }
+        end
+      end
+      "#{base}(#{rendered})#{name.lchop(plain)}"
     end
   end
 end

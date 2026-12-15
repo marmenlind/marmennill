@@ -1,4 +1,9 @@
 module LSP
+  struct ServerCapabilities
+    @[JSON::Field(key: "inlayHintProvider")]
+    property inlay_hint_provider : Bool?
+  end
+
   struct ReferenceContext
     include Initializer
     include JSON::Serializable
@@ -29,7 +34,7 @@ module LSP
 
   # Reopen LSP::RequestMessage(Result) because lib/lsp's json_discriminator
   # expands statically at load time. Peek "method" from raw JSON to construct
-  # ReferencesRequest and TypeDefinitionRequest cleanly without modifying lib/lsp/.
+  # additional request types without modifying lib/lsp/.
   module TrackedRequest
   end
 
@@ -49,6 +54,10 @@ module LSP
       end
 
       case method_name
+      when "textDocument/codeAction"
+        CodeActionRequest.from_json(raw)
+      when "textDocument/inlayHint"
+        InlayHintRequest.from_json(raw)
       when "textDocument/references"
         ReferencesRequest.from_json(raw)
       when "textDocument/typeDefinition"
@@ -61,6 +70,14 @@ module LSP
 end
 
 module LSP
+  # Server#on_exception rescues ::Exception, bypassing the shard's narrower overload.
+  struct ResponseError
+    def initialize(e : ::Exception)
+      previous_def
+      @code, @data = e.code.value, nil if e.is_a?(LSP::Exception)
+    end
+  end
+
   struct ResponseMessage(Result)
     def to_json(json : ::JSON::Builder)
       json.object do

@@ -6,6 +6,7 @@ require "./document_facts"
 require "./type_evidence"
 require "./query"
 require "./resolver"
+require "./occurrences"
 
 module Marmennill::Lightweight
   class TypeDefinition
@@ -125,11 +126,17 @@ module Marmennill::Lightweight
       end
 
       # Instance var or class var
-      if Resolver.instance_var_name?(token) || Resolver.class_var_name?(token)
+      class_var = Resolver.class_var_name?(token)
+      if class_var || Resolver.instance_var_name?(token)
         if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
-          type_names = Resolver.class_var_name?(token) ? inference.types_for_class_var(token) : inference.types_for_instance_var(token)
+          type_names = inference.field_types_at_cursor(token)
+          if class_var
+            namespace = inference.current_type_name
+          else
+            type_names = type_names.reject { |type| inference.type_parameter?(type) }
+          end
           unless type_names.empty?
-            locs = locations_for_type_names(type_names, query, namespace: inference.current_type_name, expand_aliases: true)
+            locs = locations_for_type_names(type_names, query, namespace: namespace)
             return {locs, locs ? "resolved ivar typeDefinition" : "no ivar type declarations"}
           end
         end
@@ -139,9 +146,12 @@ module Marmennill::Lightweight
       # Local, parameter, self-call, or top-level call
       if Resolver.local_name?(token)
         if inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
-          local_types = inference.types_for(token, at_cursor: true)
-          unless local_types.empty?
-            locs = locations_for_type_names(local_types, query, namespace: inference.current_type_name, expand_aliases: true)
+          if local_types = inference.local_at_cursor(token)
+            if local_types.empty?
+              return {nil, "unresolved parameter"} unless Occurrences.positional_rest_at?(inference.current_def, token, @line_number + 1, start_index + 1)
+              local_types = ["::Tuple"]
+            end
+            locs = locations_for_type_names(local_types, query, namespace: inference.current_type_name, free_vars: inference.current_def.try(&.free_vars))
             return {locs, locs ? "resolved local typeDefinition" : "no local type declarations"}
           end
         end
@@ -162,7 +172,7 @@ module Marmennill::Lightweight
     private def resolve_type_or_constant(type_token : String, start_index : Int32, query : Query) : {Array(LSP::Location)?, String}
       inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, read_source: @read_source)
       namespace = inference.try(&.current_type_name)
-      resolved = query.resolve_type_name(type_token, namespace: namespace)
+      resolved = query.resolve_type_name(type_token, namespace: namespace, free_vars: inference.try(&.current_def).try(&.free_vars))
       return {nil, "unknown type '#{type_token}'"} unless resolved
 
       type_info = query.find_type(resolved)
@@ -197,9 +207,15 @@ module Marmennill::Lightweight
 
     private def locations_for_method_return(receiver : String, method_name : String, analysis_column : Int32, query : Query) : Array(LSP::Location)?
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query, filename: @filename, read_source: @read_source)
+      method_name = Resolver.call_name(method_name, call)
       block_call = call && call.name == method_name && (call.block || call.block_arg)
       type_names = ["::"] if call && call.name == method_name && !call.obj && (call.global? || type_names.empty?)
       return nil if type_names.empty?
+
+      if block_call && call && inference && type_names.size > 1
+        types = inference.union_block_return_types(type_names, call, class_method)
+        return locations_for_type_names(types, query, namespace: inference.current_type_name, expand_aliases: true)
+      end
 
       collected = [] of String
       exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, method_name, call, inference, query)
@@ -212,6 +228,13 @@ module Marmennill::Lightweight
                     found = query.top_level_methods.select { |m| m.name == method_name }
                     call && inference && call.name == method_name ? inference.applicable_methods(found, type_name, call) : found
                   else
+                    if call && inference && call.name == method_name && query.abstract_or_module?(type_name)
+                      declarations = query.methods_named(type_name, method_name, class_method: class_method).select(&.accepts?(call))
+                      if declarations.size == 1 && declarations.first.abstract_def && declarations.first.return_type.nil?
+                        collect_method_return_types(collected, declarations, type_name, call, inference, query)
+                        next
+                      end
+                    end
                     virtual = !exact_types.includes?(type_name)
                     found = query.dispatch_methods(
                       type_name,
@@ -229,7 +252,10 @@ module Marmennill::Lightweight
                   end
 
         active_call = call if call && call.name == method_name
-        collect_method_return_types(collected, methods, type_name, active_call, inference, query, include_untyped_new: true)
+        arm = [] of String
+        collect_method_return_types(arm, methods, type_name, active_call, inference, query, include_untyped_new: true)
+        return if arm.empty?
+        collected |= arm
       end
 
       return nil if collected.empty?
@@ -263,6 +289,7 @@ module Marmennill::Lightweight
           ns = method.original_owner || method.owner
           TypeUtils.expand_type_names(return_type).each do |part|
             resolved_part = part == "self" ? receiver_type : query.resolve_type_name_deep(part, ns, method.free_vars, preserve_root: true)
+            next if query.type_parameter?(resolved_part, ns, method.free_vars)
             collected << resolved_part unless collected.includes?(resolved_part)
           end
         end
@@ -297,12 +324,13 @@ module Marmennill::Lightweight
       *,
       namespace : String? = nil,
       expand_aliases : Bool = true,
+      free_vars : Array(String)? = nil,
     ) : Array(LSP::Location)?
       arms = [] of String
       visited_aliases = Set(String).new
 
       raw_names.each do |raw|
-        collect_expanded_arms(raw, query, namespace, expand_aliases, visited_aliases, arms)
+        collect_expanded_arms(raw, query, namespace, expand_aliases, visited_aliases, arms, free_vars)
       end
       return nil if arms.empty?
 
@@ -313,9 +341,8 @@ module Marmennill::Lightweight
       seen_keys = Set({String, Int32, Int32, Int32, Int32}).new
       lines_cache = {} of String => Array(String)
 
-      type_params = generic_type_params(namespace)
       target_arms.each do |arm|
-        next if arm.empty? || arm == "Void" || arm == "NoReturn" || arm == "_" || type_params.includes?(arm)
+        next if arm.empty? || arm == "Void" || arm == "NoReturn" || arm == "_"
         resolved = query.resolve_type_name(arm, namespace: namespace) || arm.lchop("::")
         if (type_info = query.find_type(resolved)) && !type_info.kind.constant?
           append_type_locations(resolved, type_info, query, locations, seen_keys, lines_cache)
@@ -336,6 +363,7 @@ module Marmennill::Lightweight
       expand_aliases : Bool,
       visited_aliases : Set(String),
       out_arms : Array(String),
+      free_vars : Array(String)? = nil,
     ) : Nil
       TypeUtils.split_top_level(raw.strip, '|').each do |part|
         item = part.strip
@@ -344,11 +372,10 @@ module Marmennill::Lightweight
           item = item.rchop('?')
           out_arms << "Nil" unless out_arms.includes?("Nil")
         end
-        item = item.rchop('+') if item.ends_with?('+')
-        item = item.rchop(".class") if item.ends_with?(".class")
+        item = TypeUtils.lookup_name(item).rchop(".class")
         item = item.rchop(":Module") if item.ends_with?(":Module")
         item = item.strip
-        next if item.empty?
+        next if item.empty? || query.type_parameter?(item, namespace, free_vars)
 
         if expand_aliases
           resolved = query.resolve_type_name(item, namespace: namespace)
@@ -412,21 +439,6 @@ module Marmennill::Lightweight
         next unless seen_keys.add?(key)
         locations << loc
       end
-    end
-
-    private def generic_type_params(namespace : String?) : Set(String)
-      params = Set(String).new
-      return params unless namespace
-      if idx = namespace.index('(')
-        if ridx = namespace.rindex(')')
-          inner = namespace[(idx + 1)...ridx]
-          inner.split(',').each do |part|
-            p = part.strip.lchop('*').strip
-            params << p unless p.empty?
-          end
-        end
-      end
-      params
     end
 
     private def literal_type_for_token(token : String, char_col : Int32) : String?

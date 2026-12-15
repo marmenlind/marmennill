@@ -120,7 +120,78 @@ private def wait_for_workspace_notification(& : -> Bool)
   end
 end
 
+private def apply_formatting(source : String, from : {Int32, Int32}? = nil, to : {Int32, Int32}? = nil)
+  server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+  controller = Marmennill::Controller.new(server, start: false)
+  controller.on_init(LSP::InitializeParams.new(capabilities: LSP::ClientCapabilities.new))
+  uri = URI.parse("untitled:format.cr")
+  document = Marmennill::TextDocument.new(uri, nil, source)
+  controller.workspace.opened_documents[uri.to_s] = document
+  identifier = LSP::TextDocumentIdentifier.new(uri: uri.to_s)
+  options = LSP::FormattingOptions.new(tab_size: 2, insert_spaces: true)
+  request = if from && to
+              range = LSP::Range.new(
+                start: LSP::Position.new(line: from[0], character: from[1]),
+                end: LSP::Position.new(line: to[0], character: to[1]),
+              )
+              params = LSP::DocumentRangeFormattingParams.new(text_document: identifier, options: options, range: range)
+              LSP::DocumentRangeFormattingRequest.new(id: 1, params: params)
+            else
+              params = LSP::DocumentFormattingParams.new(text_document: identifier, options: options)
+              LSP::DocumentFormattingRequest.new(id: 1, params: params)
+            end
+  edits = controller.on_request(request).as(Array(LSP::TextEdit))
+  edits.size.should eq(1)
+  document.contents.should eq(source)
+  edit = edits.first
+  if from && to
+    {edit.range.start.line, edit.range.start.character}.should eq(from)
+    {edit.range.end.line, edit.range.end.character}.should eq(to)
+  end
+  document.update_contents([{edit.new_text, edit.range}])
+  document.contents
+ensure
+  controller.try(&.on_shutdown)
+end
+
 describe Marmennill::Workspace do
+  it "formats multiple lines once and excludes the line at a column-zero endpoint" do
+    source = "first=0\na=1\nb=2\nlast=3\n"
+    apply_formatting(source, {1, 0}, {3, 0}).should eq("first=0\na = 1\nb = 2\nlast=3\n")
+  end
+
+  it "formats a partial line between UTF-16 columns without splitting the suffix" do
+    source = "\"😀\"; a=1; b=2\n"
+    apply_formatting(source, {0, 6}, {0, 9}).should eq("\"😀\"; a = 1; b=2\n")
+  end
+
+  it "preserves both partial lines around a multiline selection" do
+    source = "head=0; a=1\nb=\"😀\"; tail=3\r\n"
+    apply_formatting(source, {0, 8}, {1, 6}).should eq("head=0; a = 1\nb = \"😀\"; tail=3\r\n")
+  end
+
+  it "keeps line breaks separating the selection from adjacent statements" do
+    source = "a=1\nb=2\n  c=3\n"
+    apply_formatting(source, {0, 3}, {2, 2}).should eq("a=1\nb = 2\n  c=3\n")
+    apply_formatting(source, {0, 3}, {1, 0}).should eq(source)
+  end
+
+  it "leaves empty selections unchanged" do
+    source = "a=1\nb=2\n"
+    apply_formatting(source, {1, 0}, {1, 0}).should eq(source)
+    apply_formatting(source, {0, 2}, {0, 2}).should eq(source)
+    apply_formatting("", {0, 0}, {0, 0}).should eq("")
+  end
+
+  it "formats through EOF with and without a selected final newline" do
+    apply_formatting("a=1\nb=2\n", {1, 0}, {2, 0}).should eq("a=1\nb = 2\n")
+    apply_formatting("a=1\nb=2", {1, 0}, {1, 3}).should eq("a=1\nb = 2")
+  end
+
+  it "still adds the final newline for whole-document formatting" do
+    apply_formatting("a=1\nb=2").should eq("a = 1\nb = 2\n")
+  end
+
   it "suppresses semantic hover inside comments and string literals while preserving interpolation hover" do
     comment_start = 35.chr
     source = <<-CRYSTAL
@@ -595,6 +666,7 @@ describe Marmennill::Workspace do
       catalog.describe(1, label: :custom)
       catalog.check(false)
       catalog.unresolved(false)
+      catalog.truly_unresolved(false)
       catalog.forward { |item| item }
       CRYSTAL
     provider = <<-CRYSTAL
@@ -627,6 +699,10 @@ describe Marmennill::Workspace do
           external_result unless available
         end
 
+        def truly_unresolved(available : Bool)
+          UnknownExternalSource.fetch unless available
+        end
+
         private def external_result
           case @item
           when ""
@@ -657,8 +733,9 @@ describe Marmennill::Workspace do
       hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: String, stats: NamedTuple(counts: UInt64, pending: UInt64))")
       hover_at.call(4).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: Symbol, stats: NamedTuple(counts: UInt64, pending: UInt64))")
       hover_at.call(5).should eq("Catalog(String)#check(available : Bool) : Nil")
-      hover_at.call(6).should eq("Catalog(String)#unresolved(available : Bool)")
-      hover_at.call(7).should eq("Catalog(String)#forward() : NamedTuple(original: String, mapped: String)")
+      hover_at.call(6).should eq("Catalog(String)#unresolved(available : Bool) : Int32 | Nil")
+      hover_at.call(7).should eq("Catalog(String)#truly_unresolved(available : Bool)")
+      hover_at.call(8).should eq("Catalog(String)#forward() : NamedTuple(original: String, mapped: String)")
       targets = workspace.definitions(server, uri, LSP::Position.new(line: 3, character: "catalog.".size)).as(Array(LSP::Location))
       targets.map { |target| {target.uri, target.range.start.line} }.should eq([{provider_uri, 4}])
 
@@ -1668,6 +1745,7 @@ describe Marmennill::Workspace do
           shared_methods.includes?(inner).should eq(second_visit)
         end
 
+        shared.call.should eq(expected)
         workspace.recalculate_dependencies(server, workspace.projects.first)
         2.times { shared.call.should eq(expected) }
         check_members.call("inner_member")

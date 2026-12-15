@@ -1192,6 +1192,101 @@ describe Marmennill::Lightweight::Completion do
     foos.map(&.detail).compact.sort.should contain("Overloads#foo(x) : String")
   end
 
+  it "ranks named receiver methods before operators and keeps distinct inherited overloads" do
+    source = <<-CRYSTAL
+      class CollectionBase
+        def active?; end
+        def fetch; end
+        def fetch(key); end
+        def ==(other); end
+        def [](key : String); end
+        def []?(key : String); end
+      end
+
+      class Indexed < CollectionBase
+        def [](index : Int32); end
+        def reset!; end
+        def title=(name); end
+      end
+
+      class Other < CollectionBase; end
+
+      def demo(entry : Indexed | Other)
+        entry.[](0)
+      end
+    CRYSTAL
+
+    query = build_syntax_query(source)
+    row = source.lines.index!(&.includes?("entry."))
+    line = source.lines[row]
+    cursor = line.index!('.') + 1
+    compiled = compiled_receivers(["Indexed", "Other"], exact: true)
+
+    [nil, compiled].each do |sites|
+      context = Marmennill::CompletionContext.detect(line, cursor, nil).not_nil!
+      items = Marmennill::Lightweight::Completion.complete_and_reason(source, row, context, query, compiled: sites).first.not_nil!
+      ordered = items.sort_by { |item| item.sort_text || item.label }
+      ordered.map(&.insert_text).should eq(["reset!", "title=", "active?", "fetch", "fetch", "[]", "==", "[]", "[]?"])
+      ordered.select(&.insert_text.==("[]")).map(&.detail).should eq(["Indexed#[](index : Int32)", "CollectionBase#[](key : String)"])
+
+      prefix = Marmennill::CompletionContext.detect(line, cursor + 1, nil).not_nil!
+      matches = Marmennill::Lightweight::Completion.complete_and_reason(source, row, prefix, query, compiled: sites).first.not_nil!
+      matches.sort_by { |item| item.sort_text || item.label }.map(&.insert_text).should eq(["[]", "[]", "[]?"])
+      edit = matches.first.text_edit.not_nil!
+      edit.range.start.character.should eq(cursor)
+      edit.range.end.character.should eq(cursor + 2)
+    end
+  end
+
+  it "ranks subtype suggestions last within each group and excludes them for exact receivers" do
+    source = <<-CRYSTAL
+      module Crystal
+        class ASTNode
+          def location; end
+          def [](index); end
+        end
+        class Call < ASTNode
+          def args; end
+          def ==(other); end
+        end
+      end
+
+      def demo(node : Crystal::ASTNode)
+        node.location
+      end
+    CRYSTAL
+
+    query = build_syntax_query(source)
+    row = source.lines.index!(&.includes?("node."))
+    line = source.lines[row]
+    context = Marmennill::CompletionContext.detect(line, line.index!('.') + 1, nil).not_nil!
+    [false, true].each do |exact|
+      compiled = compiled_receivers(["Crystal::ASTNode"], exact: exact)
+      items = Marmennill::Lightweight::Completion.complete_and_reason(source, row, context, query, compiled: compiled).first.not_nil!
+      ordered = items.sort_by { |item| item.sort_text || item.label }
+      expected = exact ? ["location", "[]"] : ["location", "args", "[]", "=="]
+      ordered.map(&.insert_text).should eq(expected)
+    end
+  end
+
+  it "completes equality operators after an unfinished equals sign" do
+    source = <<-CRYSTAL
+      class Key
+        def ==(other); end
+        def ===(other); end
+        def hash; end
+      end
+      key = Key.new
+      key.=
+    CRYSTAL
+    row = source.lines.size - 1
+    line = source.lines[row]
+    context = Marmennill::CompletionContext.detect(line, line.size, nil).not_nil!
+    fixed = Marmennill::BrokenSourceFixer.fix(source, cursor_line: row, cursor_dot: context.analysis_column)
+    items = Marmennill::Lightweight::Completion.complete(fixed, row, context, build_syntax_query(fixed)).not_nil!
+    items.map(&.insert_text).compact.sort.should eq(["==", "==="])
+  end
+
   it "completes ivar names after a bare sigil" do
     source = <<-CRYSTAL
       class Foo
@@ -1810,4 +1905,13 @@ describe Marmennill::Lightweight::Completion do
     items = Marmennill::Lightweight::Completion.complete(source + "\n\"unfinished", line_number, context, query).not_nil!
     items.map(&.insert_text).compact.sort.should eq(["@@local_count", "@@local_limit"])
   end
+end
+
+private def compiled_receivers(names : Array(String), *, exact : Bool)
+  receivers = names.map do |name|
+    Marmennill::Lightweight::CompiledSiteIndex::Receiver.new(name, false, exact)
+  end
+  Marmennill::Lightweight::CompiledSiteIndex::Context.new(
+    receivers, {} of String => Array(String), [] of Marmennill::Lightweight::CompiledSiteIndex::Receiver,
+  )
 end

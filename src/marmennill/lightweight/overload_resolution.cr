@@ -2,7 +2,10 @@ module Marmennill::Lightweight
   class MethodInfo
     def accepts?(call : Crystal::Call) : Bool
       return false unless yields == !!(call.block || call.block_arg)
-      return true if call.args.any? { |arg| arg.is_a?(Crystal::Splat) || arg.is_a?(Crystal::DoubleSplat) }
+      if call.args.any? { |arg| arg.is_a?(Crystal::Splat | Crystal::DoubleSplat) }
+        return true if double_splat
+        return !call.named_args.try(&.any? { |actual| args.none? { |arg| !arg.splat && arg.keyword == actual.name } })
+      end
       splat = args.index(&.splat)
       count = call.args.size
       limit = splat || args.size
@@ -37,6 +40,10 @@ module Marmennill::Lightweight
       end
     end
 
+    def returns_argument? : Bool
+      !!returned_arg && (return_type.nil? || origin.accessor?)
+    end
+
     def returned_argument(call : Crystal::Call) : Crystal::ASTNode?
       return unless param = returned_arg
       call.named_args.try &.each do |arg|
@@ -51,6 +58,26 @@ module Marmennill::Lightweight
   end
 
   class Query
+    MAX_ARGUMENT_COMBINATIONS = 64
+
+    def accepts_argument_types?(method : MethodInfo, receiver : String, restriction : String, types : Array(String)) : Bool
+      types.all? { |type| arg_specificity(type, type_hierarchy_depths(type), method, receiver, restriction, strict: true) }
+    end
+
+    def accepts_call_arguments?(method : MethodInfo, receiver : String, call : Crystal::Call, & : Crystal::ASTNode -> Array(String)) : Bool
+      call.args.each_with_index do |arg, i|
+        next unless restriction = method.argument_for(i, nil).try(&.restriction)
+        types = yield arg
+        return false if types.empty? || !accepts_argument_types?(method, receiver, restriction, types)
+      end
+      call.named_args.try &.each do |arg|
+        next unless restriction = method.argument_for(0, arg.name).try(&.restriction)
+        types = yield arg.value
+        return false if types.empty? || !accepts_argument_types?(method, receiver, restriction, types)
+      end
+      true
+    end
+
     def match_super(receiver : String, name : String, class_method : Bool, call : Crystal::Call, &infer : Crystal::ASTNode -> Array(String)) : MethodInfo?
       matches = match_receiver_methods(receiver, call, class_method: class_method, super_name: name, &infer)
       matches.first if matches.size == 1
@@ -151,7 +178,7 @@ module Marmennill::Lightweight
 
       combinations = 1
       domains.each do |types|
-        return viable if types.size > 64 // combinations
+        return viable if types.size > MAX_ARGUMENT_COMBINATIONS // combinations
         combinations *= types.size
       end
       selected = [] of MethodInfo

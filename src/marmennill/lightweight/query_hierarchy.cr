@@ -49,17 +49,18 @@ module Marmennill::Lightweight
       type_hierarchy_depths(candidate).has_key?(ancestor)
     end
 
-    def virtual_type_name(type_name : String, *, abstract_only : Bool = false) : String
-      return type_name if type_name.ends_with?('+')
-      name = type_name.lchop("::")
+    def virtual_type_name(type_name : String, *, abstract_only : Bool = false, require_subclass : Bool = false) : String
+      instance = type_name.rchop(".class")
+      return type_name if instance.ends_with?('+')
+      name = instance.lchop("::")
       info = find_type_info(name)
-      return type_name unless info && info.kind.class? && (!abstract_only || info.abstract_type)
+      return type_name unless info && (!abstract_only || info.abstract_type)
+      return type_name unless info.kind.class? || (info.kind.struct? && info.abstract_type)
 
-      if direct_subtypes_for(name).try(&.any? { |subclass| !@overlay || reference_type_name(subclass) })
-        "#{type_name}+"
-      else
-        type_name
+      if require_subclass || !info.abstract_type || info.kind.struct?
+        return type_name unless direct_subtypes_for(name).try(&.any? { |subclass| !@overlay || reference_type_name(subclass) })
       end
+      instance == type_name ? "#{instance}+" : "#{instance}+.class"
     end
 
     def rescue_binding_types(types : Array(String)) : Array(String)
@@ -89,7 +90,7 @@ module Marmennill::Lightweight
 
     private def direct_subtypes_for(type_name : String) : Array(String)?
       base = type_name.partition('(').first
-      candidates = reverse_parents.subtypes[base]?
+      candidates = hierarchy.subtypes[base]?
       return candidates unless candidates && type_name.includes?('(')
 
       candidates.select { |sub| compatible_generic_subtype?(sub, type_name, base) }
@@ -98,7 +99,7 @@ module Marmennill::Lightweight
     private def compatible_generic_subtype?(sub_name : String, target_type : String, base : String) : Bool
       sub_params = enclosing_generic_params(sub_name)
       parents, explicit_count = parent_types_with_explicit_count(sub_name)
-      known_bases = known_type_bases
+      known_bases = hierarchy.bases
       explicit_count.times do |i|
         resolved = resolve_indexed_parent_name(parents[i], sub_name, known_bases)
         next unless resolved.partition('(').first == base
@@ -124,7 +125,7 @@ module Marmennill::Lightweight
         end
       end
 
-      parents = reverse_parents
+      parents = hierarchy
       while current = queue.shift?
         alias_children = include_aliases ? parents.aliases[current]? : nil
         {parents.subtypes[current]?, alias_children}.each do |children|

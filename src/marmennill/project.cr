@@ -14,6 +14,8 @@ class Marmennill::Project
   # The project root filesystem uri.
   getter root_uri : URI
   @snapshot : Lightweight::ProjectSnapshot?
+  @snapshot_configuration : Configuration?
+  @snapshot_macro_env : Hash(String, String?)?
   @warm_stale = false
   @lock = Mutex.new(:reentrant)
   @epoch = 0_u64
@@ -71,8 +73,22 @@ class Marmennill::Project
   end
 
   def current_snapshot?(snapshot : Lightweight::ProjectSnapshot) : Bool
+    @lock.synchronize { !@warm_stale && installed?(snapshot) }
+  end
+
+  private def installed?(snapshot)
+    @snapshot.same?(snapshot) && snapshot.generation.epoch == @epoch
+  end
+
+  def editor_snapshot?(snapshot : Lightweight::ProjectSnapshot, external : Hash(String, String)? = nil, &) : Bool
+    return false if snapshot.changed_inputs(external)
+    return false unless yield
+    config = configuration
+    return false unless config.entry_point && config == read_configuration && snapshot.inputs_match?(config.lib_path)
     @lock.synchronize do
-      !@warm_stale && @snapshot.same?(snapshot) && snapshot.generation.epoch == @epoch
+      return false unless env = @snapshot_macro_env
+      installed?(snapshot) && @configuration == config && @snapshot_configuration == config &&
+        @dependencies == snapshot.dependencies && env.all? { |key, value| ENV[key]? == value }
     end
   end
 
@@ -127,11 +143,13 @@ class Marmennill::Project
     @lock.synchronize { yield }
   end
 
-  def install_snapshot(snapshot : Lightweight::ProjectSnapshot, expected_epoch : UInt64, *, warm_stale : Bool = false) : Bool
+  def install_snapshot(snapshot : Lightweight::ProjectSnapshot, expected_epoch : UInt64, *, warm_stale : Bool = false,
+                       macro_env : Hash(String, String?)? = {} of String => String?) : Bool
     @lock.synchronize do
       generation = snapshot.generation
       return false unless @epoch == expected_epoch && generation.epoch == expected_epoch
       return false unless generation == snapshot.detached_snapshot.generation
+      return false unless generation.compiler_version == Crystal::VERSION
       return false unless generation.flags == flags
       if entry = entry_point?
         return false unless generation.target == Utils.uri_to_path(entry)
@@ -151,11 +169,14 @@ class Marmennill::Project
           @startup_files = nil
         end
       end
+      @member_cache = nil
       @dependencies = dependencies
       @require_graph = graph
       @reference_index.load_edges(snapshot.compiled_edges)
       @compile_fingerprint = nil
       @warm_stale = warm_stale
+      @snapshot_configuration = configuration
+      @snapshot_macro_env = macro_env.try(&.dup)
       @snapshot = snapshot
       true
     end
@@ -240,8 +261,12 @@ class Marmennill::Project
       return false unless entry = entry_point
       return false if path && !digests.has_key?(path)
       return false unless digests.has_key?(Utils.uri_to_path(entry))
-      return false unless @macro_env.all? { |key, value| ENV[key]? == value }
+      return false unless macro_inputs_match?
+      inputs_current?(path, contents)
+    end
 
+    def macro_inputs_match? : Bool
+      return false unless @macro_env.all? { |key, value| ENV[key]? == value }
       if version = @gc_version_probe
         output = IO::Memory.new
         status = Process.run("pkg-config", ["bdw-gc", "--silence-errors", "--modversion"], output: output)
@@ -249,7 +274,7 @@ class Marmennill::Project
         return false unless (status.success? ? output.to_s : "0.0.0") == version
       end
 
-      inputs_current?(path, contents)
+      true
     rescue IO::Error
       false
     end
@@ -365,21 +390,30 @@ class Marmennill::Project
 
   def member_body(definition, file, owner, changes, prelude)
     return unless site = Lightweight::MethodSite.for(definition, file)
-    return @lock.synchronize { @startup_members.try(&.[site]?) } if changes.empty?
+    if changes.empty? && (prepared = @lock.synchronize { @startup_members })
+      return prepared[site]?
+    end
+    member_bindings(changes, prelude, file).try(&.for(definition, file, owner))
+  end
+
+  def member_bindings(changes, prelude, file : String? = nil)
     return unless snapshot = source_snapshot
-    return unless snapshot.members.files.has_key?(file) || changes.has_key?(file)
+    return if file && !snapshot.members.files.has_key?(file) && !changes.has_key?(file)
     cached = @member_cache
     unless cached && cached[0] == changes && cached[1].same?(prelude) && cached[3].same?(snapshot.index)
       cached = @member_cache = {changes, prelude, member_context(snapshot, changes, prelude), snapshot.index}
     end
-    cached[2].try(&.for(definition, file, owner))
+    cached[2]
   end
 
-  def sources_calling(file : String, method : String, changes : Hash(String, String), prelude_imports : Hash(String, Array(String))?) : Hash(String, String)
-    callers = changes.dup
+  def sources_calling(file : String, method : String, changes : Hash(String, String), prelude_imports : Hash(String, Array(String))?, edited : Lightweight::MemberSources? = nil) : Hash(String, String)
+    callers = changes.select do |path, source|
+      data = edited.try(&.files[path]?)
+      !data || data.source != source || data.calls.includes?(method) || (method == "initialize" && data.calls.includes?("new"))
+    end
     if snapshot = source_snapshot
       snapshot.members.files.each do |path, data|
-        callers[path] ||= data.source if data.calls.includes?(method)
+        callers[path] = data.source if data.calls.includes?(method) && !changes.has_key?(path)
       end
     end
     callers.delete(file)
@@ -415,7 +449,7 @@ class Marmennill::Project
     root = Utils.directory_prefix(root_path)
     return if required.any? { |file| file.starts_with?(root) && !members.files.has_key?(file) }
     overlay = Lightweight::Index.merge(indexes) unless indexes.empty?
-    query = Lightweight::Query.new(snapshot.index, overlay: overlay, secondary: prelude)
+    query = Lightweight::Query.new(snapshot.index, overlay: overlay, secondary: prelude, replaced_files: overlay.try(&.source_files))
     Lightweight::MemberBindings.new(members, required, query)
   end
 

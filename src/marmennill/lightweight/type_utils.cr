@@ -18,6 +18,16 @@ module Marmennill::Lightweight::TypeUtils
           token_end = token_end_index(value, index)
           token = value[index..token_end]
           qualified = index >= 2 && value[index - 1] == ':' && value[index - 2] == ':'
+          if token == "Union" && !qualified && value[token_end + 1]? == '(' && value[token_end + 2]? == '*'
+            last = token_end_index(value, token_end + 3)
+            if value[last + 1]? == ')' && (args = mapping[value[token_end + 2..last]]?) && !args.starts_with?('*')
+              elements = split_top_level(args, ',').flat_map { |part| expand_type_names(part) }.uniq
+              elements << "NoReturn" if elements.empty?
+              result << (elements.includes?("_") ? "_" : elements.join(" | "))
+              index = last + 2
+              next
+            end
+          end
           result << (qualified ? token : mapping[token]? || token)
           index = token_end + 1
         else
@@ -43,6 +53,12 @@ module Marmennill::Lightweight::TypeUtils
   def lookup_name(name : String) : String
     return "#{name.rchop("+.class")}.class" if name.ends_with?("+.class")
     name.rchop('+')
+  end
+
+  def dispatch_receiver(types : Array(String), class_method : Bool = false) : {Array(String), Bool}
+    return {types, class_method} unless types.any?(&.ends_with?(".class"))
+    return {[] of String, false} unless types.all?(&.ends_with?(".class"))
+    {types.map(&.rchop(".class")), true}
   end
 
   def semantic_type_name(type : Crystal::Type, nested : Bool = false, *, field : Bool = false) : String
@@ -170,16 +186,54 @@ module Marmennill::Lightweight::TypeUtils
   end
 
   def tuple_element_types(type_name : String) : Array(Array(String))?
-    if parts = generic_type_arguments(type_name, "Tuple", nil)
-      return parts.map { |part| expand_type_names(part) }
+    parts = generic_type_arguments(type_name, "Tuple", nil)
+    unless parts
+      normalized = type_name.strip
+      return unless normalized.starts_with?('{') && normalized.ends_with?('}')
+      parts = split_top_level(normalized[1...-1], ',')
     end
-
-    normalized = type_name.strip
-    if normalized.starts_with?('{') && normalized.ends_with?('}')
-      return split_top_level(normalized[1...-1], ',').map { |part| expand_type_names(part) }
+    parts.map do |part|
+      return if part.starts_with?('*')
+      part == "_" ? [] of String : expand_type_names(part)
     end
+  end
 
-    nil
+  def tuple_element_types(types : Array(String)) : Array(Array(String))?
+    return if types.empty?
+    merged = tuple_element_types(types.first) || return
+    types.skip(1).each do |type|
+      return unless merge_positions!(merged, tuple_element_types(type) || return)
+    end
+    merged
+  end
+
+  def merge_positions!(slots : Array(Array(String)), incoming : Array(Array(String))) : Bool
+    return false unless slots.size == incoming.size
+    slots.map_with_index! do |slot, i|
+      slot.empty? || incoming[i].empty? ? [] of String : slot | incoming[i]
+    end
+    true
+  end
+
+  def tuple_projection(types : Array(String), name : String, index : Int32? = nil) : Array(String)?
+    case name
+    when "first", "first?" then index = 0
+    when "last", "last?"   then index = -1
+    when "[]", "[]?", "dig"
+    else
+      return
+    end
+    return unless types.any? { |type| tuple_element_types(type) }
+    positions = tuple_element_types(types) || return [] of String
+    optional = name.ends_with?('?')
+    if index
+      slot = positions[index]?
+      return optional ? ["Nil"] : [] of String unless slot
+      return slot
+    end
+    return [] of String if positions.any?(&.empty?)
+    values = positions.flatten.uniq
+    optional ? values | ["Nil"] : values
   end
 
   def named_tuple_type?(type_name : String) : Bool
@@ -216,7 +270,12 @@ module Marmennill::Lightweight::TypeUtils
   # The element type of an enumerable receiver (Array, Tuple, ...), or nil
   # when the type string is not an enumerable.
   def enumerable_element_types(type_name : String) : Array(String)?
-    array_element_types(type_name) || tuple_element_types(type_name).try(&.flatten.uniq)
+    if elements = array_element_types(type_name)
+      return elements
+    end
+    tuple = tuple_element_types(type_name) || return
+    return ["NoReturn"] if tuple.empty?
+    tuple.any?(&.empty?) ? [] of String : tuple.flatten.uniq
   end
 
   # Compiler-semantic accessors whose indexed form carries no usable
@@ -265,7 +324,11 @@ module Marmennill::Lightweight::TypeUtils
       end
     elsif tuples = tuple_element_types(receiver_type_name)
       free_vars.each_with_index do |var, index|
-        substitutions[var] = tuples[index]?.try(&.join(" | ")) || var
+        if (slot = tuples[index]?) && !slot.empty?
+          substitutions[var] = slot.join(" | ")
+        else
+          substitutions[var] = var
+        end
       end
     end
 
@@ -275,7 +338,7 @@ module Marmennill::Lightweight::TypeUtils
     element_pool = array_element_types(receiver_type_name) ||
                    hash_key_types(receiver_type_name) ||
                    hash_value_types(receiver_type_name) ||
-                   tuple_element_types(receiver_type_name).try(&.flatten)
+                   enumerable_element_types(receiver_type_name)
     if element_pool && !element_pool.empty?
       pool_index = 0
       return_type.scan(/\b([A-Z])\b/) do |match|
@@ -348,6 +411,11 @@ module Marmennill::Lightweight::TypeUtils
         end
       end
     end
+  end
+
+  def generic_type_name(node : Crystal::ClassDef | Crystal::ModuleDef) : String
+    return node.name.to_s unless (params = node.type_vars) && !params.empty?
+    "#{node.name}(#{params.join(", ")})"
   end
 
   def last_top_level_segment(value : String) : String

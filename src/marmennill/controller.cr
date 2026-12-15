@@ -32,7 +32,7 @@ class Marmennill::Controller
       end
 
       # Let requests woken by publication run before spawning a refresh worker.
-      Fiber.yield
+      Fiber.yield if startup.any?(&.[1])
       next if workspace.shutting_down?
       prelude_ready = Lightweight::PreludeIndex.ensure_loaded(scheduler: workspace.scheduler)
       startup.each do |project, restored|
@@ -118,6 +118,10 @@ class Marmennill::Controller
     when LSP::TypeDefinitionRequest
       file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.type_definitions(@server, file_uri, message.params.position, cancelled: cancelled)
+    when LSP::PrepareRenameRequest, LSP::RenameRequest
+      file_uri = navigation_uri(message.params.text_document.uri, cancelled)
+      new_name = message.params.new_name if message.is_a?(LSP::RenameRequest)
+      @documents_lock.synchronize { workspace.rename(file_uri, message.params.position, new_name, cancelled: cancelled) }
     when LSP::ReferencesRequest
       file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.references(@server, file_uri, message.params.position, include_declaration: message.params.context.include_declaration, cancelled: cancelled)
@@ -161,6 +165,12 @@ class Marmennill::Controller
         file_uri = URI.parse message.params.text_document.uri
         workspace.document_highlights(file_uri, message.params.position)
       end
+    when LSP::CodeActionRequest
+      check_cancelled(cancelled)
+      @documents_lock.synchronize { workspace.code_actions(message.params) }
+    when LSP::InlayHintRequest
+      file_uri = navigation_uri(message.params.text_document.uri, cancelled)
+      @documents_lock.synchronize { workspace.inlay_hints(file_uri, message.params.range) }
     when LSP::SignatureHelpRequest
       file_uri = navigation_uri(message.params.text_document.uri, cancelled)
       workspace.signature_help(file_uri, message.params.position)

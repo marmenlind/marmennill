@@ -22,6 +22,11 @@ module Marmennill::Lightweight
         exact_expression_result_types(node.body)
       when Crystal::Var
         node.name == "self" ? Set(String).new : exact_types_for(node.name)
+      when Crystal::Path, Crystal::Generic
+        if (type = type_expression_name(node)) && (info = @query.find_type(type)) && (info.kind.class? || info.kind.struct?)
+          return Set{"#{type}.class"}
+        end
+        Set(String).new
       when Crystal::Assign, Crystal::OpAssign
         exact_types(node.value)
       when Crystal::NilLiteral
@@ -126,6 +131,9 @@ module Marmennill::Lightweight
         return preserved
       end
       if (def_node = find_same_file_def(node)) && def_node.return_type.nil?
+        if (body = def_node.body.as?(Crystal::Expressions)) && (last = body.expressions.last?) && last.simple_literal?
+          return exact_types(last)
+        end
         return same_file_def_result(def_node) { |body| exact_expression_result_types(body) } || Set(String).new
       end
       Set(String).new
@@ -133,7 +141,11 @@ module Marmennill::Lightweight
 
     private def exact_constructor_types(node : Crystal::Call) : Set(String)
       target_type = if object = node.obj
-                      type_expression_name(object)
+                      if object.is_a?(Crystal::Var) && (exact = @exact_locals[object.name]?) && exact.size == 1 && exact.first.ends_with?(".class")
+                        exact.first.rchop(".class")
+                      else
+                        type_expression_name(object)
+                      end
                     elsif class_method_context?
                       @yield_receiver || @current_type_name
                     end

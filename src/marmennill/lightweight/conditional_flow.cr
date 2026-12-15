@@ -31,67 +31,107 @@ module Marmennill::Lightweight
         return if pending_calls_resolved?
         merged = merge_select_branch(base, merged, branch)
       end
-      restore_state(merged || base)
+      adopt_state(merged || base)
     end
 
     private def merge_select_branch(base, merged, body)
       return merged if branch_exits?(body)
 
       state = current_state
-      return state unless merged
+      merged ? merge_branch_states(base, merged, state) : state
+    end
 
+    private def merge_branch_states(base, left, right)
       {
-        merge_branch_types(base[0], merged[0], state[0]),
-        merge_branch_types(base[1], merged[1], state[1]),
-        merge_branch_types(base[2], merged[2], state[2]),
-        merge_branch_exact_types(base[0], merged[0], state[0], base[3], merged[3], state[3]),
+        merge_branch_types(base[0], left[0], right[0]),
+        merge_branch_types(base[1], left[1], right[1]),
+        merge_branch_types(base[2], left[2], right[2]),
+        merge_branch_exact_types(base[0], left[0], right[0], base[3], left[3], right[3]),
       }
     end
 
     private def process_conditional(cond : Crystal::ASTNode, then_branch : Crystal::ASTNode, else_branch : Crystal::ASTNode, *, then_truthy : Bool, apply_cursor_bounds : Bool)
+      if @call_replay && (test = cond.single_expression.as?(Crystal::IsA)) && disjoint_class_test?(test)
+        process_node(then_truthy ? else_branch : then_branch, apply_cursor_bounds: false)
+        return
+      end
       if apply_cursor_bounds
         if contains_cursor?(cond)
           process_node(cond)
           return
         elsif contains_cursor?(then_branch)
           process_node(cond, apply_cursor_bounds: false)
-          apply_condition_refinement(cond, truthy: then_truthy)
+          refine_result_condition(cond.single_expression, then_truthy)
           process_node(then_branch, apply_cursor_bounds: true)
           return
         elsif contains_cursor?(else_branch)
           process_node(cond, apply_cursor_bounds: false)
-          apply_condition_refinement(cond, truthy: !then_truthy)
+          refine_result_condition(cond.single_expression, !then_truthy)
           process_node(else_branch, apply_cursor_bounds: true)
           return
         end
       end
 
       base_state = current_state
-      restore_state(base_state)
       process_node(cond, apply_cursor_bounds: false)
-      apply_condition_refinement(cond, truthy: then_truthy)
+      return if pending_calls_resolved?
+      after_condition = current_state
+      refine_result_condition(cond.single_expression, then_truthy)
       process_node(then_branch, apply_cursor_bounds: apply_cursor_bounds)
+      return if pending_calls_resolved?
       then_state = current_state
 
-      restore_state(base_state)
-      process_node(cond, apply_cursor_bounds: false)
-      apply_condition_refinement(cond, truthy: !then_truthy)
+      restore_state(after_condition)
+      refine_result_condition(cond.single_expression, !then_truthy)
       process_node(else_branch, apply_cursor_bounds: apply_cursor_bounds)
+      return if pending_calls_resolved?
       else_state = current_state
 
       restore_state(base_state)
-      then_exits = branch_exits?(then_branch)
-      else_exits = branch_exits?(else_branch)
+      type_guard = cond.single_expression.is_a?(Crystal::IsA)
+      then_exits = branch_exits?(then_branch) || (type_guard && terminating_call?(then_branch))
+      else_exits = branch_exits?(else_branch) || (type_guard && terminating_call?(else_branch))
       if then_exits && !else_exits
         restore_state(else_state)
       elsif else_exits && !then_exits
         restore_state(then_state)
       else
-        @local_types = merge_branch_types(base_state[0], then_state[0], else_state[0])
-        @instance_var_types = merge_branch_types(base_state[1], then_state[1], else_state[1])
-        @class_var_types = merge_branch_types(base_state[2], then_state[2], else_state[2])
-        @exact_locals = merge_branch_exact_types(base_state[0], then_state[0], else_state[0], base_state[3], then_state[3], else_state[3])
+        adopt_state(merge_branch_states(base_state, then_state, else_state))
       end
+    end
+
+    private def disjoint_class_test?(test : Crystal::IsA) : Bool
+      return false unless (var = test.obj.as?(Crystal::Var)) && test.const.is_a?(Crystal::Path)
+      types = types_for(var.name)
+      return false unless types.size == 1
+      source = TypeUtils.lookup_name(types.first)
+      return false unless target = @query.resolve_type_name(test.const.to_s, namespace: @current_type_name)
+      {source, target}.each do |name|
+        return false if name.includes?('(') || name.ends_with?(".class") || type_parameter?(name)
+        return false unless @query.find_type_info(name).try(&.kind.class?)
+      end
+      ancestors = @query.type_hierarchy_depths(source)
+      return false if ancestors.has_key?(target)
+      parents = @query.type_hierarchy_depths(target)
+      return false if parents.has_key?(source)
+      ancestors.each_key.any? { |name| parents.has_key?(name) && @query.find_type_info(name).try(&.kind.class?) }
+    end
+
+    private def terminating_call?(node : Crystal::ASTNode) : Bool
+      return false unless (call = node.single_expression.as?(Crystal::Call)) && !call.obj && !call.global?
+      return false if call.block || call.block_arg || class_method_context? || @yield_receiver
+      return false unless receiver = @current_type_name
+      methods = @query.dispatch_methods(receiver, call.name, class_method: false, enclosing_def_name: @current_def.try(&.name)) do |candidates, owner|
+        @query.applicable_methods(candidates, owner, call, strict: true) { |arg| infer_types(arg) }
+      end
+      return false unless methods.size == 1 && !methods.first.abstract_def
+      method = methods.first
+      return false unless verified_restrictions?(method, call)
+      if type = method.return_type
+        return type == "NoReturn"
+      end
+      lookup = @guard_lookup ||= CallResultLookup.new(@filename, @ast, @read_source, budget: 25.milliseconds)
+      with_result_lookup(lookup) { source_call_return_types(method, call, receiver, @read_source) == ["NoReturn"] }
     end
 
     private def branch_exits?(node : Crystal::ASTNode) : Bool

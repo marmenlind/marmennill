@@ -2,13 +2,13 @@ require "./inference"
 
 module Marmennill::Lightweight
   class MemberBindings
-    alias Bindings = Hash(String, String)
     record Scope, file : String, source : String, owner : String?, definition : Crystal::Def?
 
     alias Bodies = Hash(MethodSite, Summary::MethodBody)
 
     getter bodies = Bodies.new
     getter required : Set(String)
+    @factory_instances = {} of String => Array(String)
 
     def initialize(@sources : MemberSources, @required : Set(String), @query : Query)
       @computed = Set(String).new
@@ -24,9 +24,36 @@ module Marmennill::Lightweight
 
     def prepare(template : TypeInfo)
       return unless @computed.add?(template.name)
-      ReceiverUses.new(template, @sources, @required, @query).run.each do |key, bindings|
-        @bodies[key] = Summary::MethodBody.new.tap { |body| body.bindings.concat(bindings) }
+      uses = ReceiverUses.new(template, @sources, @required, @query)
+      @bodies.merge!(uses.run)
+      if instances = uses.factory_instances
+        @factory_instances[template.name] = instances
       end
+    end
+
+    def module_instances(owner : String, enclosing : String)
+      @query.module_instances(owner, enclosing, @required) do |template|
+        prepare(template)
+        @factory_instances[template.name]?
+      end
+    end
+
+    def declared_field_types(owner : String, name : String)
+      return unless info = @query.find_type(owner)
+      return unless info.declared_ivars.try(&.has_key?(name)) || info.shorthand_ivars.try(&.has_key?(name))
+      @query.backing_ivar_types(owner, name)
+    end
+
+    def contract_callers(file : String, method : MethodInfo)
+      return unless contract = @query.abstract_signature(method)
+      names = {method.owner, contract.owner}.map { |name| name.partition('(').first.rpartition("::").last }
+      callers = {} of String => String
+      @sources.files.each do |path, data|
+        next if path == file || !@required.includes?(path) || !data.calls.includes?(method.name)
+        next unless names.any? { |name| data.names.includes?(name) }
+        callers[path] = data.source
+      end
+      callers
     end
 
     private class ReceiverUses < Crystal::Visitor
@@ -39,7 +66,9 @@ module Marmennill::Lightweight
       @factory_names = Set(String).new
       @factory_calls = Set(UInt64).new
       @possible = Set(String).new
-      @field_instances = Set(String).new
+      @module_allocations = Set(String).new
+      getter factory_instances : Array(String)?
+      @subclasses = {} of String => String
       @escaped = Set(String).new
       @factories = Set(MethodSite).new
       @instantiated_factories = Set(MethodSite).new
@@ -71,7 +100,8 @@ module Marmennill::Lightweight
           calls = @roots.keys.flat_map { |file| @sources.files[file].bare_calls.to_a }.to_set
           @sources.files.each do |file, data|
             next if @roots.has_key?(file) || !@required.includes?(file)
-            if data.bare_calls.intersects?(helpers) || data.functions.intersects?(calls) || data.calls.intersects?(@factory_names)
+            if data.bare_calls.intersects?(helpers) || data.functions.intersects?(calls) || data.calls.intersects?(@factory_names) ||
+               @subclasses.each_key.any? { |name| data.names.includes?(name.rpartition("::").last) }
               load_file(file, data)
             end
           end
@@ -82,32 +112,63 @@ module Marmennill::Lightweight
           @roots.each_value { |_, root| root.accept(calls) }
           @factory_calls.concat(calls.nodes.map(&.object_id))
         end
-        if @field_instances.size == 1
-          field_type = @field_instances.first
-          @field_calls.each do |scope, call|
-            if (obj = call.obj) && (state = inference(scope, call)) && state.infer_types(obj).includes?(field_type)
-              dispatch(call, field_type, state)
-            end
-          end
-        end
         @roots.each_value do |scope, root|
           state = Inference.new(scope.source, Int32::MAX, Int32::MAX, @query)
           replay(root, state)
         end
-        result = {} of MethodSite => Array(Bindings)
+        record_inherited_initializers if @possible.size == 1
+        record_module_allocations unless @module_allocations.empty?
+        instantiated = @found.keys.to_set
+        dispatch_field_calls unless @possible.empty?
+        result = Bodies.new
         return result if @invalid || !@implicit.empty? || !@factory_calls.empty? || !@factories.subset_of?(@instantiated_factories)
         return result if !@factories.empty? && !@escaped.empty?
+        fields = {} of String => Summary::FieldTypes
         @found.each do |site, receivers|
           next if @templates[site].free_vars.try(&.any? { |param| @params.includes?(param) })
           next unless (@possible - receivers).all? { |type| confined?(type) }
-          result[site] = receivers.map do |type|
-            args = TypeUtils.generic_type_arguments(type, @base, @params.size).not_nil!
-            @params.zip(args).to_h
+          body = result[site] = Summary::MethodBody.new
+          receivers.each do |type|
+            body.bindings << @query.generic_bindings_for(type)
+            if instantiated.includes?(site)
+              body.fields << (fields[type] ||= @query.instance_vars_for(type))
+            end
           end
         end
+        @factory_instances = @module_allocations.to_a if !@module_allocations.empty? && @possible == @module_allocations
         result
       rescue Crystal::SyntaxException
-        {} of MethodSite => Array(Bindings)
+        Bodies.new
+      end
+
+      private def record_inherited_initializers
+        @subclasses.each do |child, ancestor|
+          @query.methods_named(child, "new", class_method: true).each do |method|
+            if (site = initializer_site(method)) && @templates.has_key?(site)
+              (@found[site] ||= Set(String).new) << ancestor
+            end
+          end
+        end
+      end
+
+      private def record_module_allocations
+        @template.methods.each do |method|
+          next if method.class_method || method.abstract_def || method.macro
+          next unless (site = MethodSite.for(method)) && @templates.has_key?(site)
+          next unless @query.abstract_signature(method)
+          (@found[site] ||= Set(String).new).concat(@module_allocations)
+        end
+      end
+
+      private def dispatch_field_calls
+        @field_calls.each do |scope, call|
+          next unless (owner = scope.owner) && (obj = call.obj.as?(Crystal::InstanceVar))
+          types = @query.backing_ivar_types(owner, obj.name)
+          next unless types.size == 1 && @possible.includes?(types.first)
+          if (state = inference(scope, call)) && state.infer_types(obj) == types
+            dispatch(call, types.first, state)
+          end
+        end
       end
 
       private def load_file(file, data)
@@ -120,7 +181,16 @@ module Marmennill::Lightweight
       end
 
       def visit(node : Crystal::ClassDef)
-        node.superclass.try(&.accept(self))
+        if parent = node.superclass
+          parent.accept(self)
+          if parent.is_a?(Crystal::Generic) && family_name?(parent) && !node.type_vars && !node.abstract?
+            child = @query.resolve_type_name_deep(node.name.to_s, @scope.owner)
+            ancestor = @query.resolve_type_name_deep(parent.to_s, @scope.owner)
+            if @possible.includes?(ancestor) && @query.subtype_of?(child, ancestor)
+              @subclasses[child] = ancestor
+            end
+          end
+        end
         visit_type(node)
       end
 
@@ -130,7 +200,7 @@ module Marmennill::Lightweight
 
       private def visit_type(node)
         old = @scope
-        name = @query.resolve_type_name_deep(node.name.to_s, old.owner).partition('(').first
+        name = @query.resolve_type_name_deep(node.name.to_s, old.owner)
         @scope = Scope.new(old.file, old.source, name, nil)
         node.body.accept(self)
         @scope = old
@@ -140,7 +210,7 @@ module Marmennill::Lightweight
       def visit(node : Crystal::Def)
         old = @scope
         @scope = Scope.new(old.file, old.source, old.owner, node)
-        if old.owner == @base && (site = MethodSite.for(node))
+        if old.owner == @template.name && (site = MethodSite.for(node))
           @templates[site] = node
           if node.name == "initialize"
             uses = LocalUses.new("self", nil, [] of String)
@@ -166,7 +236,7 @@ module Marmennill::Lightweight
         if obj.is_a?(Crystal::Path) && family_name?(obj) && node.name == "new"
           @invalid = true if @scope.definition || @scope.owner
           @implicit << node.object_id
-        elsif obj.is_a?(Crystal::InstanceVar) && @scope.owner != @base && @template.methods_named(node.name).any?
+        elsif obj.is_a?(Crystal::InstanceVar) && @scope.owner != @template.name && @template.methods_named(node.name).any?
           @field_calls << {@scope, node}
         end
         visit_children(node)
@@ -188,13 +258,11 @@ module Marmennill::Lightweight
 
       def visit(node : Crystal::Generic)
         return visit_children(node) unless family_name?(node)
-        type = @query.resolve_type_name_deep(node.to_s, @scope.owner)
+        return false if (handler = @parent.as?(Crystal::Rescue)) && !handler.body.same?(node)
+        type = @query.resolve_type_name_deep(node.to_s, @scope.owner, @scope.definition.try(&.free_vars))
         args = TypeUtils.generic_type_arguments(type, @base, @params.size)
         if args && args.all? { |arg| bound_type?(arg) }
           @possible << type
-          if !@scope.definition && @scope.owner && (call = @parent.as?(Crystal::Call)) && call.name == "new" && call.obj.same?(node)
-            @field_instances << type
-          end
           if (call = @parent.as?(Crystal::Call)) && call.name == "new" && call.obj.same?(node) &&
              (assign = @allocation_assignment) && assign.value.same?(call) && (var = assign.target.as?(Crystal::Var))
             scope = @scope.definition.try(&.body) || @root
@@ -207,8 +275,9 @@ module Marmennill::Lightweight
           else
             @escaped << type
           end
-        elsif !(args == @params && @scope.owner == @base)
+        elsif !(args == @params && @scope.owner == @template.name)
           defn = @scope.definition
+          return visit_children(node) if defn && module_allocation?(defn, node)
           if defn && (body = defn.body.as?(Crystal::Call)) && body.name == "new" && body.obj.try(&.to_s) == node.to_s &&
              defn.return_type.try(&.to_s) == node.to_s && (node.same?(defn.return_type) || node.same?(body.obj)) && (site = MethodSite.for(defn))
             @factories << site
@@ -218,6 +287,27 @@ module Marmennill::Lightweight
           end
         end
         visit_children(node)
+      end
+
+      private def module_allocation?(definition, node)
+        return false unless (owner = @scope.owner) && owner.includes?('(') && !definition.receiver
+        return false unless (call = definition.body.single_expression.as?(Crystal::Call)) && call.name == "new" && call.obj.same?(node)
+        return false unless call.args.size == 1 && call.args.first.as?(Crystal::Var).try(&.name) == "self"
+        return false if call.named_args || call.block || call.block_arg || definition.free_vars.try(&.any?)
+        instances = @query.module_instances(owner, definition.name, @required) { nil }
+        return false unless instances
+        allocations = instances.map do |receiver, parent|
+          bindings = @query.generic_bindings_for(parent)
+          type = @query.resolve_type_name_deep(node.to_s, owner, bindings: bindings)
+          return false unless @query.bound_type?(type, owner)
+          constructors = @query.methods_named(type, "new", class_method: true)
+          selected = @query.applicable_methods(constructors, type, call, strict: true) { [receiver] }
+          return false unless selected.size == 1 && selected.first.generated_new
+          type
+        end
+        @possible.concat(allocations)
+        @module_allocations.concat(allocations)
+        true
       end
 
       @allocation_assignment : Crystal::Assign?
@@ -248,24 +338,18 @@ module Marmennill::Lightweight
       end
 
       private def instance?(type)
+        return true if @subclasses.has_key?(type)
         args = TypeUtils.generic_type_arguments(type, @base, @params.size)
         args && args.all? { |arg| bound_type?(arg) }
       end
 
       private def bound_type?(name : String) : Bool
-        TypeUtils.expand_type_names(name).all? do |part|
-          base = part.partition('(').first
-          if args = TypeUtils.generic_type_arguments(part, base, nil)
-            @query.find_type_info(base) && args.all? { |arg| bound_type?(arg) }
-          else
-            @query.find_type(part).try(&.name) == part
-          end
-        end
+        @query.bound_type?(name, @scope.owner, @scope.definition.try(&.free_vars))
       end
 
       private def inference(scope, node)
         return unless loc = node.location
-        Inference.for(scope.source, loc.line_number, loc.column_number, @query)
+        Inference.for(scope.source, loc.line_number, loc.column_number, @query, ast: @roots[scope.file][1])
       end
 
       private def dispatch(call, type, state, *, root = false)
@@ -287,12 +371,13 @@ module Marmennill::Lightweight
 
       private def record(site, type)
         return unless defn = @templates[site]?
-        return unless (@found[site] ||= Set(String).new).add?(type)
+        receiver = @subclasses[type]? || type
+        return unless (@found[site] ||= Set(String).new).add?(receiver)
         calls = Calls.new
         defn.body.accept(calls)
         calls.nodes.each do |call|
           next unless @template.methods_named(call.name).any?
-          scope = Scope.new(site.filename, @sources.files[site.filename].source, @base, defn)
+          scope = Scope.new(site.filename, @sources.files[site.filename].source, @template.name, defn)
           if state = inference(scope, call)
             dispatch(call, type, state)
           end
@@ -319,13 +404,19 @@ module Marmennill::Lightweight
         end
       end
 
+      private def initializer_site(method)
+        if method.generated_new && (loc = method.name_location) && (file = loc.filename.as?(String))
+          MethodSite.new(file, loc.line_number, loc.column_number, "initialize")
+        end
+      end
+
       private def constructor(call, type, state)
-        @possible << type
+        @possible << (@subclasses[type]? || type)
         @implicit.delete(call.object_id)
         methods = @query.methods_named(type, "new", class_method: true)
         @query.applicable_methods(methods, type, call, require_signature: true) { |arg| state.infer_types(arg) }.each do |method|
-          if method.generated_new && (loc = method.name_location) && (file = loc.filename.as?(String))
-            record(MethodSite.new(file, loc.line_number, loc.column_number, "initialize"), type)
+          if site = initializer_site(method)
+            record(site, type)
           end
         end
       end
@@ -416,6 +507,9 @@ module Marmennill::Lightweight
             end
           end
           node.args.each { |arg| replay(arg, state) }
+          if (block = node.block) && !block.args.empty?
+            state.with_block_arguments(node, block) { replay(block.body, state) }
+          end
           passed = node.args.map { |arg| state.infer_types(arg) }
           tracked = passed.flatten.select { |type| instance?(type) }
           if !obj && (functions = @functions[node.name]?) && functions.size == 1 && !@macros.has_key?(node.name)

@@ -348,6 +348,33 @@ describe Marmennill::Lightweight::References do
     end
   end
 
+  it "distinguishes implicit calls to overloads across a local reassignment" do
+    source = <<-CRYSTAL
+      class Printer
+        def display(value : Int32); end
+        def display(value : String); end
+
+        def run
+          value = 42
+          display(value)
+          value = "text"
+          display(value)
+        end
+      end
+      CRYSTAL
+    path = File.join(Dir.tempdir, "overloaded_#{Random::Secure.hex(6)}.cr")
+    uri = Marmennill::Utils.parse_file_uri(path)
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
+    [{1, 6}, {2, 8}].each do |pair|
+      pair.each do |line|
+        col = source.lines[line].index!("display")
+        refs = Marmennill::Lightweight::References.references(source, uri, line, col, query, nil)
+        refs.map(&.range.start.line).should eq(pair.to_a)
+      end
+    end
+  end
+
   it "finds callers when references is invoked on an overloaded generic def header" do
     source = <<-CRYSTAL
       module DB

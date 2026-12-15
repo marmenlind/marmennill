@@ -51,46 +51,38 @@ module Marmennill::Lightweight
 
     private def complete_methods : Array(LSP::CompletionItem)?
       if compiled = @compiled
-        items = [] of LSP::CompletionItem
-        seen = Set({String, MethodInfo::Signature}).new
-        ranks = method_ranks(compiled.receivers.map(&.name))
-        resolved = false
-        compiled.receivers.each do |receiver|
-          next unless @query.find_type_info(receiver.name)
-          resolved = true
-          methods = @query.methods_for(receiver.name, class_method: receiver.class_method, include_macros: true)
-          if !receiver.exact && Query.subtype_fallback_type?(receiver.name)
-            methods = methods + @query.subtype_methods_for(receiver.name, class_method: receiver.class_method, include_macros: true)
-          end
-          methods.each do |method|
-            next unless method.name.starts_with?(@context.typed_fragment)
-            next unless seen.add?({method.owner, method.signature_key})
-            items << method_completion_item(method, hierarchy_rank: ranks[method.owner]?)
-          end
-        end
-        return items if resolved
+        receivers = compiled.receivers.select { |receiver| @query.find_type_info(receiver.name) }
+        return receiver_items(receivers, compiled: true) unless receivers.empty?
       end
-      receiver = receiver_expression
 
-      type_names, class_method = Resolver.receiver_call(@source, @line_number, @context.analysis_column, receiver, @query, filename: @filename, ast: @parsed_ast)
+      type_names, class_method = Resolver.receiver_call(@source, @line_number, @context.analysis_column,
+        receiver_expression, @query, filename: @filename, ast: @parsed_ast)
       return if type_names.empty?
 
+      effective_types = class_method ? type_names : type_names.map { |t| @query.unique_concrete_subclass(t) || t }.uniq
+      receivers = effective_types.map { |name| CompiledSiteIndex::Receiver.new(name, class_method, false) }
+      receiver_items(receivers, compiled: false)
+    end
+
+    private def receiver_items(receivers : Array(CompiledSiteIndex::Receiver), *, compiled : Bool) : Array(LSP::CompletionItem)
       items = [] of LSP::CompletionItem
       seen = Set({String, MethodInfo::Signature}).new
+      fragment = @context.typed_fragment
+      filter_by_prefix = !fragment.empty? && (compiled || !Crystal::Lexer.ident?(fragment))
       # One BFS per receiver type, then per-method hash lookups: ranking
       # per method with its own BFS made completion O(methods × scan).
-      effective_types = class_method ? type_names : type_names.map { |t| @query.unique_concrete_subclass(t) || t }.uniq
-      ranks = method_ranks(effective_types)
+      ranks = method_ranks(receivers)
 
-      effective_types.each do |type_name|
-        methods = @query.methods_for(type_name, class_method: class_method)
-        if Marmennill::Lightweight::Query.subtype_fallback_type?(type_name)
+      receivers.each do |receiver|
+        methods = @query.methods_for(receiver.name, class_method: receiver.class_method, include_macros: compiled)
+        if !receiver.exact && Query.subtype_fallback_type?(receiver.name)
           # Hierarchy roots list the full surface of their subtypes so
           # `node.`-style completions on compiler AST bases offer the
           # accessors the base itself does not declare.
-          methods = methods + @query.subtype_methods_for(type_name, class_method: class_method, include_macros: false)
+          methods = methods + @query.subtype_methods_for(receiver.name, class_method: receiver.class_method, include_macros: compiled)
         end
         methods.each do |method|
+          next if filter_by_prefix && !method.name.starts_with?(fragment)
           next unless seen.add?({method.owner, method.signature_key})
           items << method_completion_item(method, hierarchy_rank: ranks[method.owner]?)
         end
@@ -193,7 +185,7 @@ module Marmennill::Lightweight
       if owners.empty? && inference && (current = inference.current_type_name)
         owners = [CompiledSiteIndex::Receiver.new(current, inference.class_method_context?, true)]
       end
-      ranks = method_ranks(owners.map(&.name))
+      ranks = method_ranks(owners)
       owners.each do |owner|
         @query.methods_for(owner.name, class_method: owner.class_method, include_macros: !@compiled.nil?).each do |method|
           next unless method.name.starts_with?(fragment)
@@ -228,9 +220,7 @@ module Marmennill::Lightweight
         filter_text: method.name,
         detail: format_method(method, include_owner: true),
         kind: method.class_method ? LSP::CompletionItemKind::Function : LSP::CompletionItemKind::Method,
-        # Closest-type-first: the hierarchy rank (0 = the receiver's own
-        # methods) dominates, alphabetical order within the same rank.
-        sort_text: hierarchy_rank ? "#{hierarchy_rank.to_s.rjust(3, '0')}:#{method.name}" : method.name,
+        sort_text: method_sort_text(method.name, hierarchy_rank),
         text_edit: LSP::TextEdit.new(
           range: @context.completion_range(@line_number),
           new_text: method.name,
@@ -244,14 +234,22 @@ module Marmennill::Lightweight
       )
     end
 
-    # Owner ranks across the receiver types (min distance): own methods
-    # rank 0, direct parents 1, and so on; owners that are not ancestors
-    # (e.g. subtype-fallback surfaces) stay unranked so they keep the
-    # plain-name sort_text and sort after the ranked hierarchy.
-    private def method_ranks(type_names : Array(String)) : Hash(String, Int32)
+    private def method_sort_text(name : String, hierarchy_rank : Int32?) : String
+      depth = hierarchy_rank.try(&.to_s.rjust(3, '0'))
+      if @context.trigger_character == "."
+        group = Crystal::Lexer.ident?(name) ? 0 : 1
+        "#{group}:#{depth || "~"}:#{name}"
+      elsif depth
+        "#{depth}:#{name}"
+      else
+        name
+      end
+    end
+
+    private def method_ranks(receivers : Array(CompiledSiteIndex::Receiver)) : Hash(String, Int32)
       ranks = {} of String => Int32
-      type_names.each do |type_name|
-        @query.type_hierarchy_depths(type_name).each do |owner, depth|
+      receivers.each do |receiver|
+        @query.type_hierarchy_depths(receiver.name).each do |owner, depth|
           if (existing = ranks[owner]?).nil? || depth < existing
             ranks[owner] = depth
           end

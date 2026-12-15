@@ -1,0 +1,432 @@
+require "spec"
+require "../../src/marmennill/main"
+
+private def hint_range(row = 0, col = 0, end_row = 9999, end_col = 0)
+  LSP::Range.new(start: LSP::Position.new(line: row, character: col), end: LSP::Position.new(line: end_row, character: end_col))
+end
+
+private def inlay_hints(source, range = hint_range, *, prelude = false)
+  document = Marmennill::TextDocument.new(URI.parse("file:///tmp/inlay.cr"), nil, source)
+  Marmennill::Lightweight::InlayHints.new.hints(document, range) do |ast|
+    index = Marmennill::Lightweight::Index.from_source(source, document.path, ast: ast).not_nil!
+    secondary = Marmennill::Lightweight::PreludeIndex.available[0] if prelude
+    Marmennill::Lightweight::InlayHints::Context.new(Marmennill::Lightweight::Query.new(index, secondary: secondary), document.path)
+  end
+end
+
+describe Marmennill::Lightweight::InlayHints do
+  it "places inferred types at the end of local names and labels positional literals" do
+    hints = inlay_hints("def compute(active, count) : Int32; count; end\nx = compute(true, 42)\n")
+    hints.map { |hint| {hint.label, hint.position.line, hint.position.character} }.should eq([
+      {": Int32", 1, 1}, {"active:", 1, 12}, {"count:", 1, 18},
+    ])
+  end
+
+  it "resolves call chains and inferred same-file results" do
+    source = <<-CRYSTAL
+      class Entry
+        def name : String; "name"; end
+      end
+      def load_entry : Entry; Entry.new; end
+      def size; 12; end
+      entry = load_entry
+      name = entry.name
+      count = size
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": Entry", ": String", ": Int32"])
+  end
+
+  it "preserves clean generic results and short unions" do
+    source = <<-CRYSTAL
+      def entries : Array(String); ["item"]; end
+      def maybe : String | Nil; nil; end
+      items = entries
+      value = maybe
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": Array(String)", ": String | Nil"])
+  end
+
+  it "uses a separate cursor context at each reassignment" do
+    source = <<-CRYSTAL
+      def first; 12; end
+      def second; "name"; end
+      value = first
+      value = second
+      value = missing_method
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": Int32", ": String"])
+  end
+
+  it "labels do/end and brace block arguments including a pair" do
+    source = <<-CRYSTAL
+      items = [1, 2]
+      items.each do |item|
+        puts item
+      end
+      {"key" => 1}.each { |k, v| puts k, v }
+      CRYSTAL
+    hints = inlay_hints(source, prelude: true)
+    hints.map { |hint| {hint.label, hint.position.line, hint.position.character} }.should eq([
+      {": Int32", 1, 19}, {": String", 4, 22}, {": Int32", 4, 25},
+    ])
+  end
+
+  it "labels generic block elements but skips implicit and discarded arguments" do
+    source = <<-CRYSTAL
+      [[1]].each { |entry| }
+      ["hello"].each { |_entry| }
+      ["hi"].each(&.size)
+      unknown.each { |value| }
+      CRYSTAL
+    inlay_hints(source, prelude: true).map(&.label).should eq([": Array(Int32)"])
+  end
+
+  it "skips obvious literals, casts, constructors, discards and unknown results" do
+    source = <<-'CRYSTAL'
+      class Box
+      end
+      def get_box : Box; Box.new; end
+      i = 1
+      j = -4
+      f = 2.5
+      s = "hello"
+      c = 'c'
+      on = true
+      off = false
+      n = nil
+      sym = :key
+      re = /pattern/
+      nums = [1, 2]
+      empty = [] of Box
+      obj = Box.new
+      other = get_box.as(Box)
+      opt = get_box.as?(Box)
+      _unused = get_box
+      _ = get_box
+      x : Box = get_box
+      y = unknown_function
+      CRYSTAL
+    inlay_hints(source).should be_empty
+  end
+
+  it "keeps explicit local declarations scoped even outside the range" do
+    source = <<-CRYSTAL
+      def compute : Int32; 42; end
+      def a
+        x : Int32
+        x = compute
+      end
+      def b
+        x = compute
+      end
+      CRYSTAL
+    inlay_hints(source, hint_range(3)).map(&.position.line).should eq([6])
+  end
+
+  it "skips every binding of a chained literal assignment" do
+    inlay_hints("ready = unacked = 0_u64").should be_empty
+  end
+
+  it "suppresses generic constructors but preserves a factory returning a different type" do
+    source = <<-CRYSTAL
+      class Box(T)
+      end
+      class Factory
+        def self.new : String; "product"; end
+      end
+      box = Box(Int32).new
+      klass = Box(Int32)
+      product = Factory.new
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": String"])
+  end
+
+  it "rejects raw method signatures and unresolved generic arguments from the index" do
+    source = "a = one\nb = two\nc = three\nd = four\n"
+    document = Marmennill::TextDocument.new(URI.parse("file:///tmp/results.cr"), nil, source)
+    index = Marmennill::Lightweight::Index.new
+    {"one" => "Foo#bar(Int32)", "two" => "Foo.bar(x : Int32)", "three" => "Array(T)", "four" => "Foo(x : Int32)"}.each do |method, result|
+      index.top_level_methods << Marmennill::Lightweight::MethodInfo.new(method, "::", [] of Marmennill::Lightweight::ArgInfo, result)
+    end
+    hints = Marmennill::Lightweight::InlayHints.new.hints(document, hint_range) do
+      Marmennill::Lightweight::InlayHints::Context.new(Marmennill::Lightweight::Query.new(index), document.path)
+    end
+    hints.should be_empty
+  end
+
+  it "never exposes an empty generic slot for a zero-argument proc" do
+    source = "factory = -> { 123 }\n"
+    inlay_hints(source).should be_empty
+  end
+
+  it "hides placeholder and overly wide types" do
+    source = <<-CRYSTAL
+      def mystery : Unknown; end
+      def placeholders : Array(Unknown); end
+      def enormous : String | Nil | Int8 | Int16 | Int32 | Int64 | Int128 | UInt8 | UInt32; end
+      x = mystery
+      y = placeholders
+      z = enormous
+      CRYSTAL
+    inlay_hints(source).should be_empty
+  end
+
+  it "includes the type prefix in the 60-character limit" do
+    name = "X" * 59
+    inlay_hints("class #{name}; end\ndef load : #{name}; #{name}.new; end\nitem = load").should be_empty
+  end
+
+  it "keeps exactly the anchors in the half-open UTF-16 range" do
+    source = <<-CRYSTAL
+      def pack(text, count) : String; text; end
+      "🐟é🦐"; café = pack("😂", 4)
+      "😀"; [1].each { |item| }
+      CRYSTAL
+    hints = inlay_hints(source, prelude: true)
+    hints.map { |hint| {hint.label, hint.position.line, hint.position.character} }.should eq([
+      {": String", 1, 13}, {"text:", 1, 21}, {"count:", 1, 27}, {": Int32", 2, 22},
+    ])
+    inlay_hints(source, hint_range(1, 21, 1, 27)).map(&.label).should eq(["text:"])
+    inlay_hints(source, hint_range(1, 27, 2, 0)).map(&.label).should eq(["count:"])
+    inlay_hints(source, hint_range(1, 13, 1, 13)).should be_empty
+    inlay_hints(source, hint_range(2, 0, 1, 0)).should be_empty
+  end
+
+  it "includes arguments whose call begins above the viewport" do
+    source = <<-CRYSTAL
+      def connect(host, port, secure); end
+      connect(
+        "db",
+        5432,
+        false
+      )
+      CRYSTAL
+    hints = inlay_hints(source, hint_range(3, 0, 4, 0))
+    hints.map { |hint| {hint.label, hint.position.character} }.should eq([{"port:", 2}])
+  end
+
+  it "labels single literals and a mix of positional argument kinds" do
+    source = <<-CRYSTAL
+      def set_timeout(delay); end
+      def send_data(active, count, fallback, format, title); end
+      set_timeout(12)
+      send_data(true, 42, nil, :json, "data")
+      CRYSTAL
+    hints = inlay_hints(source)
+    hints.map(&.label).should eq(%w(delay: active: count: fallback: format: title:))
+    hints.all? { |h| h.kind == 2 && h.padding_right && !h.padding_left }.should be_true
+  end
+
+  it "resolves receiver, implicit self and class methods" do
+    source = <<-CRYSTAL
+      class Client
+        def initialize(@port : Int32); end
+        def send_data(active, count); end
+        def self.configure(delay, tls); end
+        def start
+          send_data(true, 42)
+        end
+      end
+      client = Client.new(5432)
+      client.send_data(false, 23)
+      Client.configure(42, true)
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq(%w(active: count: port: active: count: delay: tls:))
+  end
+
+  it "skips matching identifiers, call leaves, instance variables and named arguments" do
+    source = <<-CRYSTAL
+      def notify(user, timeout, secure); end
+      user = "a"
+      timeout_ms = 80
+      notify(user, timeout_ms, secure: true)
+      notify(@user, timeout_ms, secure: false)
+      notify(session.current_User, timeout_ms, true)
+      notify(user: "b", timeout: 10, secure: false)
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq(["secure:"])
+  end
+
+  it "omits one-letter parameters without hiding useful two-letter labels" do
+    source = <<-CRYSTAL
+      def write(x, i, io, to, label); end
+      io = STDOUT
+      "🎉"; write(1, 2, io, 4, label: "ok")
+      CRYSTAL
+    inlay_hints(source).select(&.kind.==(2)).map(&.label).should eq(["to:"])
+  end
+
+  it "keeps useful non-literal arguments of a multi-argument call and external names" do
+    source = <<-CRYSTAL
+      def notify(to user, timeout); end
+      person = "a"
+      duration = 10
+      notify(person, duration)
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq(%w(to: timeout:))
+  end
+
+  it "suppresses only names that conflict across shape-compatible overloads" do
+    source = <<-CRYSTAL
+      def route(path : String, active); end
+      def route(port : Int32, active); end
+      def route(address); end
+      route(42, true)
+      route("a")
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq(%w(active: address:))
+  end
+
+  it "skips operators, setters, predicates and unresolvable calls" do
+    source = <<-CRYSTAL
+      class Box
+        def +(other); end
+        def size=(value); end
+        def includes?(entry); end
+      end
+      box = Box.new
+      box + 1
+      box.size = 10
+      box.includes?(12)
+      missing(true, nil)
+      CRYSTAL
+    inlay_hints(source).should be_empty
+  end
+
+  it "never labels splats, captured blocks or variadic slots" do
+    source = <<-CRYSTAL
+      def route(name, *rest, **opts, &block); end
+      def many(*args); end
+      route("api", *args, **opts, &block)
+      many(1, 2)
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq(["name:"])
+  end
+
+  it "does no semantic work for other languages, invalid syntax, or empty viewports" do
+    service = Marmennill::Lightweight::InlayHints.new
+    {"other.rb" => "x = compute", "other.cr" => "x = compute\ndef broken(", "large.cr" => "x = compute\n" * 3000}.each do |file, source|
+      document = Marmennill::TextDocument.new(URI.parse("file:///tmp/#{file}"), nil, source)
+      range = file == "large.cr" ? hint_range(0, 0, 0, 1) : hint_range
+      hints = service.hints(document, range) { raise "unexpected query" }
+      hints.should be_empty
+    end
+  end
+
+  it "reuses syntax across 40-line viewports in a 3,000-line file" do
+    source = "def compute(flag, count) : Int32; count; end\n" + "value = compute(true, 12)\n" * 2999
+    document = Marmennill::TextDocument.new(URI.parse("file:///tmp/large.cr"), nil, source)
+    service = Marmennill::Lightweight::InlayHints.new
+    previous = nil.as(Crystal::ASTNode?)
+    context = nil.as(Marmennill::Lightweight::InlayHints::Context?)
+    [1, 2000, 2960].each do |line|
+      hints = service.hints(document, hint_range(line, 0, line + 40, 0)) do |ast|
+        ast.should be(previous) if previous
+        previous = ast
+        context ||= begin
+          index = Marmennill::Lightweight::Index.from_source(source, document.path, ast: ast).not_nil!
+          Marmennill::Lightweight::InlayHints::Context.new(Marmennill::Lightweight::Query.new(index), document.path)
+        end
+      end
+      hints.size.should eq(120)
+      hints.first.position.line.should eq(line)
+      hints.last.position.line.should eq(line + 39)
+    end
+  end
+end
+
+# Control snapshot publication explicitly after the real server handshake.
+private class InlayController < Marmennill::Controller
+  def when_ready : Nil
+  end
+end
+
+private def send_inlay_message(writer, message)
+  json = message.to_json
+  writer << "Content-Length: #{json.bytesize}\r\n\r\n#{json}"
+  writer.flush
+end
+
+private def inlay_request(writer, reader, id, method, params)
+  send_inlay_message(writer, {jsonrpc: "2.0", id: id, method: method, params: params})
+  loop do
+    size = reader.read_line.lchop("Content-Length: ").strip.to_i
+    reader.read_line.should be_empty
+    response = JSON.parse(reader.read_string(size))
+    next unless response["id"]? == id
+    response["error"]?.should be_nil
+    return response["result"]
+  end
+end
+
+describe "textDocument/inlayHint" do
+  it "advertises, serves compiled sites, follows unsaved changes and recovers after syntax errors" do
+    root = File.join(Dir.tempdir, "marmennill-inlay-#{Random::Secure.hex(8)}")
+    Dir.mkdir_p(File.join(root, "src"))
+    File.write(File.join(root, "shard.yml"), "name: example\ntargets:\n  example:\n    main: src/main.cr\n")
+    path = File.join(root, "src", "main.cr")
+    uri = Marmennill::Utils.path_to_uri(path)
+    source = <<-CRYSTAL
+      def describe_pair(active, count)
+        count.to_s
+      end
+      "🍒"; answer = describe_pair(true, 12)
+      [1, 2].each { |item| puts item }
+      CRYSTAL
+    File.write(path, source)
+    Marmennill::EnvironmentConfig.run
+    input, writer = IO.pipe
+    reader, output = IO.pipe
+    reader.read_timeout = 10.seconds
+    server = LSP::Server.new(input, output, Marmennill::SERVER_CAPABILITIES)
+    controller = InlayController.new(server, start: false)
+    done = Channel(Nil).new
+    spawn do
+      server.start(controller)
+      done.close
+    end
+    begin
+      params = {rootUri: Marmennill::Utils.path_to_uri(root), capabilities: {window: {workDoneProgress: false}}}
+      init = inlay_request(writer, reader, 1, "initialize", params)
+      init["capabilities"]["inlayHintProvider"].as_bool.should be_true
+      request = {textDocument: {uri: uri}, range: hint_range(3, 0, 4, 0)}
+      inlay_request(writer, reader, 2, "textDocument/inlayHint", request).as_a.should be_empty
+      workspace = controller.workspace
+      summary = workspace.compile(server, URI.parse(uri), wants_doc: true).not_nil!
+      summary.outcome.complete_semantic?.should be_true
+      sites = workspace.projects.first.snapshot.not_nil!.compiled_sites.not_nil!
+      sites.lookup(path, 3, 15).not_nil!.type_names.should eq(["String"])
+
+      open = {textDocument: {uri: uri, text: source, languageId: "crystal", version: 1}}
+      send_inlay_message(writer, {jsonrpc: "2.0", method: "textDocument/didOpen", params: open})
+      clean = inlay_request(writer, reader, 3, "textDocument/inlayHint", request).as_a
+      clean.map(&.["label"].as_s).should eq([": String", "active:", "count:"])
+      clean.first.should eq(JSON.parse(%({"position":{"line":3,"character":12},"label":": String","kind":1,"paddingLeft":false,"paddingRight":false})))
+      clean[1].should eq(JSON.parse(%({"position":{"line":3,"character":29},"label":"active:","kind":2,"paddingLeft":false,"paddingRight":true})))
+      block_request = {textDocument: {uri: uri}, range: hint_range(4, 0)}
+      block_hints = inlay_request(writer, reader, 4, "textDocument/inlayHint", block_request).as_a
+      block_hints.map(&.["label"].as_s).should eq([": Int32"])
+
+      changed = source.sub("active, count)", "enabled, amount) : Int32").sub("count.to_s", "amount")
+      {changed, changed + "\ndef broken(", changed}.each_with_index do |text, i|
+        edit = {textDocument: {uri: uri, version: i + 2}, contentChanges: [{text: text}]}
+        send_inlay_message(writer, {jsonrpc: "2.0", method: "textDocument/didChange", params: edit})
+        dirty = inlay_request(writer, reader, i + 5, "textDocument/inlayHint", request).as_a
+        workspace.opened_documents[uri].dirty?.should be_true
+        if i == 1
+          dirty.should be_empty
+        else
+          dirty.map(&.["label"].as_s).should eq([": Int32", "enabled:", "amount:"])
+        end
+      end
+    ensure
+      writer.close
+      done.receive?
+      input.close
+      reader.close
+      output.close
+    end
+  ensure
+    FileUtils.rm_rf(root) if root
+  end
+end
