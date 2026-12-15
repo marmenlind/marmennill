@@ -19,9 +19,9 @@ module Marmennill::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 28_u8
+    FORMAT_VERSION = 29_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr concurrent.cr dir.cr enumerable.cr exception.cr fiber.cr file.cr file_utils.cr hash.cr http.cr http/cookie.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr named_tuple.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/error.cr openssl/lib_ssl.cr openssl/lib_crypto.cr pointer.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
+    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr concurrent.cr crystal/pointer_linked_list.cr deque.cr dir.cr enumerable.cr exception.cr fiber.cr file.cr file_utils.cr hash.cr http.cr http/cookie.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr named_tuple.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/error.cr openssl/lib_ssl.cr openssl/lib_crypto.cr pointer.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
 
     def self.get : Index?
       snapshot[0]
@@ -126,7 +126,8 @@ module Marmennill::Lightweight
 
       io = IO::Memory.new(File.read(path))
       return unless io.read_string(4) == MAGIC
-      return unless io.read_bytes(UInt8).in?(FORMAT_VERSION, 27_u8)
+      version = io.read_bytes(UInt8)
+      return unless version.in?(FORMAT_VERSION, 28_u8, 27_u8)
 
       index = Index.new
       type_count = io.read_bytes(UInt32)
@@ -158,6 +159,7 @@ module Marmennill::Lightweight
         if target = read_optional_string(io)
           type.forward_missing_to = target
         end
+        read_generic_fields(io, type) if version >= 29 && name.includes?('(')
         index.types[name] = type
       end
 
@@ -218,6 +220,7 @@ module Marmennill::Lightweight
           write_string(io, target)
         end
         write_optional_string(io, type.forward_missing_to)
+        write_generic_fields(io, type) if type.name.includes?('(')
       end
 
       io.write_bytes(index.top_level_methods.size.to_u32)
@@ -240,6 +243,50 @@ module Marmennill::Lightweight
       end
 
       io.to_slice
+    end
+
+    private def self.write_generic_fields(io, type)
+      declared = type.declared_ivars
+      io.write_bytes((declared.try(&.size) || 0).to_u16)
+      declared.try &.each do |name, types|
+        write_string(io, name)
+        write_string_list(io, types)
+      end
+      initializers = type.ivar_initializers.try &.reject do |name, _|
+        type.unverified_ivars.try(&.includes?(name)) || type.shorthand_ivars.try(&.has_key?(name)) ||
+          type.initializer_readers.try(&.has_key?(name))
+      end
+      io.write_bytes((initializers.try(&.size) || 0).to_u16)
+      initializers.try &.each do |name, facts|
+        write_string(io, name)
+        io.write_bytes(facts.size.to_u16)
+        facts.each do |fact|
+          write_string(io, fact.type_name)
+          io.write_bytes(fact.in_initialize ? 1_u8 : 0_u8)
+          io.write_bytes(fact.positional || -1)
+          write_string_list(io, fact.keywords || [] of String)
+        end
+      end
+    end
+
+    private def self.read_generic_fields(io, type)
+      io.read_bytes(UInt16).times do
+        name = read_string(io)
+        read_string_list(io).each do |declared|
+          type.add_var(name, declared)
+          type.add_declared_ivar(name, declared)
+        end
+      end
+      io.read_bytes(UInt16).times do
+        name = read_string(io)
+        io.read_bytes(UInt16).times do
+          value = read_string(io)
+          in_initialize = io.read_bytes(UInt8) == 1
+          count = io.read_bytes(Int32)
+          keywords = read_string_list(io)
+          type.add_ivar_initializer(name, IvarInitializer.new(value, in_initialize, count < 0 ? nil : count, keywords.empty? ? nil : keywords))
+        end
+      end
     end
 
     private def self.save_to_cache(index : Index, path : String = cache_path)
@@ -275,7 +322,7 @@ module Marmennill::Lightweight
         double_splat: read_optional_arg(io),
         block_arg: read_optional_arg(io),
         yields: io.read_bytes(UInt8) == 1,
-        returns_block: io.read_bytes(UInt8) == 1,
+        block_result: BlockResult.from_value(io.read_bytes(UInt8)),
         origin: MethodOrigin.from_value(io.read_bytes(UInt8)),
         yield_body: (length = io.read_bytes(UInt32)) > 0 ? io.read_string(length) : nil,
         returned_arg: read_optional_string(io),
@@ -303,7 +350,7 @@ module Marmennill::Lightweight
       write_optional_arg(io, method.double_splat)
       write_optional_arg(io, method.block_arg)
       io.write_bytes(method.yields ? 1_u8 : 0_u8)
-      io.write_bytes(method.returns_block ? 1_u8 : 0_u8)
+      io.write_bytes(method.block_result.value)
       io.write_bytes(method.origin.value)
       body = method.yield_body
       io.write_bytes((body.try(&.bytesize) || 0).to_u32)

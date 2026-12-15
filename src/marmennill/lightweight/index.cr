@@ -129,6 +129,16 @@ module Marmennill::Lightweight
     Accessor     = 2
   end
 
+  enum BlockResult : UInt8
+    Unknown   = 0
+    Forwarded = 1
+    Nilable   = 2
+
+    def apply(types : Array(String)) : Array(String)
+      nilable? && !types.empty? ? types | ["Nil"] : types
+    end
+  end
+
   class MethodInfo
     getter name : String
     getter owner : String
@@ -146,7 +156,7 @@ module Marmennill::Lightweight
     getter double_splat : ArgInfo?
     getter block_arg : ArgInfo?
     getter yields : Bool
-    getter returns_block : Bool
+    getter block_result : BlockResult
     getter origin : MethodOrigin
     getter yield_body : String?
     getter original_owner : String?
@@ -175,7 +185,7 @@ module Marmennill::Lightweight
       @double_splat : ArgInfo? = nil,
       @block_arg : ArgInfo? = nil,
       @yields : Bool = false,
-      @returns_block : Bool = false,
+      @block_result : BlockResult = BlockResult::Unknown,
       @origin : MethodOrigin = MethodOrigin::Definition,
       @yield_body : String? = nil,
       @original_owner : String? = nil,
@@ -298,6 +308,7 @@ module Marmennill::Lightweight
     getter declared_ivars : Hash(String, Array(String))? = nil
     getter shorthand_ivars : Hash(String, Array(String))? = nil
     getter ivar_initializers : Hash(String, Array(IvarInitializer))? = nil
+    getter initializer_readers : Hash(String, {String, String})? = nil
     getter unverified_ivars : Set(String)? = nil
     property constant_factory : {String, String}?
     property abstract_type : Bool = false
@@ -330,6 +341,7 @@ module Marmennill::Lightweight
       @declared_ivars = @declared_ivars.try(&.transform_values(&.dup))
       @shorthand_ivars = @shorthand_ivars.try(&.transform_values(&.dup))
       @ivar_initializers = @ivar_initializers.try(&.transform_values(&.dup))
+      @initializer_readers = @initializer_readers.try(&.dup)
       @unverified_ivars = @unverified_ivars.try(&.dup)
       @delegates = @delegates.dup
     end
@@ -350,6 +362,13 @@ module Marmennill::Lightweight
       initializers = @ivar_initializers ||= {} of String => Array(IvarInitializer)
       list = initializers[name] ||= [] of IvarInitializer
       list << initializer unless list.includes?(initializer)
+    end
+
+    def add_initializer_reader(name : String, reader : {String, String})
+      readers = @initializer_readers ||= {} of String => {String, String}
+      mark_unverified_ivar(name) if readers.has_key?(name)
+      readers[name] = reader
+      add_var(name)
     end
 
     private def append_unique_var(map : Hash(String, Array(String)), name : String, type_name : String?) : Nil
@@ -455,6 +474,7 @@ module Marmennill::Lightweight
             type.declared_ivars.try(&.each { |k, v| v.each { |t| existing.add_declared_ivar(k, t) } })
             type.shorthand_ivars.try(&.each { |k, v| v.each { |t| existing.add_shorthand_ivar(k, t) } })
             type.ivar_initializers.try(&.each { |k, v| v.each { |initializer| existing.add_ivar_initializer(k, initializer) } })
+            type.initializer_readers.try(&.each { |name, reader| existing.add_initializer_reader(name, reader) })
             type.unverified_ivars.try(&.each { |k| existing.mark_unverified_ivar(k) })
             type.delegates.each { |k, v| existing.delegates[k] = v unless existing.delegates.has_key?(k) }
             existing.forward_missing_to ||= type.forward_missing_to
@@ -1069,13 +1089,22 @@ module Marmennill::Lightweight
     protected def index_ivar_assignment(node : Crystal::Assign | Crystal::OpAssign, type_info : TypeInfo, *, initializer = false, in_initialize = false)
       target = node.target
       return unless target.is_a?(Crystal::InstanceVar) || target.is_a?(Crystal::ClassVar)
-      if initializer && node.is_a?(Crystal::Assign) && target.is_a?(Crystal::InstanceVar) && (fact = ivar_initializer(node.value, in_initialize))
-        type_info.add_ivar_initializer(target.name, fact)
+      name = target.name
+      value = node.value
+      if initializer && node.is_a?(Crystal::Assign) && target.is_a?(Crystal::InstanceVar)
+        if fact = ivar_initializer(value, in_initialize)
+          type_info.add_ivar_initializer(name, fact)
+        elsif in_initialize && (call = value.as?(Crystal::Call)) && !call.has_any_args? && !call.block && !call.block_arg &&
+              (field = call.obj.as?(Crystal::InstanceVar)) && type_info.shorthand_ivars.try(&.has_key?(field.name))
+          type_info.add_initializer_reader(name, {field.name, call.name})
+        else
+          type_info.mark_unverified_ivar(name)
+        end
       else
-        type_info.mark_unverified_ivar(target.name)
+        type_info.mark_unverified_ivar(name)
       end
-      return unless (value_type = syntax_value_type_name(node.value))
-      type_info.add_var(target.name, value_type)
+      return unless (value_type = syntax_value_type_name(value))
+      type_info.add_var(name, value_type)
     end
 
     private def collection_literal_type(node : Crystal::ArrayLiteral | Crystal::HashLiteral) : String?
@@ -1087,7 +1116,7 @@ module Marmennill::Lightweight
       end
     end
 
-    private def ivar_initializer(value : Crystal::ASTNode, in_initialize : Bool) : IvarInitializer?
+    protected def ivar_initializer(value : Crystal::ASTNode, in_initialize : Bool) : IvarInitializer?
       type_name = case value
                   when Crystal::NumberLiteral
                     Lightweight.number_kind_name(value.kind)
@@ -1138,7 +1167,7 @@ module Marmennill::Lightweight
     private class IvarWrites < Crystal::Visitor
       getter? interrupted_initializer = false
 
-      def initialize(@index : Index, @type : TypeInfo)
+      def initialize(@index : Index, @type : TypeInfo, @definition : Crystal::Def)
       end
 
       def visit(node : Crystal::Assign | Crystal::OpAssign)
@@ -1155,8 +1184,21 @@ module Marmennill::Lightweight
       end
 
       def visit(node : Crystal::MultiAssign)
-        node.targets.each { |target| mark(target) }
+        node.targets.each { |target| mark(target) } unless verified_swap?(node)
         true
+      end
+
+      private def verified_swap?(node)
+        return false unless node.targets.size == 2 && node.values.size == 2
+        field, local = node.targets
+        return false unless field.is_a?(Crystal::InstanceVar) && local.is_a?(Crystal::Var)
+        return false unless node.values[0] == local && node.values[1] == field
+        return false unless (known = @type.ivar_initializers.try(&.[field.name]?)) && known.size == 1
+        return false unless body = @definition.body.as?(Crystal::Expressions)
+        writes = LocalWrites.for(body, local.name)
+        return false unless writes.size == 2 && writes.last.same?(node)
+        assignment = writes.first.as?(Crystal::Assign) || return false
+        body.expressions.any?(&.same?(assignment)) && @index.ivar_initializer(assignment.value, known.first.in_initialize) == known.first
       end
 
       def visit(node : Crystal::Out)
@@ -1318,7 +1360,7 @@ module Marmennill::Lightweight
     private def index_def_ivar_assignments(definition : Crystal::Def, type_info : TypeInfo)
       body = definition.body
       args = definition.args
-      writes = IvarWrites.new(self, type_info)
+      writes = IvarWrites.new(self, type_info, definition)
       args.each { |arg| arg.default_value.try(&.accept(writes)) }
       initializer = !definition.receiver && definition.name == "initialize"
       expressions = body.is_a?(Crystal::Expressions) ? body.expressions : {body}
@@ -1445,6 +1487,14 @@ module Marmennill::Lightweight
         next if parent_name == type_info.superclass
         type_info.parent_types << parent_name unless type_info.parent_types.includes?(parent_name)
       end
+      if (parent = type_info.superclass) && !parent.includes?('(')
+        type.each_namespace do |scope|
+          if scope.types?.try(&.has_key?(parent.partition("::").first))
+            type_info.superclass = "::#{parent}"
+            break
+          end
+        end
+      end
 
       # An alias (`alias Mutex = Sync::Mutex`) carries no defs of its own:
       # method lookups resolve through the aliased type, so record it as the
@@ -1554,6 +1604,11 @@ module Marmennill::Lightweight
       block_restriction = block_arg.try(&.restriction)
 
       name_location, name_size, origin = Lightweight.method_name_origin(definition)
+      block_result = if yields && !return_type && definition.is_a?(Crystal::Def) && !definition.uses_block_arg?
+                       block_result_for(definition.body)
+                     else
+                       BlockResult::Unknown
+                     end
 
       if return_type.nil? && definition.is_a?(Crystal::Def) && definition.location.try(&.filename).is_a?(Crystal::VirtualFile)
         source = definition.to_s
@@ -1577,7 +1632,7 @@ module Marmennill::Lightweight
         block_arg: block_arg,
         yields: yields,
         yield_body: definition.is_a?(Crystal::Def) && yields && !block_restriction ? YieldBody.capture(definition) : nil,
-        returns_block: yields && return_type.nil? && returns_block?(definition.body),
+        block_result: block_result,
         origin: generated_new ? MethodOrigin::GeneratedNew : origin,
         returned_arg: returned_arg,
         abstract_def: definition.is_a?(Crystal::Def) && definition.abstract?,
@@ -1639,23 +1694,85 @@ module Marmennill::Lightweight
       ArgInfo.new(name: arg.name.to_s, restriction: arg.restriction.try(&.to_s))
     end
 
-    private def returns_block?(body : Crystal::ASTNode)
+    private class LocalWrites < Crystal::Visitor
+      getter writes = [] of Crystal::ASTNode
+
+      def self.for(body, name)
+        visitor = new(name)
+        body.accept(visitor)
+        visitor.writes
+      end
+
+      def initialize(@name : String)
+      end
+
+      def visit(node : Crystal::Assign | Crystal::OpAssign)
+        record(node, node.target)
+      end
+
+      def visit(node : Crystal::MultiAssign)
+        node.targets.each { |target| record(node, target) }
+        true
+      end
+
+      def visit(node : Crystal::Out)
+        record(node, node.exp)
+      end
+
+      def visit(node : Crystal::UninitializedVar | Crystal::TypeDeclaration)
+        record(node, node.var)
+      end
+
+      private def record(node, target)
+        @writes << node if target.as?(Crystal::Var).try(&.name) == @name
+        true
+      end
+
+      def visit(node : Crystal::ASTNode)
+        true
+      end
+    end
+
+    private def block_result_for(body : Crystal::ASTNode) : BlockResult
       value = body
+      result = BlockResult::Forwarded
       loop do
         case value
         when Crystal::Expressions
-          value = value.expressions.last? || return false
+          last = value.expressions.last? || return BlockResult::Unknown
+          if last.is_a?(Crystal::Var)
+            result = yielded_local_result(LocalWrites.for(body, last.name), value)
+            return result if result.unknown?
+            break
+          end
+          value = last
         when Crystal::ExceptionHandler
-          return false if value.rescues || value.else
+          return BlockResult::Unknown if value.rescues || value.else
           value = value.body
         when Crystal::Yield
-          finder = Crystal::ReturnGatherer.new
-          body.accept(finder)
-          return finder.returns.empty?
+          break
         else
-          return false
+          return BlockResult::Unknown
         end
       end
+      finder = Crystal::ReturnGatherer.new
+      body.accept(finder)
+      finder.returns.empty? ? result : BlockResult::Unknown
+    end
+
+    private def yielded_local_result(writes, body)
+      first = writes.first? || return BlockResult::Unknown
+      return BlockResult::Unknown unless body.expressions.any?(&.same?(first))
+      if first.is_a?(Crystal::UninitializedVar)
+        declared = first.declared_type.as?(Crystal::TypeOf) || return BlockResult::Unknown
+        return BlockResult::Unknown unless declared.expressions.size == 1 && declared.expressions.first.is_a?(Crystal::Yield)
+        writes.shift
+      elsif first.is_a?(Crystal::Assign) && first.value.is_a?(Crystal::NilLiteral)
+        writes.shift
+        nilable = writes.none? { |write| body.expressions.any?(&.same?(write)) }
+      end
+      return BlockResult::Unknown if writes.empty? || !writes.all? { |write| write.is_a?(Crystal::Assign) && write.value.is_a?(Crystal::Yield) }
+      nilable ? BlockResult::Nilable : BlockResult::Forwarded
     end
 
     private def ivars_for(type_name : String) : Hash(String, Array(String))

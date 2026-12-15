@@ -59,17 +59,22 @@ module Marmennill::Lightweight
       if receiver == "self" && call && inference && (implementations = inference.contract_implementations(call))
         return {implementations.map(&.[0]), false, call, inference}
       end
-      if inference && (obj = call.try(&.obj)) && (obj.location.nil? || receiver.empty? || (obj.is_a?(Crystal::Var) && obj.name.starts_with?("__arg")) || obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral))
-        inferred = inference.receiver_types(obj)
-        unless inferred.empty?
-          types, class_method = TypeUtils.dispatch_receiver(inferred, inference.class_receiver?(obj.single_expression))
-          return {types, class_method, call, inference}
+      if inference && call && (obj = call.obj)
+        if obj.location.nil? || receiver.empty? || (obj.is_a?(Crystal::Var) && (obj.name.starts_with?("__arg") || call.block || call.block_arg)) ||
+           obj.is_a?(Crystal::Call | Crystal::Expressions | Crystal::Cast | Crystal::NilableCast | Crystal::NumberLiteral | Crystal::ArrayLiteral | Crystal::HashLiteral | Crystal::TupleLiteral | Crystal::NamedTupleLiteral)
+          inferred = inference.receiver_types(obj)
+          dispatch = TypeUtils.dispatch_receiver(inferred, inference.class_receiver?(obj.single_expression)) unless inferred.empty?
         end
       end
-      types, class_method = receiver_types(source, line, column, receiver, query, inference)
+      types, class_method = dispatch || receiver_types(source, line, column, receiver, query, inference)
       if types.empty? && read_source && inference && (receiver_node = call.try(&.obj).as?(Crystal::Call))
         inferred = inference.source_receiver_types(receiver_node, read_source)
-        types, class_method = TypeUtils.dispatch_receiver(inferred)
+        types, class_method = TypeUtils.dispatch_receiver(query.receiver_arms(inferred))
+      end
+      if types.size > 1 && inference && call && (call.block || call.block_arg)
+        types.each do |type|
+          return {[] of String, class_method, call, inference} unless inference.union_block_method(type, call, class_method)
+        end
       end
       {types, class_method, call, inference}
     end
@@ -130,7 +135,7 @@ module Marmennill::Lightweight
       return {[] of String, false} if segments.empty?
 
       type_names, class_method = root_receiver_types(source, line_number, analysis_column, segments.shift, query, inference)
-      type_names, class_method = TypeUtils.dispatch_receiver(type_names, class_method)
+      type_names, class_method = TypeUtils.dispatch_receiver(query.receiver_arms(type_names), class_method)
       return {[] of String, class_method} if type_names.empty?
 
       index = 0
@@ -185,7 +190,7 @@ module Marmennill::Lightweight
             # is not part of the method name.
             segment = segment.split('(').first? || segment
             type_names, class_method = chained_call_types(type_names, class_method, segment, query)
-            type_names, class_method = TypeUtils.dispatch_receiver(type_names, class_method)
+            type_names, class_method = TypeUtils.dispatch_receiver(query.receiver_arms(type_names), class_method)
             return {[] of String, class_method} if type_names.empty?
           end
           index += 1
@@ -746,7 +751,7 @@ module Marmennill::Lightweight
             [] of String
           end
         }.uniq
-        return {local_types, false} if !local_types.empty? || inference.parameter?(receiver)
+        return {local_types, false} if !local_types.empty? || inference.local_types.has_key?(receiver) || inference.parameter?(receiver)
       end
 
       # The receiver may be a self-call (e.g. a `getter!` used without an

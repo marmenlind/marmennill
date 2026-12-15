@@ -113,7 +113,7 @@ module Marmennill::Lightweight
     private def instantiate_source_result(method : MethodInfo, call : Crystal::Call, receiver : String, returns : Array(String)? = nil, *, exiting_block = false) : Array(String)?
       if exiting_block
         return if method.abstract_def || method.block_restriction || method.return_type || !method.yields
-        return ["NoReturn"] if method.returns_block
+        return ["NoReturn"] if method.block_result.forwarded?
       end
       if method.abstract_def
         return abstract_result(method, call, receiver, returns)
@@ -137,6 +137,10 @@ module Marmennill::Lightweight
         end
         child = Inference.new("", Int32::MAX, Int32::MAX, @query)
         outputs = result_block_types(method, call, receiver) unless exiting_block
+        if outputs && definition.uses_block_arg? && (restriction = method.block_restriction)
+          output = Contracts.split_proc_restriction(restriction).try(&.[1])
+          outputs = ["Nil"] if output.in?("", "Void", "::Void")
+        end
         child.infer_instantiated_body(lookup, definition, method, receiver, bindings, arguments, outputs, exiting_block)
       ensure
         lookup.active.delete(key)
@@ -245,6 +249,7 @@ module Marmennill::Lightweight
     end
 
     private def forwarded_exit(body : Crystal::ASTNode) : Array(String)?
+      return ["Nil"] if conditional_yield_loop?(body)
       case body
       when Crystal::Return
         ["NoReturn"] if body.exp.try(&.single_expression).is_a?(Crystal::Yield)
@@ -256,6 +261,17 @@ module Marmennill::Lightweight
         return unless tail.name == "raise" && !tail.obj && ResultEffects.only_yield_returns?(body)
         ["NoReturn"] if result_call(tail, [] of String) == ["NoReturn"]
       end
+    end
+
+    private def conditional_yield_loop?(body)
+      if body.is_a?(Crystal::Expressions)
+        body.expressions[0...-1].each do |statement|
+          return false unless statement.is_a?(Crystal::Assign) && statement.target.is_a?(Crystal::Var) && statement.value.simple_literal?
+        end
+        body = body.expressions.last?
+      end
+      (body.is_a?(Crystal::While) || body.is_a?(Crystal::Until)) && body.cond.single_expression.is_a?(Crystal::Call) &&
+        body.body.single_expression.is_a?(Crystal::Yield) && ResultEffects.safe?(body)
     end
 
     private def result_expression(node : Crystal::ASTNode, returns : Array(String), *, used = true) : Array(String)?
@@ -313,7 +329,16 @@ module Marmennill::Lightweight
                  result_case(node, returns, used)
                when Crystal::ExceptionHandler
                  result_exception_handler(node, returns, used)
-               when Crystal::While, Crystal::Until, Crystal::Select, Crystal::MacroIf, Crystal::MacroFor
+               when Crystal::While, Crystal::Until
+                 if !used && (assign = node.cond.single_expression.as?(Crystal::Assign)) &&
+                    assign.target.is_a?(Crystal::Var) && ResultEffects.safe?(assign.value)
+                   types = result_assignment(assign, returns, true) || return
+                   return types if types == ["NoReturn"]
+                   effects = BlockEffects.new(@local_types, nil)
+                   node.body.accept(effects)
+                   [] of String if effects.safe? && effects.writes.empty?
+                 end
+               when Crystal::Select, Crystal::MacroIf, Crystal::MacroFor
                  nil
                when Crystal::Call
                  if used || node.name == "raise"
@@ -335,7 +360,8 @@ module Marmennill::Lightweight
       return [] of String if ResultEffects.safe?(call)
       block = call.block || return
       return unless ResultEffects.safe?(call, skipping: block)
-      writes = ResultEffects.captured_writes(block, @local_types) || return
+      effects = ResultEffects.block_effects(block, @local_types) || return
+      writes = effects.writes
 
       receiver = call.obj ? result_expression(call.obj.not_nil!, returns) : self_types[0]
       return receiver if receiver == ["NoReturn"]
@@ -346,15 +372,22 @@ module Marmennill::Lightweight
       return unless matches.size == 1
       method = matches.first
       return ["NoReturn"] if method.return_type == "NoReturn"
-      return [] of String if writes.empty? && method.return_type
-      return unless method.block_restriction
+      if effects.returns?
+        return unless writes.empty? && method.yields && !method.block_restriction
+        return unless (lookup = @call_result_lookup) && lookup.step? && (site = MethodSite.for(method))
+        definition = lookup.definition(site, @query.expanded_method_source(method)) || return
+        return unless conditional_yield_loop?(definition.body)
+      else
+        return [] of String if writes.empty? && method.return_type
+        return unless method.block_restriction
+        input_types = contract_block_inputs(arm.rchop(".class"), method, call)
+      end
 
       state = current_state
       begin
-        input_types = contract_block_inputs(arm.rchop(".class"), method, call)
-        seed_block_arg_types(call, block, inputs: input_types)
-        block_result = result_expression(block.body, returns, used: false)
-        return if !block_result || block_result == ["NoReturn"]
+        seed_block_arg_types(call, block, [arm.rchop(".class")], method, inputs: input_types)
+        block_result = result_expression(block.body, returns, used: false) || return
+        return if !effects.returns? && block_result == ["NoReturn"]
         return unless writes.all? { |name| @local_types[name]? == state[0][name]? && !@local_types[name].empty? }
         [] of String
       ensure
@@ -560,7 +593,8 @@ module Marmennill::Lightweight
     end
 
     private def result_assignment(node, returns, used) : Array(String)?
-      return unless ResultEffects.safe?(node.value, checking_writes: false)
+      return unless ResultEffects.safe?(node.value, checking_writes: false) ||
+                    (@result_yield_types == ["NoReturn"] && ResultEffects.only_yield_returns?(node.value))
       types = result_expression(node.value, returns)
       return types if types == ["NoReturn"]
       case target = node.target
@@ -708,6 +742,7 @@ module Marmennill::Lightweight
                   end
       return unless receivers
       return receivers if receivers == ["NoReturn"]
+      receivers = @query.receiver_arms(receivers)
       if projected = tuple_call_types(call, receivers)
         return projected.empty? ? nil : projected
       end
@@ -738,8 +773,8 @@ module Marmennill::Lightweight
                     restore_state(state)
                   end
                   ["NoReturn"]
-                elsif method.returns_block
-                  result_block_types(method, call, receiver)
+                elsif !method.block_result.unknown?
+                  result_block_types(method, call, receiver).try { |outputs| method.block_result.apply(outputs) }
                 elsif method.returns_argument? || method.return_type || primitive_return_type(method, receiver)
                   method_return_types(method, call, receiver, returns: returns)
                 elsif call.name.in?("[]", "[]?") && call.args.size == 1 && Lightweight.stdlib_source?(method.location.try(&.original_filename), "hash.cr")
@@ -859,12 +894,13 @@ module Marmennill::Lightweight
         visitor.safe?
       end
 
-      def self.captured_writes(block, locals)
-        visitor = new(true, locals: locals)
+      def self.block_effects(block, locals)
+        visitor = new(true, locals: locals, allow_returns: true)
         block.accept(visitor)
-        visitor.writes if visitor.safe?
+        visitor if visitor.safe?
       end
 
+      getter? returns = false
       getter? returns_yield = false
 
       def self.only_yield_returns?(body)
@@ -873,7 +909,7 @@ module Marmennill::Lightweight
         visitor.safe? && visitor.returns_yield?
       end
 
-      def initialize(@checking_writes : Bool, @skipping : Crystal::Block | Crystal::Assign | Nil = nil, @locals : Hash(String, Array(String))? = nil, @allow_return_yield = false)
+      def initialize(@checking_writes : Bool, @skipping : Crystal::Block | Crystal::Assign | Nil = nil, @locals : Hash(String, Array(String))? = nil, @allow_return_yield = false, @allow_returns = false)
         @remaining = 384
       end
 
@@ -904,6 +940,10 @@ module Marmennill::Lightweight
       end
 
       def visit(node : Crystal::Return)
+        if @allow_returns
+          @returns = true
+          return true
+        end
         if @allow_return_yield && node.exp.try(&.single_expression).is_a?(Crystal::Yield)
           @returns_yield = true
         else

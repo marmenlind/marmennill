@@ -218,7 +218,7 @@ module Marmennill::Lightweight
     end
 
     def receiver_types(node : Crystal::ASTNode) : Array(String)
-      normalized_types(infer_types(node)).reject! { |name| type_parameter?(name) }
+      @query.receiver_arms(normalized_types(infer_types(node)).reject! { |name| type_parameter?(name) })
     end
 
     def type_parameter?(name : String) : Bool
@@ -462,7 +462,7 @@ module Marmennill::Lightweight
       when Crystal::While, Crystal::Until
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
-        process_loop(node.cond, node.body, apply_cursor_bounds: apply_cursor_bounds)
+        process_loop(node, apply_cursor_bounds: apply_cursor_bounds)
       when Crystal::Select
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
@@ -770,12 +770,17 @@ module Marmennill::Lightweight
     end
 
     def applicable_methods(methods : Array(MethodInfo), receiver : String, call : Crystal::Call)
-      @query.applicable_methods(methods, receiver, call) { |arg| infer_types(arg) }
+      matches = @query.applicable_methods(methods, receiver, call) { |arg| infer_types(arg) }
+      if matches.size == 1 && call.args.size == 1 && (arg = call.args.first.single_expression.as?(Crystal::Var)) &&
+         (domain = @local_types[arg.name]?) && domain.size > 1 && (restriction = matches.first.argument_for(0, nil).try(&.restriction))
+        return [] of MethodInfo unless @query.accepts_argument_types?(matches.first, receiver, restriction, domain)
+      end
+      matches
     end
 
     def specialize_call_return?(method : MethodInfo, call : Crystal::Call, receiver : String) : Bool
       has_block = !!(call.block || call.block_arg)
-      return true if has_block && (method.returns_block || enumerable_block_method?(method))
+      return true if has_block && (!method.block_result.unknown? || enumerable_block_method?(method))
       return true if primitive_return_type(method, receiver)
       return true if method.generated_new && receiver.ends_with?('+')
       return true if method.returns_argument?
@@ -787,8 +792,8 @@ module Marmennill::Lightweight
         return [primitive]
       end
       if call.block || call.block_arg
-        if method.returns_block
-          return block_output_types(call, receiver, method)
+        unless method.block_result.unknown?
+          return method.block_result.apply(block_output_types(call, receiver, method))
         end
         if types = enumerable_block_result(method, call, receiver)
           return types
@@ -1046,6 +1051,7 @@ module Marmennill::Lightweight
       if node.block || node.block_arg
         receivers = receiver_node ? object_types : self_types[0]
         receivers = ["::"] if !receiver_node && receivers.empty?
+        return union_block_return_types(receivers, node, class_method) if receivers.size > 1
         block_types = receivers.flat_map do |receiver|
           methods = @query.applicable_block_methods(receiver, node, class_method: class_method) { |arg| infer_types(arg) }
           methods.flat_map { |method| method_return_types(method, node, receiver) }
@@ -1085,6 +1091,7 @@ module Marmennill::Lightweight
           if type_returns.empty? && !binary_arg_types
             type_returns = dispatched_call_return_types(type_name, node)
           end
+          return [] of String if object_types.size > 1 && type_returns.empty?
           return_types.concat(type_returns)
         end
       else
@@ -1125,20 +1132,33 @@ module Marmennill::Lightweight
         end
       end
 
-      # Unknown block-taking method (`@mutex.synchronize { ... }`): Crystal
-      # yields return the block's value, so when the index records no
-      # return type at all, fall back to the block's inferred result.
-      if return_types.empty?
-        with_call_block(node) do |block, body|
-          return_types.concat(infer_block_result_types(node, block, body))
-        end
-      end
-
       return_types.uniq
+    end
+
+    def union_block_method(receiver : String, call : Crystal::Call, class_method : Bool) : MethodInfo?
+      methods = @query.applicable_block_methods(receiver, call, class_method: class_method) { |arg| infer_types(arg) }
+      return unless methods.size == 1
+      method = methods.first
+      method if @query.accepts_call_arguments?(method, receiver, call) { |arg| infer_types(arg) }
+    end
+
+    def union_block_return_types(receivers : Array(String), call : Crystal::Call, class_method : Bool) : Array(String)
+      receivers.flat_map do |receiver|
+        method = union_block_method(receiver, call, class_method) || return [] of String
+        types = resolved_call_return_types([method], call, receiver, allow_unannotated: true)
+        types = infer_special_call_types(call, [receiver]) if types.empty?
+        return [] of String if types.empty?
+        types
+      end.uniq
     end
 
     private def resolved_call_return_types(methods : Array(MethodInfo), call : Crystal::Call, receiver : String, *, allow_unannotated : Bool = true) : Array(String)
       single_method = methods.size == 1
+      if allow_unannotated && methods.size > 1 && methods.any? { |method| !method.return_type }
+        if result = shared_union_result(methods, call, receiver)
+          return result
+        end
+      end
       types = methods.flat_map do |method|
         result = method_return_types(method, call, receiver, single_method: single_method)
         return [] of String if !single_method && result.empty? && method.returns_argument?
@@ -1148,6 +1168,31 @@ module Marmennill::Lightweight
         types = inferred_unannotated_return_types(methods.first, call, receiver)
       end
       types
+    end
+
+    private def shared_union_result(methods, call, receiver) : Array(String)?
+      return if call.block || call.block_arg || call.named_args || call.args.size != 1
+      return unless local = call.args.first.single_expression.as?(Crystal::Var)
+      return unless domain = @local_types[local.name]?
+      return unless domain.size > 1
+      return [] of String if domain.size > Query::MAX_ARGUMENT_COMBINATIONS || methods.any? { |method| method.owner != methods.first.owner }
+
+      result = nil
+      begin
+        domain.each do |type|
+          return [] of String if type.ends_with?('+') || type_parameter?(type)
+          arm = [type]
+          selected = @query.applicable_methods(methods, receiver, call, strict: true) { arm }
+          return [] of String unless selected.size == 1
+          @local_types[local.name] = arm
+          types = resolved_call_return_types(selected, call, receiver)
+          return [] of String if types.empty? || (result && result != types)
+          result = types
+        end
+        result
+      ensure
+        @local_types[local.name] = domain
+      end
     end
 
     private def dispatched_call_return_types(type_name : String, call : Crystal::Call) : Array(String)
@@ -1162,7 +1207,7 @@ module Marmennill::Lightweight
 
     private def inferred_unannotated_return_types(method : MethodInfo, call : Crystal::Call, receiver : String) : Array(String)
       return [] of String if method.return_type || method.abstract_def || method.macro
-      return [] of String if (call.block || call.block_arg) && !method.yield_body
+      return [] of String if (call.block || call.block_arg) && !method.yield_body && !method.block_restriction
       if @read_source
         source_call_return_types(method, call, receiver, @read_source)
       elsif @filename && method.location.try(&.original_filename) == @filename
@@ -1583,15 +1628,16 @@ module Marmennill::Lightweight
     # Processes a loop body. The body may not have run at all, so after the
     # loop the types are the union of the pre-loop state and the assignments
     # made inside the body (mirroring branch merging).
-    private def process_loop(cond : Crystal::ASTNode, body : Crystal::ASTNode, *, apply_cursor_bounds : Bool)
+    private def process_loop(node : Crystal::While | Crystal::Until, *, apply_cursor_bounds : Bool)
+      cond, body = node.cond, node.body
       if apply_cursor_bounds && contains_cursor?(cond)
         process_node(cond)
         return
       end
 
-      base_state = current_state
-
       process_node(cond, apply_cursor_bounds: false)
+      base_state = current_state
+      refine_result_condition(cond.single_expression, node.is_a?(Crystal::While))
       process_node(body, apply_cursor_bounds: apply_cursor_bounds)
       return if apply_cursor_bounds && contains_cursor?(body)
 

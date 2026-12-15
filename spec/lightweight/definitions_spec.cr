@@ -55,6 +55,58 @@ private def definition_ranges(source, uri, row, name, query)
 end
 
 describe Marmennill::Lightweight::Definitions do
+  it "keeps the resolved superclass when a sibling shadows its name" do
+    source = <<-CRYSTAL
+      class Stream
+        def chunk : Int32
+          1
+        end
+      end
+      module ArchiveExample
+        class Stream < ::Stream
+          def chunk : Int32
+            2
+          end
+        end
+        class Reader < ::Stream
+        end
+        class Writer < Stream
+        end
+      end
+      ArchiveExample::Reader.new.chunk
+      ArchiveExample::Writer.new.chunk
+    CRYSTAL
+    uri = definition_uri("shadowed-parent.cr")
+    each_definition_query(source, uri) do |query|
+      definition_ranges(source, uri, 16, "chunk", query).map(&.[1]).should eq([1])
+      definition_ranges(source, uri, 17, "chunk", query).map(&.[1]).should eq([7])
+    end
+  end
+
+  it "reveals an inherited method when an edited file removes its override" do
+    uri = definition_uri("reader.cr")
+    source = "Child.new.code"
+    owner = Marmennill::Utils.uri_to_path(definition_uri("owner.cr"))
+    base = <<-CRYSTAL
+      class Parent
+        def code : Int64
+          1_i64
+        end
+      end
+      class Child < Parent
+        def code : Int32
+          1
+        end
+      end
+    CRYSTAL
+    indexed = Marmennill::Lightweight::Index.from_source(base, owner).not_nil!
+    edited = Marmennill::Lightweight::Index.from_source(base.sub("code : Int32", "renamed : Int32"), owner).not_nil!
+    original = Marmennill::Lightweight::Query.new(indexed)
+    query = Marmennill::Lightweight::Query.new(indexed, overlay: edited)
+    definition_ranges(source, uri, 0, "code", query).map(&.[1]).should eq([1])
+    definition_ranges(source, uri, 0, "code", original).map(&.[1]).should eq([6])
+  end
+
   it "selects the accessor macro token for each concrete owner before and after compilation" do
     source = <<-CRYSTAL
       require "http/server/handler"

@@ -397,7 +397,7 @@ module Marmennill::Lightweight
       methods = methods_named(owner, factory[1], class_method: true)
       return if methods.empty?
       types = methods.map do |method|
-        return unless (type = method.return_type) && method.free_vars.empty? && !method.returns_block
+        return unless (type = method.return_type) && method.free_vars.empty? && method.block_result.unknown?
         type == "self" ? owner : resolve_type_name_deep(type, method.owner)
       end.uniq
       types if types.size == 1
@@ -650,7 +650,7 @@ module Marmennill::Lightweight
       nil
     end
 
-    private def direct_type_methods(owner_name : String, *, replace_overlaid = false) : Array(MethodInfo)
+    private def direct_type_methods(owner_name : String, *, replace_overlaid = !@completion_overlay) : Array(MethodInfo)
       methods = [] of MethodInfo
       if type = @index.types[owner_name]?
         methods.concat(type.methods)
@@ -856,14 +856,26 @@ module Marmennill::Lightweight
         return [] of String if layers.any? { |layer| layer.unverified_ivars.try(&.includes?(var_name)) }
         annotations = layers.flat_map { |layer| layer.shorthand_ivars.try(&.[var_name]?) || [] of String }
         initializers = layers.flat_map { |layer| layer.ivar_initializers.try(&.[var_name]?) || [] of IvarInitializer }.uniq
+        readers = layers.compact_map { |layer| layer.initializer_readers.try(&.[var_name]?) }
         raw_types = annotations
-        unless initializers.empty?
+        unless initializers.empty? && readers.empty?
           if overlaid && @index.types[template_owner]?.try(&.declaration_locations.any? { |loc| !@overlay.not_nil!.source_files.includes?(loc.location.original_filename) })
             return [] of String
           end
-          if initializers.any?(&.in_initialize)
-            count = layers.sum { |layer| layer.methods_named("initialize").count { |method| !method.class_method && !method.macro } }
-            return [] of String unless count == 1
+          if initializers.any?(&.in_initialize) || !readers.empty?
+            return [] of String unless single_initializer_body?(layers)
+          end
+          unless readers.empty?
+            return [] of String unless readers.size == 1 && annotations.empty? && initializers.empty?
+            field, name = readers.first
+            layers.each do |layer|
+              return [] of String if layer.unverified_ivars.try(&.includes?(field)) || layer.ivar_initializers.try(&.has_key?(field)) ||
+                                     layer.initializer_readers.try(&.has_key?(field))
+            end
+            types = layers.flat_map { |layer| layer.shorthand_ivars.try(&.[field]?) || [] of String }.uniq
+            return [] of String unless types.size == 1
+            receiver = resolve_type_name_deep(types.first, template_owner, bindings: mapping)
+            return initializer_reader_types(receiver, name)
           end
           return [] of String unless initializers.all? { |initializer| valid_ivar_initializer?(initializer, template_owner, mapping) }
           raw_types = (annotations + initializers.map(&.type_name)).uniq
@@ -876,6 +888,40 @@ module Marmennill::Lightweight
           annotations.includes?(raw) && !type_parameter?(resolved, owner) ? virtual_type_name(resolved, require_subclass: true) : resolved
         end
       end.uniq
+    end
+
+    private def single_initializer_body?(layers)
+      methods = layers.flat_map(&.methods_named("initialize")).reject { |method| method.class_method || method.macro }
+      return methods.size == 1 if methods.size < 2
+      first = methods.first
+      site = MethodSite.for(first) || return false
+      methods.all? do |method|
+        next false unless method.owner == first.owner && method.origin.definition? && !method.macro_origin && MethodSite.for(method) == site
+        next false if method.abstract_def || method.free_vars != first.free_vars || method.block_restriction != first.block_restriction
+        next false unless method.yields == first.yields && method.double_splat == first.double_splat && method.args.size == first.args.size
+        method.args.zip(first.args).all? do |arg, other|
+          arg == other || (arg.optional && (!arg.restriction || !other.restriction) && arg.copy_with(restriction: other.restriction) == other)
+        end
+      end
+    end
+
+    private def initializer_reader_types(receiver, name)
+      return [] of String if TypeUtils.expand_type_names(receiver).size != 1 || receiver.ends_with?('+')
+      info = find_type_info(receiver)
+      return [] of String unless info && !info.abstract_type && (info.kind.class? || info.kind.struct?)
+      if info.kind.class? && direct_subtypes_for(receiver)
+        concrete, descendants = collect_dispatch_hierarchy(receiver, info, limit: MAX_RESULT_RECEIVERS)
+        return [] of String if concrete.empty? || descendants.any? { |sub| defines_concrete_method_with_modules?(sub, name, class_method: false, include_macros: false) }
+      end
+      methods, cycle = raw_methods_for(receiver, class_method: false, include_macros: false, visiting: Set(String).new, method_name: name)
+      call = Crystal::Call.new(nil, name)
+      methods = methods.select(&.accepts?(call))
+      return [] of String if cycle || methods.size != 1
+      method = methods.first
+      return [] of String unless !method.abstract_def && method.free_vars.empty? && (type = method.return_type)
+      TypeUtils.expand_type_names(type).map do |part|
+        part == "self" ? receiver : resolve_type_name_deep(part, method.original_owner || method.owner)
+      end
     end
 
     private def valid_ivar_initializer?(initializer : IvarInitializer, owner : String, mapping : Hash(String, String)?) : Bool
@@ -1243,7 +1289,7 @@ module Marmennill::Lightweight
 
       vars = class_var ? type.class_vars : type.ivars
       result = vars.to_h do |name, types|
-        if type.declared_ivars.try(&.has_key?(name)) || type.shorthand_ivars.try(&.has_key?(name))
+        if type.declared_ivars.try(&.has_key?(name)) || type.shorthand_ivars.try(&.has_key?(name)) || type.initializer_readers.try(&.has_key?(name))
           backed = backing_ivar_types(type_name, name)
           next {name, backed} unless backed.empty?
         end
@@ -1265,6 +1311,7 @@ module Marmennill::Lightweight
             next if !class_var && overlay && (overlay.unverified_ivars.try(&.includes?(name)) ||
                     overlay.declared_ivars.try(&.has_key?(name)) ||
                     overlay.shorthand_ivars.try(&.has_key?(name)) ||
+                    overlay.initializer_readers.try(&.has_key?(name)) ||
                     overlay.ivar_initializers.try(&.has_key?(name)))
             result[name] = types
           end
@@ -1587,7 +1634,7 @@ module Marmennill::Lightweight
       return false unless file = method.location.try(&.original_filename)
       return true if @replaced_files.try(&.includes?(file))
       overlaid = overlay.source_files.includes?(file)
-      return true if overlaid && (summary || method.yields)
+      return true if overlaid && (!@completion_overlay || summary || method.yields)
       (summary || overlaid) && method.return_type.try { |type| tuple_return?(type) }
     end
 
@@ -1830,7 +1877,7 @@ module Marmennill::Lightweight
             block_restriction: existing.block_restriction || addition.block_restriction,
             double_splat: existing.double_splat || addition.double_splat,
             block_arg: existing.block_arg || addition.block_arg,
-            returns_block: existing.returns_block || addition.returns_block,
+            block_result: existing.block_result.unknown? ? addition.block_result : existing.block_result,
             yield_body: existing.yield_body || addition.yield_body,
           )
         else

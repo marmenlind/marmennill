@@ -8,7 +8,7 @@ module Marmennill::Lightweight::SnapshotCodec
   # and references into the shared UTF-8 pool are all UInt32. Derived lookup
   # caches are rebuilt, never serialized. Changes to field order or types
   # require a schema bump.
-  MAGIC  = "MPRJ\x02"
+  MAGIC  = "MPRJ\x03"
   FORMAT = IO::ByteFormat::LittleEndian
   record Table, count : Int32, bytes : Int64
   record Stats, tables : Hash(String, Table) do
@@ -136,6 +136,7 @@ module Marmennill::Lightweight::SnapshotCodec
     @pos = 0
     @io : IO?
     getter? deferred = false
+    getter? legacy_type_info = false
 
     def initialize(@buffer : Bytes, @strings : Array(String))
     end
@@ -147,7 +148,9 @@ module Marmennill::Lightweight::SnapshotCodec
         raise ArgumentError.new("Deferred tables require a memory buffer") if @deferred
         @stream = @io
       end
-      raise ArgumentError.new("Invalid project snapshot header") unless read_string(MAGIC.bytesize).in?(MAGIC, "MPRJ\x01")
+      header = read_string(MAGIC.bytesize)
+      raise ArgumentError.new("Invalid project snapshot header") unless header.in?(MAGIC, "MPRJ\x02", "MPRJ\x01")
+      @legacy_type_info = header != MAGIC
       size = read(UInt32)
       raise ArgumentError.new("Snapshot pool too large") if size > MAX_STRING_POOL_BYTES
       offset = 0_u32
@@ -304,7 +307,7 @@ module Marmennill::Lightweight::SnapshotCodec
 
   # Stateful tables also contain caches and compiler-only builder scratch.
   # Explicitly enumerate just their published data.
-  macro fields(*fields, deferred = nil)
+  macro fields(*fields, deferred = nil, since_v3 = nil)
     def write_snapshot(writer)
       {% for field in fields %}
         {% if field == deferred %}
@@ -323,6 +326,8 @@ module Marmennill::Lightweight::SnapshotCodec
           else
             @{{field.id}} = reader.read(typeof(@{{field.id}}))
           end
+        {% elsif field == since_v3 %}
+          @{{field.id}} = reader.read(typeof(@{{field.id}})) unless reader.legacy_type_info?
         {% else %}
           @{{field.id}} = reader.read(typeof(@{{field.id}}))
         {% end %}
@@ -331,7 +336,11 @@ module Marmennill::Lightweight::SnapshotCodec
 
     def self.validate_snapshot(reader)
       {% for field in fields %}
-        reader.validate(typeof(allocate.@{{field.id}}))
+        {% if field == since_v3 %}
+          reader.validate(typeof(allocate.@{{field.id}})) unless reader.legacy_type_info?
+        {% else %}
+          reader.validate(typeof(allocate.@{{field.id}}))
+        {% end %}
       {% end %}
     end
 
@@ -360,7 +369,7 @@ module Marmennill::Lightweight
     SnapshotCodec.fields(name, kind, doc, location, name_location, methods, subtypes, superclass,
       parent_types, extended_modules, declaration_locations, ivars, class_vars, declared_ivars,
       shorthand_ivars, ivar_initializers, unverified_ivars, constant_factory, abstract_type,
-      delegates, forward_missing_to, deferred: methods)
+      delegates, forward_missing_to, initializer_readers, deferred: methods, since_v3: initializer_readers)
   end
 
   class Index

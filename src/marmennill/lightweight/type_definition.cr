@@ -212,6 +212,11 @@ module Marmennill::Lightweight
       type_names = ["::"] if call && call.name == method_name && !call.obj && (call.global? || type_names.empty?)
       return nil if type_names.empty?
 
+      if block_call && call && inference && type_names.size > 1
+        types = inference.union_block_return_types(type_names, call, class_method)
+        return locations_for_type_names(types, query, namespace: inference.current_type_name, expand_aliases: true)
+      end
+
       collected = [] of String
       exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, method_name, call, inference, query)
       enclosing_name = receiver == "self" ? inference.try(&.current_def).try(&.name) : nil
@@ -247,7 +252,10 @@ module Marmennill::Lightweight
                   end
 
         active_call = call if call && call.name == method_name
-        collect_method_return_types(collected, methods, type_name, active_call, inference, query, include_untyped_new: true)
+        arm = [] of String
+        collect_method_return_types(arm, methods, type_name, active_call, inference, query, include_untyped_new: true)
+        return if arm.empty?
+        collected |= arm
       end
 
       return nil if collected.empty?

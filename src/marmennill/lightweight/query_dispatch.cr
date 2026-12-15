@@ -38,6 +38,34 @@ module Marmennill::Lightweight
 
     private MAX_RESULT_RECEIVERS = 32
 
+    def receiver_arms(types : Array(String)) : Array(String)
+      arms = types
+      index = 0
+      expansions = 0
+      while name = arms[index]?
+        index += 1
+        next unless (info = find_type(name)) && info.kind.alias?
+        if target = resolve_alias_target(name)
+          name = resolve_type_name_deep(target[0], target[1])
+          next unless (info = find_type(name)) && info.kind.alias?
+        end
+        parents = info.parent_types
+        next if parents.empty?
+        return [] of String unless parents.size == 1
+        parts = TypeUtils.expand_type_names(parents.first)
+        next unless parts.size > 1
+        expansions += 1
+        return [] of String if expansions > MAX_RESULT_RECEIVERS || arms.size - 1 + parts.size > MAX_RESULT_RECEIVERS
+        namespace = info.name.partition('(').first.rpartition("::").first
+        bindings = generic_bindings_for(name)
+        resolved = parts.map { |part| resolve_type_name_deep(part, namespace, bindings: bindings) }
+        arms = types.dup if arms.same?(types)
+        index -= 1
+        arms[index, 1] = resolved
+      end
+      expansions > 0 ? arms.uniq! : arms
+    end
+
     def abstract_signature(method : MethodInfo) : MethodInfo?
       signature = method.signature_key
       type_hierarchy_depths(method.owner).each_key do |ancestor|

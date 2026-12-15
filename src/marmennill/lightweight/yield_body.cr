@@ -5,9 +5,7 @@ module Marmennill::Lightweight::YieldBody
 
   def capture(definition : Crystal::Def) : String?
     return if definition.double_splat
-    if splat = definition.splat_index
-      return unless definition.args[splat].name.empty?
-    end
+    return if (splat = definition.splat_index) && definition.args[splat].restriction
     return unless body = extract_body(definition.body)
     Crystal::Def.new(definition.name, definition.args, body, splat_index: definition.splat_index).to_s
   end
@@ -25,7 +23,8 @@ module Marmennill::Lightweight::YieldBody
           last_yield_index = kept.size - 1
         elsif contains_yield?(statement)
           return nil
-        elsif statement.is_a?(Crystal::Assign) && statement.target.is_a?(Crystal::Var) && simple_value?(statement.value)
+        elsif statement.is_a?(Crystal::Assign) && statement.target.is_a?(Crystal::Var) &&
+              (simple_value?(statement.value) || forwards_rest?(statement.value))
           kept << statement
         elsif statement.is_a?(Crystal::OpAssign) && statement.op == "||" && statement.target.is_a?(Crystal::Var) && simple_value?(statement.value)
           kept << statement
@@ -184,5 +183,11 @@ module Marmennill::Lightweight::YieldBody
     !call.block_arg && (!call.obj || simple_value?(call.obj.not_nil!)) &&
       call.args.all? { |arg| simple_value?(arg) } &&
       !call.named_args.try(&.any? { |arg| !simple_value?(arg.value) })
+  end
+
+  private def forwards_rest?(value)
+    value.is_a?(Crystal::Call) && !value.obj && !value.global? && !value.block && !value.block_arg &&
+      value.args.size == 1 && value.args.first.as?(Crystal::Splat).try(&.exp).is_a?(Crystal::Var) &&
+      !value.named_args.try(&.any? { |arg| !simple_value?(arg.value) })
   end
 end

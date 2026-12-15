@@ -47,7 +47,12 @@ module Marmennill::Lightweight
       @class_method_context = class_method
       @active_yield_bodies = active
       definition.args.each_with_index do |formal, i|
-        actual = call.args[i]? || call.named_args.try(&.find { |a| a.name == formal.external_name }).try(&.value)
+        if definition.splat_index == i
+          @local_types[formal.name] = [] of String
+          next
+        end
+        positional = i < (definition.splat_index || definition.args.size) ? call.args[i]? : nil
+        actual = positional || call.named_args.try(&.find { |a| a.name == formal.external_name }).try(&.value)
         @local_types[formal.name] = if actual
                                       infer.call(actual)
                                     elsif default = formal.default_value
@@ -144,6 +149,18 @@ module Marmennill::Lightweight
     private def yield_value_types(value : Crystal::ASTNode) : Array(String)
       return [] of String if class_receiver?(value)
       return types_for(value.name) if value.is_a?(Crystal::Var) && value.name != "self"
+      if value.is_a?(Crystal::Call) && (splat = value.args.first?.as?(Crystal::Splat))
+        return [] of String unless (definition = @current_def) && (index = definition.splat_index) &&
+                                   splat.exp.as?(Crystal::Var).try(&.name) == definition.args[index].name && (receiver = @yield_receiver)
+        methods = @query.methods_named(receiver, value.name, class_method: class_method_context?).select(&.accepts?(value))
+        return [] of String unless methods.size == 1
+        method = methods.first
+        rest = method.args.first?
+        return [] of String unless rest && rest.splat && !rest.name.empty? && !rest.restriction && method.return_type && method.free_vars.empty? &&
+                                   method.accepts?(Crystal::Call.new(nil, value.name, named_args: value.named_args))
+        return [] of String unless @query.accepts_call_arguments?(method, receiver, value) { |arg| yield_value_types(arg) }
+        return method_return_types(method, value, receiver)
+      end
       infer_types(value)
     end
   end

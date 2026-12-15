@@ -68,7 +68,7 @@ module Marmennill::Lightweight
 
     private def block_argument_types(node : Crystal::Call, object_types : Array(String)? = nil, selected_method : MethodInfo? = nil) : Array(Array(String))
       object_types = object_types || (node.obj.try { |object| infer_types(object) } || self_types[0])
-      object_types = normalized_types(object_types)
+      object_types = @query.receiver_arms(normalized_types(object_types))
 
       inputs = selected_block_inputs(node, object_types, selected_method)
       inputs.empty? ? fallback_block_inputs(node, object_types) : inputs
@@ -122,10 +122,11 @@ module Marmennill::Lightweight
                      [selected_method]
                    elsif implementations
                      [implementations[i][1]]
+                   elsif object_types.size > 1
+                     [union_block_method(receiver, node, class_method) || return [[] of String]]
                    else
                      @query.applicable_block_methods(receiver, node, class_method: class_method) { |arg| infer_types(arg) }
                    end
-        return [[] of String] if object_types.size > 1 && selected.empty?
         selected.each do |method|
           types_by_position = if body = method.yield_body
                                 inferred_yield_inputs(body, receiver, method, node, class_method)

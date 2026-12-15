@@ -559,6 +559,11 @@ module Marmennill::Lightweight
           type = type.rchop(".class")
           virtual = !class_method && (!receiver || !exact_types(receiver).includes?(type))
           methods = @query.dispatch_methods(type, call.name, class_method: class_method, virtual: virtual) do |candidates, dispatch_type|
+            if seed.rest && site && !is_ctor && (declaration = candidates.find { |candidate| MethodSite.for(candidate) == site })
+              candidates = candidates.reject do |candidate|
+                !candidate.name_location && candidate.location && candidate.location == declaration.location && candidate.owner == declaration.owner
+              end
+            end
             @query.applicable_methods(candidates, dispatch_type, call, strict: true) { |arg| argument_value_types(arg) }
           end
           if methods.size > 1 && virtual && site && types.size == 1 && seed.accepts_contract_argument?

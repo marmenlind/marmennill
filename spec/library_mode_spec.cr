@@ -475,6 +475,33 @@ describe "Tuple factory results" do
 end
 
 describe "Guarded tuple factories" do
+  it "keeps positional rest evidence when a compiled expansion shares its declaration" do
+    path = "/tmp/rest_expansion.cr"
+    source = <<-CRYSTAL
+      class Merge
+        def self.call(*items, more : Enumerable? = nil)
+          combine(items, more)
+        end
+      end
+      Merge.call(1)
+      CRYSTAL
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    method = index.types["Merge"].methods_named("call").first
+    prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test
+    {method.location => ["Tuple(Int32)"], Crystal::Location.new(path, 8, 3) => [] of String}.each do |location, expected|
+      summary = Marmennill::Lightweight::Summary.new
+      compiled = Marmennill::Lightweight::SummaryType.new("Merge")
+      args = [Marmennill::Lightweight::ArgInfo.new("value", "Int32")]
+      compiled.methods << method.copy_with(args: args, location: location, name_location: nil, return_type: "Tuple(Int32)")
+      summary.types[compiled.name] = compiled
+      summary.prepare_lookup_tables
+      query = Marmennill::Lightweight::Query.new(index, summary, secondary: prelude)
+      inference = Marmennill::Lightweight::Inference.for(source, 3, 5, query, filename: path).not_nil!
+      inference.types_for("items").should eq(expected)
+      inference.types_for("more").should eq(["Nil"]) unless expected.empty?
+    end
+  end
+
   it "uses verified defaults, rejects conflicting values and drops truncated rest evidence" do
     path = "/tmp/rest.cr"
     body = <<-CRYSTAL
