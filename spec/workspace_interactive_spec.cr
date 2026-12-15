@@ -666,6 +666,7 @@ describe Marmennill::Workspace do
       catalog.describe(1, label: :custom)
       catalog.check(false)
       catalog.unresolved(false)
+      catalog.truly_unresolved(false)
       catalog.forward { |item| item }
       CRYSTAL
     provider = <<-CRYSTAL
@@ -698,6 +699,10 @@ describe Marmennill::Workspace do
           external_result unless available
         end
 
+        def truly_unresolved(available : Bool)
+          UnknownExternalSource.fetch unless available
+        end
+
         private def external_result
           case @item
           when ""
@@ -728,8 +733,9 @@ describe Marmennill::Workspace do
       hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: String, stats: NamedTuple(counts: UInt64, pending: UInt64))")
       hover_at.call(4).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: Symbol, stats: NamedTuple(counts: UInt64, pending: UInt64))")
       hover_at.call(5).should eq("Catalog(String)#check(available : Bool) : Nil")
-      hover_at.call(6).should eq("Catalog(String)#unresolved(available : Bool)")
-      hover_at.call(7).should eq("Catalog(String)#forward() : NamedTuple(original: String, mapped: String)")
+      hover_at.call(6).should eq("Catalog(String)#unresolved(available : Bool) : Int32 | Nil")
+      hover_at.call(7).should eq("Catalog(String)#truly_unresolved(available : Bool)")
+      hover_at.call(8).should eq("Catalog(String)#forward() : NamedTuple(original: String, mapped: String)")
       targets = workspace.definitions(server, uri, LSP::Position.new(line: 3, character: "catalog.".size)).as(Array(LSP::Location))
       targets.map { |target| {target.uri, target.range.start.line} }.should eq([{provider_uri, 4}])
 
