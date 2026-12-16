@@ -259,7 +259,12 @@ module Crystal
         matches.each_with_index do |match, index|
           source = match.def
           next if source.new?
-          next unless source.location.try(&.filename).is_a?(String)
+          next unless (filename = source.location.try(&.filename)).is_a?(String)
+          if source.args.empty? && !source.free_vars && !match.context.defining_type.instance_type.is_a?(GenericInstanceType)
+            if prelude = program.resolved_requires.first?.try(&.first?)
+              next if filename.starts_with?(File.dirname(prelude))
+            end
+          end
           body = program.method_body_instances[source] ||= MethodBodyInstances.new
           body.add(match, instances[index], self_type || match.context.instantiated_type)
         end

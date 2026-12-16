@@ -91,7 +91,7 @@ module Marmennill::Lightweight
       return process_node(ast) unless definition || @current_type_name
       if definition
         if variants = @query.compiler_variants(definition, @filename, @source)
-          return infer_variants(ast, definition, variants)
+          return if infer_variants(ast, definition, variants)
         end
         @method_body = body = @query.method_body(definition, @filename, @current_type_name)
         seed_arg_types(definition, ast, body, respect_cursor: !@eager_args)
@@ -309,9 +309,11 @@ module Marmennill::Lightweight
         if apply_cursor_bounds
           if target.is_a?(Crystal::Var | Crystal::InstanceVar | Crystal::ClassVar) && (location = target.location) &&
              location.line_number == @line && location.column_number == @column
+            types = with_saved_state { node.is_a?(Crystal::OpAssign) ? infer_types(node) : argument_value_types(value) }
             if target.is_a?(Crystal::Var) || node.is_a?(Crystal::OpAssign)
-              types = with_saved_state { node.is_a?(Crystal::OpAssign) ? infer_types(node) : argument_value_types(value) }
               @assignment_at_cursor = {target.name, types}
+            elsif !types.empty?
+              record_assignment_types(target, types)
             end
             return
           end

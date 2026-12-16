@@ -209,8 +209,17 @@ describe Gate34::CompilerBodySeed do
       app.edit(SeedProject::SOURCE.sub("    value\n", "    outer = [] of T\n    inner = [] of U\n    value\n"))
       app.hover("outer =", "outer").should contain("outer : Array(Int32)")
       app.hover("inner =", "inner").should contain("inner : Array(Symbol)")
-      app.edit(SeedProject::SOURCE.sub("    @queue\n", "    @queue = :edited\n    copy = @queue\n"))
+      # Read-before-write and write-target hovers on an ivar inside a seeded edited body (Counter#bump reproducer).
+      app.edit(SeedProject::SOURCE.sub("    @queue\n", "    old = @queue\n    @queue = :edited\n    copy = @queue\n"))
+      app.hover("old = @queue", "old").should contain("old : Queue+")
+      app.hover("old = @queue", "@queue").should contain("@queue : Queue+")
+      app.hover("@queue = :edited", "@queue").should contain("@queue : Symbol")
       app.hover("copy =", "copy").should contain("copy : Symbol")
+
+      # Unreachable new-type branch falls back cleanly to local type narrowing instead of blanking locals.
+      app.edit(SeedProject::SOURCE.sub("  b\nend", "  if a.is_a?(Float64)\n    scaled = a * 2.0\n    scaled\n  else\n    b\n  end\nend"))
+      app.hover("scaled = a", "scaled").should contain("scaled : Float64")
+      app.hover("    b", "b").should contain("b : String | Bool")
     end
   end
 

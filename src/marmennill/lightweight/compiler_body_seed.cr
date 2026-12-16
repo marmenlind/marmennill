@@ -93,12 +93,13 @@ module Marmennill::Lightweight
     class Alignment
       getter map : LineDeltaRemapper
       getter edited : MethodSite
+      getter old_writes = Set(String).new
       getter writes = Set(String).new
 
       def initialize(@map, @edited, old, current)
-        scanner = FieldWrites.new(@writes)
-        old.body.accept(scanner)
-        current.body.accept(scanner)
+        old.body.accept(FieldWrites.new(@old_writes))
+        @writes.concat(@old_writes)
+        current.body.accept(FieldWrites.new(@writes))
       end
 
       def saved_site(site : MethodSite) : MethodSite?
@@ -196,17 +197,30 @@ module Marmennill::Lightweight
     # In particular, do not evaluate an assignment against the Cartesian
     # product of the arguments. Keep the frames for later expression queries
     # (including the shared method scope used by hint anchors).
-    private def infer_variants(ast, definition, variants)
+    private def infer_variants(ast, definition, variants) : Bool
       if variants.size == 1
-        return infer_variant(ast, definition, variants.first)
+        prev_type, prev_class, prev_self, prev_block = @current_type_name, @class_method_context, @result_self_type, @block_scope
+        saved = current_state
+        infer_variant(ast, definition, variants.first)
+        return true unless @unreachable
+        @compiler_seed = nil
+        @method_body = nil
+        @unreachable = false
+        @assignment_at_cursor = nil
+        @current_type_name, @class_method_context, @result_self_type, @block_scope = prev_type, prev_class, prev_self, prev_block
+        restore_state(saved)
+        return false
       end
       frames = variants.map do |variant|
         frame = Inference.new(@source, @line, @column, @query, @filename, @read_source)
         frame.infer_variant(ast, definition, variant)
         frame
       end.reject!(&.unreachable?)
-      return if frames.empty?
+      return false if frames.empty?
       @variant_frames = frames
+      if first = frames.first?
+        bind_method(definition, first.@current_type_name, first.@result_self_type)
+      end
       base = current_state
       frames.each do |frame|
         adopt_state(merge_branch_states(base, current_state, frame.current_state))
@@ -217,9 +231,11 @@ module Marmennill::Lightweight
         end
       end
       @block_scope = frames.first.block_scope if frames.all? { |frame| frame.block_scope == frames.first.block_scope }
+      true
     end
 
-    protected def infer_variant(@ast : Crystal::ASTNode, definition, seed : CompilerBodySeed)
+    protected def infer_variant(ast : Crystal::ASTNode, definition, seed : CompilerBodySeed)
+      @ast = ast
       @compiler_seed = seed
       owner = seed.self_type
       bind_method(definition, owner, owner, seed.free_var_bindings.to_h)
@@ -228,18 +244,28 @@ module Marmennill::Lightweight
         body.arguments[name] = normalized_types([type])
       end
       seed_declared_arg_types(definition, body)
-      @instance_var_types = @query.compiler_fields(seed, class_var: false) unless class_method_context?
-      @class_var_types = @query.compiler_fields(seed, class_var: true)
-      seed_indexed_ivar_types
-      @query.seed_alignment.try(&.writes).try &.each do |name|
-        @instance_var_types.delete(name)
-        @class_var_types.delete(name)
+      compiled_ivars = class_method_context? ? Summary::FieldTypes.new : @query.compiler_fields(seed, class_var: false)
+      compiled_cvars = @query.compiler_fields(seed, class_var: true)
+      if (old_writes = @query.seed_alignment.try(&.old_writes)) && !old_writes.empty?
+        old_writes.each do |name|
+          compiled_ivars.delete(name)
+          compiled_cvars.delete(name)
+        end
+        seed_indexed_ivar_types
+        preserved = indexed_instance_var_evidence
+        process_initialize_defs(ast) unless class_method_context? || definition.name == "initialize"
+        @current_type_body.try { |type_body| process_node(type_body, apply_cursor_bounds: true) }
+        @instance_var_types.merge!(preserved)
+      else
+        seed_indexed_ivar_types
       end
+      @instance_var_types.merge!(compiled_ivars)
+      @class_var_types.merge!(compiled_cvars)
       process_node(definition.body)
     end
 
     private def masked_field?(name)
-      (@compiler_seed || @variant_frames) && @query.seed_alignment.try(&.writes.includes?(name))
+      (@compiler_seed || @variant_frames) && !!@query.seed_alignment.try(&.old_writes.includes?(name))
     end
   end
 end
