@@ -93,6 +93,10 @@ class Marmennill::Project
     end
   end
 
+  def macro_presence_input?(path : String)
+    @lock.synchronize { @snapshot_macro_file_exists.has_key?(path) }
+  end
+
   private def installed?(snapshot)
     @snapshot.same?(snapshot) && snapshot.generation.epoch == @epoch
   end

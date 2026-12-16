@@ -83,6 +83,21 @@ module Crystal
       result
     end
 
+    # A macro in another file can inspect a declaration even when the
+    # edited file contains no macro call. Until the worker records those
+    # dependencies, the existing opaque-input barrier covers reflection.
+    def visit(node : Call)
+      result = previous_def
+      if node.obj && node.name.in?("body", "doc", "doc_comment", "line_number", "end_line_number", "column_number", "end_column_number")
+        # The prelude's record macro copies property prose into generated
+        # docs. Splicing a supplied block likewise observes no other def.
+        property_doc = node.name == "doc" && prelude_file?(node, "macros.cr")
+        block_body = node.name == "body" && (block = @block) && @last.same?(block.body)
+        @program.has_opaque_macros = true unless property_doc || block_body
+      end
+      result
+    end
+
     def interpret_top_level_call?(node)
       case node.name
       when "`"

@@ -2,6 +2,7 @@ require "uri"
 require "yaml"
 require "wait_group"
 require "./text_document"
+require "./workspace_read_view"
 require "./progress"
 require "./compile_scheduler"
 require "./relative_requires"
@@ -118,9 +119,9 @@ class Marmennill::Workspace
       old
     end
     owner = project || project_for_file(uri, require_dependency: false)
-    owner.try(&.overlay_state.replace_file_facts(document.path, document.contents))
+    syntax_error = update_syntax(document, owner, server)
     invalidate_document_caches(raw_uri, uri, document) if previous || changed_dependency?(document, owner.try(&.snapshot))
-    publish_document_diagnostics(server, raw_uri, document) if server
+    publish_document_diagnostics(server, raw_uri, document, parsed_ast: document.parsed_ast, syntax_error: syntax_error) if server
   ensure
     emit_project_status
   end
@@ -137,27 +138,20 @@ class Marmennill::Workspace
       end
     end
 
-    parsed_ast : Crystal::ASTNode? = nil
-    syntax_error : Crystal::SyntaxException? = nil
-    if document
-      overlay = (document.project? || project_for_file(parsed_uri, require_dependency: false)).try(&.overlay_state)
-      needs_diags = !server.client_capabilities?.try(&.ignore_diagnostics?)
-      if overlay || needs_diags
-        parser = Crystal::Parser.new(document.contents)
-        parser.filename = document.path
-        begin
-          parsed_ast = parser.parse
-        rescue error : Crystal::SyntaxException
-          syntax_error = error
-        end
-      end
-      overlay.try(&.replace_file_facts(document.path, document.contents, ast: parsed_ast, syntax_error: !syntax_error.nil?))
-    end
     return unless document
+    owner = document.project? || project_for_file(parsed_uri, require_dependency: false)
+    syntax_error = update_syntax(document, owner, server)
     invalidate_document_caches(file_uri, parsed_uri, document)
-    publish_document_diagnostics(server, file_uri, document, parsed_ast: parsed_ast, syntax_error: syntax_error)
+    publish_document_diagnostics(server, file_uri, document, parsed_ast: document.parsed_ast, syntax_error: syntax_error)
   ensure
     emit_project_status
+  end
+
+  private def update_syntax(document, owner, server)
+    return unless owner || (server && !server.client_capabilities?.try(&.ignore_diagnostics?))
+    error = document.parse_syntax
+    owner.try(&.overlay_state.replace_file_facts(document.path, document.contents, ast: document.parsed_ast, syntax_error: !!error))
+    error
   end
 
   def close_document(server : LSP::Server, params : LSP::DidCloseTextDocumentParams)
@@ -186,6 +180,7 @@ class Marmennill::Workspace
     end
     owner = document.project? || project_for_file(parsed_uri, require_dependency: false)
     @inlay_hints.close(document.path)
+    @dirty_reuse.close(document.path)
     owner.try(&.reference_index.invalidate(document.path))
     owner.try(&.symbol_inventory.invalidate(document.path))
     if @documents_mutex.synchronize { @deferred_changes.delete(document.path) } && owner
@@ -1307,44 +1302,6 @@ class Marmennill::Workspace
     RelativeRequires.new(opened_sources, snapshot).indexes(root)
   end
 
-  # Capture one publication and check the actual inputs before looking up
-  # either sites or shared queries. A closed provider may change without a
-  # notification (even with identical size and mtime).
-  private record RequestState, project : Project?, snapshot : Lightweight::ProjectSnapshot?,
-    compiled : Bool, external : Hash(String, String) do
-    def sites
-      snapshot.try(&.compiled_sites) if compiled
-    end
-  end
-
-  private def request_state(document, project = document.project? || project_for_file(document.uri, require_dependency: false),
-                            snap = project.try(&.snapshot)) : RequestState
-    external = {} of String => String
-    compiled = false
-    if project && snap && snap.generation.mode.full_semantic?
-      compiled = project.editor_snapshot?(snap, external) do
-        !project.library_mode? && snap.includes?(document.path) && !changed_dependency?(document, snap) &&
-          !@diagnostic_store.has_syntax?(diagnostic_key(document.uri.to_s, document.uri)) &&
-          changed_dependencies(project, snap, include_macro_inputs: true).empty?
-      end
-    end
-    unless external.empty?
-      # A watcher echo can arrive before the editor decides to reload a
-      # clean buffer. Keep its open text authoritative for other consumers.
-      @documents_mutex.synchronize do
-        @opened_documents.each_value do |opened|
-          external[opened.path] = opened.contents if external.has_key?(opened.path)
-        end
-      end
-    end
-    # Even fallback queries must not reuse a macro-generated signature or
-    # summary after its inputs change.
-    if !compiled && project && snap && (!project.macro_inputs_match?(snap) || snap.changed_inputs(nil, macro_only: true))
-      snap = nil
-    end
-    RequestState.new(project, snap, compiled, external)
-  end
-
   private def request_query(document, state, completion_source = nil, *, parsed_ast = nil, cache = true)
     lightweight_query_for(document, completion_source, cache: cache, parsed_ast: parsed_ast,
       project: state.project, snap: state.snapshot, external: state.external)
@@ -1357,28 +1314,18 @@ class Marmennill::Workspace
     Utils.uri_to_path(uri) if !query.summary? || state.compiled || (project && source_bindings?(project, state.snapshot, query))
   end
 
-  private def cursor_facts(document, position)
-    facts = Lightweight::DocumentFacts.new(document.uri.to_s, document.contents, document.version_number)
+  private def cursor_facts(document, position, view)
+    facts = view.maps[document.path]?.try(&.current) || Lightweight::DocumentFacts.new(document.uri.to_s, document.contents, document.version_number)
     token = facts.authored_token_at(position.line, position.character)
     {facts, token, token.try(&.role.comment_or_string?)}
   end
 
-  private def compiled_match(state, uri, position, token)
-    return unless sites = state.sites
-    # These are special authored operations in Resolver and Definitions.
-    return if token && (token.role.named_tuple_key? || token.text.in?("super", "select"))
-    sites.lookup(Utils.uri_to_path(uri), position.line, position.character, token)
-  end
-
   def hover(server : LSP::Server, file_uri : URI, position : LSP::Position)
-    if text_document = @opened_documents[file_uri.to_s]?
-      _, token, excluded = cursor_facts(text_document, position)
-      return if excluded
-      state = request_state(text_document)
-      if (match = compiled_match(state, file_uri, position, token)) && (sites = state.sites)
-        if hover = sites.hover(match)
-          return hover
-        end
+    with_read_view(file_uri, :hover) do |text_document, state, view|
+      _, token, excluded = cursor_facts(text_document, position, view)
+      next if excluded
+      if hover = view.hover(text_document.path, position, token)
+        next hover
       end
       source = fix_source(text_document.contents)
       if query = request_query(text_document, state)
@@ -1394,18 +1341,19 @@ class Marmennill::Workspace
         end
         if hover
           LSP::Log.info { "[hover] lightweight hit: #{text_document.path}:#{position.line}:#{position.character}" }
-          return hover
+          next hover
         end
 
-        return if reason == "token inside comment or string"
+        next if reason == "token inside comment or string"
 
         LSP::Log.info { "[hover] lightweight miss: #{text_document.path}:#{position.line}:#{position.character} reason=#{reason}" }
       else
         LSP::Log.info { "[hover] lightweight miss: #{text_document.path}:#{position.line}:#{position.character} reason=no lightweight query" }
       end
+      nil
     end
-
-    nil
+  rescue error : LSP::Exception
+    raise error
   rescue
     nil
   end
@@ -1422,12 +1370,11 @@ class Marmennill::Workspace
 
   def type_definitions(server : LSP::Server, file_uri : URI, position : LSP::Position, *, cancelled : (-> Bool)? = nil)
     raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
-    if text_document = @documents_mutex.synchronize { @opened_documents[file_uri.to_s]? }
-      _, token, excluded = cursor_facts(text_document, position)
-      return [] of LSP::Location if excluded
-      state = request_state(text_document)
-      if targets = compiled_match(state, file_uri, position, token).try(&.type_definitions)
-        return targets
+    result = with_read_view(file_uri, :type_definition) do |text_document, state, view|
+      _, token, excluded = cursor_facts(text_document, position, view)
+      next if excluded
+      if targets = view.lookup(text_document.path, position.line, position.character, token).try(&.type_definitions)
+        next targets
       end
       source = fix_source(text_document.contents)
       project, snap = state.project, state.snapshot
@@ -1446,13 +1393,14 @@ class Marmennill::Workspace
       )
       if locations
         LSP::Log.info { "[typeDefinition] lightweight hit: #{text_document.path}:#{position.line}:#{position.character} (#{reason})" }
-        return locations
+        next locations
       end
       LSP::Log.info { "[typeDefinition] lightweight miss: #{text_document.path}:#{position.line}:#{position.character} reason=#{reason}" }
+      nil
     end
 
     raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
-    [] of LSP::Location
+    result || [] of LSP::Location
   rescue ex : LSP::Exception
     raise ex
   rescue
@@ -1519,12 +1467,11 @@ class Marmennill::Workspace
   end
 
   def definitions(server : LSP::Server, file_uri : URI, position : LSP::Position)
-    if text_document = @opened_documents[file_uri.to_s]?
-      facts, token, excluded = cursor_facts(text_document, position)
-      return if excluded && !facts.lines[position.line]?.try(&.matches?(/\A\s*require\s+["']/))
-      state = request_state(text_document)
-      if (match = compiled_match(state, file_uri, position, token)) && (targets = match.definitions)
-        return definition_response(server, targets, match.span.range)
+    with_read_view(file_uri, :definition) do |text_document, state, view|
+      facts, token, excluded = cursor_facts(text_document, position, view)
+      next if excluded && !facts.lines[position.line]?.try(&.matches?(/\A\s*require\s+["']/))
+      if (match = view.lookup(text_document.path, position.line, position.character, token)) && (targets = match.definitions)
+        next definition_response(server, targets, match.span.range)
       end
       source, parsed_ast = fix_source_with_ast(text_document.contents, filename: text_document.path, wants_doc: true)
       project, snap = state.project, state.snapshot
@@ -1541,13 +1488,14 @@ class Marmennill::Workspace
       locations, reason = Marmennill::Lightweight::Definitions.definitions_and_reason(source, file_uri, position.line, position.character, query, scope, filename: filename, read_source: ->hover_source(String), ast: parsed_ast)
       if locations
         LSP::Log.info { "[definitions] lightweight hit: #{text_document.path}:#{position.line}:#{position.character}" }
-        return definition_response(server, locations, token.try { |cursor| facts.lsp_range(cursor.span) })
+        next definition_response(server, locations, token.try { |cursor| facts.lsp_range(cursor.span) })
       end
 
       LSP::Log.info { "[definitions] lightweight miss: #{text_document.path}:#{position.line}:#{position.character} reason=#{reason}" }
+      nil
     end
-
-    nil
+  rescue error : LSP::Exception
+    raise error
   rescue
     nil
   end
@@ -1701,17 +1649,17 @@ class Marmennill::Workspace
   @inlay_hints = Lightweight::InlayHints.new
 
   def inlay_hints(file_uri : URI, range : LSP::Range) : Array(LSP::InlayHint)
-    return [] of LSP::InlayHint unless document = @opened_documents[file_uri.to_s]?
-    @inlay_hints.hints(document, range) do |ast|
-      state = request_state(document)
-      # Replace saved declarations so a parameter rename cannot create a spurious overload.
-      if !state.compiled && (project = state.project) && (snap = state.snapshot)
-        changed_dependencies(project, snap).each { |doc| state.external[doc.path] = doc.contents }
+    with_read_view(file_uri, :inlay_hint) do |document, state, view|
+      @inlay_hints.hints(document, range) do |ast|
+        # Replace saved declarations so a parameter rename cannot create a spurious overload.
+        if !state.compiled && (project = state.project) && (snap = state.snapshot)
+          changed_dependencies(project, snap).each { |doc| state.external[doc.path] = doc.contents }
+        end
+        query = request_query(document, state, parsed_ast: ast)
+        filename = body_filename(file_uri, query, state) if query
+        Lightweight::InlayHints::Context.new(query, filename, state.sites, state.project.try(&.overlay_state), view)
       end
-      query = request_query(document, state, parsed_ast: ast)
-      filename = body_filename(file_uri, query, state) if query
-      Lightweight::InlayHints::Context.new(query, filename, state.sites, state.project.try(&.overlay_state))
-    end
+    end || [] of LSP::InlayHint
   end
 
   def signature_help(file_uri : URI, position : LSP::Position) : LSP::SignatureHelp?

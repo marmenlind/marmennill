@@ -11,6 +11,24 @@ class Marmennill::TextDocument
   @content_sha256 : String? = nil
   @saved_sha256 : String?
   getter! version : Int32
+  # Only the original, unrepaired editor parse may certify a read.
+  getter parsed_ast : Crystal::ASTNode?
+  getter saved_ast : Crystal::ASTNode?
+  getter? syntax_error = false
+
+  # Share the overlay parse with diagnostics and read-only features. An
+  # opened file may already differ from disk, even at version one.
+  def parse_syntax : Crystal::SyntaxException?
+    parser = Crystal::Parser.new(contents)
+    parser.filename = @path
+    parser.wants_doc = true
+    @parsed_ast = parser.parse
+    @saved_ast = @parsed_ast unless unsaved?
+    nil
+  rescue error : Crystal::SyntaxException
+    @syntax_error = true
+    error
+  end
 
   # The client-assigned version, or 0 when the client never sent one.
   def version_number : Int32
@@ -48,6 +66,8 @@ class Marmennill::TextDocument
     @inner_contents = contents.lines(chomp: false)
     @contents = contents
     @content_sha256 = nil
+    @parsed_ast = nil
+    @syntax_error = false
   end
 
   def contents : String
@@ -114,6 +134,7 @@ class Marmennill::TextDocument
     @saved_contents = saved
     @saved_sha256 = nil
     @dirty = contents != saved
+    @saved_ast = @dirty ? nil : @parsed_ast
   end
 
   private def partial_update(contents : String, range : LSP::Range)
@@ -134,6 +155,8 @@ class Marmennill::TextDocument
     @inner_contents = (@inner_contents[...range.start.line]? || [] of String) + replacement_lines + (@inner_contents[range.end.line + 1...]? || [] of String)
     @contents = nil
     @content_sha256 = nil
+    @parsed_ast = nil
+    @syntax_error = false
   end
 
   private def full_update(contents : String)
