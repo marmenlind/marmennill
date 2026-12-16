@@ -74,12 +74,12 @@ module Marmennill::Lightweight
       ranks = method_ranks(receivers)
 
       receivers.each do |receiver|
-        methods = @query.methods_for(receiver.name, class_method: receiver.class_method, include_macros: compiled)
+        methods = @query.methods_for(receiver.name, class_method: receiver.class_method, include_macros: compiled || receiver.class_method)
         if !receiver.exact && Query.subtype_fallback_type?(receiver.name)
           # Hierarchy roots list the full surface of their subtypes so
           # `node.`-style completions on compiler AST bases offer the
           # accessors the base itself does not declare.
-          methods = methods + @query.subtype_methods_for(receiver.name, class_method: receiver.class_method, include_macros: compiled)
+          methods = methods + @query.subtype_methods_for(receiver.name, class_method: receiver.class_method, include_macros: compiled || receiver.class_method)
         end
         methods.each do |method|
           next if filter_by_prefix && !method.name.starts_with?(fragment)
@@ -182,12 +182,17 @@ module Marmennill::Lightweight
 
       # A bare identifier in a def body can also be a self-call.
       owners = @compiled.try(&.owners) || [] of CompiledSiteIndex::Receiver
-      if owners.empty? && inference && (current = inference.current_type_name)
-        owners = [CompiledSiteIndex::Receiver.new(current, inference.class_method_context?, true)]
+      if owners.empty? && inference
+        if scope = inference.block_scope
+          owners << CompiledSiteIndex::Receiver.new(scope.rchop(".class"), scope.ends_with?(".class"), true)
+        end
+        if current = inference.current_type_name
+          owners << CompiledSiteIndex::Receiver.new(current, inference.class_method_context?, true)
+        end
       end
       ranks = method_ranks(owners)
       owners.each do |owner|
-        @query.methods_for(owner.name, class_method: owner.class_method, include_macros: !@compiled.nil?).each do |method|
+        @query.methods_for(owner.name, class_method: owner.class_method, include_macros: true).each do |method|
           next unless method.name.starts_with?(fragment)
           args_signature = method.args.map { |arg| "#{arg.name}:#{arg.restriction}" }.join(",")
           key = "#{method.owner}:#{method.class_method}:#{method.name}(#{args_signature})"
@@ -196,7 +201,7 @@ module Marmennill::Lightweight
         end
       end
 
-      @query.top_level_methods.each do |method|
+      @query.top_level_methods(include_macros: true).each do |method|
         next unless method.name.starts_with?(fragment)
         next if seen.includes?(method.name)
         seen << method.name

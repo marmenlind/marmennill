@@ -107,7 +107,7 @@ describe Marmennill::Lightweight::Definitions do
     definition_ranges(source, uri, 0, "code", original).map(&.[1]).should eq([6])
   end
 
-  it "selects the accessor macro token for each concrete owner before and after compilation" do
+  it "selects the accessor field name for each concrete owner before and after compilation" do
     source = <<-CRYSTAL
       require "http/server/handler"
 
@@ -136,9 +136,9 @@ describe Marmennill::Lightweight::Definitions do
     prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test.not_nil!
     context = prelude.types["HTTP::Server::Context"].location.not_nil!.original_filename.not_nil!
     each_definition_query(source, uri, secondary: prelude, top_level: false) do |query|
-      definition_ranges(source, uri, 6, "response", query).should eq([{Marmennill::Utils.path_to_uri(context), 10, 4, 10, 10}])
-      definition_ranges(source, uri, 16, "response", query).should eq([{uri.to_s, 12, 2, 12, 10}])
-      definition_ranges(source, uri, 17, "display_name", query).should eq([{uri.to_s, 13, 2, 13, 8}])
+      definition_ranges(source, uri, 6, "response", query).should eq([{Marmennill::Utils.path_to_uri(context), 10, 11, 10, 19}])
+      definition_ranges(source, uri, 16, "response", query).should eq([{uri.to_s, 12, 11, 12, 19}])
+      definition_ranges(source, uri, 17, "display_name", query).should eq([{uri.to_s, 13, 9, 13, 21}])
     end
   end
 
@@ -642,7 +642,7 @@ describe Marmennill::Lightweight::Definitions do
       end
 
       { {7, "try", "String | Nil"}, {8, "customer", "Customer"}, {10, "try", "String"},
-        {11, "present", "String"}, {13, "tried", "String"}, {23, "try", "Nil"}, {24, "ticket", "Int32"} }.each do |row, name, type|
+       {11, "present", "String"}, {13, "tried", "String"}, {23, "try", "Nil"}, {24, "ticket", "Int32"} }.each do |row, name, type|
         hover = Marmennill::Lightweight::Hover.hover(source, row, source.lines[row].rindex!(name), query)
         hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should match(/ : #{Regex.escape(type)}$/), source.lines[row]
       end

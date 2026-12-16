@@ -962,8 +962,10 @@ module Marmennill::Lightweight
       all_methods = methods_named(receiver_type, operator, class_method: class_method)
       return all_methods if all_methods.size <= 1
 
-      candidates = all_methods.select { |method| method.args.size == 1 }
-      candidates = all_methods.select { |method| method.args.any?(&.splat) } if candidates.empty?
+      # A binary expression supplies one positional argument. Optional named
+      # arguments after a bare splat (e.g. String#=~) don't change that.
+      call = Crystal::Call.new(nil, operator, Crystal::Nop.new)
+      candidates = all_methods.select(&.accepts?(call))
       candidates = all_methods if candidates.empty?
       return candidates if candidates.size <= 1
 
@@ -1086,7 +1088,7 @@ module Marmennill::Lightweight
       resolve_type_name("::#{owner}::#{member}") if owner && owner.includes?('(')
     end
 
-    def top_level_methods : Array(MethodInfo)
+    def top_level_methods(*, include_macros = false) : Array(MethodInfo)
       methods = @index.top_level_methods.reject { |method| superseded_method?(method) }
       [@secondary, @overlay].each do |layer|
         next unless layer
@@ -1095,6 +1097,7 @@ module Marmennill::Lightweight
           methods << method unless methods.any? { |existing| Index.same_method?(existing, method) }
         end
       end
+      methods.reject!(&.macro) unless include_macros
       methods
     end
 

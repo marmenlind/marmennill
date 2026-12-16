@@ -1540,7 +1540,8 @@ class Marmennill::Workspace
     source = text_document.contents
     line = source.lines[position.line]?
     return unless line
-    completion_context = CompletionContext.detect(line, position.character, trigger_character)
+    facts = Lightweight::DocumentFacts.new(file_uri.to_s, source, text_document.version_number)
+    completion_context = CompletionContext.detect(line, position.character, trigger_character, facts.mask, position.line)
     return unless completion_context
     incomplete_method = completion_context.trigger_character == "." && position.character == PositionUtils.char_to_utf16_index(line, line.size) &&
                         line[completion_context.analysis_column..].in?(".as", ".as?", ".is_a?", ".responds_to?")
@@ -1558,7 +1559,6 @@ class Marmennill::Workspace
                            fix_source_with_ast(source, filename: text_document.path, cursor_line: position.line, cursor_dot: cursor_dot, wants_doc: true)
                          end
 
-    facts = Lightweight::DocumentFacts.new(file_uri.to_s, text_document.contents, text_document.version_number)
     return if facts.mask.comment_or_string?(position.line, completion_context.analysis_column)
     state = request_state(text_document)
     compiled = state.sites.try(&.context(text_document.path, facts, position.line, completion_context))

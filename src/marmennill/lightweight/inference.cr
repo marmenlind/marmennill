@@ -48,9 +48,21 @@ module Marmennill::Lightweight
     def self_call_declarations(name : String, ast : Crystal::ASTNode, *, virtual : Bool) : Array(MethodInfo)
       @ast = ast
       locate_context(ast)
-      return [] of MethodInfo unless receiver = @current_type_name
-      call = Resolver.call_at(self, @line, @column)
+      site = Resolver.find_call(ast, @line, @column)
+      call = site.call
+      if call && (macros = @query.callable_macros(@current_type_name, call))
+        return macros
+      end
       inferred = false
+      if call && !call.obj && !call.global? && site.in_block?
+        infer_locals(ast)
+        inferred = true
+        if scope = @block_scope
+          matches = @query.methods_named(scope.rchop(".class"), name, class_method: scope.ends_with?(".class")).select(&.accepts?(call))
+          return matches unless matches.empty?
+        end
+      end
+      return [] of MethodInfo unless receiver = @current_type_name
       argument_types = ->(arg : Crystal::ASTNode) do
         unless inferred
           infer_locals(ast)
@@ -149,6 +161,9 @@ module Marmennill::Lightweight
     end
 
     def field_types_at_cursor(name : String) : Array(String)
+      if (assignment = @assignment_at_cursor) && assignment[0] == name
+        return normalized_types(assignment[1])
+      end
       return types_for_class_var(name) if name.starts_with?("@@")
       return [] of String if class_method_context?
       types = instance_var_types_for(name, verified_only: true)
@@ -301,10 +316,12 @@ module Marmennill::Lightweight
       when Crystal::Assign, Crystal::OpAssign
         target, value = node.target, node.value
         if apply_cursor_bounds
-          if node.is_a?(Crystal::Assign) && target.is_a?(Crystal::Var) && (location = target.location) &&
+          if target.is_a?(Crystal::Var | Crystal::InstanceVar | Crystal::ClassVar) && (location = target.location) &&
              location.line_number == @line && location.column_number == @column
             state = current_state
-            @assignment_at_cursor = {target.name, argument_value_types(value)}
+            if target.is_a?(Crystal::Var) || node.is_a?(Crystal::OpAssign)
+              @assignment_at_cursor = {target.name, node.is_a?(Crystal::OpAssign) ? infer_types(node) : argument_value_types(value)}
+            end
             restore_state(state)
             return
           end
@@ -323,7 +340,12 @@ module Marmennill::Lightweight
           process_node(value, apply_cursor_bounds: apply_cursor_bounds)
         end
         exact = target.is_a?(Crystal::Var | Crystal::Path) ? exact_types(value) : nil
-        assigned = argument_value_types(value)
+        if node.is_a?(Crystal::OpAssign) && node.op.in?("||", "&&")
+          assigned = infer_types(node)
+          exact = nil
+        else
+          assigned = argument_value_types(value)
+        end
         if @call_replay && (unseeded = @unseeded_caller_args) && target.is_a?(Crystal::Var)
           if assigned.empty?
             unseeded << target.name if uses_unseeded_var?(value, unseeded)
@@ -454,10 +476,12 @@ module Marmennill::Lightweight
         seed_declared_arg_types(proc_def)
         process_node(proc_def.body, apply_cursor_bounds: apply_cursor_bounds)
       when Crystal::UninitializedVar
-        return unless !apply_cursor_bounds || before_cursor?(node)
-
         if var = node.var.as?(Crystal::Var)
-          set_local_types(var.name, body_type_names(node.declared_type.to_s))
+          if apply_cursor_bounds && contains_cursor?(var)
+            @assignment_at_cursor = {var.name, body_type_names(node.declared_type.to_s)}
+          elsif !apply_cursor_bounds || before_cursor?(node)
+            set_local_types(var.name, body_type_names(node.declared_type.to_s))
+          end
         end
       when Crystal::While, Crystal::Until
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
@@ -594,6 +618,20 @@ module Marmennill::Lightweight
         ["Int32"]
       when Crystal::ImplicitObj
         @implicit_obj_types || [] of String
+      when Crystal::RangeLiteral
+        bounds = [node.from, node.to].map do |bound|
+          next "Nil" if bound.is_a?(Crystal::Nop)
+          types = normalized_types(argument_value_types(bound))
+          return ["Range"] if types.empty?
+          join_union_types(types)
+        end
+        ["Range(#{bounds.join(", ")})"]
+      when Crystal::OpAssign
+        case node.op
+        when "||" then infer_or_types(Crystal::Or.new(node.target, node.value))
+        when "&&" then infer_and_types(Crystal::And.new(node.target, node.value))
+        else           infer_call_types(Crystal::Call.new(node.target, node.op, node.value))
+        end
       when Crystal::NamedTupleLiteral
         infer_named_tuple_literal_types(node)
       when Crystal::Call
@@ -738,7 +776,11 @@ module Marmennill::Lightweight
 
         saved_local_types = @local_types.dup
         saved_exact_locals = @exact_locals.dup
-        seeded_arg_names = without_pending_calls { seed_block_arg_types(node, block) }
+        scopes = [] of String if apply_cursor_bounds && in_block
+        seeded_arg_names = without_pending_calls { seed_block_arg_types(node, block, scopes: scopes) }
+        if scopes && scopes.uniq!.size == 1 && !scopes.first.empty?
+          @block_scope = scopes.first
+        end
         process_node(body, apply_cursor_bounds: apply_cursor_bounds)
         unless apply_cursor_bounds && in_block
           seeded_arg_names.each do |name|
@@ -1096,6 +1138,11 @@ module Marmennill::Lightweight
         end
       else
         local_method = nil.as(MethodInfo?)
+        if !node.global? && (scope = @block_scope)
+          receiver = scope.rchop(".class")
+          scoped = @query.methods_named(receiver, node.name, class_method: scope.ends_with?(".class")).select(&.accepts?(node))
+          return resolved_call_return_types(scoped, node, receiver) unless scoped.empty?
+        end
         if (type_name = @yield_receiver || @current_type_name) && !node.global?
           found = @query.methods_named(type_name, node.name, class_method: class_method_context?)
           applicable = applicable_methods(found, type_name, node)
@@ -1354,9 +1401,6 @@ module Marmennill::Lightweight
 
     private def infer_expression_result_types(node : Crystal::ASTNode) : Array(String)
       case node
-      when Crystal::OpAssign
-        # `x ||= expr` parses as an OpAssign: same value semantics.
-        argument_value_types(node.value)
       when Crystal::Expressions
         return [] of String if node.expressions.empty?
 
@@ -1526,8 +1570,9 @@ module Marmennill::Lightweight
       walker = uninitialized Proc(Crystal::ASTNode, String?, Crystal::ASTNode?, Nil)
       walker = ->(current : Crystal::ASTNode, type_name : String?, type_body : Crystal::ASTNode?) do
         case current
-        when Crystal::ClassDef, Crystal::ModuleDef
-          qualified_name = Inference.qualify_type_name(TypeUtils.generic_type_name(current), type_name)
+        when Crystal::ClassDef, Crystal::ModuleDef, Crystal::LibDef
+          name = current.is_a?(Crystal::LibDef) ? current.name.to_s : TypeUtils.generic_type_name(current)
+          qualified_name = Inference.qualify_type_name(name, type_name)
           if contains_cursor?(current.body) || starts_before_or_at_cursor?(current.body)
             if contains_cursor?(current.body)
               @current_type_name = qualified_name

@@ -28,10 +28,12 @@ describe "Lightweight compiler snapshots" do
     method.location.should be(original.expanded_location)
     typed_method = summary.types["Snapshot"].methods.find { |item| item.name == "value" }.not_nil!
     typed_method.return_type.should eq("String")
+    invocation = original.expanded_location.not_nil!
+    field = Crystal::Location.new(invocation.filename, invocation.line_number, invocation.column_number + "getter ".size)
     {method, typed_method}.each do |accessor|
       accessor.origin.accessor?.should be_true
-      accessor.name_location.should be(original.expanded_location)
-      accessor.name_size.should eq("getter".size)
+      accessor.name_location.should eq(field)
+      accessor.name_size.should eq("value".size)
     end
 
     locations = snapshot_locations(index) + summary.types.values.flat_map do |type|

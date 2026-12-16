@@ -18,7 +18,7 @@ module Marmennill::Lightweight
       end
     end
 
-    private def seed_block_arg_types(node : Crystal::Call, block, object_types : Array(String)? = nil, method : MethodInfo? = nil, *, inputs : Array(Array(String))? = nil) : Array(String)
+    private def seed_block_arg_types(node : Crystal::Call, block, object_types : Array(String)? = nil, method : MethodInfo? = nil, *, inputs : Array(Array(String))? = nil, scopes : Array(String)? = nil) : Array(String)
       case block
       when Crystal::ProcLiteral
         seed_declared_arg_types(block.def)
@@ -32,9 +32,9 @@ module Marmennill::Lightweight
       else
         return [] of String
       end
-      return [] of String if params.empty?
+      return [] of String if params.empty? && !scopes
 
-      arg_types = inputs || block_argument_types(node, object_types, method)
+      arg_types = inputs || block_argument_types(node, object_types, method, scopes)
       if params.size > 1 && arg_types.size == 1 && !splat_index
         arg_types = TypeUtils.tuple_element_types(arg_types.first) || [] of Array(String)
         arg_types.clear if arg_types.size < params.size
@@ -66,11 +66,11 @@ module Marmennill::Lightweight
       names
     end
 
-    private def block_argument_types(node : Crystal::Call, object_types : Array(String)? = nil, selected_method : MethodInfo? = nil) : Array(Array(String))
+    private def block_argument_types(node : Crystal::Call, object_types : Array(String)? = nil, selected_method : MethodInfo? = nil, scopes : Array(String)? = nil) : Array(Array(String))
       object_types = object_types || (node.obj.try { |object| infer_types(object) } || self_types[0])
       object_types = @query.receiver_arms(normalized_types(object_types))
 
-      inputs = selected_block_inputs(node, object_types, selected_method)
+      inputs = selected_block_inputs(node, object_types, selected_method, scopes)
       inputs.empty? ? fallback_block_inputs(node, object_types) : inputs
     end
 
@@ -111,7 +111,7 @@ module Marmennill::Lightweight
       [] of Array(String)
     end
 
-    private def selected_block_inputs(node : Crystal::Call, object_types : Array(String), selected_method : MethodInfo?) : Array(Array(String))
+    private def selected_block_inputs(node : Crystal::Call, object_types : Array(String), selected_method : MethodInfo?, scopes : Array(String)?) : Array(Array(String))
       object_types, class_method = TypeUtils.dispatch_receiver(object_types, class_receiver?(node.obj))
       inputs = [] of Array(String)
       object_types = ["::"] if !node.obj && object_types.empty?
@@ -129,7 +129,7 @@ module Marmennill::Lightweight
                    end
         selected.each do |method|
           types_by_position = if body = method.yield_body
-                                inferred_yield_inputs(body, receiver, method, node, class_method)
+                                inferred_yield_inputs(body, receiver, method, node, class_method, scopes)
                               else
                                 contract_block_inputs(receiver, method, node)
                               end
@@ -164,8 +164,8 @@ module Marmennill::Lightweight
           bindings = infer_free_var_bindings(method, call, method.free_vars)
           return inputs.map { |input| instantiate_type(input, receiver, input_namespace, method.free_vars, bindings) }
         end
-        if inputs.size == 1 && TypeUtils.tuple_element_types(inputs.first)
-          return [expanded_return_types(inputs.first, receiver, input_namespace)]
+        unless inputs.empty? || inputs.any? { |input| input.empty? || input == "_" }
+          return inputs.map { |input| expanded_return_types(input, receiver, input_namespace) }
         end
       end
       Contracts.derive(receiver, effective_method).each do |contract|
@@ -216,6 +216,5 @@ module Marmennill::Lightweight
 
       [accumulator_types.uniq, element_types]
     end
-
   end
 end

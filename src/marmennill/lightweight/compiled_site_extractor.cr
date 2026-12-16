@@ -2,6 +2,52 @@ require "./compiled_site_index"
 require "./reference_index"
 
 module Marmennill::Lightweight
+  # Match syntax tokens in a directly spliced block before normalization.
+  # A bare call in the argument can become a local in the expansion. Require
+  # all identifiers in order, and check the physical text again at extraction.
+  class SpliceTokens < Crystal::Visitor
+    getter tokens = [] of {String, Crystal::Location}
+
+    def self.map(mapping, body, parsed)
+      before = new
+      body.accept(before)
+      original = before.tokens
+      return if original.empty? || original.any? { |_, loc| !loc.filename.is_a?(String) }
+      after = new
+      parsed.accept(after)
+      generated = after.tokens
+      # Keep only an unambiguous, complete sequence. In particular a
+      # same-named call in the macro template must never get an edit.
+      start = nil
+      (0..generated.size - original.size).each do |i|
+        next unless original.each_with_index.all? { |token, j| generated[i + j][0] == token[0] }
+        return if start
+        start = i
+      end
+      return unless start
+      original.each_with_index { |token, j| mapping[generated[start + j][1]] = token[1] }
+    end
+
+    def visit(node : Crystal::ASTNode)
+      case node
+      when Crystal::Var, Crystal::InstanceVar, Crystal::ClassVar
+        token(node.name, node.location)
+      when Crystal::Call
+        token(node.name, node.name_location)
+      when Crystal::Path
+        token(node.to_s, node.location)
+      when Crystal::Macro
+        return false
+      end
+      true
+    end
+
+    private def token(name, location)
+      return unless location
+      @tokens << {name, location}
+    end
+  end
+
   class CompiledSiteIndex
     def self.from_result(result : Crystal::Compiler::Result, root : String, index : Index)
       Extractor.new(result.program, root, index, collect_edges: false).extract(result.node)[0]
@@ -218,6 +264,10 @@ module Marmennill::Lightweight
         Span.new(id, span.start_line.to_u32, span.start_col.to_u32, span.end_line.to_u32, span.end_col.to_u32)
       end
 
+      private def token_location(location)
+        location && (@program.spliced_tokens[location]? || location)
+      end
+
       private def authored?(location)
         file = location.try(&.filename).as?(String)
         file && file.starts_with?(@root) && !file.starts_with?(@lib) && @program.source_digests.has_key?(file)
@@ -251,6 +301,7 @@ module Marmennill::Lightweight
       end
 
       private def anchor(loc, text : String)
+        loc = token_location(loc)
         return unless authored?(loc) && loc && !text.empty?
         file = loc.filename.as(String)
         row = source(file)[loc.line_number - 1]?
@@ -436,7 +487,7 @@ module Marmennill::Lightweight
             bind(target.name, node.value.type? || target.type?, target.location)
           end
         when Crystal::Path
-          record_path(node) if authored?(node.location)
+          record_path(node) if authored?(token_location(node.location))
         when Crystal::Union
           if authored?(node.location)
             targets = Utils.locations_from_union(node, @nodes).compact_map { |start, finish| physical(DetachedSpan.from_locations(start, finish)) }
@@ -553,7 +604,7 @@ module Marmennill::Lightweight
       end
 
       private def record_call(node)
-        loc = node.name_location || node.location
+        loc = token_location(node.name_location || node.location)
         if @collect_edges && loc && (targets = node.target_defs)
           collect_call_edges(node, loc, targets)
         end

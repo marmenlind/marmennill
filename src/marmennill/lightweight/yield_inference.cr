@@ -1,6 +1,8 @@
 module Marmennill::Lightweight
   class Inference
     @yield_receiver : String?
+    @yield_scopes : Array(String)?
+    getter block_scope : String?
     alias YieldSite = Tuple(Crystal::Location?, String)
     @active_yield_bodies : Set(YieldSite)?
 
@@ -27,20 +29,20 @@ module Marmennill::Lightweight
       specialized_body_types(output) || resolve_type_names(TypeUtils.expand_type_names(output), namespace)
     end
 
-    private def inferred_yield_inputs(body : String, receiver : String, method : MethodInfo, call : Crystal::Call, class_method : Bool) : Array(Array(String))
+    private def inferred_yield_inputs(body : String, receiver : String, method : MethodInfo, call : Crystal::Call, class_method : Bool, scopes : Array(String)?) : Array(Array(String))
       active = @active_yield_bodies ||= Set(YieldSite).new
       return [] of Array(String) unless active.add?(site = {method.location, body})
       begin
         definition = @query.parsed_yield_def(body)
         return [] of Array(String) unless definition
         frame = Inference.new("", 0, 0, @query)
-        frame.evaluate_yield(definition, receiver, method, active, class_method, call) { |arg| yield_value_types(arg) }
+        frame.evaluate_yield(definition, receiver, method, active, class_method, call, scopes) { |arg| yield_value_types(arg) }
       ensure
         active.delete(site)
       end
     end
 
-    protected def evaluate_yield(definition : Crystal::Def, receiver : String, method : MethodInfo, active : Set(YieldSite), class_method : Bool, call : Crystal::Call, &infer : Crystal::ASTNode -> Array(String)) : Array(Array(String))
+    protected def evaluate_yield(definition : Crystal::Def, receiver : String, method : MethodInfo, active : Set(YieldSite), class_method : Bool, call : Crystal::Call, @yield_scopes : Array(String)?, &infer : Crystal::ASTNode -> Array(String)) : Array(Array(String))
       @current_def = definition
       @current_type_name = method.owner
       @yield_receiver = receiver
@@ -125,6 +127,11 @@ module Marmennill::Lightweight
       when Crystal::Return
         node.exp.try { |value| collect_yield_inputs(value.single_expression, collected) }
       when Crystal::Yield
+        if scopes = @yield_scopes
+          scope_types = node.scope.try { |scope| argument_value_types(scope) }
+          # Mixed scoped/unscoped yields or unknown scopes are ambiguous.
+          scopes.concat(scope_types && !scope_types.empty? ? scope_types : [""])
+        end
         inputs = node.exps.map { |exp| yield_value_types(exp) }
         if collected.empty?
           collected.concat(inputs)

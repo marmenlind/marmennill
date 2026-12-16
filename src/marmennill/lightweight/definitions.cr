@@ -4,6 +4,7 @@ require "../source_mask"
 require "../utils"
 require "./query"
 require "./resolver"
+require "./lexical_bindings"
 
 module Marmennill::Lightweight
   class Definitions
@@ -157,6 +158,9 @@ module Marmennill::Lightweight
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query, filename: @filename, ast: @parsed_ast, read_source: @read_source)
       return if type_names.empty?
 
+      if call && class_method && (macros = query.callable_macros(type_names.first, call))
+        return build_locations(macros)
+      end
       effective_name = Resolver.call_name(method_name, call)
       exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, effective_name, call, inference, query)
       enclosing_name = receiver == "self" ? inference.try(&.current_def).try(&.name) : nil
@@ -197,6 +201,10 @@ module Marmennill::Lightweight
     end
 
     private def locations_for_type(type_name : String, analysis_column : Int32 = -1) : Array(LSP::Location)?
+      if analysis_column >= 0 && !type_name.includes?("::") &&
+         (binding = TypeParameterBinding.at(parsed_ast, @lines, type_name, @line_number, analysis_column))
+        return named_location(binding.first, type_name.size).try { |target| [target] }
+      end
       # Resolve the token against the enclosing namespace first, so a bare
       # `Workspace` inside `Marmennill::Controller` jumps to the type's
       # indexed definition in another file.
@@ -393,15 +401,21 @@ module Marmennill::Lightweight
         methods = query.top_level_methods.select(&.name.==(method_name))
         if method_name == "raise" && inference && (overload = stdlib_raise_overload(methods, inference, column, query))
           methods = [overload]
-        elsif inference && methods.size > 1 && (call = Resolver.call_at(inference, @line_number + 1, column + 1)) && call.name == method_name
-          methods = inference.applicable_methods(methods, "::", call)
+        elsif inference && (call = Resolver.call_at(inference, @line_number + 1, column + 1)) && call.name == method_name
+          accepted = methods.select(&.accepts?(call))
+          if !accepted.empty?
+            methods = inference.applicable_methods(accepted, "::", call)
+          elsif methods.size > 1
+            methods = accepted
+          end
         end
         method_locations = build_locations(methods)
         return method_locations if method_locations
       end
 
       matches = def_infos.select do |info|
-        info.owner.nil? && info.definition.name == method_name
+        info.owner.nil? && info.definition.name == method_name && (!call || call.name != method_name ||
+          MethodInfo.new(method_name, "::", Index.arguments_for(info.definition), nil, yields: !!info.definition.block_arity).accepts?(call))
       end
       if targets = @method_targets
         matches.each do |info|
@@ -483,6 +497,14 @@ module Marmennill::Lightweight
         return false unless @cursor.between?(node.location, node.end_location || node.body.end_location)
         node.args.each { |arg| bind_target(arg, parameter: true) }
         node.unpacks.try &.each_value { |unpack| bind_target(unpack, parameter: true) }
+        true
+      end
+
+      def visit(node : Crystal::Rescue)
+        return true unless node.name == @name
+        return false unless @cursor.between?(node.location, node.end_location)
+        @declaration = Lightweight.rescue_location(node, @lines)
+        @location = @declaration if @cursor == @declaration
         true
       end
 
@@ -638,7 +660,7 @@ module Marmennill::Lightweight
       when Crystal::CStructOrUnionDef
         infos << TypeDefInfo.new(qualify_type_name(node.name, namespace), node.location, node.location, node.name.size)
       when Crystal::TypeDef
-        infos << TypeDefInfo.new(qualify_type_name(node.name, namespace), node.location, node.location, node.name.size)
+        infos << TypeDefInfo.new(qualify_type_name(node.name, namespace), node.location, node.name_location || node.location, node.name.size)
       end
     end
 

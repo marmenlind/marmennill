@@ -10,12 +10,21 @@ module Marmennill::Lightweight
     extend self
 
     SAFE_TRY_SEGMENT = "__lightweight_try__"
-    INDEX_SEGMENT = "__lightweight_index__"
-    RANGE_SEGMENT = "__lightweight_range__"
-    CAST_SEGMENT = "__lightweight_cast__"
+    INDEX_SEGMENT    = "__lightweight_index__"
+    RANGE_SEGMENT    = "__lightweight_range__"
+    CAST_SEGMENT     = "__lightweight_cast__"
 
     private class CallAtPosition < Crystal::Visitor
       getter call : Crystal::Call?
+      getter? in_block = false
+      @depth = 0
+
+      def visit(node : Crystal::Block)
+        @depth += 1
+        node.accept_children(self)
+        @depth -= 1
+        false
+      end
 
       def initialize(@line : Int32, @column : Int32)
       end
@@ -28,6 +37,7 @@ module Marmennill::Lightweight
       def visit(node : Crystal::Call)
         if (location = node.name_location) && location.line_number == @line && location.column_number == @column
           @call = node
+          @in_block = @depth > 0
         end
         !@call
       end
@@ -37,11 +47,15 @@ module Marmennill::Lightweight
       end
     end
 
-    def call_at(inference : Inference?, line : Int32, column : Int32) : Crystal::Call?
-      return unless ast = inference.try(&.ast)
+    def find_call(ast, line, column)
       finder = CallAtPosition.new(line, column)
       ast.accept(finder)
-      finder.call
+      finder
+    end
+
+    def call_at(inference : Inference?, line : Int32, column : Int32) : Crystal::Call?
+      return unless ast = inference.try(&.ast)
+      find_call(ast, line, column).call
     end
 
     def call_name(token : String, call : Crystal::Call?) : String
@@ -56,6 +70,13 @@ module Marmennill::Lightweight
     def receiver_call(source : String, line : Int32, column : Int32, receiver : String, query : Query, *, filename : String? = nil, read_source : Proc(String, String?)? = nil, ast : Crystal::ASTNode? = nil)
       inference = Inference.for(source, line + 1, column + 2, query, filename: filename, ast: ast, read_source: read_source)
       call = call_at(inference, line + 1, column + 2)
+      if receiver == "self" && call && !call.obj && !call.global? && (scope = inference.try(&.block_scope))
+        name = scope.rchop(".class")
+        side = scope.ends_with?(".class")
+        if query.methods_named(name, call.name, class_method: side).any?(&.accepts?(call))
+          return {[name], side, call, inference}
+        end
+      end
       if receiver == "self" && call && inference && (implementations = inference.contract_implementations(call))
         return {implementations.map(&.[0]), false, call, inference}
       end
@@ -440,10 +461,10 @@ module Marmennill::Lightweight
                 (group_start + 1...index - 1).each { |i| io << chars[i] }
               end
               str << if inner.gsub(/"[^"]*"|'[^']*'/, "").includes?("..")
-                       ".#{RANGE_SEGMENT}"
-                     else
-                       ".#{INDEX_SEGMENT}"
-                     end
+                ".#{RANGE_SEGMENT}"
+              else
+                ".#{INDEX_SEGMENT}"
+              end
               # `[] of String` — an array literal's of-clause: consume it
               # so the walk-back lands on the index segment (the receiver
               # root resolves it to `Array(T)`), not on the element type.

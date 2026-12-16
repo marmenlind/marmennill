@@ -83,7 +83,7 @@ module Marmennill::Lightweight
       side = owner.metaclass?
       type = side ? owner.instance_type : owner
       name = type.is_a?(Crystal::Program | Crystal::FileModule) ? "::" : type.to_s
-      original = owner.defs.try(&.[typed.name]?).try(&.find { |item| item.def.location == typed.location }).try(&.def)
+      original = Lightweight.authored_def(typed)
       if (original || typed).new?
         init = type.defs.try(&.["initialize"]?).try(&.find { |item| item.def.location == typed.location }).try(&.def)
         return DetachedSymbolId.for_def(init, name, side).try(&.copy_with(name: "new")) if init

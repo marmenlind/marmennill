@@ -80,7 +80,19 @@ module Marmennill::Lightweight
     stdlib_source?(filename, "raise.cr")
   end
 
+  # Default-argument wrappers keep the location of their source def, but
+  # lose its name location and sometimes append named arguments to its name.
+  def self.authored_def(definition : Crystal::Def) : Crystal::Def?
+    return unless location = definition.location
+    owner = definition.original_owner? || definition.owner?
+    name = definition.name.partition(':').first
+    owner.try(&.defs).try(&.[name]?).try(&.find { |item| item.def.location == location && item.def.name_location }).try(&.def)
+  end
+
   def self.method_name_origin(definition : Crystal::Def | Crystal::Macro) : {Crystal::Location?, Int32, MethodOrigin}
+    if definition.is_a?(Crystal::Def) && !definition.name_location && (original = authored_def(definition))
+      definition = original
+    end
     location = definition.location
     name = definition.name
     if location && (file = location.filename.as?(Crystal::VirtualFile)) && (origin = location.expanded_location)
@@ -91,6 +103,16 @@ module Marmennill::Lightweight
       end
       macro_def = file.macro
       if stdlib_source?(macro_def.location.try(&.original_filename), "object/properties.cr")
+        field = name.rchop('=').rchop('?')
+        expansion = file
+        loop do
+          if (loc = expansion.field_locations.try(&.[field]?)) && loc.line_number == origin.line_number
+            return {loc, field.size, MethodOrigin::Accessor}
+          end
+          parent = expansion.expanded_location.try(&.filename).as?(Crystal::VirtualFile)
+          break unless parent && parent.macro.name == "record"
+          expansion = parent
+        end
         name = macro_def.name if origin.same?(file.expanded_location)
         return {origin, name.size, MethodOrigin::Accessor}
       end
@@ -513,9 +535,14 @@ module Marmennill::Lightweight
       (sources[name] ||= Set(String?).new) << file
     end
 
-    protected def index_macro_sources(type : Crystal::Type)
+    protected def index_macro_sources(type : Crystal::Type, *, top_level = false)
       type.macros.try &.each_value do |definitions|
-        definitions.each { |definition| add_macro_source(definition.name, definition.location.try(&.original_filename)) }
+        definitions.each do |definition|
+          add_macro_source(definition.name, definition.location.try(&.original_filename))
+          if top_level && definition.visibility.public?
+            @top_level_methods << method_info_for(definition, owner: "::", is_macro: true)
+          end
+        end
       end
     end
 
@@ -523,7 +550,7 @@ module Marmennill::Lightweight
       new.tap do |index|
         index.compiled_files = program.requires.dup
         program.file_overrides.try &.each { |file, source| index.declaration_lines(file, source) }
-        index.index_macro_sources(program.metaclass)
+        index.index_macro_sources(program.metaclass, top_level: true)
         program.file_modules.each_value { |file| index.index_macro_sources(file.metaclass) }
         program.types.each_value do |type|
           index.index_type(type)
@@ -751,6 +778,9 @@ module Marmennill::Lightweight
       type = @types[name] ||= TypeInfo.new(name, kind, node.doc)
       type.kind = kind if type.kind.unknown?
       name_loc = node.name_location || (node.name.is_a?(Crystal::Path) ? node.name.location : nil) || node.location
+      if (path = node.name.as?(Crystal::Path)) && (path.names.size > 1 || path.global?)
+        name_loc = Lightweight.path_identifier(path) || name_loc
+      end
       type.add_declaration(node.location, name_loc, macro_name_end(name_loc))
       type
     end
@@ -820,6 +850,14 @@ module Marmennill::Lightweight
     private def register_member_macro(definition : Crystal::Macro, owner : String?)
       add_macro_source(definition.name, definition.location.try(&.original_filename))
       return if @macro_source || %w(finished included extended inherited method_added).includes?(definition.name)
+      if definition.visibility.public?
+        info = method_info_for(definition, owner: owner || "::", class_method: !!owner, is_macro: true)
+        if owner
+          @types[owner]?.try(&.methods.push(info))
+        else
+          @top_level_methods << info
+        end
+      end
       macros = @member_macros ||= {} of String => Hash(String?, Array(Crystal::Macro))
       owners = macros[definition.name] ||= {} of String? => Array(Crystal::Macro)
       overloads = owners[owner] ||= [] of Crystal::Macro
@@ -1551,7 +1589,7 @@ module Marmennill::Lightweight
       return unless line
       start_col0 = location.column_number - 1
       declaration = line[start_col0..-1]? || line
-      match = declaration.match(/\A\s*(?:(?:private|protected|abstract)\s+)*(?:class|struct|union|module|enum|annotation|alias|lib|type)\b/)
+      match = declaration.match(/\A\s*(?:(?:private|protected|abstract)\s+)*(?:class|struct|union|module|enum|annotation|alias|lib|type|record)\b/)
       return location unless match
       short_name = type_name.partition('(').first.rpartition("::").last
       offset = line.index(short_name, start_col0 + match.end(0))
@@ -1581,7 +1619,7 @@ module Marmennill::Lightweight
 
       generated_new = class_method && definition.is_a?(Crystal::Def) && definition.new?
       return_type = definition.responds_to?(:return_type) ? definition.return_type.try(&.to_s) : nil
-      yields = definition.is_a?(Crystal::Def) && !!definition.block_arity
+      yields = definition.is_a?(Crystal::Def) ? !!definition.block_arity : !!block_arg
       backing_ivar = nil.as(String?)
       backing_non_nil = false
       if definition.is_a?(Crystal::Def) && args.empty? && !yields && !definition.abstract?
@@ -1877,6 +1915,11 @@ module Marmennill::Lightweight
       if node.name.in?("try", "tap", "itself", "not_nil!")
         receiver_type = node.obj ? syntax_return_type_name(node.obj.not_nil!, ivars) : nil
         return nil unless receiver_type
+        if node.name == "not_nil!"
+          parts = TypeUtils.expand_type_names(receiver_type).reject { |part| part.lchop("::") == "Nil" }
+          return parts.join(" | ") unless parts.empty?
+          return nil
+        end
         if node.name == "try" && node.block
           # `x.try { ... }` returns the block's value, never x: do not
           # fall back to the receiver type when the block's return is

@@ -93,9 +93,18 @@ module Marmennill::Lightweight::YieldBody
 
   private class YieldDetector < Crystal::Visitor
     getter? found = false
-    def visit(node : Crystal::Yield); @found = true; false; end
-    def visit(node : Crystal::Def | Crystal::Macro | Crystal::ClassDef | Crystal::ModuleDef); false; end
-    def visit(node : Crystal::ASTNode); !@found; end
+
+    def visit(node : Crystal::Yield)
+      @found = true; false
+    end
+
+    def visit(node : Crystal::Def | Crystal::Macro | Crystal::ClassDef | Crystal::ModuleDef)
+      false
+    end
+
+    def visit(node : Crystal::ASTNode)
+      !@found
+    end
   end
 
   private def contains_yield?(node : Crystal::ASTNode) : Bool
@@ -107,11 +116,11 @@ module Marmennill::Lightweight::YieldBody
 
   private def simple_condition?(node : Crystal::ASTNode) : Bool
     case node = node.single_expression
-    when Crystal::Assign          then node.target.is_a?(Crystal::Var) && simple_value?(node.value)
-    when Crystal::Not             then simple_condition?(node.exp)
-    when Crystal::IsA             then simple_value?(node.obj)
+    when Crystal::Assign           then node.target.is_a?(Crystal::Var) && simple_value?(node.value)
+    when Crystal::Not              then simple_condition?(node.exp)
+    when Crystal::IsA              then simple_value?(node.obj)
     when Crystal::And, Crystal::Or then simple_condition?(node.left) && simple_condition?(node.right)
-    else                               simple_value?(node)
+    else                                simple_value?(node)
     end
   end
 
@@ -157,7 +166,10 @@ module Marmennill::Lightweight::YieldBody
   end
 
   private def yield_site?(node : Crystal::ASTNode) : Bool
-    node.is_a?(Crystal::Yield) && !node.scope && !node.exps.empty? && node.exps.all? do |exp|
+    return false unless node.is_a?(Crystal::Yield)
+    return false if node.scope.try { |scope| !simple_value?(scope) }
+    return false unless node.scope || !node.exps.empty?
+    node.exps.all? do |exp|
       simple_value?(exp) || (exp.is_a?(Crystal::Assign) && exp.target.is_a?(Crystal::InstanceVar) && simple_value?(exp.value))
     end
   end

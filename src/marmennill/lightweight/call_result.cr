@@ -304,11 +304,11 @@ module Marmennill::Lightweight
                    used ? types : [] of String
                  end
                when Crystal::OpAssign
-                 if node.op == "||" && (field = node.target.as?(Crystal::ClassVar))
+                 if node.op == "||" && (field = node.target).is_a?(Crystal::ClassVar | Crystal::InstanceVar)
                    if result_field_types(field)
                      write = Crystal::Assign.new(field, node.value)
                      result_short_circuit(Crystal::Or.new(field, write), returns, used)
-                   elsif node.value.as?(Crystal::HashLiteral).try(&.of)
+                   elsif node.value.as?(Crystal::HashLiteral).try(&.of) || node.value.as?(Crystal::ArrayLiteral).try(&.of)
                      result_assignment(Crystal::Assign.new(field, node.value), returns, used)
                    end
                  elsif node.target.is_a?(Crystal::Var)
@@ -692,7 +692,7 @@ module Marmennill::Lightweight
         types unless types.empty?
       when Crystal::NilLiteral, Crystal::Nop, Crystal::BoolLiteral, Crystal::NumberLiteral,
            Crystal::CharLiteral, Crystal::StringLiteral, Crystal::StringInterpolation,
-           Crystal::SymbolLiteral, Crystal::RegexLiteral, Crystal::Cast, Crystal::NilableCast
+           Crystal::SymbolLiteral, Crystal::RegexLiteral, Crystal::RangeLiteral, Crystal::Cast, Crystal::NilableCast
         types = normalized_types(infer_types(node))
         types unless types.empty?
       end

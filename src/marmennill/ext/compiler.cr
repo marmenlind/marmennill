@@ -34,6 +34,28 @@ module Crystal
       end
     end
 
+    # Location pragmas may switch back to a real filename while retaining
+    # generated columns. Key by the exact parse token, never its coordinates.
+    getter spliced_tokens = Hash(Location, Location).new.compare_by_identity
+
+    # The generated getter/setter locations point at the macro invocation.
+    # Preserve the individual authored arguments before normalization.
+    def parse_macro_source(generated_source, macro_expansion_pragmas, the_macro, node, vars, current_def = nil, inside_type = false, inside_exp = false, visibility : Visibility = :public, &)
+      previous_def(generated_source, macro_expansion_pragmas, the_macro, node, vars, current_def, inside_type, inside_exp, visibility) do |parser|
+        file = parser.expansion_file
+        parsed = yield parser
+        if file && node.is_a?(Call) && node.location.try(&.filename).is_a?(String)
+          if ::Marmennill::Lightweight.accessor_call?(node)
+            file.field_locations = node.args.compact_map { |arg| ::Marmennill::Lightweight.field_token(arg) }.to_h
+          end
+          if node.spliced_body? && (block = node.block)
+            ::Marmennill::Lightweight::SpliceTokens.map(@spliced_tokens, block.body, parsed)
+          end
+        end
+        parsed
+      end
+    end
+
     getter resolved_requires = [] of Array(String)
     property has_opaque_macros = false
     getter macro_file_exists = {} of String => Bool
@@ -43,7 +65,24 @@ module Crystal
     getter(method_body_instances) { Hash(Def, MethodBodyInstances).new.compare_by_identity }
   end
 
+  class Lexer
+    def expansion_file
+      @filename.as?(VirtualFile)
+    end
+  end
+
   class MacroInterpreter
+    # Require the caller's actual AST. A quoted copy or computed expression
+    # is not an authored splice.
+    def visit(node : MacroExpression)
+      result = previous_def
+      if node.output? && node.exp.as?(Call).try(&.name) == "body" &&
+         (call = @call) && (block = @block) && @last.same?(block.body)
+        call.spliced_body = true
+      end
+      result
+    end
+
     def interpret_top_level_call?(node)
       case node.name
       when "`"
@@ -149,6 +188,8 @@ module Crystal
   end
 
   class Call
+    property? spliced_body = false
+
     def instantiate(signature, matches, owner, self_type, with_autocast)
       previous_def.tap do |instances|
         matches.each_with_index do |match, index|

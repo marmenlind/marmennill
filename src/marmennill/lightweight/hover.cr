@@ -134,6 +134,9 @@ module Marmennill::Lightweight
 
     private def hover_for_method(receiver : String, method_name : String, analysis_column : Int32) : LSP::Hover?
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, @query, filename: @filename, read_source: @read_source)
+      if call && (!call.obj || class_method) && (macros = @query.callable_macros(type_names.first?, call))
+        return build_hover(macros.map { |m| format_method(m, include_owner: true) }, macros.first.doc)
+      end
       effective_name = Resolver.call_name(method_name, call)
       block_call = call && call.name == effective_name && (call.block || call.block_arg)
       type_names = ["::"] if call && call.name == effective_name && !call.obj && (call.global? || type_names.empty?)
@@ -645,12 +648,16 @@ module Marmennill::Lightweight
       end.join(", ")
 
       String.build do |str|
-        if include_owner
+        str << "macro " if method.macro
+        if include_owner && !(method.macro && method.owner == "::")
           str << display_type(method.original_owner || method.owner)
           str << (method.class_method ? "." : "#")
         end
 
         str << method.name
+        if method.macro && (block = method.block_arg)
+          args = [args, "&#{block.name}"].reject(&.empty?).join(", ")
+        end
         str << "(#{args})"
         if inferred_return
           str << " : #{format_return_type(inferred_return)}"

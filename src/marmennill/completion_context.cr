@@ -13,8 +13,8 @@ class Marmennill::CompletionContext
   getter replace_start : Int32
   getter replace_end : Int32
 
-  def self.detect(line : String, cursor : Int32, trigger_character : String?) : self?
-    new(line, cursor, trigger_character).detect
+  def self.detect(line : String, cursor : Int32, trigger_character : String?, mask : SourceMask? = nil, row = 0) : self?
+    new(line, cursor, trigger_character).detect(mask, row)
   end
 
   def initialize(@line : String, @cursor : Int32, @trigger_character : String?)
@@ -23,15 +23,15 @@ class Marmennill::CompletionContext
     @replace_end = cursor
   end
 
-  def detect : self?
+  def detect(mask : SourceMask? = nil, row = 0) : self?
     # The LSP cursor column is UTF-16-based; everything computed from it
     # (fragments, token spans, analysis column) is character-based.
     @cursor = PositionUtils.utf16_to_char_index(@line, @cursor)
 
     tokens, in_delimited_literal = lex_line
-    mask = SourceMask.new(@line)
-    return if mask.comment_or_string?(0, @cursor)
-    return if !mask.inside_interpolation?(0, @cursor) && (inside_comment?(tokens) || in_delimited_literal)
+    mask ||= SourceMask.new(@line)
+    return if mask.comment_or_string?(row, @cursor)
+    return if !mask.inside_interpolation?(row, @cursor) && (inside_comment?(tokens) || in_delimited_literal)
 
     if token = receiver_operator(tokens)
       @trigger_character = "."

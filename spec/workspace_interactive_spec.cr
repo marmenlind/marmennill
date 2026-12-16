@@ -795,8 +795,8 @@ describe Marmennill::Workspace do
       caller_uri = Marmennill::Utils.parse_file_uri(caller_path)
       open_diagnostics_document(server, workspace, router_uri.to_s, router)
       position = LSP::Position.new(line: 6, character: 4)
-      targets = ->{ workspace.type_definitions(server, router_uri, position) }
-      hover = ->{ workspace.hover(server, router_uri, position).try(&.contents.as(LSP::MarkupContent).value.lines[1]) }
+      targets = -> { workspace.type_definitions(server, router_uri, position) }
+      hover = -> { workspace.hover(server, router_uri, position).try(&.contents.as(LSP::MarkupContent).value.lines[1]) }
       targets.call.any?(&.uri.ends_with?("/int.cr")).should be_true
       hover.call.should eq("payload : Int32")
       workspace.definitions(server, router_uri, position).as(Array(LSP::Location)).map(&.range.start.line).should eq([5])
@@ -1051,11 +1051,13 @@ describe Marmennill::Workspace do
       router_uri = Marmennill::Utils.parse_file_uri(router_path)
       open_diagnostics_document(server, workspace, router_uri.to_s, router)
       shard_uri = Marmennill::Utils.path_to_uri(shard_path)
-      check = ->{
+      check = -> {
         {5 => 2, 6 => 2, 10 => 2, 16 => 9}.each do |row, getter_row|
+          field = router.lines[row].strip.split('.').last
+          start = frames.lines[getter_row].index!(field)
           targets = workspace.definitions(server, router_uri, LSP::Position.new(line: row, character: 10)).as(Array(LSP::Location))
           targets.map { |target| {target.uri, target.range.start.line, target.range.start.character, target.range.end.line, target.range.end.character} }
-            .should eq([{shard_uri, getter_row, 4, getter_row, 10}])
+            .should eq([{shard_uri, getter_row, start, getter_row, start + field.size}])
         end
       }
 
@@ -1088,7 +1090,7 @@ describe Marmennill::Workspace do
       open_diagnostics_document(server, workspace, Marmennill::Utils.path_to_uri(shard), File.read(shard))
       stdlib = File.dirname(Crystal::CrystalPath.new.find("uri").first)
       base = ["uri.cr", "uri/encoding.cr", "uri/params.cr", "uri/uri_parser.cr"].map { |file| File.expand_path(file, stdlib) } + [main]
-      targets = ->{
+      targets = -> {
         hits = workspace.definitions(server, uri, LSP::Position.new(line: 3, character: 1)).as(Array(LSP::Location))
         hits.map { |hit| Marmennill::Utils.uri_to_path(hit.uri) }.sort
       }
