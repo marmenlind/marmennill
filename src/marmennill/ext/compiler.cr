@@ -326,13 +326,32 @@ module Crystal
     end
   end
 
+  class MainVisitor
+    # Like exp_nest, these counters are paired around child visits in the
+    # compiler. A recovered exception can bypass their decrements.
+    def recovery_depths
+      {@in_type_args, @typeof_nest, @block_nest, @needs_type_filters}
+    end
+
+    def recovery_depths=(depths)
+      @in_type_args, @typeof_nest, @block_nest, @needs_type_filters = depths
+    end
+  end
+
   class ASTNode
     def accept(visitor)
       depth = visitor.exp_nest if visitor.is_a?(SemanticVisitor)
+      counters = visitor.recovery_depths if visitor.is_a?(MainVisitor)
       previous_def
     rescue e : Crystal::CodeError
       if !visitor.is_a?(Crystal::TopLevelVisitor) && visitor.responds_to? :program && visitor.program.error_tolerant
         visitor.exp_nest = depth if visitor.is_a?(SemanticVisitor) && depth
+        visitor.recovery_depths = counters if visitor.is_a?(MainVisitor) && counters
+        # The compiler adds instantiation frames as an exception unwinds.
+        # Let synthetic primitives reach the calling visitor before recovery.
+        if visitor.is_a?(MainVisitor) && visitor.call && e.is_a?(TypeException)
+          ::raise e if e.true_filename.empty? || e.inner.try(&.true_filename.empty?)
+        end
         visitor.program.error_stack << e
       else
         ::raise e

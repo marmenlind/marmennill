@@ -133,6 +133,7 @@ module Marmennill::CLI
     puts "Project name     #{yaml.try(&.["name"]?) || "unknown"}"
     puts "Primary main     #{entry || "none"}"
     puts "Targets          #{targets.try(&.join(", ").presence) || "none"}"
+    puts "Active flags     #{config.flags.map { |flag| "-D#{flag}" }.join(" ").presence || "none"}"
     puts "lib/             #{count ? "present (#{count} #{count == 1 ? "shard" : "shards"})" : "missing"}"
     puts "Snapshot cache   #{path || cache.store_dir || "unavailable"}"
     puts "Cached snapshot  #{restored ? "valid (#{restored.kind})" : "missing or invalid"}"

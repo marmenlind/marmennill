@@ -86,9 +86,11 @@ Clients with dynamic registration receive watchers for Crystal files, `shard.yml
 
 To receive `marmennill/projectStatus`, set `initializationOptions.projectStatus` or `initializationOptions.marmennill.projectStatus` to `true`. Each notification includes the project root path, a session-wide increasing `seq`, `activeCompiles`, the project `epoch`, `dirtyDocs` and a `state` of `starting`, `analyzing`, `ready`, `modified`, `warm_stale` or `limited`.
 
-## Project configuration (`shard.yml`)
+## Project configuration
 
-By default, Marmennill uses the main target matching `name` in `shard.yml`. To override the entrypoint, workspace subprojects, or compiler flags:
+Marmennill prefers the target matching the shard name, then the first declared target with an existing main file. A library can use `src/<shard_name>.cr`. Other binaries and specs are analyzed on demand. Run `marmennill --doctor` to see the primary entrypoint, targets and active compiler flags.
+
+The server discovers nested shards up to three directories below the workspace root, skipping hidden and dependency directories. Each file belongs to its nearest project. Set `marmennill.projects` in the root `shard.yml` to choose subprojects explicitly. Glob patterns are relative to that root.
 
 ```yml
 marmennill:
@@ -100,6 +102,19 @@ marmennill:
 ```
 
 Legacy `crystalline:` keys in existing `shard.yml` files remain supported as fallbacks.
+
+For local overrides, create `.marmennill.yml` beside `shard.yml`. In other repositories, add `.marmennill.yml` to `.git/info/exclude` to keep it local. Use `target` for a declared target name or `main` for a file path.
+
+```yml
+target: lavinmqctl
+flags: [patched_libgc]
+```
+
+Editor settings override the local file, which overrides the manifest. Set `initializationOptions` or send `workspace/didChangeConfiguration` with the following `settings` object. Top-level keys also work. A supplied flag list replaces the inherited list, including when empty.
+
+```json
+{"marmennill": {"main": "src/lavinmq.cr", "flags": ["patched_libgc"]}}
+```
 
 For library shards whose code is only exercised by tests, pointing `main` at a spec entrypoint lets the background compiler analyze library code too:
 

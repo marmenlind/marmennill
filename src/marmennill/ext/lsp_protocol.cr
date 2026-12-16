@@ -104,6 +104,18 @@ module LSP
     property params : WorkDoneProgressCancelParams
   end
 
+  struct DidChangeConfigurationParams
+    include Initializer
+    include JSON::Serializable
+
+    property settings : JSON::Any
+  end
+
+  class DidChangeConfigurationNotification < NotificationMessage
+    @method = "workspace/didChangeConfiguration"
+    property params : DidChangeConfigurationParams
+  end
+
   struct FileEvent
     include Initializer
     include JSON::Serializable
@@ -148,6 +160,8 @@ module LSP
         end
       end
       case method_name
+      when "workspace/didChangeConfiguration"
+        DidChangeConfigurationNotification.from_json(raw)
       when "workspace/didChangeWatchedFiles"
         DidChangeWatchedFilesNotification.from_json(raw)
       when "window/workDoneProgress/cancel"

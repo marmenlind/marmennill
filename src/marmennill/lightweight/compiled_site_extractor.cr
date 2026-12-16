@@ -447,7 +447,11 @@ module Marmennill::Lightweight
             case node
             when Crystal::InstanceVar
               role = Role::InstanceVar
-              location = @owner.try(&.lookup_instance_var?(node.name)).try(&.location)
+              # offsetof(T, @field) names a field of T, even in a class
+              # method where the enclosing metaclass has no instance vars.
+              offset = @nodes[-2]?.as?(Crystal::OffsetOf)
+              owner = offset ? offset.offsetof_type.type? : @owner
+              location = owner.lookup_instance_var?(node.name).try(&.location) if owner.is_a?(Crystal::InstanceVarContainer)
               target = physical(DetachedSpan.from_location(location, node.name.size))
             when Crystal::ClassVar
               role = Role::ClassVar
@@ -469,7 +473,7 @@ module Marmennill::Lightweight
           return false
         when Crystal::NumberLiteral, Crystal::BoolLiteral, Crystal::CharLiteral, Crystal::SymbolLiteral, Crystal::NilLiteral,
              Crystal::ArrayLiteral, Crystal::HashLiteral, Crystal::TupleLiteral, Crystal::NamedTupleLiteral, Crystal::RangeLiteral,
-             Crystal::Cast, Crystal::NilableCast, Crystal::IsA, Crystal::RespondsTo, Crystal::Not, Crystal::SizeOf, Crystal::TypeOf
+             Crystal::Cast, Crystal::NilableCast, Crystal::IsA, Crystal::RespondsTo, Crystal::Not, Crystal::SizeOf, Crystal::OffsetOf, Crystal::TypeOf
           if node.type? && authored?(node.location)
             add(physical(DetachedSpan.from_locations(node.location, node.end_location)), Role::Expression, nil, node.type?)
           end

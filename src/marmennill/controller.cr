@@ -19,7 +19,8 @@ class Marmennill::Controller
     options = init_params.initialization_options.try(&.as_h?)
     emit_status = options.try(&.["projectStatus"]?).try(&.as_bool?) == true ||
                   options.try(&.["marmennill"]?).try(&.as_h?).try(&.["projectStatus"]?).try(&.as_bool?) == true
-    @workspace = Workspace.new(@server, init_params.root_uri, emit_project_status: emit_status)
+    @workspace = Workspace.new(@server, init_params.root_uri, emit_project_status: emit_status,
+      settings: Project::Settings.from_lsp(init_params.initialization_options))
   end
 
   def on_shutdown : Nil
@@ -207,6 +208,8 @@ class Marmennill::Controller
         @server.send(LSP::RegisterCapabilityRequest.new(id: @server.next_request_id,
           params: JSON.parse({registrations: [registration]}.to_json)))
       end
+    when LSP::DidChangeConfigurationNotification
+      @documents_lock.synchronize { workspace.did_change_configuration(@server, message.params.settings) }
     when LSP::DidChangeWatchedFilesNotification
       @documents_lock.synchronize { workspace.did_change_watched_files(@server, message.params) }
     when LSP::DidOpenNotification

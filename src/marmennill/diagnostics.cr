@@ -28,6 +28,7 @@ class Marmennill::Diagnostics
   end
 
   def append(diagnostic : LSP::Diagnostic)
+    return unless Utils.diagnostic_path?(diagnostic.source.to_s)
     key = Utils.path_to_uri(diagnostic.source.to_s)
     self.init_value(key)
     @diagnostics[key] << diagnostic
@@ -40,54 +41,86 @@ class Marmennill::Diagnostics
     self
   end
 
-  def append_from_exception(error : Crystal::ErrorFormat)
-    error_stack = Deque(Crystal::ErrorFormat).new
+  private record Frame, error : Crystal::ErrorFormat, path : String, line : Int32, column : Int32, size : Int32, physical : Bool
 
-    loop do
-      error_stack << error if error.is_a? Crystal::ErrorFormat
-      if error.responds_to? :inner
-        break unless (error = error.inner)
-      else
-        break
+  def append_from_exception(error : Crystal::ErrorFormat)
+    frames = [] of Frame
+    file_sources = {} of String => {String, Array(String)}?
+    stack = [] of Crystal::ErrorFormat
+    current = error
+    while current.is_a?(Crystal::ErrorFormat)
+      stack << current
+      break unless current.responds_to?(:inner)
+      current = current.inner
+    end
+    stack.each do |error|
+      loc = Crystal::Location.new(error.filename, error.line_number || 1, error.column_number)
+      if (origin = Utils.definition_origin(loc)) && (path = origin.filename.as?(String)) && Utils.diagnostic_path?(path)
+        physical = loc.filename.is_a?(String)
+        if (virtual = loc.filename.as?(Crystal::VirtualFile)) && (mapped = literal_location(path, origin, virtual, loc, file_sources))
+          origin = mapped
+          physical = true
+        end
+        line, column, size = clamp_diagnostic_range(path, origin.line_number, origin.column_number, error.size || 0, file_sources)
+        frames << Frame.new(error, path, line, column, size, physical)
       end
     end
 
-    related_information = [] of LSP::DiagnosticRelatedInformation
+    error = stack.last
+    return unless primary = frames.last?
+    # Keep the actual cause as the message. An allocation primitive has no
+    # location, and a macro can end at a generated, zero-width class frame.
+    if primary.error != error || !primary.physical || (error.is_a?(Crystal::MacroRaiseException) && primary.size == 0)
+      candidates = frames.select { |f| f.physical && f.size > 0 }
+      primary = candidates.reverse_each.find { |f| user_frame?(f.path) } || candidates.first? || primary
+    end
+    related = frames.reverse_each.compact_map do |frame|
+      next if frame == primary
+      range = LSP::Range.new(
+        start: LSP::Position.new(line: frame.line - 1, character: frame.column - 1),
+        end: LSP::Position.new(line: frame.line - 1, character: frame.column + frame.size - 1),
+      )
+      LSP::DiagnosticRelatedInformation.new(
+        message: diagnostic_message(frame.error),
+        location: LSP::Location.new(uri: Utils.path_to_uri(frame.path), range: range),
+      )
+    end.to_a
+    diagnostic = LSP::Diagnostic.new(line: primary.line, column: primary.column, size: primary.size,
+      message: diagnostic_message(error), source: primary.path, related_information: related)
+    append(diagnostic)
+    @syntax_diagnostics.add(diagnostic) if error.is_a?(Crystal::SyntaxException)
+  end
 
-    file_sources = {} of String => {String, Array(String)}?
+  private def diagnostic_message(error)
+    (error.message || "Unknown error.").delete('\r')
+  end
 
-    error_stack.each_with_index { |err, i|
-      bottom_error = i == error_stack.size - 1
-      raw_loc = Crystal::Location.new(err.filename, err.line_number || 1, err.column_number)
-      origin = Utils.definition_origin(raw_loc)
-      orig_name = origin.try(&.filename)
-      source_file = orig_name.is_a?(String) ? orig_name : err.true_filename
-      raw_line = origin ? origin.line_number : (err.line_number || 1)
-      raw_col = origin ? origin.column_number : err.column_number
-      line, column, size = clamp_diagnostic_range(source_file, raw_line, raw_col, err.size || 0, file_sources)
+  private def user_frame?(path)
+    !Crystal::CrystalPath.expanded_paths(include_lib: false).any? { |dir| path.starts_with?(Utils.directory_prefix(dir)) } &&
+      !Path[path].parts.includes?("lib")
+  end
 
-      if bottom_error
-        diagnostic = LSP::Diagnostic.new(
-          line: line,
-          column: column,
-          size: size,
-          message: err.message || "Unknown error.",
-          source: source_file,
-          related_information: related_information.reverse
-        )
-        self.append(diagnostic)
-        @syntax_diagnostics.add(diagnostic) if err.is_a?(Crystal::SyntaxException)
-      else
-        range = LSP::Range.new(
-          start: LSP::Position.new(line: line - 1, character: column - 1),
-          end: LSP::Position.new(line: line - 1, character: column + size - 1),
-        )
-        related_information << LSP::DiagnosticRelatedInformation.new(
-          message: err.message || "Unknown error.",
-          location: LSP::Location.new(uri: Utils.path_to_uri(source_file), range: range),
-        )
-      end
-    }
+  # A literal compile-time branch retains its original line breaks. Only
+  # transfer a virtual column if the corresponding physical line agrees.
+  private def literal_location(path, origin, virtual, loc, cache)
+    return unless virtual.expanded_location.try(&.filename).is_a?(String)
+    return unless cached = file_source(path, cache)
+    lines = cached[1]
+    return unless header = lines[origin.line_number - 1]?
+    return unless header.lstrip.starts_with?("{%")
+    return unless expanded = virtual.source.lines[loc.line_number - 1]?
+    line = origin.line_number + loc.line_number - 1
+    return unless lines[line - 1]?.try(&.chomp) == expanded
+    Crystal::Location.new(path, line, loc.column_number)
+  end
+
+  private def file_source(file, cache)
+    return cache[file] if cache.has_key?(file)
+    content = @sources.try(&.[file]?)
+    content ||= File.read(file) if @clamp_disk && File.file?(file)
+    cache[file] = {content, content.lines(chomp: false)} if content
+  rescue File::Error
+    cache[file] = nil
   end
 
   private def clamp_diagnostic_range(
@@ -98,20 +131,7 @@ class Marmennill::Diagnostics
     cache : Hash(String, {String, Array(String)}?),
   ) : {Int32, Int32, Int32}
     safe_size = Math.max(0, size)
-    cached = if cache.has_key?(file)
-               cache[file]
-             else
-               cache[file] = if src = @sources.try(&.[file]?)
-                               {src, src.lines(chomp: false)}
-                             elsif @clamp_disk && !file.empty? && !file.includes?('\0') && File.file?(file)
-                               begin
-                                 content = File.read(file)
-                                 {content, content.lines(chomp: false)}
-                               rescue File::Error
-                                 nil
-                               end
-                             end
-             end
+    cached = file_source(file, cache)
     return {Math.max(1, line1), Math.max(1, col1), safe_size} unless cached
 
     content, lines = cached
@@ -141,6 +161,7 @@ class Marmennill::Diagnostics
   end
 
   def self.publish(server : LSP::Server, uri : String, diagnostics : Array(LSP::Diagnostic), *, version : Int32? = nil)
+    return if uri.empty? || uri == "file://"
     server.send(LSP::PublishDiagnosticsNotification.new(
       params: LSP::PublishDiagnosticsParams.new(uri: uri, version: version, diagnostics: diagnostics),
     ))

@@ -3,6 +3,12 @@ require "./ext/uri"
 require "./position_utils"
 
 module Marmennill::Utils
+  # Synthesized compiler frames can have no filename. A new editor buffer
+  # may not exist on disk yet, so only reject unusable paths.
+  def self.diagnostic_path?(path : String) : Bool
+    !path.blank? && !path.includes?('\0') && !path.starts_with?("expanded macro: ") && !path.starts_with?('<') && !Dir.exists?(path)
+  end
+
   # A drive is the first path segment, never the URI authority. Keep its
   # colon literal while escaping reserved characters in the rest of the path.
   def self.path_to_uri(path : String) : String

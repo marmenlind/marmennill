@@ -184,14 +184,20 @@ describe Marmennill::CompileScheduler do
 
   unless {{flag?(:win32)}}
     it "rolls back a provisional clear after SIGKILL and recovers on the next save" do
-      gate3b_project do |server, workspace, uri, output|
+      gate3b_project do |server, workspace, uri, output, root|
         workspace.compile(server, uri).not_nil!
         baseline = workspace.projects.first.snapshot.not_nil!
-        gate3b_save(server, workspace, uri, "1.missing_gate3b").receive.should be_nil
+        # Rollback may restore a report only onto the same source. Change
+        # the provider, leaving the caller's saved bytes untouched.
+        provider = File.join(root, "src/provider.cr")
+        File.write(provider, "")
+        caller = %(require "./provider"\n1.missing_gate3b)
+        gate3b_save(server, workspace, uri, caller).receive.should be_nil
         previous = gate3b_reports(output, uri).last["diagnostics"]
         previous.to_s.should contain("missing_gate3b")
         output.clear
-        reply = gate3b_save(server, workspace, uri, "puts 2")
+        File.write(provider, "struct Int32; def missing_gate3b; end; end")
+        reply = gate3b_save(server, workspace, uri, caller)
         gate3b_wait { output.to_s.includes?("publishDiagnostics") }
         pid = workspace.scheduler.active_pid.not_nil!
         {% unless flag?(:win32) %}

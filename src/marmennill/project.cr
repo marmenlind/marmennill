@@ -1,5 +1,6 @@
 require "digest/sha256"
 require "yaml"
+require "json"
 require "uri"
 require "./ext/uri"
 require "./lightweight/index"
@@ -149,7 +150,7 @@ class Marmennill::Project
   end
 
   def workspace_source?(path : String) : Bool
-    path.ends_with?(".cr") && path.starts_with?(Utils.directory_prefix(root_path)) &&
+    path.ends_with?(".cr") && owns_path?(path) &&
       !path.starts_with?(Utils.directory_prefix(default_lib_path)) && !Path[path].parts.includes?(".git")
   end
 
@@ -159,10 +160,10 @@ class Marmennill::Project
     while dir = pending.pop?
       begin
         Dir.each_child(dir) do |child|
-          next if child == ".git" || (child == "lib" && dir == root_path)
+          next if child.in?(".git", "node_modules", "vendor") || (child == "lib" && dir == root_path)
           path = File.join(dir, child)
           if File.directory?(path)
-            pending << path unless File.symlink?(path)
+            pending << path unless File.symlink?(path) || @nested_roots.includes?(path)
           elsif path.ends_with?(".cr") && File.file?(path)
             files << path
           end
@@ -271,7 +272,33 @@ class Marmennill::Project
 
   # The manifest and the derived settings must come from the same read.
   record Configuration, entry_point : URI?, kind : Symbol, flags : Array(String),
-    lib_path : String, shard_yaml_sha256 : String?, shard_lock_sha256 : String?
+    lib_path : String, shard_yaml_sha256 : String?, shard_lock_sha256 : String?,
+    secondary_targets : Hash(String, String) = {} of String => String
+
+  # Nil inherits the next layer. An explicit empty flag list clears it.
+  record Settings, flags : Array(String)? = nil, main : String? = nil, target : String? = nil do
+    def self.parse(value)
+      return new unless map = value.try(&.as_h?)
+      flags = map["flags"]?.try(&.as_a?).try(&.compact_map(&.as_s?))
+      new(flags, map["main"]?.try(&.as_s?), map["target"]?.try(&.as_s?))
+    end
+
+    def self.from_lsp(value : JSON::Any?)
+      parse(value.try(&.as_h?).try(&.["marmennill"]?)).over(parse(value))
+    end
+
+    def over(other : Settings)
+      main || target ? Settings.new(flags || other.flags, main, target) : other.copy_with(flags: flags || other.flags)
+    end
+  end
+
+  def settings=(settings : Settings)
+    @lock.synchronize { @settings = settings }
+  end
+
+  def secondary_targets : Hash(String, String)
+    configuration.secondary_targets
+  end
 
   property compile_fingerprint : CompileFingerprint?
   @configuration : Configuration?
@@ -448,34 +475,75 @@ class Marmennill::Project
     entry_point_kind == :library_root
   end
 
+  private def local_settings
+    path = File.join(root_path, ".marmennill.yml")
+    File.file?(path) ? Settings.parse(YAML.parse(File.read(path))) : Settings.new
+  rescue YAML::Error | IO::Error
+    Settings.new
+  end
+
   def read_configuration : Configuration
-    manifest = File.read(Path[root_path, "shard.yml"])
-    yaml = YAML.parse(manifest)
-    entry, kind = resolve_target(yaml)
-    flags = (yaml.dig?("marmennill", "flags") || yaml.dig?("crystalline", "flags")).try(&.as_a.map(&.as_s)) || [] of String
+    file = File.join(root_path, "shard.yml")
+    manifest = File.read(file) if File.file?(file)
+    yaml = YAML.parse(manifest || "{}").as_h
+    targets = {} of String => String
+    yaml["targets"]?.try(&.as_h?).try &.each do |name, spec|
+      if main = spec.as_h?.try(&.["main"]?).try(&.as_s?)
+        targets[name.to_s] = main
+      end
+    end
+    shard = Settings.parse(yaml["marmennill"]?).over(Settings.parse(yaml["crystalline"]?))
+    settings = @lock.synchronize { @settings }.over(local_settings).over(shard)
+    entry, kind = resolve_target(yaml["name"]?.try(&.as_s?), targets, settings)
     lock_digest = begin
       Digest::SHA256.hexdigest(File.read(Path[root_path, "shard.lock"]))
     rescue File::NotFoundError
       nil
     end
-    Configuration.new(entry, kind, flags, default_lib_path, Digest::SHA256.hexdigest(manifest), lock_digest)
+    Configuration.new(entry, kind, settings.flags || [] of String, default_lib_path,
+      manifest.try { |bytes| Digest::SHA256.hexdigest(bytes) }, lock_digest, targets)
   rescue ex
     LSP::Log.debug(exception: ex) { "Could not read configuration for #{root_uri}" }
     Configuration.new(nil, :none, [] of String, default_lib_path, nil, nil)
   end
 
-  private def resolve_target(yaml)
-    name = yaml["name"].as_s
-    main = (yaml.dig?("marmennill", "main") || yaml.dig?("crystalline", "main") || yaml.dig?("targets", name, "main")).try(&.as_s)
-    if main && File.file?(path = Path[root_path, main].normalize)
-      return {Utils.parse_file_uri(path.to_s), :target}
-    elsif yaml.dig?("targets", name).nil?
+  private def resolve_target(name, targets, settings)
+    override = settings.main || settings.target.try { |target| targets[target]? || target }
+    candidates = [override, name.try { |key| targets[key]? }].compact
+    candidates.concat(targets.values)
+    candidates.uniq.each do |main|
+      path = File.expand_path(main, dir: root_path)
+      return {Utils.parse_file_uri(path), :target} if File.file?(path)
+    end
+    if name && !targets.has_key?(name)
       [name, name.tr("-", "_")].uniq.each do |candidate|
         path = Path[root_path, "src", "#{candidate}.cr"]
         return {Utils.parse_file_uri(path.to_s), :library_root} if File.file?(path)
       end
     end
     {nil, :none}
+  end
+
+  # A spec or an independent executable must never replace the primary
+  # generation. Check fresh relative imports too (e.g. a new wildcard file).
+  def diagnostic_target(path : String) : String
+    return path unless entry = entry_point?.try { |uri| Utils.uri_to_path(uri) }
+    return entry if path == entry
+    return path if path.ends_with?("_spec.cr")
+    return entry if dependencies.includes?(path)
+    return path unless path.starts_with?(File.join(root_path, "src", "")) || path.starts_with?(Utils.directory_prefix(default_lib_path))
+
+    targets = secondary_targets.values.map { |main| File.expand_path(main, dir: root_path) }
+      .reject { |main| main == entry || !File.file?(main) }
+    return path if targets.includes?(path)
+    if main = targets.select { |candidate| path.starts_with?(Utils.directory_prefix(candidate.chomp(".cr"))) }.max_by?(&.size)
+      return main
+    end
+
+    @lock.synchronize do
+      return entry if require_graph.imports_source?(entry, path)
+      targets.find { |main| require_graph.imports_source?(main, path) } || path
+    end
   end
 
   @startup_files : Set(String)?
@@ -571,42 +639,60 @@ class Marmennill::Project
 
   getter root_path : String
 
-  def initialize(@root_uri)
-    @root_path = Utils.uri_to_path(@root_uri)
+  @nested_roots = Set(String).new
+
+  def initialize(@root_uri, @settings = Settings.new)
+    @root_path = File.expand_path(Utils.uri_to_path(@root_uri))
   end
 
-  # Finds and returns an array of all projects in the workspace root.
-  def self.find_in_workspace_root(workspace_root_uri : URI) : Array(Project)
-    root_project = Project.new(workspace_root_uri)
-    # First, check for a Marmennill project file.
-    begin
-      path = Path[root_project.root_path, "shard.yml"]
-      shards_yaml = File.open(path) do |file|
-        YAML.parse(file)
+  protected def exclude_project(path)
+    @nested_roots << path if path.starts_with?(Utils.directory_prefix(root_path))
+  end
+
+  def owns_path?(path : String) : Bool
+    path.starts_with?(Utils.directory_prefix(root_path)) &&
+      @nested_roots.none? { |child| path.starts_with?(Utils.directory_prefix(child)) }
+  end
+
+  def self.find_in_workspace_root(workspace_root_uri : URI, settings = Settings.new) : Array(Project)
+    root = File.expand_path(Utils.uri_to_path(workspace_root_uri))
+    manifest = File.join(root, "shard.yml")
+    patterns = begin
+      if File.file?(manifest)
+        yaml = YAML.parse(File.read(manifest))
+        (yaml.dig?("marmennill", "projects") || yaml.dig?("crystalline", "projects")).try(&.as_a?).try(&.compact_map(&.as_s?))
       end
-
-      projects = (shards_yaml.dig?("marmennill", "projects") || shards_yaml.dig?("crystalline", "projects")).try do |pjs|
-        Dir.glob(pjs.as_a.map(&.as_s)).reduce([] of Project) do |acc, match|
-          path = Path.new(match)
-
-          is_directory = File.directory?(path)
-          has_shard_yml = is_directory && File.exists?(Path[path, "shard.yml"])
-          is_not_lib = has_shard_yml && path.parent != "lib"
-
-          if is_directory && has_shard_yml && is_not_lib
-            normalized_path = Path[root_project.root_path, path].normalize
-            acc << Project.new(Utils.parse_file_uri(normalized_path.to_s))
-          else
-            acc
-          end
-        end
-      end || [] of Project
-
-      projects << root_project
-    rescue e
-      # Failing that, create a project for the workspace root.
-      [root_project]
+    rescue YAML::Error | IO::Error
+      nil
     end
+    roots = [] of String
+    if patterns
+      patterns.each do |pattern|
+        Dir.glob(File.expand_path(pattern, dir: root)).sort.each do |dir|
+          next if Path[dir].relative_to(root).parts.first? == "lib"
+          roots << dir if File.file?(File.join(dir, "shard.yml"))
+        end
+      end
+    else
+      discover_children(root, 3, roots)
+    end
+    roots << root if roots.empty? || File.file?(manifest)
+    projects = roots.uniq.map { |dir| Project.new(Utils.parse_file_uri(dir), settings) }
+    projects.each { |project| roots.each { |dir| project.exclude_project(dir) } }
+    projects
+  end
+
+  private def self.discover_children(root, depth, roots) : Nil
+    return if depth == 0
+    Dir.children(root).sort.each do |name|
+      next if name.starts_with?('.') || name.in?("lib", "node_modules", "vendor")
+      dir = File.join(root, name)
+      next unless File.directory?(dir) && !File.symlink?(dir)
+      roots << dir if File.file?(File.join(dir, "shard.yml"))
+      discover_children(dir, depth - 1, roots)
+    end
+  rescue File::Error
+    # Ignore inaccessible subtrees without losing the other projects.
   end
 
   def distance_to_dependency(file_uri : URI, *, require_dependency = true) : Int32?
@@ -646,7 +732,7 @@ class Marmennill::Project
     imports = {} of String => Array(String)
     files.concat(@watched_sources).uniq!
     files.each do |file|
-      next unless File.file?(file)
+      next unless owns_path?(file) && File.file?(file)
       requires = [] of String
       source = begin
         File.read(file)
@@ -669,6 +755,12 @@ class Marmennill::Project
   # files that are dependencies of a project's entry point match; pass
   # *require_dependency* = false for a pure path-based fit.
   def self.best_fit_for_file(projects : Array(Project), file_uri : URI, *, require_dependency = true) : Project?
+    path = Utils.uri_to_path(file_uri)
+    if owner = projects.select(&.owns_path?(path)).max_by?(&.root_path.size)
+      return owner if !require_dependency || owner.dependencies.empty? || owner.dependencies.includes?(path)
+      return nil
+    end
+    # Shared external dependencies (e.g. the stdlib) have no workspace root.
     project_distances = projects.compact_map do |p|
       distance = p.distance_to_dependency(file_uri, require_dependency: require_dependency)
       {p, distance} if distance

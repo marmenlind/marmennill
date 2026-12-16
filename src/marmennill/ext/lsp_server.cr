@@ -39,6 +39,7 @@ class LSP::Server
       message.is_a?(LSP::DidChangeNotification) ||
       message.is_a?(LSP::DidCloseNotification) ||
       message.is_a?(LSP::DidSaveNotification) ||
+      message.is_a?(LSP::DidChangeConfigurationNotification) ||
       message.is_a?(LSP::DidChangeWatchedFilesNotification)
   end
 
