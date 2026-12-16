@@ -86,6 +86,29 @@ Clients with dynamic registration receive watchers for Crystal files, `shard.yml
 
 To receive `marmennill/projectStatus`, set `initializationOptions.projectStatus` or `initializationOptions.marmennill.projectStatus` to `true`. Each notification includes the project root path, a session-wide increasing `seq`, `activeCompiles`, the project `epoch`, `dirtyDocs` and a `state` of `starting`, `analyzing`, `ready`, `modified`, `warm_stale` or `limited`.
 
+## Model Context Protocol
+
+Run `marmennill --mcp --workspace /path/to/project` to give a coding agent access to the same Crystal analysis as the editor. The binary speaks MCP over standard input and output. For clients that use an `mcpServers` configuration, add an entry like this one.
+
+```json
+{
+  "mcpServers": {
+    "crystal": {
+      "command": "marmennill",
+      "args": ["--mcp", "--workspace", "/path/to/project"]
+    }
+  }
+}
+```
+
+Without `--workspace`, Marmennill uses the first valid local root supplied during initialization or the current directory. Use a trusted project, since Crystal compilation can execute macros. The server checks disk changes before each tool call. File paths can be absolute or relative to the workspace. Lines and character columns start at 1.
+
+- Call `crystal_project_status` with `{"wait_for_compile":true}` to wait for compiler results. Navigation can also use the source index during compilation.
+- Use `crystal_hover`, `crystal_definition` and `crystal_references` with a position such as `{"file":"src/main.cr","line":12,"column":5}`. Set `"kind":"type_definition"` to navigate to a value's type.
+- Use `crystal_symbols` with a `query` to search the workspace or a `file` to outline a document.
+- Call `crystal_diagnostics` after editing files. It waits for analysis by default and accepts an optional `file` filter.
+- Pass a position and `new_name` to `crystal_rename_preview` to review proposed changes. It never writes the edits.
+
 ## Project configuration
 
 Marmennill prefers the target matching the shard name, then the first declared target with an existing main file. A library can use `src/<shard_name>.cr`. Other binaries and specs are analyzed on demand. Run `marmennill --doctor` to see the primary entrypoint, targets and active compiler flags.

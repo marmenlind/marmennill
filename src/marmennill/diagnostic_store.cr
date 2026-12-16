@@ -44,6 +44,10 @@ module Marmennill
       @provisional_uris_by_gen.clear
     end
 
+    def keys
+      @lanes.keys
+    end
+
     def delete(key : String) : Nil
       if generation = @lanes.delete(key).try(&.provisional_gen_id)
         @provisional_uris_by_gen[generation]?.try(&.delete(key))

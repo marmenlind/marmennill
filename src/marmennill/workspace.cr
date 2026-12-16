@@ -35,6 +35,7 @@ class Marmennill::Workspace
   # on the compile execution context while the main context mutates the map.
   @documents_mutex = Mutex.new
   getter scheduler = CompileScheduler.new
+  @background_analysis = Atomic(Int32).new(0)
   @full_dispatches = {} of String => UInt64
   @snapshot_saves = WaitGroup.new
   @diagnostic_store = DiagnosticStore.new
@@ -68,6 +69,30 @@ class Marmennill::Workspace
   def startup_restored : Nil
     @startup_complete = true
     emit_project_status
+  end
+
+  # Include work before scheduler admission (cache restore and watcher debounce).
+  def spawn_analysis(&block : ->)
+    @background_analysis.add(1)
+    spawn do
+      block.call
+    ensure
+      @background_analysis.sub(1)
+    end
+  end
+
+  def analysis_pending? : Bool
+    @background_analysis.get > 0 || scheduler.active_count > 0 || scheduler.pending_count > 0
+  end
+
+  def current_diagnostics
+    @documents_mutex.synchronize do
+      @diagnostic_store.keys.to_h do |key|
+        doc = @opened_documents[key]?
+        {key, @diagnostic_store.effective_diagnostics(key, open_token: doc.try(&.open_token),
+          version: doc.try(&.version?), saved_contents: doc.try(&.saved_contents), current_contents: doc.try(&.contents))}
+      end
+    end
   end
 
   # Serialize the write as well as sequence assignment so concurrent worker
@@ -278,7 +303,7 @@ class Marmennill::Workspace
     end
     clear_query_caches(clear_hierarchies: true)
     return unless entry
-    spawn do
+    spawn_analysis do
       select
       when @shutdown.receive?
         next
@@ -945,7 +970,7 @@ class Marmennill::Workspace
         current_doc_versions_locked, supersede_overlay_locked(key))
       {snapshot, standalone_overrides_locked(document)}
     end
-    spawn do
+    spawn_analysis do
       @scheduler.run(gen_id: dispatch.id, priority: :interactive, coalesce_key: "standalone:#{key}") do |cancel, client|
         source = overrides[target]? || disk_source(target)
         next unless source

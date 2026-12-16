@@ -11,6 +11,8 @@ module Marmennill::CLI
 
       -h, --help                         Show this help
           --stdio                        Run LSP over stdio (default; editor compatibility)
+          --mcp                          Run Model Context Protocol (MCP) server over stdio
+          --workspace <dir>              Project root directory for --mcp (defaults to current working directory)
           --version                      Show Marmennill and Crystal versions
           --log-file <path>              Append logs to a file (MARMENNILL_LOG_FILE)
           --log-level <debug|info|warn|error>
@@ -19,27 +21,38 @@ module Marmennill::CLI
     HELP
 
   def self.run(args : Array(String)) : Int32
+    mcp = args.includes?("--mcp")
+    if mcp && args.includes?("--analyze")
+      raise ArgumentError.new("--mcp cannot be combined with --analyze")
+    end
     path = ENV["MARMENNILL_LOG_FILE"]?
     level = ENV["MARMENNILL_LOG_LEVEL"]? || "info"
     args = args.dup
     while arg = args.shift?
       name, separator, value = arg.partition('=')
       case name
+      when "--mcp"
+        raise ArgumentError.new("--mcp takes no value") unless separator.empty?
       when "--stdio"
         # Default transport; accepted for Helix / vscode-languageclient / Crystalline compatibility.
       when "-h", "--help"
         puts USAGE
         return 0
       when "--doctor"
+        raise ArgumentError.new("--mcp cannot be combined with --doctor") if mcp
         dir = separator.empty? ? Dir.current : value
         dir = args.shift if separator.empty? && args.first?.try { |next_arg| !next_arg.starts_with?('-') }
-      when "--log-file", "--log-level"
+      when "--log-file", "--log-level", "--workspace"
         if separator.empty?
           raise ArgumentError.new("Missing value for #{name}") if args.empty? || args.first.starts_with?('-')
           value = args.shift
         end
         raise ArgumentError.new("Missing value for #{name}") if value.empty?
-        if name == "--log-file"
+        if name == "--workspace"
+          raise ArgumentError.new("--workspace requires --mcp") unless mcp
+          root = File.expand_path(value)
+          raise ArgumentError.new("Not a directory: #{root}") unless Dir.exists?(root)
+        elsif name == "--log-file"
           path = value
         else
           level = value
@@ -58,7 +71,12 @@ module Marmennill::CLI
         Dir.mkdir_p(File.dirname(path))
         file = File.open(path, "a")
       end
-      Marmennill.init(log_file: file, log_level: ::Log::Severity.parse(level))
+      severity = ::Log::Severity.parse(level)
+      if mcp
+        Mcp::Server.run(root, file, severity)
+      else
+        Marmennill.init(log_file: file, log_level: severity)
+      end
     end
     0
   rescue ex : ArgumentError | IO::Error

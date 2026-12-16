@@ -1,0 +1,263 @@
+require "./session"
+
+module Marmennill::Mcp
+  # Per-call source lines keep location rendering consistent without keeping
+  # another buffer cache alive across calls.
+  class Tools
+    @lines = {} of String => Array(String)
+
+    def initialize(@session : Session)
+    end
+
+    private def workspace
+      @session.workspace
+    end
+
+    private def lsp
+      @session.lsp
+    end
+
+    def call(name : String, args : Params, &)
+      document = @session.sync(args["file"]?.try(&.as_s))
+      if document
+        @lines[document.path] = document.contents.lines
+      end
+
+      if name.in?("crystal_project_status", "crystal_diagnostics")
+        diagnostics = name == "crystal_diagnostics"
+        wait = args["wait_for_compile"]?.try(&.as_bool)
+        wait = diagnostics if wait.nil?
+        if wait
+          timeout = args["timeout_ms"]?.try(&.as_i) || (diagnostics ? 20000 : 15000)
+          deadline = Time.instant + timeout.clamp(100, 60000).milliseconds
+          while workspace.analysis_pending?
+            remaining = deadline - Time.instant
+            break if remaining <= Time::Span.zero || yield
+            sleep Math.min(remaining, 10.milliseconds)
+          end
+        end
+        text = diagnostics ? diagnostic_text(document) : project_status
+      else
+        workspace.await_startup_restore(document.try(&.uri))
+        limit = (args["limit"]?.try(&.as_i) || 100).clamp(1, 500)
+        if name == "crystal_symbols"
+          text = symbols(document, args["query"]?.try(&.as_s) || "", limit)
+        else
+          doc = document.not_nil!
+          pos = position(doc, args["line"].as_i, args["column"].as_i)
+          text = at_position(name, args, doc, pos, limit)
+        end
+      end
+      result(text)
+    rescue ex : ToolError | LSP::Exception | File::Error
+      result(ex.message || "Unable to complete tool call.", true)
+    end
+
+    private def at_position(name, args, doc, pos, limit)
+      # A background publication can expire the read view mid-query.
+      # Retry once against the new snapshot with the same disk buffers.
+      2.times do |attempt|
+        case name
+        when "crystal_hover"
+          return hover(doc, pos)
+        when "crystal_definition"
+          return definitions(doc, pos, args["kind"]? == "type_definition")
+        when "crystal_references"
+          return references(doc, pos, args["include_declaration"]? != false, limit)
+        when "crystal_rename_preview"
+          return rename(doc, pos, args["new_name"].as_s)
+        end
+      rescue ex : LSP::Exception
+        raise ex unless attempt == 0 && ex.code.request_cancelled?
+      end
+      raise InvalidParams.new("Unknown tool '#{name}'")
+    end
+
+    private def result(text, failed = false)
+      {content: [{type: "text", text: text}], isError: failed}
+    end
+
+    private def relative(path)
+      path.lchop(Utils.directory_prefix(@session.root)).gsub('\\', '/')
+    end
+
+    private def lines(path)
+      @lines[path] ||= File.read_lines(path)
+    rescue File::Error
+      [] of String
+    end
+
+    private def position(doc, line, column)
+      rows = lines(doc.path)
+      unless line > 0 && (source = rows[line - 1]?)
+        raise ToolError.new("Line #{line} out of range in #{relative(doc.path)} (#{rows.size} lines).")
+      end
+      unless 1 <= column <= source.size + 1
+        raise ToolError.new("Column #{column} out of range on line #{line} (1..#{source.size + 1}).")
+      end
+      LSP::Position.new(line: line - 1, character: PositionUtils.char_to_utf16_index(source, column - 1))
+    end
+
+    private def location(path, pos)
+      source = lines(path)[pos.line]?
+      column = source ? PositionUtils.utf16_to_char_index(source, pos.character) : pos.character
+      "#{relative(path)}:#{pos.line + 1}:#{column + 1}"
+    end
+
+    private def project_status
+      reports = workspace.current_diagnostics.values.flatten
+      errors = reports.count { |report| report.severity == 1 }
+      warnings = reports.count { |report| report.severity == 2 }
+      rows = ["Workspace: #{@session.root}"]
+      workspace.projects.each do |project|
+        config = project.configuration
+        snapshot = project.snapshot
+        state = if project.warm_stale?
+                  "warm_stale"
+                elsif workspace.analysis_pending?
+                  "analyzing"
+                elsif project.library_mode?
+                  "library"
+                elsif snapshot && snapshot.generation.epoch == project.epoch && snapshot.generation.mode.full_semantic?
+                  "ready"
+                else
+                  "degraded"
+                end
+        manifest = File.join(project.root_path, "shard.yml")
+        rows << "Project: #{File.file?(manifest) ? relative(manifest) : "no shard.yml"} (#{state})"
+        targets = config.secondary_targets.map { |key, path| "#{key} (#{path})" }
+        entry = config.entry_point.try { |uri| relative(Utils.uri_to_path(uri)) }
+        rows << "Targets: #{targets.join(", ").presence || "none"} | Main: #{entry || "none"}"
+        rows << "Flags: #{config.flags.map { |flag| "-D#{flag}" }.join(" ").presence || "none"}"
+        rows << "Snapshot: #{snapshot.try(&.id) || "none"} | Epoch: #{project.epoch} | Indexed files: #{snapshot.try(&.dependencies.size) || 0}"
+      end
+      rows << "Diagnostics: #{count_label(errors, "error")}, #{count_label(warnings, "warning")}"
+      rows.join('\n')
+    end
+
+    private def count_label(count, label)
+      "#{count} #{label}#{count == 1 ? "" : "s"}"
+    end
+
+    private def diagnostic_text(document)
+      rows = [] of String
+      workspace.current_diagnostics.each do |uri, reports|
+        path = Utils.uri_to_path(uri)
+        next if document && document.path != path
+        reports.each do |report|
+          severity = LSP::DiagnosticSeverity.from_value?(report.severity || 1).to_s.downcase
+          rows << "#{location(path, report.range.start)} [#{severity}] #{report.message.strip}"
+        end
+      end
+      rows.unshift("Analysis in progress. Diagnostics may be incomplete.") if workspace.analysis_pending?
+      rows.empty? ? "No diagnostics (0 errors, 0 warnings)." : rows.join('\n')
+    end
+
+    private def hover(doc, pos)
+      line = lines(doc.path)[pos.line]
+      if span = Lightweight::Resolver.token_span(line, pos.character)
+        token = line[span[0]...span[1]]
+      end
+      context = "#{location(doc.path, pos)}: #{line.strip}"
+      if info = workspace.hover(lsp, doc.uri, pos)
+        content = case value = info.contents
+                  when LSP::MarkupContent
+                    value.value
+                  when String
+                    value
+                  when Array
+                    value.join("\n") { |item| item.is_a?(String) ? item : item[:value] }
+                  else
+                    value[:value]
+                  end
+        "#{context}\n#{content.strip}"
+      else
+        "#{context}\nNo hover information for #{token || "this position"}."
+      end
+    end
+
+    private def definitions(doc, pos, type)
+      targets = if type
+                  workspace.type_definitions(lsp, doc.uri, pos)
+                else
+                  workspace.definitions(lsp, doc.uri, pos).as?(Array(LSP::Location))
+                end
+      return "No definition found at #{location(doc.path, pos)}." unless targets && !targets.empty?
+      targets.map do |target|
+        path = Utils.uri_to_path(target.uri)
+        start = target.range.start
+        source = lines(path)
+        first = (start.line - 2).clamp(0, Math.max(source.size - 5, 0))
+        rows = [location(path, start)]
+        source[first, Math.min(5, source.size)].each_with_index do |line, i|
+          rows << "#{first + i + 1} | #{line}"
+        end
+        rows.join('\n')
+      end.join("\n\n")
+    end
+
+    private def references(doc, pos, include_declaration, limit)
+      targets = workspace.references(lsp, doc.uri, pos, include_declaration: include_declaration)
+        .uniq { |target| {target.uri, target.range.start.line, target.range.start.character} }
+      rows = [count_label(targets.size, "reference")]
+      rows[0] += " (showing #{limit})" if limit < targets.size
+      targets.first(limit).each do |target|
+        path = Utils.uri_to_path(target.uri)
+        start = target.range.start
+        rows << "#{location(path, start)}: #{lines(path)[start.line]?.try(&.strip)}"
+      end
+      rows.join('\n')
+    end
+
+    private def symbols(document, query, limit)
+      rows = [] of String
+      if document
+        if items = workspace.document_symbols(lsp, document.uri)
+          outline(items, query.downcase, limit, rows, 0)
+        end
+      else
+        workspace.workspace_symbols(query).first(limit).each do |item|
+          path = Utils.uri_to_path(item.location.uri)
+          name = [item.container_name, item.name].compact.join("::")
+          rows << "#{location(path, item.location.range.start)} #{item.kind} #{name}"
+        end
+      end
+      rows.empty? ? "No matching symbols." : rows.join('\n')
+    end
+
+    private def outline(items, query, limit, rows, depth) : Nil
+      items.each do |item|
+        break if rows.size == limit
+        if item.name.downcase.includes?(query)
+          range = item.range
+          rows << "#{"  " * depth}#{item.kind} #{item.name} (#{range.start.line + 1}-#{range.end.line + 1})"
+        end
+        item.children.try { |children| outline(children, query, limit, rows, depth + 1) }
+      end
+    end
+
+    private def rename(doc, pos, new_name)
+      prepared = workspace.rename(doc.uri, pos).as?(LSP::PrepareRenameResult)
+      # A failed preparation returns nil. Rename supplies the precise refusal.
+      edit = workspace.rename(doc.uri, pos, new_name).as?(LSP::WorkspaceEdit)
+      raise ToolError.new("Cannot prepare rename at #{location(doc.path, pos)}.") unless prepared && edit
+      rows = ["Rename #{prepared.placeholder} to #{new_name} (preview only)"]
+      edit.changes.each do |uri, changes|
+        path = Utils.uri_to_path(uri)
+        rows << "--- #{relative(path)}" << "+++ #{relative(path)}"
+        changes.group_by(&.range.start.line).to_a.sort_by(&.[0]).each do |row, edits|
+          before = lines(path)[row]
+          after = before
+          edits.sort_by(&.range.start.character).reverse_each do |change|
+            range = change.range
+            first = PositionUtils.utf16_to_char_index(before, range.start.character)
+            last = PositionUtils.utf16_to_char_index(before, range.end.character)
+            after = after[...first] + change.new_text + after[last..]
+          end
+          rows << "@@ -#{row + 1} +#{row + 1} @@" << "-#{before}" << "+#{after}"
+        end
+      end
+      rows.join('\n')
+    end
+  end
+end

@@ -9,6 +9,7 @@ require "./version"
 require "./requires"
 require "./ext/*"
 require "./lightweight/*"
+require "./mcp/server"
 require "./*"
 
 module Marmennill

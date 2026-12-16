@@ -1,0 +1,98 @@
+require "json"
+
+module Marmennill::Mcp
+  alias Params = Hash(String, JSON::Any)
+
+  class InvalidParams < Exception
+  end
+
+  class ToolError < Exception
+  end
+
+  # Use the same field declarations for discovery and request validation.
+  record Field, type : String, description : String, choices : Array(String)? = nil do
+    def schema
+      result = {"type" => type, "description" => description} of String => String | Array(String)
+      choices.try { |values| result["enum"] = values }
+      result
+    end
+
+    def accepts?(value : JSON::Any)
+      case type
+      when "string"
+        value.as_s? && (choices.try(&.includes?(value.as_s)) != false)
+      when "integer"
+        value.as_i64?.try { |number| Int32::MIN <= number <= Int32::MAX }
+      when "boolean"
+        value.raw.is_a?(Bool)
+      end
+    end
+  end
+
+  record Tool, name : String, description : String, fields : Hash(String, Field), required = [] of String do
+    def schema
+      {name: name, description: description, inputSchema: {
+        type: "object", properties: fields.transform_values(&.schema),
+        required: required, additionalProperties: false,
+      }}
+    end
+
+    def validate(args : Params)
+      required.each do |key|
+        raise InvalidParams.new("Missing argument '#{key}'") unless args.has_key?(key)
+      end
+      args.each do |key, value|
+        field = fields[key]? || raise InvalidParams.new("Unknown argument '#{key}'")
+        next if field.accepts?(value)
+        expected = field.choices.try(&.join(" or ")) || field.type
+        raise InvalidParams.new("Expected #{expected} for '#{key}'")
+      end
+    end
+  end
+
+  module Schema
+    FILE     = Field.new("string", "Crystal file path, absolute or relative to the workspace root.")
+    POSITION = {
+      "file"   => FILE,
+      "line"   => Field.new("integer", "1-based line number."),
+      "column" => Field.new("integer", "1-based character column."),
+    }
+    LIMIT = Field.new("integer", "Maximum results, 1 to 500 (default 100).")
+
+    def self.wait_options(wait, timeout)
+      {
+        "wait_for_compile" => Field.new("boolean", "Wait for background analysis (default #{wait})."),
+        "timeout_ms"       => Field.new("integer", "Wait up to 100 to 60000 ms (default #{timeout})."),
+      }
+    end
+
+    TOOLS = [
+      Tool.new("crystal_project_status", "Show projects, targets, flags, snapshots and diagnostic counts.",
+        wait_options(false, 15000)),
+      Tool.new("crystal_hover", "Inspect the signature, inferred type and documentation at a position.",
+        POSITION, POSITION.keys),
+      Tool.new("crystal_definition", "Find declarations or type definitions with numbered source context.",
+        POSITION.merge({"kind" => Field.new("string", "Navigation kind (default definition).", %w(definition type_definition))}), POSITION.keys),
+      Tool.new("crystal_references", "List references with source locations and matching lines.",
+        POSITION.merge({"include_declaration" => Field.new("boolean", "Include declarations (default true)."), "limit" => LIMIT}), POSITION.keys),
+      Tool.new("crystal_symbols", "Outline a file or search for symbols across the workspace.",
+        {"file" => FILE, "query" => Field.new("string", "Case-insensitive symbol name substring."), "limit" => LIMIT}),
+      Tool.new("crystal_diagnostics", "Check errors and warnings on disk, optionally for one file.",
+        wait_options(true, 20000).merge({"file" => FILE})),
+      Tool.new("crystal_rename_preview", "Check a rename for collisions and preview edits without writing files.",
+        POSITION.merge({"new_name" => Field.new("string", "Replacement Crystal identifier.")}), POSITION.keys + ["new_name"]),
+    ]
+
+    def self.call(params : Params)
+      name = params["name"]?.try(&.as_s?) || raise InvalidParams.new("Expected a tool name")
+      tool = TOOLS.find { |item| item.name == name } || raise InvalidParams.new("Unknown tool '#{name}'")
+      args = if arguments = params["arguments"]?
+               arguments.as_h? || raise InvalidParams.new("Expected an arguments object")
+             else
+               Params.new
+             end
+      tool.validate(args)
+      {name, args}
+    end
+  end
+end
