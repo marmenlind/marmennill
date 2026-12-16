@@ -194,6 +194,10 @@ module Marmennill::Utils
   end
 
   private def self.append_parameters(str, d)
+    if d.is_a?(Crystal::External) && (fun_def = d.fun_def?)
+      str << '(' << Lightweight::Index.foreign_arguments(fun_def).join(", ", &.label) << ')'
+      return
+    end
     str << '('
     printed_arg = false
     d.args.each_with_index do |arg, i|
@@ -208,10 +212,12 @@ module Marmennill::Utils
       str << double_splat
       printed_arg = true
     end
-    if d.block_arg
+    if block = d.block_arg
       str << ", " if printed_arg
-      str << '&'
-      printed_arg = true
+      str << '&' << block.name
+      if restriction = block.restriction
+        str << " : " << Lightweight::TypeUtils.unwrap_outer_parens(restriction.to_s)
+      end
     end
     str << ')'
   end

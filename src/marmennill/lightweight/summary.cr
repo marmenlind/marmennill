@@ -3,6 +3,19 @@ require "./index"
 require "./type_utils"
 
 module Marmennill::Lightweight
+  # Typed instances are inference evidence. Present the authored overload
+  # when available, or just one representative per declaration otherwise.
+  def self.declarations(methods : Array(MethodInfo)) : Array(MethodInfo)
+    return methods unless methods.any?(&.instantiated)
+    declarations, instances = methods.partition { |method| !method.instantiated }
+    sites = declarations.compact_map { |method| MethodSite.for(method) }.to_set
+    instances.each do |method|
+      site = MethodSite.for(method)
+      declarations << method if !site || sites.add?(site)
+    end
+    declarations
+  end
+
   record MethodSite, filename : String, line : Int32, column : Int32, name : String do
     def self.for(method : Crystal::Def | MethodInfo, filename : String? = nil) : self?
       if (loc = method.name_location) && (file = filename || loc.filename.as?(String))
@@ -235,6 +248,8 @@ module Marmennill::Lightweight
       method = MethodInfo.new(
         name: original.try(&.name) || typed_def.name.to_s,
         declaration_id: declaration,
+        instantiated: true,
+        visibility: (original || typed_def).visibility,
         macro_origin: DetachedSymbolId.macro_span(typed_def),
         owner: owner_name,
         original_owner: typed_def.original_owner?.try { |original| owner_info(original)[0] },

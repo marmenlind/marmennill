@@ -19,9 +19,9 @@ module Marmennill::Lightweight
     @@generation = 0_u64
 
     MAGIC          = "CPLI"
-    FORMAT_VERSION = 30_u8
+    FORMAT_VERSION = 31_u8
 
-    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr concurrent.cr crystal/pointer_linked_list.cr deque.cr dir.cr enumerable.cr exception.cr fiber.cr file.cr file_utils.cr hash.cr http.cr http/cookie.cr http/headers.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr named_tuple.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/error.cr openssl/lib_ssl.cr openssl/lib_crypto.cr pointer.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
+    EARLY_SOURCE_FILES = %w(array.cr atomic.cr bool.cr channel.cr concurrent.cr crystal/pointer_linked_list.cr deque.cr dir.cr enumerable.cr exception.cr fiber.cr file.cr file_utils.cr hash.cr http.cr http/cookie.cr http/headers.cr http/params.cr http/request.cr http/server/context.cr http/server/handler.cr fiber/execution_context.cr indexable.cr indexable/mutable.cr mutex.cr sync/mutex.cr int.cr io.cr io/error.cr io/memory.cr iterator.cr named_tuple.cr json.cr kernel.cr log.cr nil.cr number.cr object.cr openssl.cr openssl/error.cr openssl/lib_ssl.cr openssl/lib_crypto.cr pointer.cr primitives.cr proc.cr raise.cr reference.cr set.cr slice.cr socket.cr static_array.cr string.cr time.cr tuple.cr uri.cr value.cr)
 
     def self.get : Index?
       snapshot[0]
@@ -127,7 +127,7 @@ module Marmennill::Lightweight
       io = IO::Memory.new(File.read(path))
       return unless io.read_string(4) == MAGIC
       version = io.read_bytes(UInt8)
-      return unless version.in?(FORMAT_VERSION, 29_u8, 28_u8, 27_u8)
+      return unless version == FORMAT_VERSION
 
       index = Index.new
       type_count = io.read_bytes(UInt32)
@@ -150,6 +150,7 @@ module Marmennill::Lightweight
         end
         type.superclass = read_optional_string(io)
         type.abstract_type = io.read_bytes(UInt8) == 1
+        type.private_type = io.read_bytes(UInt8) == 1
         io.read_bytes(UInt32).times { type.parent_types << read_string(io) }
         io.read_bytes(UInt32).times { type.extended_modules << read_string(io) }
         io.read_bytes(UInt32).times do
@@ -210,6 +211,7 @@ module Marmennill::Lightweight
         write_string(io, factory[1]) if factory
         write_optional_string(io, type.superclass)
         io.write_bytes(type.abstract_type ? 1_u8 : 0_u8)
+        io.write_bytes(type.private_type ? 1_u8 : 0_u8)
         io.write_bytes(type.parent_types.size.to_u32)
         type.parent_types.each { |parent_name| write_string(io, parent_name) }
         io.write_bytes(type.extended_modules.size.to_u32)
@@ -305,6 +307,7 @@ module Marmennill::Lightweight
           splat: io.read_bytes(UInt8) == 1,
           optional: io.read_bytes(UInt8) == 1,
           external_name: read_optional_string(io),
+          default_value: read_optional_string(io),
         )
       end
       MethodInfo.new(
@@ -328,6 +331,7 @@ module Marmennill::Lightweight
         yield_body: (length = io.read_bytes(UInt32)) > 0 ? io.read_string(length) : nil,
         returned_arg: read_optional_string(io),
         abstract_def: io.read_bytes(UInt8) == 1,
+        visibility: Crystal::Visibility.from_value(io.read_bytes(Int8)),
       )
     end
 
@@ -343,6 +347,7 @@ module Marmennill::Lightweight
         io.write_bytes(arg.splat ? 1_u8 : 0_u8)
         io.write_bytes(arg.optional ? 1_u8 : 0_u8)
         write_optional_string(io, arg.external_name)
+        write_optional_string(io, arg.default_value)
       end
       write_string_list(io, method.free_vars)
       write_optional_string(io, method.block_restriction)
@@ -359,6 +364,7 @@ module Marmennill::Lightweight
       io << body if body
       write_optional_string(io, method.returned_arg)
       io.write_bytes(method.abstract_def ? 1_u8 : 0_u8)
+      io.write_bytes(method.visibility.value)
     end
 
     private def self.read_string(io : IO::Memory) : String

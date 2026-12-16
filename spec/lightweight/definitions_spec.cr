@@ -1367,7 +1367,7 @@ describe "indexed call dispatch" do
         locations.try(&.map { |location| {File.basename(location.uri), location.range.start.line + 1} }).should eq([{filename, expected}]), line
         if row == 34
           hover = Marmennill::Lightweight::Hover.hover(source, row - 1, column, query).not_nil!
-          hover.contents.as(LSP::MarkupContent).value.should contain("#around() : Int32")
+          hover.contents.as(LSP::MarkupContent).value.should contain("#around(&) : Int32")
         end
         next unless name == "label"
         hover = Marmennill::Lightweight::Hover.hover(source, row - 1, column, query)

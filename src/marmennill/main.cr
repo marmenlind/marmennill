@@ -18,11 +18,7 @@ module Marmennill
     document_formatting_provider: true,
     document_range_formatting_provider: true,
     completion_provider: LSP::CompletionOptions.new(
-      # Identifier characters included so clients fire completion while the
-      # user is typing a plain word (not just after `.`, `::` or `@`). The
-      # lightweight path answers in tens of milliseconds, so per-keystroke
-      # requests are cheap.
-      trigger_characters: [".", ":", "@"] + ('a'..'z').to_a.map(&.to_s) + ('A'..'Z').to_a.map(&.to_s) + ["_"],
+      trigger_characters: [".", ":", "@", "/", "\""],
     ),
     hover_provider: true,
     definition_provider: true,

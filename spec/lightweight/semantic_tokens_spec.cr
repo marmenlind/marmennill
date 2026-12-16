@@ -45,7 +45,7 @@ describe Marmennill::Lightweight::SemanticTokens do
       {0, 12, 5, 6}, # total (parameter)
       {0, 20, 5, 1}, # Int32 (type)
       {1, 2, 5, 7},  # count (variable)
-      {1, 10, 5, 7}, # total (variable)
+      {1, 10, 5, 6}, # total (parameter)
       {2, 0, 3, 12}, # end
       {3, 0, 5, 12}, # class
       {3, 6, 6, 2},  # Worker (class)

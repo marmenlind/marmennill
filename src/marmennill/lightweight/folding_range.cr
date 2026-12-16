@@ -1,5 +1,6 @@
 require "compiler/crystal/syntax"
 require "lsp/server"
+require "../broken_source_fixer"
 
 module Marmennill::Lightweight
   # Computes the foldable regions of a document.
@@ -14,6 +15,7 @@ module Marmennill::Lightweight
     end
 
     def initialize(@source : String)
+      @lines = @source.lines(chomp: false)
     end
 
     # Nil when nothing folds (e.g. an empty or fully flat document).
@@ -25,7 +27,8 @@ module Marmennill::Lightweight
         FoldingRangeVisitor.new(ast_ranges, literal_lines).accept(ast)
       end
       collect_line_ranges(ranges, literal_lines)
-      ranges.concat(ast_ranges)
+      # Never expose a closing line added by the repair pass.
+      ranges.concat(ast_ranges.reject { |range| range.end_line >= @lines.size })
       ranges.empty? ? nil : ranges
     end
 
@@ -33,7 +36,7 @@ module Marmennill::Lightweight
     # marker fold into a single range. Lines inside a multi-line literal are
     # skipped: heredoc bodies may well hold `#` or `require` lines.
     private def collect_line_ranges(ranges : Array(LSP::FoldingRange), literal_lines : Set(Int32))
-      lines = @source.lines(chomp: false)
+      lines = @lines
       index = 0
       while index < lines.size
         kind = literal_lines.includes?(index) ? nil : line_kind(lines[index])
@@ -59,12 +62,14 @@ module Marmennill::Lightweight
       nil
     end
 
-    # A syntax error degrades gracefully: the node ranges are dropped while
-    # the line ranges (comments, requires) still fold.
     private def parse_ast : Crystal::ASTNode?
       Crystal::Parser.new(@source).parse
     rescue Crystal::SyntaxException
-      nil
+      begin
+        Crystal::Parser.parse(BrokenSourceFixer.fix(@source))
+      rescue Crystal::SyntaxException
+        nil
+      end
     end
   end
 
@@ -112,7 +117,7 @@ module Marmennill::Lightweight
         # expressions node spanning the `begin`/`end` pair.
         node.keyword.begin?
       when Crystal::StringLiteral, Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::LibDef,
-           Crystal::AnnotationDef, Crystal::Def, Crystal::Macro, Crystal::If, Crystal::Unless, Crystal::While,
+           Crystal::AnnotationDef, Crystal::Def, Crystal::Macro, Crystal::MacroIf, Crystal::If, Crystal::Unless, Crystal::While,
            Crystal::Until, Crystal::Case, Crystal::Select, Crystal::Block, Crystal::ExceptionHandler
         true
       else

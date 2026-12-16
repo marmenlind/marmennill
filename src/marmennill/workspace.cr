@@ -1541,6 +1541,9 @@ class Marmennill::Workspace
     line = source.lines[position.line]?
     return unless line
     facts = Lightweight::DocumentFacts.new(file_uri.to_s, source, text_document.version_number)
+    if paths = Lightweight::Completion.require_items(line, position.line, position.character, text_document.path, facts.mask)
+      return build_completion_list(paths)
+    end
     completion_context = CompletionContext.detect(line, position.character, trigger_character, facts.mask, position.line)
     return unless completion_context
     incomplete_method = completion_context.trigger_character == "." && position.character == PositionUtils.char_to_utf16_index(line, line.size) &&
@@ -1564,7 +1567,7 @@ class Marmennill::Workspace
     compiled = state.sites.try(&.context(text_document.path, facts, position.line, completion_context))
     if query = request_query(text_document, state, source != text_document.contents ? source : nil, parsed_ast: parsed_ast)
       completion_items, reason = Marmennill::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query,
-        filename: body_filename(file_uri, query, state), ast: parsed_ast, compiled: compiled)
+        filename: body_filename(file_uri, query, state), ast: parsed_ast, compiled: compiled, document_path: text_document.path)
       if completion_items
         # A resolved completion can legitimately contain zero matches.
         LSP::Log.info { "[completion] lightweight hit: #{text_document.path}:#{position.line}:#{position.character} items=#{completion_items.size}" }
@@ -1610,7 +1613,7 @@ class Marmennill::Workspace
       parser.filename = text_document.path
       parser.wants_doc = false
 
-      Analysis::DocumentSymbolsVisitor.new.tap { |visitor|
+      Analysis::DocumentSymbolsVisitor.new(text_document.contents.lines).tap { |visitor|
         parser.parse.accept(visitor)
       }.symbols
     }
@@ -1639,7 +1642,9 @@ class Marmennill::Workspace
 
   def document_highlights(file_uri : URI, position : LSP::Position) : Array(LSP::DocumentHighlight)?
     @opened_documents[file_uri.to_s]?.try { |text_document|
-      Marmennill::Lightweight::DocumentHighlight.highlights(text_document.contents, position.line, position.character)
+      source = text_document.contents
+      Lightweight::DocumentHighlight.locals(source, position.line, position.character) ||
+        Lightweight::DocumentHighlight.resolved(source, position.line, position.character, file_uri, request_query(text_document, request_state(text_document)))
     }
   end
 
@@ -1694,9 +1699,10 @@ class Marmennill::Workspace
 
   def signature_help(file_uri : URI, position : LSP::Position) : LSP::SignatureHelp?
     return unless text_document = @opened_documents[file_uri.to_s]?
-    return unless query = request_query(text_document, request_state(text_document))
+    source, ast = fix_source_with_ast(text_document.contents, filename: text_document.path, cursor_line: position.line, wants_doc: true)
+    return unless query = request_query(text_document, request_state(text_document), source != text_document.contents ? source : nil, parsed_ast: ast)
 
-    Marmennill::Lightweight::SignatureHelp.help(text_document.contents, position.line, position.character, query)
+    Marmennill::Lightweight::SignatureHelp.help(text_document.contents, position.line, position.character, query, ast)
   end
 
   # The symbols of the project sources matching *query*.
@@ -1710,9 +1716,7 @@ class Marmennill::Workspace
       snapshot = nil if snapshot && (!project.macro_inputs_match?(snapshot) || snapshot.changed_inputs(nil, macro_only: true))
       project.symbol_inventory.symbols(project, snapshot, buffers, query)
     end.uniq do |symbol|
-      range = symbol.location.range
-      {symbol.name, symbol.kind, symbol.container_name, symbol.location.uri,
-       range.start.line, range.start.character, range.end.line, range.end.character}
+      Lightweight::WorkspaceSymbol.key(symbol)
     end.sort_by { |symbol| {symbol.name.downcase.starts_with?(needle) ? 0 : 1, symbol.name} }
   end
 

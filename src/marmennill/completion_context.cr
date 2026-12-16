@@ -47,7 +47,7 @@ class Marmennill::CompletionContext
 
     trigger = @trigger_character
     if trigger.nil? || trigger.matches?(/\A[A-Za-z]\z/) || trigger == "_"
-      # Clients register the identifier characters as completion triggers
+      # Older clients may still report identifier characters as triggers
       # (per-keystroke completions), so typing `foo.a` arrives with
       # trigger "a" — but the receiver is still `foo`, and the analysis
       # must end at the trigger dot (or `::`/sigil) or the method list is
@@ -84,13 +84,12 @@ class Marmennill::CompletionContext
     when "@"
       # The replace range covers the sigil (`@documents_`), so the edit
       # text carries the full name and VSCode's filter word matches the
-      # filterText as a clean prefix. The range ends at the cursor: the
-      # fixer may have appended a placeholder name to the sigil, which the
-      # user has not typed.
+      # filterText as a clean prefix. Keep a real suffix in the edit but
+      # do not consume the fixer's synthetic placeholder after a bare sigil.
       if sigil = current_sigiled_token(tokens)
         @analysis_column = sigil.start_char
         @replace_start = sigil.start_char
-        @replace_end = @cursor
+        @replace_end = @line[@cursor...fragment_end] == "placeholder" ? @cursor : fragment_end
       elsif @cursor > 1 && @line[@cursor - 2, 2]? == "@@"
         @analysis_column = @cursor - 2
         @replace_start = @cursor - 2
@@ -107,6 +106,10 @@ class Marmennill::CompletionContext
     self
   rescue Crystal::SyntaxException
     nil
+  end
+
+  def mid_token? : Bool
+    @replace_end > @cursor
   end
 
   # Filter only by the characters already typed. The replacement can

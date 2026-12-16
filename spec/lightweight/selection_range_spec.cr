@@ -44,7 +44,6 @@ describe Marmennill::Lightweight::SelectionRange do
       {1, 6, 1, 12},  # `baz(1)`
       {1, 2, 1, 13},  # `bar(baz(1))`
       {0, 0, 2, 3},   # the def
-      {0, 0, 2, 3},   # the document
     ])
   end
 
@@ -57,10 +56,8 @@ describe Marmennill::Lightweight::SelectionRange do
     ranges = chain_tuples(chain)
     ranges.should eq([
       {1, 12, 3, 8}, # the heredoc literal, spanning three lines
-      {1, 12, 3, 8},
-      {1, 2, 3, 8}, # the assignment
-      {0, 0, 4, 3}, # the def
-      {0, 0, 4, 3}, # the document
+      {1, 2, 3, 8},  # the assignment
+      {0, 0, 4, 3},  # the def
     ])
     ranges.first[2].should be > ranges.first[0]
   end
@@ -75,7 +72,6 @@ describe Marmennill::Lightweight::SelectionRange do
     ranges.should eq([
       {1, 2, 1, 3}, # `1`
       {0, 0, 3, 1}, # the `foo(...)` call, spanning four lines
-      {0, 0, 3, 1}, # the document
     ])
     ranges[1][2].should be > ranges[1][0]
   end
@@ -90,12 +86,10 @@ describe Marmennill::Lightweight::SelectionRange do
       {0, 4, 0, 5},
       {0, 0, 0, 5},
       {0, 0, 1, 5},
-      {0, 0, 1, 5},
     ])
     chain_tuples(chains[1]).should eq([
       {1, 4, 1, 5},
       {1, 0, 1, 5},
-      {0, 0, 1, 5},
       {0, 0, 1, 5},
     ])
   end
@@ -110,7 +104,6 @@ describe Marmennill::Lightweight::SelectionRange do
     assert_chain_nested(chain)
     chain_tuples(chain).should eq([
       {0, 4, 0, 7}, # `foo`
-      {0, 0, 0, 8},
       {0, 0, 0, 8},
     ])
   end
@@ -148,8 +141,6 @@ describe Marmennill::Lightweight::SelectionRange do
     chain_tuples(chain).should eq([
       {0, 4, 0, 9}, # the whole `"🎉x"` literal
       {0, 0, 0, 9},
-      {0, 0, 0, 9},
-      {0, 0, 0, 9},
     ])
   end
 
@@ -158,7 +149,6 @@ describe Marmennill::Lightweight::SelectionRange do
 
     chain_tuples(selection_chains(source, [{0, 4}]).first).should eq([
       {0, 2, 0, 7}, # `hello`
-      {0, 0, 0, 7},
       {0, 0, 0, 7},
     ])
   end

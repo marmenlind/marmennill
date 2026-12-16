@@ -15,6 +15,12 @@ module Marmennill::Lightweight
       new(index, root_path, query).symbols
     end
 
+    def self.key(symbol : LSP::SymbolInformation)
+      range = symbol.location.range
+      {symbol.name, symbol.kind, symbol.container_name, symbol.location.uri,
+       range.start.line, range.start.character, range.end.line, range.end.character}
+    end
+
     # Cache only the symbol rows for sources outside the compiled graph.
     # Reconcile by content, including clients which never send file events.
     class Inventory
@@ -101,7 +107,7 @@ module Marmennill::Lightweight
       end
 
       ranked.sort_by! { |(rank, name, _symbol)| {rank, name} }
-      ranked.map { |(_, _, symbol)| symbol }
+      ranked.map { |(_, _, symbol)| symbol }.uniq { |symbol| WorkspaceSymbol.key(symbol) }
     end
 
     # 0 when the name starts with the query, 1 when it contains it, nil

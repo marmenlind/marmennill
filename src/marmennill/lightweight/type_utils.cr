@@ -136,7 +136,7 @@ module Marmennill::Lightweight::TypeUtils
     index
   end
 
-  private def unwrap_outer_parens(value : String) : String
+  def unwrap_outer_parens(value : String) : String
     return value unless value.starts_with?('(') && value.ends_with?(')')
     return value unless wraps_whole_expression?(value)
 

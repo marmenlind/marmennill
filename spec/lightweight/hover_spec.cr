@@ -591,7 +591,7 @@ describe Marmennill::Lightweight::Hover do
     tuple_map_column_number = lines[tuple_map_line_number].rindex("map").not_nil! + 2
     tuple_map_hover = Marmennill::Lightweight::Hover.hover(source, tuple_map_line_number, tuple_map_column_number, query)
     tuple_map_hover.should_not be_nil
-    hover_value(tuple_map_hover.not_nil!).should contain("Tuple(Int32, String)#map()")
+    hover_value(tuple_map_hover.not_nil!).should contain("Tuple(Int32, String)#map(& : Int32 | String ->)")
 
     named_line_number = lines.index! { |item| item.strip == "named.greeter.shout" }
     named_column_number = lines[named_line_number].rindex("shout").not_nil! + 2
@@ -1318,7 +1318,7 @@ describe Marmennill::Lightweight::Hover do
       lines = source.lines(chomp: false)
       cases = [
         {"local_err = Error.new", "Error", 0, "Domain::Error.class", "Domain error docs"},
-        {"    local_err\n", "local_err", 0, "local_err : Domain::Error", "Domain error docs"},
+        {"    local_err\n", "local_err", 0, "local_err : Domain::Error", nil},
         {"typed_local : Error = Error.new", "Error", 0, "Domain::Error", "Domain error docs"},
         {"typed_local : Error = Error.new", "Error", 1, "Domain::Error.class", "Domain error docs"},
         {"uninit_err = uninitialized Error", "Error", 0, "Domain::Error", "Domain error docs"},
@@ -1408,6 +1408,7 @@ describe Marmennill::Lightweight::Hover do
           hover.should_not be_nil, "#{phase}: missing hover for #{token}##{occurrence} on #{needle.strip}"
           value = hover_value(hover.not_nil!)
           value.lines[1]?.should eq(expected_type), "#{phase}: wrong hover for #{token}##{occurrence} on #{needle.strip}"
+          value.should_not contain("Domain error docs") if token == "local_err"
           if expected_doc
             value.should contain(expected_doc), "#{phase}: missing doc for #{token}##{occurrence} on #{needle.strip}"
           end

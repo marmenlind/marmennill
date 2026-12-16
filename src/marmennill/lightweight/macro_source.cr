@@ -1,6 +1,15 @@
 require "compiler/crystal/syntax"
 
 module Marmennill::Lightweight
+  # Parse only literal branch text, projecting its coordinates back onto
+  # the authored source. Outline requests never execute user macros.
+  def self.parse_macro_branch(body : Crystal::ASTNode) : Crystal::ASTNode?
+    source = MacroSource.new(body)
+    source.parse unless source.text.blank?
+  rescue Crystal::SyntaxException
+    nil
+  end
+
   private class MacroSource < Crystal::Visitor
     private record Piece, line : Int32, column : Int32, node : Crystal::ASTNode
     alias Bindings = Hash(String, Crystal::ASTNode)

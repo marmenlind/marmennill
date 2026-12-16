@@ -291,7 +291,7 @@ module Marmennill::Lightweight
       sort_locations(result)
     end
 
-    private class VarRefCollector < Crystal::Visitor
+    class VarRefCollector < Crystal::Visitor
       getter decls = [] of DetachedSpan
       getter assigns = [] of DetachedSpan
       getter uses = [] of DetachedSpan
@@ -387,7 +387,7 @@ module Marmennill::Lightweight
         line = @lines[loc.line_number - 1]? || return false
         col0 = loc.column_number - 1
         return false if col0 < 0 || col0 >= line.size
-        line[col0..].starts_with?(@var_name)
+        line[col0..].starts_with?(@var_name) && !line[col0 + @var_name.size]?.try { |c| c.alphanumeric? || c == '_' }
       end
 
       private def matches_var_node?(node : Crystal::ASTNode) : Bool

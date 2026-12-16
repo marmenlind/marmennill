@@ -41,6 +41,12 @@ module Marmennill::Lightweight
       token = line[start_index, end_index - start_index]?
       return {nil, "empty token at cursor"} unless token && !token.empty?
 
+      if line[0...start_index].matches?(/\b(?:def|(?:class_)?(?:getter|property|setter)[!?]?)\s/)
+        if hover = declaration_hover(token, start_index)
+          return {hover, "resolved declaration"}
+        end
+      end
+
       if start_index > 0 && line[start_index - 1] == '.' && !(start_index > 1 && line[start_index - 2] == '.')
         # The receiver may span lines: walk back over the whole source
         # when the single-line receiver suggests a block closer or a
@@ -90,6 +96,37 @@ module Marmennill::Lightweight
       {nil, "unsupported hover token '#{token}'"}
     end
 
+    # A header identifies one specific overload, including an accessor
+    # declared by a macro. Its arguments can otherwise look like locals.
+    private def declaration_hover(token, column)
+      inference = Inference.for(@source, @line_number + 1, column + 1, @query, filename: @filename)
+      return unless inference
+      owner = inference.current_type_name
+      definition = inference.current_def
+      if receiver = definition.try(&.receiver).as?(Crystal::Path)
+        owner = @query.resolve_type_name(receiver.to_s, namespace: owner)
+      end
+      methods = if owner
+                  [false, true].flat_map do |side|
+                    [token, "#{token}?", "#{token}="].flat_map { |name| @query.methods_named(owner, name, class_method: side) }
+                  end
+                else
+                  @query.top_level_methods.select(&.name.==(token))
+                end
+      method = methods.find do |candidate|
+        loc = candidate.name_location
+        !candidate.instantiated && loc && loc.line_number == @line_number + 1 && loc.column_number == column + 1 &&
+          (!@filename || loc.original_filename == @filename)
+      end
+      return unless method
+      label = if method.origin.accessor? && method.return_type
+                "#{token} : #{format_return_type(method.return_type.not_nil!)}"
+              else
+                format_method(method, include_owner: true)
+              end
+      build_hover([label], method.doc)
+    end
+
     # Compiler-intrinsic predicates lexed as token keywords (`nil?`,
     # `is_a?`, `as?`, `responds_to?`): they exist on every type but are
     # never real defs in the compiled program, so the index cannot contain
@@ -105,14 +142,22 @@ module Marmennill::Lightweight
     private def build_method_hover(matches : Array({String, Array({MethodInfo, String?})}), call_result : String? = nil) : LSP::Hover?
       signatures = [] of String
       signatures << call_result if call_result
-      doc : String? = nil
+      docs = {} of String => String
       matches.each do |receiver_type, methods|
         methods.each do |method, inferred_return|
-          signatures << format_method(method, include_owner: true, receiver_type: receiver_type, inferred_return: inferred_return)
-          doc ||= method.doc
+          label = format_method(method, include_owner: true, receiver_type: receiver_type, inferred_return: inferred_return)
+          signatures << label
+          if doc = method.doc
+            docs[label] = doc
+          end
         end
       end
-      build_hover(signatures, doc) unless signatures.empty?
+      build_hover(signatures, overload_docs(docs)) unless signatures.empty?
+    end
+
+    private def overload_docs(docs)
+      return docs.values.first? if docs.values.uniq.size < 2
+      docs.join("\n\n") { |label, doc| "`#{label}`\n\n#{doc}" }
     end
 
     private def binary_operator_hover(op_call : Resolver::OperatorCall, matches : Array({String, Array(MethodInfo)})) : {LSP::Hover?, String}
@@ -153,6 +198,7 @@ module Marmennill::Lightweight
                               @query.methods_named(type_name, method_name, class_method: class_method) +
                                 @query.methods_named(type_name, "#{method_name}=", class_method: class_method)
                             end
+                    found = Lightweight.declarations(found)
                     if call && inference && call.name == effective_name
                       if found.empty? && !class_method && call.obj
                         @query.result_implementations(type_name, call, class_method: false) { |arg| inference.infer_types(arg) }.map(&.[1])
@@ -163,6 +209,7 @@ module Marmennill::Lightweight
                       found
                     end
                   end
+        methods = Lightweight.declarations(methods)
         single_target = !!(call && inference && call.name == effective_name && type_names.size > 1 && methods.size == 1 && methods.first.name == effective_name)
         entries = methods.map do |method|
           inferred_return = nil.as(String?)
@@ -594,21 +641,15 @@ module Marmennill::Lightweight
       type_names = yield inference
       return if type_names.empty?
 
-      if type_names.size == 1 && !inference.type_parameter?(type_names.first)
-        doc = @query.find_type(type_names.first).try(&.doc)
-      end
       names = type_names.map { |type| display_type(type) }.uniq
-      build_hover(["#{name} : #{names.join(" | ")}"], doc)
+      build_hover(["#{name} : #{format_return_type(names.join(" | "))}"], nil)
     end
 
     private def hover_for_top_level_method(method_name : String) : LSP::Hover?
       methods = @query.top_level_methods.select { |method| method.name == method_name }
       return if methods.empty?
 
-      build_hover(
-        methods.map { |method| format_method(method, include_owner: true) },
-        methods.compact_map(&.doc).first?,
-      )
+      build_method_hover([{"::", methods.map { |method| {method, nil.as(String?)} }}])
     end
 
     private def build_hover(signatures : Array(String), doc : String?) : LSP::Hover
@@ -637,28 +678,20 @@ module Marmennill::Lightweight
     end
 
     private def format_method(method : MethodInfo, *, include_owner = false, receiver_type : String? = nil, inferred_return : String? = nil) : String
-      args = method.args.map do |arg|
-        prefix = arg.splat ? "*" : ""
-        label = arg.external_name ? "#{arg.external_name} #{arg.name}" : arg.name
-        if restriction = arg.restriction
-          "#{prefix}#{label} : #{display_type(restriction)}"
-        else
-          "#{prefix}#{label}"
-        end
-      end.join(", ")
+      args = [] of String
+      method.each_parameter do |arg, prefix|
+        args << prefix + arg.label(arg.restriction.try { |type| display_type(type) })
+      end
 
       String.build do |str|
         str << "macro " if method.macro
-        if include_owner && !(method.macro && method.owner == "::")
+        if include_owner && method.owner != "::"
           str << display_type(method.original_owner || method.owner)
           str << (method.class_method ? "." : "#")
         end
 
         str << method.name
-        if method.macro && (block = method.block_arg)
-          args = [args, "&#{block.name}"].reject(&.empty?).join(", ")
-        end
-        str << "(#{args})"
+        str << "(#{args.join(", ")})"
         if inferred_return
           str << " : #{format_return_type(inferred_return)}"
         elsif return_type = method.return_type
@@ -671,11 +704,14 @@ module Marmennill::Lightweight
           end.join(" | ")
           str << " : #{format_return_type(qualified_return)}"
         end
+        str << " forall " << method.free_vars.join(", ") unless method.free_vars.empty?
       end
     end
 
     private def format_return_type(return_type : String) : String
-      TypeUtils.split_top_level(return_type, '|').map { |part| display_type(part.lchop("::")) }.uniq.join(" | ")
+      TypeUtils.split_top_level(return_type, '|').flat_map do |part|
+        part.includes?('|') ? TypeUtils.expand_type_names(part) : [part]
+      end.map { |part| display_type(part.strip.lchop("::")) }.uniq.join(" | ")
     end
 
     private def display_type(name : String) : String

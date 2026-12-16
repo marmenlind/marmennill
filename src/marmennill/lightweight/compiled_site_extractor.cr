@@ -640,14 +640,15 @@ module Marmennill::Lightweight
           start, size = Lightweight.method_name_origin(target)
           definition = physical(DetachedSpan.from_location(start || target.location, size))
           target_owner = target.owner?
+          authored = Lightweight.authored_def(target) || target
           @call_target_meta[target] = CallTargetMeta.new(
             owner: owner_name_id(target_owner),
-            class_method: !!target_owner.try(&.metaclass?),
-            signature: intern(Utils.format_def(target)),
-            parameters: intern(Utils.format_parameters(target)),
+            class_method: target.is_a?(Crystal::External) || !!target_owner.try(&.metaclass?),
+            signature: intern(Utils.format_def(authored)),
+            parameters: intern(Utils.format_parameters(authored)),
             substitution: specialization(target),
             origin: physical(DetachedSymbolId.macro_span(target)),
-            doc: intern(target.doc),
+            doc: intern(authored.doc || target.doc),
             definitions: definition ? [definition] : nil,
           )
         end

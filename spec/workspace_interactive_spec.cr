@@ -730,19 +730,19 @@ describe Marmennill::Workspace do
         position = LSP::Position.new(line: line, character: "catalog.".size)
         workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
       end
-      hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: String, stats: NamedTuple(counts: UInt64, pending: UInt64))")
-      hover_at.call(4).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: Symbol, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+      hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label = \"default\") : NamedTuple(item: String, label: String, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+      hover_at.call(4).should eq("Catalog(String)#describe(page : Int32, *, label = \"default\") : NamedTuple(item: String, label: Symbol, stats: NamedTuple(counts: UInt64, pending: UInt64))")
       hover_at.call(5).should eq("Catalog(String)#check(available : Bool) : Nil")
       hover_at.call(6).should eq("Catalog(String)#unresolved(available : Bool) : Int32 | Nil")
       hover_at.call(7).should eq("Catalog(String)#truly_unresolved(available : Bool)")
-      hover_at.call(8).should eq("Catalog(String)#forward() : NamedTuple(original: String, mapped: String)")
+      hover_at.call(8).should eq("Catalog(String)#forward(&transform : String -> _) : NamedTuple(original: String, mapped: String)")
       targets = workspace.definitions(server, uri, LSP::Position.new(line: 3, character: "catalog.".size)).as(Array(LSP::Location))
       targets.map { |target| {target.uri, target.range.start.line} }.should eq([{provider_uri, 4}])
 
       open_diagnostics_document(server, workspace, provider_uri, provider)
       edited = provider.sub("label = \"default\"", "label = 1.5")
       change_diagnostics_document(server, workspace, provider_uri, edited, 2)
-      hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label) : NamedTuple(item: String, label: Float64, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+      hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label = 1.5) : NamedTuple(item: String, label: Float64, stats: NamedTuple(counts: UInt64, pending: UInt64))")
     end
   end
 
@@ -922,7 +922,7 @@ describe Marmennill::Workspace do
             File.basename(path) == "int.cr" && File.read_lines(path)[location.range.start.line].includes?("struct #{result_type}")
           end.should be_true
         else
-          hover.should end_with("#reduce(memo)")
+          hover.should end_with("#reduce(memo, &)")
           targets.should be_empty
         end
       end

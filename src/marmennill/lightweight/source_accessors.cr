@@ -49,11 +49,12 @@ module Marmennill::Lightweight
       class_property class_property? class_property!
     ]
 
-    private def index_record_call(call : Crystal::Call, namespace : String?)
+    private def index_record_call(call : Crystal::Call, namespace : String?, visibility)
       return unless path = Lightweight.record_type_path(call)
 
       name = qualify_type_name(path.to_s, namespace.try { |owner| TypeUtils.lexical_namespace(owner) })
       type = @types[name] ||= TypeInfo.new(name, TypeKind::Struct, call.doc, call.location, Lightweight.path_identifier(path))
+      type.private_type ||= visibility.private?
       fields = [] of ArgInfo
       call.args.each do |arg|
         field = case arg
@@ -82,7 +83,7 @@ module Marmennill::Lightweight
       index_new_method(type)
     end
 
-    private def index_accessor_call(call : Crystal::Call, type : TypeInfo)
+    private def index_accessor_call(call : Crystal::Call, type : TypeInfo, visibility)
       return if call.obj || !ACCESSOR_MACROS.includes?(call.name)
 
       class_method = call.name.starts_with?("class_")
@@ -98,7 +99,7 @@ module Marmennill::Lightweight
         if reader
           method_name = kind.ends_with?('?') ? "#{name}?" : name
           backing_ivar = ivar unless call.block || arg.is_a?(Crystal::Assign)
-          add_accessor(type, call, arg, method_name, restriction, class_method: class_method, backing_ivar: backing_ivar)
+          add_accessor(type, call, arg, method_name, restriction, visibility: visibility, class_method: class_method, backing_ivar: backing_ivar)
           if restriction && arg.is_a?(Crystal::TypeDeclaration)
             declared = kind.ends_with?('!') || call.block ? "#{restriction} | ::Nil" : restriction
             type.add_declared_ivar(ivar, declared)
@@ -108,13 +109,13 @@ module Marmennill::Lightweight
         end
 
         if writer
-          add_accessor(type, call, arg, name, restriction, class_method: class_method, writer: true)
+          add_accessor(type, call, arg, name, restriction, visibility: visibility, class_method: class_method, writer: true)
         end
       end
     end
 
     private def add_accessor(type : TypeInfo, call : Crystal::Call, arg : Crystal::ASTNode, name : String, restriction : String?,
-                             *, class_method = false, writer = false, backing_ivar : String? = nil)
+                             *, class_method = false, writer = false, backing_ivar : String? = nil, visibility = Crystal::Visibility::Public)
       record = call.name == "record"
       token = Lightweight.field_token(arg)
       same_line_token = token if token && token[1].line_number == call.location.try(&.line_number)
@@ -126,6 +127,7 @@ module Marmennill::Lightweight
         return_type: restriction,
         returned_arg: writer ? "value" : nil,
         origin: MethodOrigin::Accessor,
+        visibility: visibility,
         class_method: class_method,
         doc: record ? nil : call.doc,
         location: call.location,

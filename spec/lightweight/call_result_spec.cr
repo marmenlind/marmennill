@@ -1,3 +1,4 @@
+require "base64"
 require "spec"
 require "../../src/marmennill/requires"
 require "../../src/marmennill/main"
@@ -67,22 +68,36 @@ end
 
 describe Marmennill::Lightweight::SnapshotCodec do
   it "reads forwarded block results with and without initializer reader metadata" do
-    type = Marmennill::Lightweight::Index.from_source("class Box; def pass(&); yield self; end; end").not_nil!.types["Box"]
-    {1_u8, 2_u8, 3_u8}.each do |version|
-      type.add_initializer_reader("@name", {"@item", "name"}) if version == 3
-      writer = Marmennill::Lightweight::SnapshotCodec::Writer.new
-      writer.write(type, Marmennill::Lightweight::TypeInfo)
-      io = IO::Memory.new
-      writer.finish(io)
-      bytes = io.to_slice
-      if version < 3
+    # Version 3 output from the previous writer for the same Box declaration.
+    # Earlier versions omit the trailing (empty) initializer reader table.
+    legacy = Base64.decode(<<-BASE64)
+      TVBSSgNFAAAAAwAAAEJveAAAAAAEAAAAcGFzcwEAAAB4IgAAAGRlZiBwYXNzKHggPSBuaWwpCiAg
+      eWllbGQgc2VsZgplbmQDAAAAbmV3AAAAAAAAAQEBAAAAAQAAAAEAAAABAQEAAAABAAAABwAAAAIA
+      AAACAAAAAAAAAAEAAAADAAAAAAABAAAAAAABAQEAAAABAAAADAAAAAEBAQAAAAEAAAAQAAAABAAA
+      AAAAAAAAAAEBAAAAAAAAAAEBAAEEAAAAAAAAAAAAAAAABQAAAAAAAAAAAAAAAQAAAAABAAAAAAAA
+      AAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAQEAAAABAAAAAQAAAAEBAAAA
+      AQAAAAcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      BASE64
+    type = Marmennill::Lightweight::Index.from_source("class Box; def pass(x = nil, &); yield self; end; end").not_nil!.types["Box"]
+    {1_u8, 2_u8, 3_u8, 4_u8}.each do |version|
+      if version < 4
+        bytes = legacy.dup
         bytes[4] = version
-        bytes = bytes[0, bytes.size - 1]
+        bytes = bytes[0, bytes.size - 1] if version < 3
+      else
+        type.add_initializer_reader("@name", {"@item", "name"})
+        writer = Marmennill::Lightweight::SnapshotCodec::Writer.new
+        writer.write(type, Marmennill::Lightweight::TypeInfo)
+        io = IO::Memory.new
+        writer.finish(io)
+        bytes = io.to_slice
       end
       reader = Marmennill::Lightweight::SnapshotCodec::Reader.new(IO::Memory.new(bytes), deferred: true)
       loaded = reader.read(Marmennill::Lightweight::TypeInfo)
       reader.finish("Trailing type data")
-      loaded.methods_named("pass").first.block_result.forwarded?.should be_true
+      method = loaded.methods_named("pass").first
+      method.block_result.forwarded?.should be_true
+      method.args.first.default_value.should eq(version == 4 ? "nil" : nil)
       loaded.initializer_readers.should eq(type.initializer_readers)
     end
   end

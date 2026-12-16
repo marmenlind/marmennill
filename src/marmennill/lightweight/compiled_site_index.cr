@@ -146,7 +146,8 @@ module Marmennill::Lightweight
             args = string(variant.parameters) || "()"
             separator = variant.class_method ? "." : "#"
             prefix = owner == "::" ? "" : "#{owner}#{separator}"
-            labels << "#{prefix}#{name}#{args} : #{result}"
+            forall = signature.try(&.match(/ forall [\w, ]+\z/)).try(&.[0])
+            labels << "#{prefix}#{name}#{args} : #{result}#{forall}"
           elsif variant.role.parameter? && name
             # Present declarations as writable Crystal type restrictions.
             # Keep virtual dispatch information on the same hover as well
@@ -163,7 +164,7 @@ module Marmennill::Lightweight
           labels << signature
         end
         doc = string(variant.doc)
-        if !doc && !variant.type_id.zero? && !variant.role.call?
+        if !doc && !variant.type_id.zero? && variant.role.path?
           doc = string(@types[variant.type_id - 1].doc)
         end
         docs << doc if doc

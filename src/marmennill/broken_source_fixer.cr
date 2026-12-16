@@ -967,7 +967,14 @@ class Marmennill::BrokenSourceFixer
     # Exclude ranges (`a..`), splats (`*..`) and floats (`1.`), which are
     # either valid or not something a placeholder can fix.
     return if previous == '.'
-    return if previous.ascii_number?
+    if previous.ascii_number?
+      # A digit can also terminate an identifier (client1., @http2.).
+      start = dot_index - 1
+      while start > 0 && (stripped[start - 1].alphanumeric? || stripped[start - 1] == '_')
+        start -= 1
+      end
+      return if stripped[start].ascii_number?
+    end
 
     dot_index
   end
