@@ -93,6 +93,10 @@ class Marmennill::Project
     end
   end
 
+  def macro_presence_input?(path : String)
+    @lock.synchronize { @snapshot_macro_file_exists.has_key?(path) }
+  end
+
   private def installed?(snapshot)
     @snapshot.same?(snapshot) && snapshot.generation.epoch == @epoch
   end
@@ -312,14 +316,21 @@ class Marmennill::Project
     macro_env : Hash(String, String?),
     macro_file_exists : Hash(String, Bool),
     gc_version_probe : String?,
-    search_paths : Array(String) do
+    search_paths : Array(String),
+    has_reflective_macros : Bool = false,
+    macro_read_files : Array(String) = [] of String,
+    macro_line_files : Array(String) = [] of String,
+    macro_body_files : Array(String) = [] of String,
+    macro_doc_files : Array(String) = [] of String do
     include Marmennill::Lightweight::SnapshotCodec::Value
 
     def self.from_program(program : Crystal::Program)
       new(program.recorded_requires.map { |edge| {edge.filename, edge.relative_to} },
         program.resolved_requires.dup, program.requires.to_a, program.source_digests.dup,
         program.has_opaque_macros, program.macro_env.dup, program.macro_file_exists.dup, program.gc_version_probe,
-        program.crystal_path.entries.map { |path| File.expand_path(path) })
+        program.crystal_path.entries.map { |path| File.expand_path(path) },
+        program.has_reflective_macros, program.macro_read_files.to_a, program.macro_line_files.to_a,
+        program.macro_body_files.to_a, program.macro_doc_files.to_a)
     end
   end
 
@@ -332,6 +343,11 @@ class Marmennill::Project
     getter dependencies = [] of String
     getter digests = {} of String => String
     getter has_opaque_macros = false
+    getter has_reflective_macros = false
+    getter macro_read_files = Set(String).new
+    getter macro_line_files = Set(String).new
+    getter macro_body_files = Set(String).new
+    getter macro_doc_files = Set(String).new
     @macro_env = {} of String => String?
     @macro_file_exists = {} of String => Bool
     @search_paths = [] of String
@@ -352,6 +368,11 @@ class Marmennill::Project
       @dependencies = data.dependencies
       @digests = data.digests
       @has_opaque_macros = data.has_opaque_macros
+      @has_reflective_macros = data.has_reflective_macros
+      @macro_read_files = data.macro_read_files.to_set
+      @macro_line_files = data.macro_line_files.to_set
+      @macro_body_files = data.macro_body_files.to_set
+      @macro_doc_files = data.macro_doc_files.to_set
       @macro_env = data.macro_env
       @macro_file_exists = data.macro_file_exists
       @gc_version_probe = data.gc_version_probe

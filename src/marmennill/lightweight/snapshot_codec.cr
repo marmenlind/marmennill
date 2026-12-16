@@ -8,7 +8,7 @@ module Marmennill::Lightweight::SnapshotCodec
   # and references into the shared UTF-8 pool are all UInt32. Derived lookup
   # caches are rebuilt, never serialized. Changes to field order or types
   # require a schema bump.
-  MAGIC  = "MPRJ\x04"
+  MAGIC  = "MPRJ\x05"
   FORMAT = IO::ByteFormat::LittleEndian
   record Table, count : Int32, bytes : Int64
   record Stats, tables : Hash(String, Table) do
@@ -33,6 +33,13 @@ module Marmennill::Lightweight::SnapshotCodec
       start = @data.pos
       yield
       @tables[name] = Table.new(count, @data.pos - start)
+    end
+
+    # The optional seed table is last. Leave room for protocol overhead
+    # even if every spelling in it is new to the generation.
+    def room_for_seeds?
+      projected = @pool.size + CompilerBodySeed::MAX_BYTES
+      projected < Reader::MAX_STRING_POOL_BYTES && @data.size + projected < 60 * 1024 * 1024
     end
 
     def finish(io : IO?) : Stats
@@ -368,7 +375,7 @@ end
 
 module Marmennill::Lightweight
   {% for name in [AnalysisGeneration, ArgInfo, TypeLocation, IvarInitializer, DetachedSymbolId,
-                  DetachedSpan, FileLexicalFacts, LexicalCandidate, ResolvedEdge, MethodSite, MethodContract,
+                  DetachedSpan, FileLexicalFacts, LexicalCandidate, ResolvedEdge, MethodSite, MethodContract, CompilerBodySeed,
                   CompiledSiteIndex::Span, CompiledSiteIndex::Site, CompiledSiteIndex::Variant,
                   CompiledSiteIndex::TypeFact, CompiledSiteIndex::Binding, CompiledSiteIndex::Scope,
                   Marmennill::DiagnosticStore::DocumentVersion] %}
@@ -482,6 +489,7 @@ module Marmennill::Lightweight
           writer.write(compiled.edges, typeof(edges)) if different
         end
       end
+      @summary.write_body_seeds(writer)
       writer.finish(io)
     end
 
@@ -495,6 +503,7 @@ module Marmennill::Lightweight
       defer_tables : Bool = false,
     ) : self
       reader = SnapshotCodec::Reader.new(io, cancel, deferred: defer_tables)
+      raise ArgumentError.new("Invalid project snapshot header") unless reader.version == SnapshotCodec::MAGIC.byte_at(4)
       stored_id = reader.read(UInt64)
       id = override_id || stored_id
       generation = reader.read(AnalysisGeneration)
@@ -538,6 +547,7 @@ module Marmennill::Lightweight
         sources = reader.read(Hash(String, String))
         compiled = ReferenceIndex::CompiledEdges.new(reader.read(Bool) ? reader.read(Array(ResolvedEdge)) : edges, sources)
       end
+      summary.read_body_seeds(reader)
       reader.finish("Trailing snapshot data")
       new(generation, dependencies, imports, index, summary, calls, detached, compiled, id, sites, paths, docs, resolutions)
     end

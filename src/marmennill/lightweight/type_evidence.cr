@@ -143,8 +143,8 @@ module Marmennill::Lightweight
         method.name, span, method.class_method, signature, method.macro_origin)
     end
 
-    def self.for_def(definition : Crystal::Def, owner : String, class_method : Bool) : self?
-      location, length = Lightweight.method_name_origin(definition)
+    def self.for_def(definition : Crystal::Def, owner : String, class_method : Bool, extraction : SnapshotExtraction? = nil) : self?
+      location, length = Lightweight.method_name_origin(definition, extraction)
       return unless span = DetachedSpan.from_location(location || definition.location, length)
       signature = signature_for(Index.arguments_for(definition), definition.double_splat,
         definition.block_arg.try(&.restriction.try(&.to_s)), !!definition.block_arity)

@@ -78,17 +78,17 @@ module Marmennill::Lightweight
     @disk_cache = Hash(String, DiskEntry).new
     @cache_lock = Mutex.new
 
-    def self.target_id_for(typed : Crystal::Def) : DetachedSymbolId?
+    def self.target_id_for(typed : Crystal::Def, extraction : SnapshotExtraction? = nil) : DetachedSymbolId?
       owner = typed.original_owner? || typed.owner
       side = owner.metaclass?
       type = side ? owner.instance_type : owner
-      name = type.is_a?(Crystal::Program | Crystal::FileModule) ? "::" : type.to_s
+      name = type.is_a?(Crystal::Program | Crystal::FileModule) ? "::" : (extraction.try(&.display(type)) || type.to_s)
       original = Lightweight.authored_def(typed)
       if (original || typed).new?
         init = type.defs.try(&.["initialize"]?).try(&.find { |item| item.def.location == typed.location }).try(&.def)
-        return DetachedSymbolId.for_def(init, name, side).try(&.copy_with(name: "new")) if init
+        return DetachedSymbolId.for_def(init, name, side, extraction).try(&.copy_with(name: "new")) if init
       end
-      DetachedSymbolId.for_def(original || typed, name, side)
+      DetachedSymbolId.for_def(original || typed, name, side, extraction)
     end
 
     def self.extract_compiled_edges(program : Crystal::Program, root_path : String, top_node : Crystal::ASTNode) : CompiledEdges

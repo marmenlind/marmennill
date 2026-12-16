@@ -40,6 +40,17 @@ module Marmennill::Lightweight
       end
     end
 
+    def each_actual(call : Crystal::Call, &)
+      call.args.each_with_index { |arg, i| yield argument_for(i, nil), arg }
+      call.named_args.try &.each { |arg| yield argument_for(0, arg.name), arg.value }
+    end
+
+    def bound_arguments(call, &)
+      arguments = {} of String => Array(String)
+      each_actual(call) { |formal, actual| arguments[formal.name] = yield actual if formal }
+      arguments
+    end
+
     def returns_argument? : Bool
       !!returned_arg && (return_type.nil? || origin.accessor?)
     end
@@ -65,14 +76,9 @@ module Marmennill::Lightweight
     end
 
     def accepts_call_arguments?(method : MethodInfo, receiver : String, call : Crystal::Call, & : Crystal::ASTNode -> Array(String)) : Bool
-      call.args.each_with_index do |arg, i|
-        next unless restriction = method.argument_for(i, nil).try(&.restriction)
-        types = yield arg
-        return false if types.empty? || !accepts_argument_types?(method, receiver, restriction, types)
-      end
-      call.named_args.try &.each do |arg|
-        next unless restriction = method.argument_for(0, arg.name).try(&.restriction)
-        types = yield arg.value
+      method.each_actual(call) do |formal, actual|
+        next unless restriction = formal.try(&.restriction)
+        types = yield actual
         return false if types.empty? || !accepts_argument_types?(method, receiver, restriction, types)
       end
       true
@@ -128,10 +134,10 @@ module Marmennill::Lightweight
     def instantiated_super_return(receiver : String, class_method : Bool, method : MethodInfo, call : Crystal::Call, &infer : Crystal::ASTNode -> Array(String)) : String?
       return unless method.location && (summary = @summary.try(&.type(receiver)))
       return if call.block || call.block_arg || @overlay.try(&.source_files.includes?(method.location.try(&.original_filename)))
-      arguments = call.args.map_with_index { |arg, i| {method.argument_for(i, nil).try(&.name), infer.call(arg)} }
-      call.named_args.try &.each { |arg| arguments << {method.argument_for(0, arg.name).try(&.name), infer.call(arg.value)} }
-      types = summary.methods.compact_map do |instance|
-        next unless instance.location == method.location && instance.name == method.name && instance.class_method == class_method
+      arguments = method.bound_arguments(call, &infer)
+      return unless arguments.size == call.args.size + (call.named_args.try(&.size) || 0)
+      types = summary.methods_named(method.name).compact_map do |instance|
+        next unless instance.location == method.location && instance.class_method == class_method
         next unless instance.args.size == arguments.size
         same_arguments = arguments.all? do |name, actual|
           actual.size == 1 && instance.args.find(&.name.==(name)).try(&.restriction.try(&.lchop("::"))) == actual.first

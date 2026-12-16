@@ -1,6 +1,7 @@
 require "lsp/server"
 require "../text_document"
 require "./compiled_site_index"
+require "./dirty_snapshot_reuse"
 require "./resolver"
 
 module LSP
@@ -34,7 +35,7 @@ end
 
 module Marmennill::Lightweight
   class InlayHints
-    record Context, query : Query?, filename : String?, sites : CompiledSiteIndex? = nil, overlay : Project::OverlayState? = nil
+    record Context, query : Query?, filename : String?, sites : CompiledSiteIndex? = nil, overlay : Project::OverlayState? = nil, view : ReadView? = nil
 
     private record Binding, var : Crystal::Var, value : Crystal::ASTNode?, scope : Crystal::Location?
     private record Argument, call : Crystal::Call, index : Int32, scope : Crystal::Location?
@@ -71,10 +72,14 @@ module Marmennill::Lightweight
       context = yield syntax.ast
       return result unless query = context.query
       sites = context.sites
-      if sites && (facts = context.overlay.try(&.file_facts[document.path]?))
-        sites = nil unless facts.content_hash == document.content_sha256
+      view = context.view
+      if (sites || view) && (facts = context.overlay.try(&.file_facts[document.path]?))
+        unless facts.content_hash == document.content_sha256
+          view.try(&.veto(:overlay))
+          sites = view = nil
+        end
       end
-      request = Request.new(syntax, query, sites, context.filename)
+      request = Request.new(syntax, query, sites, context.filename, view)
       while (anchor = anchors[i]?) && anchor.key < last
         if hint = request.hint(anchor)
           result << hint
@@ -99,10 +104,12 @@ module Marmennill::Lightweight
         @path = document.path
         @scope = Crystal::Location.new(@path, 0, 0) # Before the first top-level statement.
         @facts = DocumentFacts.new(document.uri.to_s, document.contents, document.version_number)
-        parser = Crystal::Parser.new(document.contents)
-        parser.filename = @path
-        parser.wants_doc = true
-        @ast = parser.parse
+        @ast = document.parsed_ast || begin
+          parser = Crystal::Parser.new(document.contents)
+          parser.filename = @path
+          parser.wants_doc = true
+          parser.parse
+        end
         @ast.accept(self)
         @anchors.sort_by!(&.key)
       end
@@ -220,7 +227,7 @@ module Marmennill::Lightweight
       @top_level : Hash(String, Array(MethodInfo))?
       @scopes = {} of Crystal::Location => Inference
 
-      def initialize(@syntax : Syntax, @query : Query, @sites : CompiledSiteIndex?, @filename : String?)
+      def initialize(@syntax : Syntax, @query : Query, @sites : CompiledSiteIndex?, @filename : String?, @view : ReadView?)
       end
 
       def hint(anchor : Anchor) : LSP::InlayHint?
@@ -249,10 +256,19 @@ module Marmennill::Lightweight
       # A containing expression or macro expansion is not evidence about the
       # authored name at this position.
       private def compiled(loc, name)
-        return unless sites = @sites
+        view = @view
+        return unless @sites || view.try(&.eligible?)
         row, start = loc.line_number - 1, loc.column_number - 1
         span = @syntax.facts.text_span(row, start, start + name.size)
-        sites.lookup(@syntax.path, row, span.start_utf16, CursorToken.new(name, span, :read))
+        token = if view.try(&.dirty?)
+                  authored = @syntax.facts.authored_token_at(row, span.start_utf16)
+                  return unless authored && authored.text == name
+                  authored
+                else
+                  CursorToken.new(name, span, :read)
+                end
+        return view.lookup(@syntax.path, row, span.start_utf16, token) if view
+        @sites.try(&.lookup(@syntax.path, row, span.start_utf16, token))
       end
 
       private def type_label(binding)
@@ -319,9 +335,9 @@ module Marmennill::Lightweight
       private def candidates(call, scope) : Array(MethodInfo)
         empty = [] of MethodInfo
         loc = call.name_location || call.location || return empty
-        if (sites = @sites) && (match = compiled(loc, call.name))
+        if match = compiled(loc, call.name)
           owners = match.variants.compact_map do |variant|
-            next unless variant.role.call? && (owner = sites.string(variant.owner))
+            next unless variant.role.call? && (owner = @sites.try(&.string(variant.owner)) || @view.try(&.owner(variant.owner)))
             {owner, variant.class_method}
           end.uniq
           unless owners.empty?

@@ -8,13 +8,10 @@ module Marmennill::Lightweight
       end
     end
 
-    def with_block_arguments(node : Crystal::Call, block : Crystal::Block, &)
-      saved = current_state
-      begin
-        seed_block_arg_types(node, block)
-        yield
-      ensure
-        restore_state(saved)
+    def with_block_arguments(node : Crystal::Call, block, receivers = nil, method = nil, *, inputs = nil, &)
+      with_saved_state do |saved|
+        seed_block_arg_types(node, block, receivers, method, inputs: inputs)
+        yield saved[0]
       end
     end
 
@@ -162,21 +159,21 @@ module Marmennill::Lightweight
         inputs = signature[0]
         unless method.free_vars.empty?
           bindings = infer_free_var_bindings(method, call, method.free_vars)
-          return inputs.map { |input| instantiate_type(input, receiver, input_namespace, method.free_vars, bindings) }
+          return inputs.map { |input| @query.expand_return(input, receiver, input_namespace, method.free_vars, bindings) }
         end
         unless inputs.empty? || inputs.any? { |input| input.empty? || input == "_" }
-          return inputs.map { |input| expanded_return_types(input, receiver, input_namespace) }
+          return inputs.map { |input| @query.expand_return(input, receiver, input_namespace) }
         end
       end
       Contracts.derive(receiver, effective_method).each do |contract|
         case contract.kind
         when .yield_self?
-          return contract.types.map { |input| expanded_return_types(input, receiver, input_namespace) }
+          return contract.types.map { |input| @query.expand_return(input, receiver, input_namespace) }
         when .yield_element?, .yield_element_with_index?
           if elements = TypeUtils.enumerable_element_types(receiver)
             return contract.kind.yield_element? ? [elements] : [elements, ["Int32"]]
           elsif (single = contract.types.first?) && @query.find_type_info(single)
-            resolved = expanded_return_types(single, receiver, input_namespace)
+            resolved = @query.expand_return(single, receiver, input_namespace)
             return contract.kind.yield_element? ? [resolved] : [resolved, ["Int32"]]
           end
         when .yield_key?, .yield_value?, .yield_key_value?

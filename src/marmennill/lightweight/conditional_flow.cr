@@ -51,6 +51,13 @@ module Marmennill::Lightweight
     end
 
     private def process_conditional(cond : Crystal::ASTNode, then_branch : Crystal::ASTNode, else_branch : Crystal::ASTNode, *, then_truthy : Bool, apply_cursor_bounds : Bool)
+      if @compiler_seed && !(known = result_predicate(cond.single_expression)).nil?
+        active, inactive = known == then_truthy ? {then_branch, else_branch} : {else_branch, then_branch}
+        return process_node(cond) if apply_cursor_bounds && contains_cursor?(cond)
+        @unreachable = true if apply_cursor_bounds && (contains_cursor?(inactive) || (before_cursor?(active) && branch_exits?(active)))
+        process_node(active, apply_cursor_bounds: apply_cursor_bounds) unless @unreachable
+        return
+      end
       if @call_replay && (test = cond.single_expression.as?(Crystal::IsA)) && disjoint_class_test?(test)
         process_node(then_truthy ? else_branch : then_branch, apply_cursor_bounds: false)
         return

@@ -108,6 +108,20 @@ module Marmennill::Lightweight
       stale
     end
 
+    # An editor-only file can win an earlier require candidate or join a
+    # glob before the filesystem check can see it.
+    def additional_input?(path : String) : Bool
+      return true if @earlier_candidates[File.dirname(path)]?.try(&.includes?(path))
+      @dynamic_requires.any? do |name, from, _|
+        next false unless name.ends_with?('*')
+        roots = from ? [File.dirname(from)] : @search_paths
+        roots.any? do |root|
+          dir = File.expand_path(File.dirname(name), dir: root)
+          name.ends_with?("**") ? path.starts_with?(Utils.directory_prefix(dir)) : File.dirname(path) == dir
+        end
+      end
+    end
+
     def inputs_match?(lib_path : String) : Bool
       return false unless @dependencies.all? { |file| @generation.source_digest(file) }
       resolver = Crystal::CrystalPath.for_project(lib_path)
@@ -159,11 +173,12 @@ module Marmennill::Lightweight
       end
       generation = AnalysisGeneration.new(target, dispatch.flags.dup, closure, versions, Crystal::VERSION,
         dispatch.project_epoch, mode, program.source_digests.dup)
-      index = Index.from_program(program, prepare_lookups: prepare_parent_caches)
-      summary = Summary.from_result(result, prepare_lookups: prepare_parent_caches)
+      extraction = SnapshotExtraction.new
+      index = Index.from_program(program, prepare_lookups: prepare_parent_caches, extraction: extraction)
+      summary = Summary.from_result(result, prepare_lookups: prepare_parent_caches, extraction: extraction)
       calls = ProjectCallDiagnostics.new(program)
       if mode.full_semantic?
-        sites, edges = CompiledSiteIndex.from_result_with_edges(result, root, index)
+        sites, edges = CompiledSiteIndex.from_result_with_edges(result, root, index, extraction)
         detached = DetachedSnapshot.from_index(generation, index, resolved_edges: edges.edges)
       else
         sites = CompiledSiteIndex.new

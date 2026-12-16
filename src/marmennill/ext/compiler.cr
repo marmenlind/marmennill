@@ -58,6 +58,11 @@ module Crystal
 
     getter resolved_requires = [] of Array(String)
     property has_opaque_macros = false
+    property has_reflective_macros = false
+    getter macro_read_files = Set(String).new
+    getter macro_line_files = Set(String).new
+    getter macro_body_files = Set(String).new
+    getter macro_doc_files = Set(String).new
     getter macro_file_exists = {} of String => Bool
     getter macro_env = {} of String => String?
     property gc_version_probe : String?
@@ -81,6 +86,52 @@ module Crystal
         call.spliced_body = true
       end
       result
+    end
+
+    @reflective_call : Call? = nil
+
+    # A macro in another file can inspect a declaration even when the
+    # edited file contains no macro call. Track the exact reflected file
+    # and property instead of conflating AST reflection with shell backticks.
+    def visit(node : Call)
+      prev_call = @reflective_call
+      if node.obj && node.name.in?("body", "doc", "doc_comment", "line_number", "end_line_number", "column_number", "end_column_number")
+        @reflective_call = node
+      else
+        @reflective_call = nil
+      end
+      previous_def
+    ensure
+      @reflective_call = prev_call
+    end
+
+    def interpreted_hook(node : ASTNode, *, location custom_location : Location? = nil) : ASTNode
+      result = previous_def
+      if (call = @reflective_call) && call.obj.same?(node)
+        @reflective_call = nil
+        receiver = node.is_a?(Var) ? (@vars[node.name]? || @last) : @last
+        record_macro_reflection(call, receiver)
+      end
+      result
+    end
+
+    private def record_macro_reflection(call : Call, receiver : ASTNode?) : Nil
+      property_doc = call.name == "doc" && prelude_file?(call, "macros.cr")
+      block_body = call.name == "body" && (block = @block) && (receiver.same?(block) || receiver.same?(block.body))
+      return if property_doc || block_body
+      target_file = receiver.try(&.location).try(&.original_filename)
+      unless target_file
+        @program.has_reflective_macros = true
+        return
+      end
+      case call.name
+      when "line_number", "end_line_number", "column_number", "end_column_number"
+        @program.macro_line_files << target_file
+      when "body"
+        @program.macro_body_files << target_file
+      when "doc", "doc_comment"
+        @program.macro_doc_files << target_file
+      end
     end
 
     def interpret_top_level_call?(node)
@@ -128,6 +179,7 @@ module Crystal
       return previous_def unless node.args.size == 1 && !node.named_args && !node.block
       node.args.first.accept self
       path = File.expand_path(@last.to_macro_id)
+      @program.macro_read_files << path
       begin
         bytes = File.read(path)
       rescue ex
@@ -160,23 +212,35 @@ module Crystal
   end
 
   class MethodBodyInstances
+    # Worker-only references. Return and field types can still converge after
+    # instantiate returns, so project these rows only at snapshot extraction.
+    record Variant, instance : Def, receiver : Type, scope : GenericInstanceType?, free_vars : Hash(String, TypeVar)?
+    getter variants : Array(Variant)? = [] of Variant
     getter arguments = {} of String => Set(Type?)
     getter receivers = Set(Type).new
     getter bindings = Set({GenericInstanceType?, Hash(String, TypeVar)?}).new
 
     def add(match : Match, instance : Def, receiver : Type)
+      context = match.context
+      owner = context.defining_type.instance_type.as?(GenericInstanceType)
+      free_vars = context.bound_free_vars
+      free_vars = nil if free_vars.try(&.empty?)
+      if (variants = @variants) && variants.none? { |row| row.instance.same?(instance) && row.receiver.same?(receiver) }
+        if variants.size == ::Marmennill::Lightweight::CompilerBodySeed::MAX_VARIANTS
+          # Never publish a truncated family as complete evidence.
+          @variants = nil
+        else
+          variants << Variant.new(instance, receiver, owner, free_vars.try(&.dup))
+        end
+      end
       match.def.args.each_with_index do |formal, i|
         next if formal.name.empty? || i == match.def.splat_index
         actual = instance.args[i]?
         actual = instance.args.find(&.name.==(formal.name)) unless actual.try(&.name) == formal.name
         (arguments[formal.name] ||= Set(Type?).new) << actual.try(&.type?)
       end
-      context = match.context
-      owner = context.defining_type.instance_type.as?(GenericInstanceType)
       if owner || match.def.free_vars
         receivers << receiver if owner && !receiver.metaclass? && !receiver.unbound?
-        free_vars = context.bound_free_vars
-        free_vars = nil if free_vars.try(&.empty?)
         if free_vars
           instance.snapshot_free_vars = free_vars.join(", ") { |key, value| "#{key}=#{value}" }
         end
@@ -195,8 +259,12 @@ module Crystal
         matches.each_with_index do |match, index|
           source = match.def
           next if source.new?
-          next if source.args.empty? && !source.free_vars && !match.context.defining_type.instance_type.is_a?(GenericInstanceType)
-          next unless source.location.try(&.filename).is_a?(String)
+          next unless (filename = source.location.try(&.filename)).is_a?(String)
+          if source.args.empty? && !source.free_vars && !match.context.defining_type.instance_type.is_a?(GenericInstanceType)
+            if prelude = program.resolved_requires.first?.try(&.first?)
+              next if filename.starts_with?(File.dirname(prelude))
+            end
+          end
           body = program.method_body_instances[source] ||= MethodBodyInstances.new
           body.add(match, instances[index], self_type || match.context.instantiated_type)
         end

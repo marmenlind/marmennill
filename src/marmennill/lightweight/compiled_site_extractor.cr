@@ -53,8 +53,9 @@ module Marmennill::Lightweight
       Extractor.new(result.program, root, index, collect_edges: false).extract(result.node)[0]
     end
 
-    def self.from_result_with_edges(result : Crystal::Compiler::Result, root : String, index : Index) : {self, ReferenceIndex::CompiledEdges}
-      Extractor.new(result.program, root, index, collect_edges: true).extract(result.node)
+    def self.from_result_with_edges(result : Crystal::Compiler::Result, root : String, index : Index,
+                                    extraction : SnapshotExtraction = SnapshotExtraction.new) : {self, ReferenceIndex::CompiledEdges}
+      Extractor.new(result.program, root, index, extraction, collect_edges: true).extract(result.node)
     end
 
     # Fast scanner for non-block foreign (stdlib/lib) defs: skips scopes, bindings,
@@ -128,7 +129,8 @@ module Marmennill::Lightweight
       @scope : Scope?
       @requires = {} of {String?, String} => Array(String)
 
-      def initialize(@program : Crystal::Program, root : String, @index : Index, @collect_edges : Bool = false)
+      def initialize(@program : Crystal::Program, root : String, @index : Index,
+                     @extraction : SnapshotExtraction = SnapshotExtraction.new, @collect_edges : Bool = false)
         @root = Utils.directory_prefix(File.expand_path(root))
         @lib = File.join(@root, "lib", "")
         @program.recorded_requires.each_with_index do |edge, i|
@@ -166,8 +168,8 @@ module Marmennill::Lightweight
           add_scope(Scope.new(Span.new(id, 0_u32, 0_u32, @lines[@strings[id]].size.to_u32, 0_u32), 0_u32, false, bindings))
         end
         sites = {} of UInt32 => Array(Site)
-        variants = [] of Variant
-        @groups.keys.sort_by { |s| {s.file_id, s.start_line, s.start_col, s.end_line, s.end_col} }.each do |span|
+        variants = Array(Variant).new(@groups.sum { |_, group| group.size })
+        @groups.keys.sort_by! { |s| {s.file_id, s.start_line, s.start_col, s.end_line, s.end_col} }.each do |span|
           group = @groups[span]
           (sites[span.file_id] ||= [] of Site) << Site.new(span, variants.size.to_u32, group.size.to_u32)
           variants.concat(group)
@@ -316,7 +318,7 @@ module Marmennill::Lightweight
       end
 
       private def compute_declarations(type)
-        name = type.to_s
+        name = @extraction.display(type)
         size = name.partition('(').first.rpartition("::").last.size
         if info = @index.types[name]?
           spans = info.declaration_locations.compact_map do |entry|
@@ -356,7 +358,7 @@ module Marmennill::Lightweight
       private def type_id(type : Crystal::Type?) : UInt32
         return 0_u32 unless type
         @type_ids[type] ||= begin
-          spelling = TypeUtils.semantic_type_name(type, field: true)
+          spelling = @extraction.semantic(type, field: true)
           @types << TypeFact.new(intern(spelling), intern(type.doc), type_declarations(type), type.is_a?(Crystal::AliasType))
           @types.size.to_u32
         end
@@ -364,7 +366,7 @@ module Marmennill::Lightweight
 
       private def owner_name(type)
         return unless type
-        type.is_a?(Crystal::Program | Crystal::FileModule) ? "::" : type.instance_type.to_s
+        type.is_a?(Crystal::Program | Crystal::FileModule) ? "::" : @extraction.display(type.instance_type)
       end
 
       private def owner_name_id(type : Crystal::Type?) : UInt32
@@ -373,6 +375,8 @@ module Marmennill::Lightweight
       end
 
       private def specialization(definition)
+        # Preserve Crystal's IO formatting here. Program#to_s(io) prints
+        # "<Program>", whereas the string-returning overload prints "main".
         intern(String.build do |io|
           io << definition.owner? << '('
           definition.args.join(io, ", ") { |arg, out_io| out_io << arg.name << " : " << arg.type? }
@@ -397,7 +401,7 @@ module Marmennill::Lightweight
         exact = !receiver || !(receiver.virtual? || receiver.virtual_metaclass? || receiver.is_a?(Crystal::UnionType) || receiver.module?)
         variant = Variant.new(role, intern(name), type_id(type), owner_name_id(owner), !!owner.try(&.metaclass?),
           signature || 0_u32, parameters, substitution || 0_u32, type_id(receiver), exact, origin, intern(expanded), intern(doc), definitions)
-        group = @groups[span] ||= [] of Variant
+        group = @groups[span] ||= Array(Variant).new(1)
         group << variant unless group.includes?(variant)
       end
 
@@ -596,7 +600,7 @@ module Marmennill::Lightweight
         from_span = DetachedSpan.new(fname, line0, col0, line0, col0 + span_len)
         exact = targets.size == 1
         targets.each do |tdef|
-          sym = @edge_target_ids.fetch(tdef) { @edge_target_ids[tdef] = ReferenceIndex.target_id_for(tdef) }
+          sym = @edge_target_ids.fetch(tdef) { @edge_target_ids[tdef] = ReferenceIndex.target_id_for(tdef, @extraction) }
           next unless sym
           next unless @seen_edges.add?({from_span, sym})
           @edges << ResolvedEdge.new(fname, from_span, sym, exact)
@@ -619,7 +623,7 @@ module Marmennill::Lightweight
           name_id = intern(name)
           receiver_id = type_id(receiver)
           exact = !receiver || !(receiver.virtual? || receiver.virtual_metaclass? || receiver.is_a?(Crystal::UnionType) || receiver.module?)
-          group = @groups[span] ||= [] of Variant
+          group = @groups[span] ||= Array(Variant).new(1)
           targets.each do |target|
             meta = call_target_meta(target)
             variant = Variant.new(Role::Call, name_id, type_id(node.type? || target.type?), meta.owner, meta.class_method,
@@ -637,7 +641,7 @@ module Marmennill::Lightweight
 
       private def call_target_meta(target : Crystal::Def) : CallTargetMeta
         @call_target_meta.fetch(target) do
-          start, size = Lightweight.method_name_origin(target)
+          start, size = Lightweight.method_name_origin(target, @extraction)
           definition = physical(DetachedSpan.from_location(start || target.location, size))
           target_owner = target.owner?
           authored = Lightweight.authored_def(target) || target

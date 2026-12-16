@@ -768,8 +768,7 @@ module Marmennill::Lightweight
       )
     end
 
-    private def fill_summary_returns(methods : Array(MethodInfo), type_name : String, name : String? = nil) : Array(MethodInfo)
-      return methods if methods.empty? || !@summary
+    private def each_summary_methods(type_name, name, &)
       summary_types = summary_types_for(type_name)
       if type_name.includes?("(::") && summary_types.all?(&.methods.empty?)
         # Compiled returns render generic args `::`-prefixed
@@ -777,27 +776,24 @@ module Marmennill::Lightweight
         # plain: retry with the normalized name.
         summary_types = summary_types_for(type_name.gsub("(::", "("))
       end
-      summary_methods = summary_types.flat_map { |type| name ? type.methods_named(name) : type.methods }
-      return methods if summary_methods.empty?
-      summary_returns = {} of {String, Bool, Bool, Crystal::Location?, Int32} => String
-      summary_methods.each do |sm|
-        next if superseded_method?(sm, summary: true)
-        next unless return_type = sm.return_type
-        key = {sm.name, sm.class_method, sm.yields, sm.location, sm.location ? 0 : sm.args.size}
-        summary_returns[key] = return_type unless summary_returns.has_key?(key)
+      summary_types.each do |type|
+        candidates = name ? type.methods_named(name) : type.methods
+        yield candidates.reject { |method| superseded_method?(method, summary: true) } unless candidates.empty?
       end
+    end
+
+    private def fill_summary_returns(methods : Array(MethodInfo), type_name : String, name : String? = nil) : Array(MethodInfo)
+      return methods if methods.empty? || !@summary
+      returns = {} of {String, Bool, Bool, Crystal::Location?, Int32} => String
+      each_summary_methods(type_name, name) do |instances|
+        instances.each { |method| method.return_type.try { |result| returns[method.result_key] ||= result } }
+      end
+      return methods if returns.empty?
       methods.map do |method|
-        next method unless method.return_type.nil?
-        # A declaration location alone cannot identify a forall specialization.
-        next method unless method.free_vars.empty?
+        next method if method.return_type || !method.free_vars.empty?
         next method if method.location && @overlay.try(&.source_files.includes?(method.location.not_nil!.original_filename))
         next method if method.backing_ivar && type_overlaid?(method.owner)
-        key = {method.name, method.class_method, method.yields, method.location, method.location ? 0 : method.args.size}
-        if return_type = summary_returns[key]?
-          method.copy_with(return_type: return_type)
-        else
-          method
-        end
+        returns[method.result_key]?.try { |type| method.copy_with(return_type: type) } || method
       end
     end
 
@@ -820,7 +816,7 @@ module Marmennill::Lightweight
           next method unless parts.any?(&.ends_with?('+'))
           types = parts
         end
-        method.copy_with(return_type: types.uniq.join(" | "))
+        method.copy_with(return_type: TypeUtils.join_results(types).join(" | "))
       end
     end
 
@@ -921,9 +917,7 @@ module Marmennill::Lightweight
       return [] of String if cycle || methods.size != 1
       method = methods.first
       return [] of String unless !method.abstract_def && method.free_vars.empty? && (type = method.return_type)
-      TypeUtils.expand_type_names(type).map do |part|
-        part == "self" ? receiver : resolve_type_name_deep(part, method.original_owner || method.owner)
-      end
+      expand_return(type, receiver, method.original_owner || method.owner)
     end
 
     private def valid_ivar_initializer?(initializer : IvarInitializer, owner : String, mapping : Hash(String, String)?) : Bool
@@ -1504,11 +1498,8 @@ module Marmennill::Lightweight
         inherited_signatures = merge_methods!(methods, inherited, inherited_signatures)
       end
 
-      summary_types_for(type_name).each do |summary_type|
-        candidates = method_name ? summary_type.methods_named(method_name) : summary_type.methods
-        instances = candidates.select do |method|
-          method.class_method == class_method && !(concrete_only && method.abstract_def) && !superseded_method?(method, summary: true)
-        end
+      each_summary_methods(type_name, method_name) do |instances|
+        instances.select! { |method| method.class_method == class_method && !(concrete_only && method.abstract_def) }
         unless instances.empty?
           generic_sites = Set(MethodSite).new
           overlaid_getters = nil.as(Set({String, Bool})?)

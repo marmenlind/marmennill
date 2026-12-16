@@ -55,6 +55,7 @@ module Marmennill::Lightweight
         end
         next unless active
         if narrowed.try(&.empty?)
+          @unreachable = true if selected && @compiler_seed
           return if selected
           next
         end
@@ -70,7 +71,10 @@ module Marmennill::Lightweight
         merged = merge_branch_states(base, merged, current_state)
       end
 
-      return if selected
+      if selected
+        @unreachable = true if @compiler_seed
+        return
+      end
       adopt_state(merged)
       if var && incoming.try(&.empty?)
         @local_types.delete(var.name)

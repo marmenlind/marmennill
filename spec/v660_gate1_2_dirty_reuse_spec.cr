@@ -1,0 +1,491 @@
+require "spec"
+require "file_utils"
+require "../src/marmennill/main"
+
+private alias Gate12 = Marmennill::Lightweight
+
+class LSP::Server
+  def gate12_links(enabled = false)
+    @client_capabilities = LSP::ClientCapabilities.from_json(%({"textDocument":{"definition":{"linkSupport":#{enabled}}}}))
+  end
+end
+
+class Marmennill::Workspace
+  def gate12_view(uri, operation = :hover)
+    with_read_view(uri, operation) { |_, _, view| view }.not_nil!
+  end
+
+  def gate12_clean?(uri)
+    request_state(@opened_documents[uri.to_s]).compiled
+  end
+
+  def gate12_mixed_read(uri, &)
+    with_read_view(uri, :hover) { |_, _, _| yield }
+  end
+end
+
+private def gate12_pos(line, column)
+  LSP::Position.new(line: line, character: column)
+end
+
+private def gate12_range(row, start, finish)
+  LSP::Range.new(start: gate12_pos(row, start), end: gate12_pos(row, finish))
+end
+
+private def gate12_compare(old, live, macros = Set(String).new)
+  base = Gate12::FileStructuralDigest.new(Gate12::DocumentFacts.new("provider.cr", old), macros)
+  current = Gate12::FileStructuralDigest.new(Gate12::DocumentFacts.new("provider.cr", live), macros)
+  Gate12::DirtySnapshotReuse.new.compare(base, current)
+end
+
+describe Gate12::LineDeltaRemapper do
+  it "inverts disjoint shifts and projects UTF-16 spans with opposite endpoint affinities" do
+    saved = "first\r\n🍎left.right\r\nthird\r\n# gone\r\nlast"
+    live = "# new\r\n\r\nfirst\r\n🍎left.   right\r\nthird\r\nlast"
+    map = Gate12::LineDeltaRemapper.new(saved, live)
+    map.trivia?.should be_true
+    map.current_to_saved(3, 10).should eq({1, 7})
+    map.current_to_saved(3, 9).should be_nil
+    map.current_to_saved(3, 1).should be_nil
+    map.current_to_saved(0, 0).should be_nil
+    map.current_to_saved(5, 0).should eq({4, 0})
+    map.saved_to_current(gate12_range(1, 2, 7)).try(&.to_json).should eq(gate12_range(3, 2, 7).to_json)
+    map.saved_to_current(gate12_range(1, 7, 12)).try(&.to_json).should eq(gate12_range(3, 10, 15).to_json)
+    map.saved_to_current(gate12_range(1, 2, 12)).should be_nil
+    map.saved_to_current(LSP::Range.new(start: gate12_pos(2, 0), end: gate12_pos(4, 3))).should be_nil
+    map.segments.each do |s|
+      saved.to_slice[s.saved_bytes].should eq(live.to_slice[s.current_bytes])
+    end
+  end
+
+  it "keeps interior runs between multiple replacements without certifying the file" do
+    map = Gate12::LineDeltaRemapper.new("aa middle zz\nuntouched\nend", "🍎x middle other\nuntouched\nfinished")
+    map.trivia?.should be_false
+    map.current_to_saved(0, 4).should eq({0, 3})
+    map.current_to_saved(1, 0).should eq({1, 0})
+    map.saved_to_current(gate12_range(0, 0, 9)).should be_nil
+    map.saved_to_current(gate12_range(0, 3, 9)).try(&.to_json).should eq(gate12_range(0, 4, 10).to_json)
+  end
+
+  it "requires the token's spelling, mask and role to survive a round trip" do
+    map = Gate12::LineDeltaRemapper.new("x = 1", "   x = 1")
+    token = map.current.authored_token_at(0, 3).not_nil!
+    map.verified_token(0, 3, token).not_nil![2].text.should eq("x")
+    map.verified_token(0, 3, token.copy_with(role: Gate12::CursorRole::Read)).should be_nil
+    map.verified_token(0, 3, token.copy_with(text: "y")).should be_nil
+    comment = Gate12::LineDeltaRemapper.new("x", "# x")
+    comment.verified_target(gate12_range(0, 0, 1)).should be_nil
+  end
+end
+
+describe Gate12::DirtySnapshotReuse do
+  it "checks the ordered surface, including fields omitted by AST equality" do
+    {
+      {"def f; 1; end", "private def f; 1; end"},
+      {"def f(x : T) forall T; x; end", "def f(x : T) forall U; x; end"},
+      {"def f(a x = 1); x; end", "def f(b x = 1); x; end"},
+      {"def f(a = 1); a; end", "def f(a = 2); a; end"},
+      {"def f(a : Int32); a; end", "def f(a : String); a; end"},
+      {"class A < B; end", "class A < C; end"},
+      {"class A; include B; end", "class A; extend B; end"},
+      {"class A; @x : Int32; end", "class A; @x : String; end"},
+      {"class A; end; class B; end", "class B; end; class A; end"},
+      {"alias A = B", "alias A = C"},
+      {"lib L; fun f : Int32; end", "lib L; fun f : Int64; end"},
+      {"X = 9007199254740992", "X = 9007199254740993"},
+      { %(require "./a"), %(require "./b") },
+      {"macro x; 1; end", "macro x; 2; end"},
+      {"@[Foo(1)]\nclass A; end", "@[Foo(2)]\nclass A; end"},
+    }.each do |old, live|
+      gate12_compare(old, live).map.should be_nil, live
+    end
+  end
+
+  it "rejects escaping writes, specialization, yield, reflected line changes and macros" do
+    {
+      {"@x = 1", "@x = 2"},
+      {"@@x = 1", %(@@x = "hi")},
+      {"helper(1)", "helper(:sym)"},
+      {"helper(1)", "helper(256)"},
+      {"yield 1", "yield 2"},
+      {"with x yield 1", "with x yield 2"},
+      {"1", "LibC.read(out @x)"},
+      {"helper(pair[0])", "helper(pair[1])"},
+      {"1", "return 2 if false; 1"},
+      {"1", "{{ 1 }}"},
+      {"emit(1)", "emit(2)"},
+    }.each do |old, live|
+      gate12_compare("def f : Nil; #{old}; end", "def f : Nil; #{live}; end", Set{"emit"}).map.should be_nil, live
+    end
+    gate12_compare("def f; x = 1; x; end", %(def f; x = "s"; x; end)).map.should be_nil
+    default = "def f(x = __END_LINE__); x; end"
+    gate12_compare(default, "\n#{default}").map.should be_nil
+    {"__LINE__", "{{ 1 }}", "emit(1)"}.each do |expression|
+      source = "def f; #{expression}; end\n"
+      gate12_compare(source, "\n#{source}", Set{"emit"}).map.should be_nil, expression
+    end
+  end
+
+  it "admits only unchanged primitive exit shapes or dead straight-line locals" do
+    gate12_compare("def f : Nil; x = 1; x; end", %(def f : Nil; x = "s"; x; end)).local_edit.should be_true
+    { {"1", "2"}, {"1.25", "2.5"}, {"true", "false"}, {"'a'", "'b'"}, {":foo", ":bar"},
+     { %("log"), %("changed") }, { %(puts "log"), %(puts "changed") }, {"a = 123; a", "a = 456; a"},
+     {"tail", "unused = 3; tail"} }.each do |old, live|
+      proof = gate12_compare("def f; #{old}; end", "def f; #{live}; end")
+      proof.local_edit.should be_true, "#{live}: #{proof.reason}"
+    end
+  end
+end
+
+private class Gate12Workspace
+  PROVIDER = <<-'SRC'
+    class Queue
+    end
+    class ChildQueue < Queue
+    end
+
+    class Store
+      @cached = 1
+      @@shared = 2
+
+      # original documentation
+      def foo(flag)
+        flag ? (flag ? Queue.new : ChildQueue.new) : nil
+      end
+
+      def same_file(flag)
+        local_queue = foo(flag)
+        local_queue
+      end
+
+      def log : Nil
+        message = "initial"
+        copied = message
+        puts message
+      end
+
+      def varied : String | Int32
+        101
+      end
+
+      def pick
+        102
+      end
+
+      def cached
+        @cached
+      end
+
+      def shared
+        @@shared
+      end
+
+      def helper(x)
+        x
+      end
+
+      def invoke : Nil
+        helper(1)
+      end
+
+      def yielding
+        yield 1
+      end
+    end
+    SRC
+  CONSUMER = <<-'SRC'
+    require "./provider"
+    store = Store.new
+    sibling = store.foo(true)
+    puts sibling
+    store.same_file(false)
+    store.log
+    varied_result = store.varied
+    picked = store.pick
+    value = store.cached
+    shared = store.shared
+    store.invoke
+    store.yielding { |item| puts item }
+    SRC
+
+  getter server : LSP::Server
+  getter workspace : Marmennill::Workspace
+  getter provider : URI
+  getter main : URI
+  @version = 1
+
+  def initialize(@root : String, extra = "")
+    Dir.mkdir_p(File.join(@root, "src"))
+    File.write(File.join(@root, "shard.yml"), "name: example\ntargets:\n  example:\n    main: src/main.cr\n")
+    @provider = write("provider.cr", PROVIDER)
+    source = extra.empty? ? CONSUMER : CONSUMER + "\n" + extra
+    @main = write("main.cr", source)
+    @server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+    @server.gate12_links
+    @workspace = Marmennill::Workspace.new(@server, Marmennill::Utils.path_to_uri(@root))
+    open(@main, source)
+    open(@provider, PROVIDER)
+    @workspace.compile(@server, @main, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
+    @workspace.gate12_clean?(@main).should be_true
+  end
+
+  def write(file, source)
+    path = File.join(@root, "src", file)
+    File.write(path, source)
+    Marmennill::Utils.parse_file_uri(path)
+  end
+
+  def open(uri, text)
+    @workspace.open_document(LSP::DidOpenTextDocumentParams.new(text_document: LSP::TextDocumentItem.new(
+      uri: uri.to_s, language_id: "crystal", version: 1, text: text)))
+  end
+
+  def change(uri, source)
+    @version += 1
+    @workspace.update_document(@server, LSP::DidChangeTextDocumentParams.new(
+      text_document: LSP::VersionedTextDocumentIdentifier.new(uri: uri.to_s, version: @version),
+      content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: source)]))
+  end
+
+  def at(uri, fragment, name)
+    lines = @workspace.opened_documents[uri.to_s].contents.lines
+    row = lines.index!(&.includes?(fragment))
+    gate12_pos(row, Marmennill::PositionUtils.char_to_utf16_index(lines[row], lines[row].index!(name)))
+  end
+
+  def hover(uri, fragment, name)
+    @workspace.hover(@server, uri, at(uri, fragment, name)).not_nil!.contents.as(LSP::MarkupContent).value
+  end
+
+  def hints(uri)
+    @workspace.inlay_hints(uri, LSP::Range.new(start: gate12_pos(0, 0), end: gate12_pos(60, 0)))
+  end
+end
+
+private def with_gate12(extra = "", &)
+  Marmennill::EnvironmentConfig.run(preserve_cache_dir: true)
+  dir = File.tempname("marmennill-gate12-")
+  old = ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"]?
+  ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = File.join(dir, "cache")
+  app = Gate12Workspace.new(File.join(dir, "project"), extra)
+  yield app, app.workspace, app.main, app.provider
+ensure
+  app.try(&.workspace.shutdown)
+  ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = old
+  FileUtils.rm_rf(dir) if dir
+end
+
+describe "v6.6.0 read views" do
+  it "maps virtual types, same-file and cross-file targets, links and entire hint viewports" do
+    with_gate12 do |app, ws, main, provider|
+      baseline = app.hints(main)
+      baseline.should_not be_empty
+      local = app.hints(provider)
+      local.should_not be_empty
+      app.hover(main, "puts sibling", "sibling").should contain("Queue+ | Nil")
+      shifted = "# one\n# two\n\n" + Gate12Workspace::PROVIDER
+      app.change(provider, shifted)
+      ws.gate12_clean?(main).should be_false
+      view = ws.gate12_view(provider)
+      view.eligible?.should be_true, view.vetoes.to_s
+      cursor = app.at(provider, "local_queue =", "local_queue")
+      path = Marmennill::Utils.uri_to_path(provider)
+      map = view.maps[path]
+      token = map.current.authored_token_at(cursor.line, cursor.character)
+      view.hover(path, cursor, token).not_nil!.contents.as(LSP::MarkupContent).value.should contain("Queue+ | Nil")
+      view.hits.should eq(1)
+      app.hover(main, "puts sibling", "sibling").should contain("Queue+ | Nil")
+      app.hover(provider, "local_queue =", "local_queue").should contain("Queue+ | Nil")
+      app.hints(main).to_json.should eq(baseline.to_json)
+      local.each { |hint| hint.position.line += 3 }
+      app.hints(provider).to_json.should eq(local.to_json)
+      app.change(main, "\n" + Gate12Workspace::CONSUMER)
+      { {main, "store.foo"}, {provider, "= foo"} }.each do |uri, line|
+        origin = app.at(uri, line, "foo")
+        target = app.at(provider, "def foo", "foo")
+        locations = ws.definitions(app.server, uri, origin).as(Array(LSP::Location))
+        locations.map(&.uri).should eq([provider.to_s])
+        locations.first.range.start.to_json.should eq(target.to_json)
+        app.server.gate12_links(true)
+        link = ws.definitions(app.server, uri, origin).as(Array(LSP::LocationLink)).first
+        link.origin_selection_range.try(&.start.to_json).should eq(origin.to_json)
+        link.target_range.to_json.should eq(locations.first.range.to_json)
+        link.target_selection_range.to_json.should eq(link.target_range.to_json)
+        app.server.gate12_links
+      end
+      targets = ws.type_definitions(app.server, main, app.at(main, "puts sibling", "sibling"))
+      targets.map { |target| {target.uri, target.range.start.line} }.should eq([{provider.to_s, 3}])
+      app.change(provider, Gate12Workspace::PROVIDER.sub("  # original documentation\n", ""))
+      ws.gate12_view(main).eligible?.should be_true
+      app.hover(main, "puts sibling", "sibling").should contain("Queue+ | Nil")
+      ws.definitions(app.server, main, app.at(main, "store.foo", "foo")).as(Array(LSP::Location)).first.range.start.line.should eq(app.at(provider, "def foo", "foo").line)
+    end
+  end
+
+  it "retains sibling sites for local edits and falls back inside the edited method and for changed docs" do
+    with_gate12 do |app, ws, main, provider|
+      app.change(provider, Gate12Workspace::PROVIDER.sub("initial", "revised").sub("101", "202"))
+      view = ws.gate12_view(main)
+      view.eligible?.should be_true, view.vetoes.to_s
+      view.classification.should eq(:local)
+      pos = app.at(provider, "puts message", "message")
+      view.maps[Marmennill::Utils.uri_to_path(provider)].current_to_saved(pos).should be_nil
+      app.hover(provider, "puts message", "message").should contain("String")
+      hints = app.hints(provider)
+      hints.any? { |h| h.position.line == app.at(provider, "copied =", "copied").line && h.label == ": String" }.should be_true
+      hints.any? { |h| h.position.line == app.at(provider, "local_queue =", "local_queue").line && h.label.includes?("Queue") }.should be_true
+      app.hover(main, "puts sibling", "sibling").should contain("Queue+ | Nil")
+      app.hover(provider, "local_queue =", "local_queue").should contain("Queue+ | Nil")
+      app.change(provider, Gate12Workspace::PROVIDER.sub("original documentation", "updated documentation"))
+      doc_view = ws.gate12_view(main)
+      origin = app.at(main, "store.foo", "foo")
+      facts = Gate12::DocumentFacts.new(main.to_s, Gate12Workspace::CONSUMER)
+      doc_view.hover(Marmennill::Utils.uri_to_path(main), origin, facts.authored_token_at(origin.line, origin.character)).should be_nil
+      doc_view.reason.should eq(:documentation)
+      doc = app.hover(main, "store.foo", "foo")
+      doc.should_not contain("original documentation")
+      doc.should contain("updated documentation")
+      app.hover(main, "puts sibling", "sibling").should contain("Queue+ | Nil")
+    end
+  end
+
+  it "composes adverse edits by union, never authorizes broken syntax, and restores clean identity on undo" do
+    with_gate12 do |app, ws, main, provider|
+      app.hover(main, "varied_result", "varied_result").should contain("varied_result : Int32")
+      app.hover(main, "picked", "picked").should contain("picked : Int32")
+      {
+        {"101", %("changed"), "varied_result"},
+        {"102", %("x"), "picked"},
+        {"helper(1)", %(@cached = "str"), "value ="},
+        {"helper(1)", %(@@shared = "str"), "shared ="},
+        {"helper(1)", "helper(:sym)", "store.invoke"},
+        {"yield 1", %|yield "text"|, "store.yielding"},
+        {"def foo(flag)", "def foo(flag = true)", "store.foo"},
+        {"def foo(flag)", "def foo(", "store.foo"},
+      }.each do |old, replacement, fragment|
+        app.change(provider, Gate12Workspace::PROVIDER.sub(old, replacement))
+        ws.gate12_view(main).eligible?.should be_false, replacement
+        if fragment == "store.invoke"
+          point = app.at(provider, "    x", "x")
+          result = ws.hover(app.server, provider, point).try(&.contents.as(LSP::MarkupContent).value)
+          result.to_s.should_not contain("x : Int32\n")
+        elsif fragment.in?("value =", "shared =")
+          name = fragment.partition(' ').first
+          result = ws.hover(app.server, main, app.at(main, fragment, name)).try(&.contents.as(LSP::MarkupContent).value)
+          result.to_s.should_not contain("#{name} : Int32\n")
+        elsif fragment.in?("varied_result", "picked")
+          result = app.hover(main, fragment, fragment)
+          result.should_not contain("#{fragment} : Int32\n")
+          result.should contain("String")
+        end
+      end
+      app.change(main, "\n" + Gate12Workspace::CONSUMER)
+      ws.gate12_view(main).eligible?.should be_false
+      app.change(provider, Gate12Workspace::PROVIDER)
+      ws.gate12_view(main).eligible?.should be_true
+      app.change(main, Gate12Workspace::CONSUMER)
+      ws.gate12_clean?(main).should be_true
+      expect_raises(LSP::Exception, "expired") do
+        ws.gate12_mixed_read(main) { app.open(provider, Gate12Workspace::PROVIDER) }
+      end
+    end
+  end
+
+  it "rechecks the disk closure, manifest, macro environment and presence inputs on each read" do
+    extra = <<-'SRC'
+      {% if env("MARMENNILL_GATE12") || file_exists?(__DIR__ + "/switch.cr") %}
+        SWITCH = 1
+      {% end %}
+      SRC
+    original = ENV["MARMENNILL_GATE12"]?
+    ENV.delete("MARMENNILL_GATE12")
+    with_gate12(extra) do |app, ws, main, provider|
+      app.change(provider, "\n" + Gate12Workspace::PROVIDER)
+      ws.gate12_view(main).eligible?.should be_true
+      ENV["MARMENNILL_GATE12"] = "on"
+      ws.gate12_view(main).eligible?.should be_false
+      ENV.delete("MARMENNILL_GATE12")
+      switch = app.write("switch.cr", "true")
+      ws.gate12_view(main).eligible?.should be_false
+      File.delete(Marmennill::Utils.uri_to_path(switch))
+      ws.gate12_view(main).eligible?.should be_true
+      path = Marmennill::Utils.uri_to_path(provider)
+      time = File.info(path).modification_time
+      File.write(path, Gate12Workspace::PROVIDER.sub("101", "909"))
+      File.touch(path, time)
+      ws.gate12_view(main).reason.should eq(:disk)
+      File.write(path, Gate12Workspace::PROVIDER)
+      ws.gate12_view(main).eligible?.should be_true
+      app.open(switch, "true")
+      ws.gate12_view(main).reason.should eq(:macro_input)
+      File.write(File.join(ws.projects.first.root_path, "shard.lock"), "changed")
+      ws.gate12_view(main).reason.should eq(:inputs)
+    end
+  ensure
+    ENV["MARMENNILL_GATE12"] = original
+  end
+
+  it "retains source coverage in shadow mode and rejects a concurrent change even at the same version" do
+    old = ENV["MARMENNILL_DIRTY_REUSE"]?
+    with_gate12 do |app, ws, main, provider|
+      app.change(provider, "\n" + Gate12Workspace::PROVIDER)
+      ENV["MARMENNILL_DIRTY_REUSE"] = "shadow"
+      view = ws.gate12_view(main)
+      view.reason.should eq(:shadow)
+      view.maps.size.should eq(1)
+      view.eligible?.should be_false
+      app.hover(provider, "puts message", "message").should contain("String")
+      ENV["MARMENNILL_DIRTY_REUSE"] = "off"
+      ws.gate12_view(main).maps.should be_empty
+      expect_raises(LSP::Exception, "expired") do
+        ws.gate12_mixed_read(main) do
+          doc = ws.opened_documents[provider.to_s]
+          doc.update_contents([{Gate12Workspace::PROVIDER, nil}], version: doc.version?)
+          Fiber.yield
+        end
+      end
+    end
+  ensure
+    ENV["MARMENNILL_DIRTY_REUSE"] = old
+  end
+
+  it "does not reuse sites after read_file or reflected AST edits, while allowing unrelated backticks and non-line-sensitive macros" do
+    with_gate12(%(puts {{ read_file(__DIR__ + "/provider.cr") }})) do |app, ws, main, provider|
+      app.change(provider, "# changed\n" + Gate12Workspace::PROVIDER)
+      ws.gate12_view(main).reason.should eq(:opaque_macro)
+      app.hover(provider, "puts message", "message").should contain("String")
+    end
+
+    # Backtick version probes in live compiled sessions must not disable comment/shift reuse on files with getters.
+    backtick_extra = <<-SRC
+      BACKTICK_VER = {{ `printf "1.0"`.stringify }}
+      class Store
+        getter extra_tag : Int32 = 7
+      end
+      SRC
+    with_gate12(backtick_extra) do |app, ws, main, provider|
+      app.change(provider, "# shifted comment\n" + Gate12Workspace::PROVIDER)
+      ws.gate12_view(main).eligible?.should be_true
+      app.hover(main, "sibling = store.foo", "sibling").should contain("Queue+ | Nil")
+    end
+
+    # Cross-file m.body macro reflection vetoes body edits in the reflected file while permitting pure comment shifts.
+    reflect_extra = <<-'SRC'
+      class Store
+        macro finished
+          {% if m = @type.methods.find(&.name.==("log")) %}
+            def mirrored_log : Nil
+              {{ m.body }}
+            end
+          {% end %}
+        end
+      end
+      SRC
+    with_gate12(reflect_extra) do |app, ws, main, provider|
+      app.change(provider, "# comment only\n" + Gate12Workspace::PROVIDER)
+      ws.gate12_view(main).eligible?.should be_true
+      app.change(provider, Gate12Workspace::PROVIDER.sub(%("initial"), %("mutated")))
+      ws.gate12_view(main).reason.should eq(:opaque_macro)
+    end
+  end
+end
