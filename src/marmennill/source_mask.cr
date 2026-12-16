@@ -11,7 +11,11 @@ module Marmennill
     @heredoc_depth : Int32?
 
     def initialize(source : String)
-      scan(source)
+      scan(source.lines(chomp: false))
+    end
+
+    def initialize(lines : Array(String))
+      scan(lines)
     end
 
     def comment_or_string?(line : Int32, column : Int32) : Bool
@@ -29,8 +33,8 @@ module Marmennill
       @comment_starts[line]?
     end
 
-    private def scan(source : String)
-      source.lines(chomp: false).each_with_index do |line, line_index|
+    private def scan(lines)
+      lines.each_with_index do |line, line_index|
         if heredoc = @heredoc_terminators.first?
           if line.strip == heredoc[0]
             @heredoc_terminators.shift
@@ -41,7 +45,10 @@ module Marmennill
           next
         end
 
-        mask_line(line, line_index)
+        # Only a quote or a comment can start a masked span in ordinary
+        # code. Heredoc detection is independent of literal scanning.
+        mask_line(line, line_index) if line.includes?('#') || line.includes?('"') || line.includes?('\'')
+        next unless line.includes?("<<")
         line.scan(/<<[-~](?:'([A-Za-z_]\w*)'|([A-Za-z_]\w*))/) do |match|
           next if comment_or_string?(line_index, match.begin)
           @heredoc_terminators << {match[1]? || match[2], match[1]?.nil?}

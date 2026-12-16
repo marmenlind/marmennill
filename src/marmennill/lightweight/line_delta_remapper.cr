@@ -19,8 +19,12 @@ module Marmennill::Lightweight
       def initialize(@facts)
         @facts.lines.each_with_index do |line, row|
           @starts << @starts.last + line.bytesize
-          width = line.chomp.bytesize
-          unless line.ascii_only?
+          if line.ascii_only?
+            # Avoid allocating a chomped copy of each ordinary source line.
+            width = line.bytesize
+            width -= 1 if line.ends_with?('\n')
+            width -= 1 if width > 0 && line.byte_at(width - 1) == 13
+          else
             width = 0
             line.chomp.each_char do |char|
               width += 1

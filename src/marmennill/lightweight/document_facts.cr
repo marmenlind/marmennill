@@ -65,7 +65,7 @@ module Marmennill::Lightweight
     end
 
     def mask : SourceMask
-      @mask ||= SourceMask.new(@source)
+      @mask ||= SourceMask.new(@lines)
     end
 
     def self.token_char?(char : Char) : Bool
