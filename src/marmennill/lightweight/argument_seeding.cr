@@ -72,10 +72,7 @@ module Marmennill::Lightweight
         @inherited ||= other.inherited?
         @receivers.concat(other.receivers)
         @incomplete.concat(other.incomplete)
-        other.types.each do |name, added|
-          list = @types[name] ||= [] of String
-          added.each { |type_name| list << type_name unless list.includes?(type_name) }
-        end
+        @types.merge!(other.types) { |_, previous, added| previous | added }
         other.exact_map.each { |name, set| (@exact_map[name] ||= Set(String).new).concat(set) }
         other.virtual_map.each { |name, set| (@virtual_map[name] ||= Set(String).new).concat(set) }
         self
@@ -345,7 +342,7 @@ module Marmennill::Lightweight
 
       if top_level && (cache_key = definition.location.try { |loc| {@source, @filename, loc.line_number, loc.column_number} })
         if cached = @query.cached_untyped_arg_types(cache_key)
-          bind_untyped_arguments(cached)
+          bind_arguments(cached)
           return
         end
       end
@@ -368,17 +365,16 @@ module Marmennill::Lightweight
       if top_level && (summary_body = @query.completion_argument_hints(definition, @filename))
         parameters.each do |arg|
           next if @local_types.has_key?(arg.name) || seed.types.has_key?(arg.name)
-          next unless types = summary_body.arguments[arg.name]?
-          append_arg_types(seed.types, arg.name, types)
-          virtual = summary_body.virtual_arguments[arg.name]?
-          exact = types.reject { |type| virtual.try(&.includes?(TypeUtils.lookup_name(type))) }.to_set
-          seed.exact_map[arg.name] = exact unless exact.empty?
+          bind_body_argument(summary_body, arg.name) do |types, exact|
+            append_arg_types(seed.types, arg.name, types)
+            seed.exact_map[arg.name] = exact unless exact.empty?
+          end
         end
       end
 
       entry = argument_entry(seed, from_calls)
       @query.cache_untyped_arg_types(cache_key, entry) if top_level && cache_key
-      bind_untyped_arguments(entry)
+      bind_arguments(entry)
     end
 
     private def argument_entry(seed, from_calls)
@@ -434,18 +430,9 @@ module Marmennill::Lightweight
       seed.definition.free_vars.try(&.each { |name| bindings.delete(name) })
       return if bindings.empty? || bindings.values.any? { |type| !@query.bound_type?(type, @current_type_name) }
       return if body && !body.bindings.includes?(bindings)
-      @method_body = Summary::MethodBody.new.tap { |instance| instance.bindings << bindings }
-      @current_type_name = specialized
-      @result_self_type = receiver
+      bind_method(seed.definition, specialized, receiver, bindings)
       seed_declared_arg_types(seed.definition)
       specialized
-    end
-
-    private def bind_untyped_arguments(entry)
-      entry.types.each do |name, types|
-        mark_caller_witness_var(name) if entry.from_calls
-        set_local_types(name, types, entry.exact[name]?)
-      end
     end
 
     private def replay_argument_calls(ast, seed, search, source, filename, site : MethodSite?, *, external = false)
@@ -484,42 +471,6 @@ module Marmennill::Lightweight
           append_arg_types(seed.types, arg.name, resolve_type_names(restriction, contract.owner))
         end
       end
-    end
-
-    private def seed_declared_arg_types(definition : Crystal::Def, body : Summary::MethodBody? = nil)
-      definition.args.each_with_index do |arg, i|
-        seed_arg_restriction(arg) unless i == definition.splat_index
-      end
-      definition.block_arg.try { |arg| seed_arg_restriction(arg) }
-      definition.args.each do |arg|
-        next if arg.restriction
-        next unless default = arg.default_value
-        default_types = infer_types(default)
-        set_local_types(arg.name, default_types, exact_types(default)) unless default_types.empty?
-      end
-      if body
-        definition.args.each do |arg|
-          next unless types = body.arguments[arg.name]?
-          virtual = body.virtual_arguments[arg.name]?
-          exact = types.reject { |type| virtual.try(&.includes?(TypeUtils.lookup_name(type))) }.to_set
-          remove_exact_ancestors!(types, exact)
-          set_local_types(arg.name, types, exact)
-        end
-      end
-    end
-
-    private def seed_arg_restriction(arg : Crystal::Arg)
-      return unless restriction = arg.restriction
-      restriction_text = restriction.to_s
-      if restriction.is_a?(Crystal::ProcNotation)
-        parts = (restriction.inputs || [] of Crystal::ASTNode).map(&.to_s) + [restriction.output.try(&.to_s) || "Nil"]
-        restriction_text = "Proc(#{parts.join(", ")})"
-      end
-      resolved = body_type_names(restriction_text)
-      if resolved.empty? && restriction.is_a?(Crystal::ProcNotation)
-        resolved = resolve_type_names("Proc")
-      end
-      set_local_types(arg.name, resolved)
     end
 
     private def append_arg_types(types : Hash(String, Array(String)), name : String, added : Array(String))
@@ -639,14 +590,9 @@ module Marmennill::Lightweight
 
     private def verified_restrictions?(method : MethodInfo, call : Crystal::Call) : Bool
       return true if method.args.none?(&.restriction)
-      call.args.each_with_index do |arg, idx|
-        if restriction = method.argument_for(idx, nil).try(&.restriction)
-          return false unless verified_argument?(arg, restriction, method)
-        end
-      end
-      call.named_args.try &.each do |arg|
-        if restriction = method.argument_for(0, arg.name).try(&.restriction)
-          return false unless verified_argument?(arg.value, restriction, method)
+      method.each_actual(call) do |formal, actual|
+        if restriction = formal.try(&.restriction)
+          return false unless verified_argument?(actual, restriction, method)
         end
       end
       true
@@ -822,7 +768,7 @@ module Marmennill::Lightweight
         types = @query.backing_ivar_types(owner, field)
         next if types.empty?
         @instance_var_types[field] = types
-        bind_untyped_arguments(argument_entry(group, true))
+        bind_arguments(argument_entry(group, true))
         record_call_site_arguments(call, seed, site)
       end
     end
@@ -836,15 +782,11 @@ module Marmennill::Lightweight
       unseeded_args = nil.as(Set(String)?)
       initial = nil
       if definition = node.as?(Crystal::Def)
-        @current_def = definition
-        @current_type_name = definition_owner(definition, namespace)
-        @class_method_context = !!definition.receiver
+        bind_method(definition, definition_owner(definition, namespace))
         seed_indexed_ivar_types
         @method_body = body = @query.method_body(definition, @filename, @current_type_name)
         seed_declared_arg_types(definition, body)
-        if fields = body.try(&.instance_vars)
-          @instance_var_types.merge!(fields)
-        end
+        bind_body_fields(body)
         unless path.includes?(definition.object_id)
           if body && (call = forwarded_field_call(definition, scope, body))
             if path.size < MAX_WITNESS_DEPTH

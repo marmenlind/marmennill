@@ -246,7 +246,8 @@ module Marmennill::Lightweight
 
   class DirtySnapshotReuse
     record Proof, map : LineDeltaRemapper? = nil, reason : Symbol? = nil,
-      changed_docs : Set(String) = Set(String).new, local_edit : Bool = false
+      changed_docs : Set(String) = Set(String).new, local_edit : Bool = false,
+      seed : CompilerBodySeed::Alignment? = nil
 
     # Only the last live version per baseline is retained. Eviction and close
     # release both source trees, without retaining a compiler or publication.
@@ -300,6 +301,7 @@ module Marmennill::Lightweight
         return Proof.new(reason: :surface)
       end
       return Proof.new(reason: :line_sensitive) unless base.sensitive == live.sensitive
+      effects = false
       changed = [] of Tuple(Crystal::Def, Crystal::Def)
       docs = Set(String).new
       (base.docs.keys | live.docs.keys).each { |name| docs << name unless base.docs[name]? == live.docs[name]? }
@@ -309,13 +311,22 @@ module Marmennill::Lightweight
         old, current = body.declaration, other.declaration
         next if old.body == current.body
         if base.unsafe_bodies.includes?(i) || live.unsafe_bodies.includes?(i) || !LocalEffects.invariant?(old, current)
-          return Proof.new(reason: :effects)
+          effects = true
         end
         changed << {old, current}
       end
       map = LineDeltaRemapper.new(base.facts, live.facts, changed)
       return Proof.new(reason: :tokens) unless map.trivia?
-      Proof.new(map, changed_docs: docs, local_edit: !changed.empty?)
+      # A changed return or new call vetoes site reuse. An isolated body
+      # can still start from the same inputs, never from its old result.
+      if changed.size == 1
+        old, current = changed.first
+        if site = MethodSite.for(current, live.facts.uri)
+          candidate = CompilerBodySeed::Alignment.new(map, site, old, current)
+          seed = candidate if candidate.saved_site(site) == MethodSite.for(old, base.facts.uri)
+        end
+      end
+      Proof.new(effects ? nil : map, effects ? :effects : nil, docs, !changed.empty?, seed)
     end
   end
 
@@ -328,6 +339,7 @@ module Marmennill::Lightweight
     getter vetoes = Set(Symbol).new
     getter maps = {} of String => LineDeltaRemapper
     getter hits = 0
+    property seed_alignment : CompilerBodySeed::Alignment?
     property proof_us = 0_i64
     getter classification = :clean
     getter? dirty = false

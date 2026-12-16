@@ -212,23 +212,35 @@ module Crystal
   end
 
   class MethodBodyInstances
+    # Worker-only references. Return and field types can still converge after
+    # instantiate returns, so project these rows only at snapshot extraction.
+    record Variant, instance : Def, receiver : Type, scope : GenericInstanceType?, free_vars : Hash(String, TypeVar)?
+    getter variants : Array(Variant)? = [] of Variant
     getter arguments = {} of String => Set(Type?)
     getter receivers = Set(Type).new
     getter bindings = Set({GenericInstanceType?, Hash(String, TypeVar)?}).new
 
     def add(match : Match, instance : Def, receiver : Type)
+      context = match.context
+      owner = context.defining_type.instance_type.as?(GenericInstanceType)
+      free_vars = context.bound_free_vars
+      free_vars = nil if free_vars.try(&.empty?)
+      if (variants = @variants) && variants.none? { |row| row.instance.same?(instance) && row.receiver.same?(receiver) }
+        if variants.size == ::Marmennill::Lightweight::CompilerBodySeed::MAX_VARIANTS
+          # Never publish a truncated family as complete evidence.
+          @variants = nil
+        else
+          variants << Variant.new(instance, receiver, owner, free_vars.try(&.dup))
+        end
+      end
       match.def.args.each_with_index do |formal, i|
         next if formal.name.empty? || i == match.def.splat_index
         actual = instance.args[i]?
         actual = instance.args.find(&.name.==(formal.name)) unless actual.try(&.name) == formal.name
         (arguments[formal.name] ||= Set(Type?).new) << actual.try(&.type?)
       end
-      context = match.context
-      owner = context.defining_type.instance_type.as?(GenericInstanceType)
       if owner || match.def.free_vars
         receivers << receiver if owner && !receiver.metaclass? && !receiver.unbound?
-        free_vars = context.bound_free_vars
-        free_vars = nil if free_vars.try(&.empty?)
         if free_vars
           instance.snapshot_free_vars = free_vars.join(", ") { |key, value| "#{key}=#{value}" }
         end
@@ -247,7 +259,6 @@ module Crystal
         matches.each_with_index do |match, index|
           source = match.def
           next if source.new?
-          next if source.args.empty? && !source.free_vars && !match.context.defining_type.instance_type.is_a?(GenericInstanceType)
           next unless source.location.try(&.filename).is_a?(String)
           body = program.method_body_instances[source] ||= MethodBodyInstances.new
           body.add(match, instances[index], self_type || match.context.instantiated_type)

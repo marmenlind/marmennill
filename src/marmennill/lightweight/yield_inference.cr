@@ -43,25 +43,15 @@ module Marmennill::Lightweight
     end
 
     protected def evaluate_yield(definition : Crystal::Def, receiver : String, method : MethodInfo, active : Set(YieldSite), class_method : Bool, call : Crystal::Call, @yield_scopes : Array(String)?, &infer : Crystal::ASTNode -> Array(String)) : Array(Array(String))
-      @current_def = definition
-      @current_type_name = method.owner
+      bind_method(definition, method.owner, class_method: class_method)
       @yield_receiver = receiver
-      @class_method_context = class_method
       @active_yield_bodies = active
-      definition.args.each_with_index do |formal, i|
-        if definition.splat_index == i
-          @local_types[formal.name] = [] of String
-          next
+      bind_call_arguments(definition) do |formal|
+        if actual = call_arg_value(call, definition, formal)
+          infer.call(actual)
+        elsif default = formal.default_value
+          yield_value_types(default)
         end
-        positional = i < (definition.splat_index || definition.args.size) ? call.args[i]? : nil
-        actual = positional || call.named_args.try(&.find { |a| a.name == formal.external_name }).try(&.value)
-        @local_types[formal.name] = if actual
-                                      infer.call(actual)
-                                    elsif default = formal.default_value
-                                      yield_value_types(default)
-                                    else
-                                      [] of String
-                                    end
       end
 
       collected = [] of Array(String)

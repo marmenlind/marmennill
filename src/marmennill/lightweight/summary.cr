@@ -170,31 +170,49 @@ module Marmennill::Lightweight
 
     protected def read_method_bodies(program : Crystal::Program, extraction)
       fields_by_type = {} of Crystal::Type => FieldTypes
+      budget = CompilerBodySeed::MAX_BYTES
+      budget = 0 if ENV["MARMENNILL_BODY_SEED_WRITER"]? == "off"
       program.method_body_instances.each do |definition, instances|
         next unless site = MethodSite.for(definition)
-        body = @method_bodies[site] ||= MethodBody.new
-        instances.arguments.each do |name, types|
-          next if types.includes?(nil)
-          types.each { |type| body.add_argument(name, type.not_nil!, extraction) }
+        # Preserve the aggregate argument table for clean and library
+        # consumers. Pure zero-argument instances only need a seed row.
+        if !definition.args.empty? || !instances.bindings.empty?
+          body = @method_bodies[site] ||= MethodBody.new
+          aggregate_body(body, instances, definition, fields_by_type, extraction)
         end
-        instances.receivers.each do |receiver|
-          fields = fields_by_type[receiver] ||= concrete_fields(receiver, extraction)
-          body.fields << fields unless fields.empty? || body.fields.any?(&.same?(fields))
-        end
-        instances.bindings.each do |scope, free_vars|
-          mapping = {} of String => String
-          if scope && !scope.unbound?
-            scope.type_vars.each do |name, value|
-              mapping[name] = extraction.semantic(value.type) if value.is_a?(Crystal::Var) && value.type?
-            end
-          end
-          definition.free_vars.try &.each { |name| mapping.delete(name) }
-          free_vars.try &.each do |name, value|
-            mapping[name] = extraction.semantic(value) if value.is_a?(Crystal::Type) && !value.unbound?
-          end
-          body.bindings << mapping unless body.bindings.includes?(mapping)
+        if budget > 0 && (variants = instances.variants)
+          budget -= capture_family(site, definition, variants, extraction, fields_by_type, budget)
         end
       end
+    end
+
+    private def aggregate_body(body, instances, definition, fields_by_type, extraction)
+      instances.arguments.each do |name, types|
+        next if types.includes?(nil)
+        types.each { |type| body.add_argument(name, type.not_nil!, extraction) }
+      end
+      instances.receivers.each do |receiver|
+        fields = fields_by_type[receiver] ||= concrete_fields(receiver, extraction)
+        body.fields << fields unless fields.empty? || body.fields.any?(&.same?(fields))
+      end
+      instances.bindings.each do |scope, free_vars|
+        mapping = specialization_bindings(definition, scope, free_vars, extraction)
+        body.bindings << mapping unless body.bindings.includes?(mapping)
+      end
+    end
+
+    private def specialization_bindings(definition, scope, free_vars, extraction)
+      mapping = {} of String => String
+      if scope && !scope.unbound?
+        scope.type_vars.each do |name, value|
+          mapping[name] = extraction.semantic(value.type) if value.is_a?(Crystal::Var) && value.type?
+        end
+      end
+      definition.free_vars.try &.each { |name| mapping.delete(name) }
+      free_vars.try &.each do |name, value|
+        mapping[name] = extraction.semantic(value) if value.is_a?(Crystal::Type) && !value.unbound?
+      end
+      mapping
     end
 
     private def concrete_fields(type : Crystal::Type, extraction) : FieldTypes
@@ -298,3 +316,5 @@ module Marmennill::Lightweight
     end
   end
 end
+
+require "./compiler_body_seed"

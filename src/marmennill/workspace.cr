@@ -1305,8 +1305,11 @@ class Marmennill::Workspace
   end
 
   private def request_query(document, state, completion_source = nil, *, parsed_ast = nil, cache = true)
-    lightweight_query_for(document, completion_source, cache: cache, parsed_ast: parsed_ast,
+    query = lightweight_query_for(document, completion_source, cache: cache, parsed_ast: parsed_ast,
       project: state.project, snap: state.snapshot, external: state.external)
+    # Keep read-specific permissions out of shared query caches.
+    return query unless query && (seed = state.seed) && !completion_source
+    query.dup.tap { |copy| copy.seed_alignment = seed }
   end
 
   private def body_filename(uri, query, state)
@@ -1532,23 +1535,27 @@ class Marmennill::Workspace
                          end
 
     return if facts.mask.comment_or_string?(position.line, completion_context.analysis_column)
-    state = request_state(text_document)
-    compiled = state.sites.try(&.context(text_document.path, facts, position.line, completion_context))
-    if query = request_query(text_document, state, source != text_document.contents ? source : nil, parsed_ast: parsed_ast)
-      completion_items, reason = Marmennill::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query,
-        filename: body_filename(file_uri, query, state), ast: parsed_ast, compiled: compiled, document_path: text_document.path)
-      if completion_items
-        # A resolved completion can legitimately contain zero matches.
-        LSP::Log.info { "[completion] lightweight hit: #{text_document.path}:#{position.line}:#{position.character} items=#{completion_items.size}" }
-        return build_completion_list(completion_items)
+    with_read_view(file_uri, :completion) do |document, state, _|
+      next unless document.same?(text_document) && facts.source.same?(document.contents)
+      compiled = state.sites.try(&.context(text_document.path, facts, position.line, completion_context))
+      if query = request_query(text_document, state, source != text_document.contents ? source : nil, parsed_ast: parsed_ast)
+        completion_items, reason = Marmennill::Lightweight::Completion.complete_and_reason(source, position.line, completion_context, query,
+          filename: body_filename(file_uri, query, state), ast: parsed_ast, compiled: compiled, document_path: text_document.path)
+        if completion_items
+          # A resolved completion can legitimately contain zero matches.
+          LSP::Log.info { "[completion] lightweight hit: #{text_document.path}:#{position.line}:#{position.character} items=#{completion_items.size}" }
+          next build_completion_list(completion_items)
+        end
+
+        LSP::Log.info { "[completion] lightweight miss: #{text_document.path}:#{position.line}:#{position.character} reason=#{reason}" }
+      else
+        LSP::Log.info { "[completion] lightweight miss: #{text_document.path}:#{position.line}:#{position.character} reason=no lightweight query" }
       end
 
-      LSP::Log.info { "[completion] lightweight miss: #{text_document.path}:#{position.line}:#{position.character} reason=#{reason}" }
-    else
-      LSP::Log.info { "[completion] lightweight miss: #{text_document.path}:#{position.line}:#{position.character} reason=no lightweight query" }
+      nil
     end
-
-    nil
+  rescue error : LSP::Exception
+    raise error
   rescue
     nil
   end

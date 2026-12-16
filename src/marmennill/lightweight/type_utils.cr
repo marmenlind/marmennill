@@ -50,6 +50,14 @@ module Marmennill::Lightweight::TypeUtils
     parts.empty? ? [normalized] : parts
   end
 
+  # Normalize results only after evaluating each viable specialization.
+  def join_results(types : Array(String)) : Array(String)
+    result = types.uniq
+    result.reject!(&.==("NoReturn")) if result.size > 1
+    result << "Nil" if result.size > 1 && result.delete("Nil")
+    result
+  end
+
   def lookup_name(name : String) : String
     return "#{name.rchop("+.class")}.class" if name.ends_with?("+.class")
     name.rchop('+')

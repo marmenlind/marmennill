@@ -39,7 +39,7 @@ class Marmennill::Workspace
     end
   end
 
-  # Used only by the four read operations. Other features require the entire
+  # Used only by read operations. Other features require the entire
   # original generation and never receive a projected site or an old graph.
   private def certify_read(view, project, snap, changes)
     if changes.empty?
@@ -67,13 +67,16 @@ class Marmennill::Workspace
       end
       line_reflected = fingerprint ? fingerprint.macro_line_files.includes?(doc.path) : true
       proof = @dirty_reuse.classify(snap, doc, stamp, verified_macros: !line_reflected)
-      if fingerprint && (map = proof.map)
+      if fingerprint && (map = proof.map || proof.seed.try(&.map))
         if (proof.local_edit && fingerprint.macro_body_files.includes?(doc.path)) ||
            (!proof.changed_docs.empty? && fingerprint.macro_doc_files.includes?(doc.path)) ||
            (line_reflected && !map.zero_shift?)
           view.veto(:opaque_macro)
           next unless mode == "shadow"
         end
+      end
+      if changes.size == 1 && view.vetoes.empty? && mode != "shadow" && ENV["MARMENNILL_BODY_SEED_READER"]? != "off"
+        view.seed_alignment = proof.seed
       end
       view.include_proof(doc.path, proof)
     end
@@ -86,7 +89,7 @@ class Marmennill::Workspace
   # either sites or shared queries. A closed provider may change without a
   # notification (even with identical size and mtime).
   private record RequestState, project : Project?, snapshot : Lightweight::ProjectSnapshot?,
-    compiled : Bool, external : Hash(String, String) do
+    compiled : Bool, external : Hash(String, String), seed : Lightweight::CompilerBodySeed::Alignment? do
     def sites
       snapshot.try(&.compiled_sites) if compiled
     end
@@ -141,6 +144,6 @@ class Marmennill::Workspace
     if macro_change || (!valid && project && snap && (!project.macro_inputs_match?(snap) || snap.changed_inputs(nil, macro_only: true)))
       snap = nil
     end
-    RequestState.new(project, snap, compiled, external)
+    RequestState.new(project, snap, compiled, external, view.try(&.seed_alignment))
   end
 end
