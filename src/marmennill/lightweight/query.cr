@@ -788,6 +788,8 @@ module Marmennill::Lightweight
       end
       methods.map do |method|
         next method unless method.return_type.nil?
+        # A declaration location alone cannot identify a forall specialization.
+        next method unless method.free_vars.empty?
         next method if method.location && @overlay.try(&.source_files.includes?(method.location.not_nil!.original_filename))
         next method if method.backing_ivar && type_overlaid?(method.owner)
         key = {method.name, method.class_method, method.yields, method.location, method.location ? 0 : method.args.size}

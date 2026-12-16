@@ -104,11 +104,16 @@ module Marmennill::Lightweight
     end
 
     private def visible_type?(type : TypeInfo) : Bool
+      return false if internal_type?(type.name)
       return false if type.private_type && type.location.try(&.original_filename) != @document_path
       parent = type.name.partition('(').first.rpartition("::").first
       return true if parent.empty?
       enclosing = @query.find_type(parent)
       !enclosing || visible_type?(enclosing)
+    end
+
+    private def internal_type?(name)
+      name.starts_with?('$') || name.includes?("::$")
     end
 
     private def internal?(name)
@@ -176,7 +181,8 @@ module Marmennill::Lightweight
           # The fixer may have appended a placeholder name after the `::`;
           # the user has not typed it, so match as if the fragment were empty.
           fragment = "" if fragment == "Placeholder"
-          receiver = Resolver.receiver_from_prefix(@context.analysis_prefix).rchop("::")
+          prefix = @context.analysis_prefix
+          receiver = prefix[-1]?.try(&.whitespace?) ? "" : Resolver.receiver_from_prefix(prefix).rchop("::")
           verified = @compiled.try(&.receivers.map(&.name).uniq)
           resolved = @query.resolve_type_name(receiver, namespace: caller) unless verified && !verified.empty?
           if verified && !verified.empty?
@@ -198,6 +204,7 @@ module Marmennill::Lightweight
           if resolved
             resolved_name = resolved
             @query.subtypes_for(resolved_name).each do |type_name|
+              next if internal_type?(type_name)
               short_name = type_name.split("::").last
               next unless short_name.starts_with?(fragment)
               next if seen.includes?(type_name)
@@ -217,6 +224,8 @@ module Marmennill::Lightweight
             end
             return items
           end
+          # Only a root :: can fall through to global names.
+          return items unless receiver.empty?
         end
 
         @query.all_types.each do |type|

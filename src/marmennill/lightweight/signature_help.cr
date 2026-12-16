@@ -92,7 +92,7 @@ module Marmennill::Lightweight
         end
         if actual_count >= slots.size
           preferred = query.applicable_methods(methods, methods.first.owner, call, require_signature: true) do |arg|
-            arg.is_a?(Crystal::Nop) ? [] of String : inference.infer_types(arg)
+            arg.is_a?(Crystal::Nop) ? [] of String : inference.argument_value_types(arg)
           end
         end
       end
@@ -102,7 +102,7 @@ module Marmennill::Lightweight
       end
       method = methods[active_signature]
       count = signatures[active_signature].parameters.not_nil!.size
-      active_parameter = parameter_index(method, slots).clamp(0, count - 1) if count > 0
+      active_parameter = parameter_index(method, slots).try(&.clamp(0, count - 1)) if count > 0
 
       LSP::SignatureHelp.new(
         signatures: signatures,
@@ -129,7 +129,7 @@ module Marmennill::Lightweight
     private def parameter_index(method, slots)
       args = method.args.reject { |arg| arg.splat && arg.name.empty? }
       if name = slots.last
-        return args.index { |arg| arg.keyword == name } || args.size
+        return args.index { |arg| arg.keyword == name }
       end
       positional = slots.count(nil) - 1
       if splat = args.index(&.splat)

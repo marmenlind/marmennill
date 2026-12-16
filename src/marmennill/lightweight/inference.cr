@@ -338,6 +338,9 @@ module Marmennill::Lightweight
           return if pending_calls_resolved?
         elsif node.is_a?(Crystal::OpAssign) || value.is_a?(Crystal::Assign)
           process_node(value, apply_cursor_bounds: apply_cursor_bounds)
+        elsif value.is_a?(Crystal::Call)
+          # An assigned call normally only contributes its return value.
+          bind_out_arguments(value)
         end
         exact = target.is_a?(Crystal::Var | Crystal::Path) ? exact_types(value) : nil
         if node.is_a?(Crystal::OpAssign) && node.op.in?("||", "&&")
@@ -745,7 +748,46 @@ module Marmennill::Lightweight
       end
     end
 
+    private def bind_out_arguments(call : Crystal::Call)
+      return unless call.args.any?(Crystal::Out) || call.named_args.try(&.any? { |arg| arg.value.is_a?(Crystal::Out) })
+
+      receivers, class_method = if object = call.obj
+                                  TypeUtils.dispatch_receiver(receiver_types(object), class_receiver?(object))
+                                else
+                                  self_types
+                                end
+      candidates = receivers.flat_map { |owner| @query.methods_named(owner, call.name, class_method: class_method) }
+      if !call.obj && (call.global? || candidates.empty?)
+        candidates = @query.top_level_methods.select(&.name.==(call.name))
+      end
+      return if candidates.empty?
+      methods = @query.applicable_methods(candidates, candidates.first.owner, call, require_signature: true) { |arg| argument_value_types(arg) }
+      return if methods.empty?
+      call.args.each_with_index do |arg, i|
+        bind_out_argument(arg.exp, call, methods, i, nil) if arg.is_a?(Crystal::Out)
+      end
+      call.named_args.try &.each do |arg|
+        if value = arg.value.as?(Crystal::Out)
+          bind_out_argument(value.exp, call, methods, 0, arg.name)
+        end
+      end
+    end
+
+    private def bind_out_argument(target, call, methods, index, name)
+      types = methods.map do |method|
+        restriction = method.argument_for(index, name).try(&.restriction) || return
+        element = restriction.ends_with?('*') ? restriction.rchop('*') : TypeUtils.generic_type_arguments(restriction, "Pointer", 1).try(&.first)
+        return unless element
+        if method.free_vars.includes?(element)
+          next infer_free_var_bindings(method, call, method.free_vars)[element]? || return
+        end
+        @query.resolve_type_name_deep(element, method.original_owner || method.owner, method.free_vars)
+      end
+      record_assignment_types(target, types.uniq)
+    end
+
     private def process_call(node : Crystal::Call, *, apply_cursor_bounds : Bool)
+      bind_out_arguments(node)
       if apply_cursor_bounds
         if (object = node.obj) && contains_cursor?(object)
           process_node(object, apply_cursor_bounds: true)
@@ -1021,7 +1063,7 @@ module Marmennill::Lightweight
       method.copy_with(return_type: result)
     end
 
-    private def argument_value_types(arg : Crystal::ASTNode) : Array(String)
+    def argument_value_types(arg : Crystal::ASTNode) : Array(String)
       types = infer_types(arg)
       class_receiver?(arg) ? types.map { |name| "#{name}.class" } : types
     end

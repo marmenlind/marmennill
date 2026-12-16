@@ -3,25 +3,52 @@ require "./broken_source_fixer"
 require "./source_mask"
 
 class Marmennill::RelativeRequires
-  def initialize(@opened_sources : Hash(String, String), @snapshot : Project::SourceIndex?)
+  def initialize(@opened_sources : Hash(String, String), @snapshot : Project::SourceIndex? = nil)
   end
 
   def indexes(root : String)
     disk = [@snapshot.try(&.index)].compact
     overlay = [] of Lightweight::Index
+    walk([root]) do |path, contents, requires|
+      if index = index_source(contents, path, requires)
+        (@opened_sources.has_key?(path) ? overlay : disk) << index
+      end
+    end
+    {merge(disk), merge(overlay)}
+  end
+
+  # Dirty snapshot files are explicit roots. Stop at every other compiled
+  # file so its semantic declarations remain authoritative.
+  def overlay(roots, compiled, *, flags, members, parsed_path, parsed_ast)
+    indexes = [] of Lightweight::Index
+    walk(roots, compiled) do |path, contents, requires|
+      ast = parsed_ast if path == parsed_path
+      index = index_source(contents, path, requires, flags, members, ast)
+      indexes << (index || Lightweight::Index.new.tap(&.source_files.add(path)))
+    end
+    merge(indexes)
+  end
+
+  private def walk(roots, compiled = nil, &)
     seen = Set(String).new
-    pending = [root]
+    pending = roots.reverse
     paths = RequirePaths.new(@opened_sources, Crystal::CrystalPath.new([] of String))
 
     while path = pending.pop?
+      next if seen.includes?(path)
       source = @opened_sources[path]?
       identity = begin
         File.realpath(path)
       rescue File::Error
         next unless source
-        path
+        File.expand_path(path)
       end
+      next if compiled.try(&.includes?(identity)) && !roots.includes?(path)
       next unless seen.add?(identity)
+      if !source && @opened_sources.has_key?(identity)
+        path = identity
+        source = @opened_sources[path]
+      end
       requires = source ? nil : @snapshot.try(&.requires[path]?)
       unless requires
         requires = [] of String
@@ -30,28 +57,30 @@ class Marmennill::RelativeRequires
         rescue File::Error
           next
         end
-        if index = index_source(contents, path, requires)
-          (source ? overlay : disk) << index
-        end
+        yield path, contents, requires
       end
 
-      dependencies = requires.select(&.starts_with?('.')).flat_map { |required| paths.find(required, path) }
-      dependencies.reverse_each { |candidate| pending << candidate }
+      requires.reverse_each do |required|
+        next unless required.starts_with?('.')
+        paths.find(required, path).reverse_each do |candidate|
+          next unless candidate.ends_with?(".cr")
+          next if compiled.try(&.includes?(candidate))
+          pending << candidate
+        end
+      end
     end
-
-    {merge(disk), merge(overlay)}
   end
 
   private def merge(indexes : Array(Lightweight::Index)) : Lightweight::Index?
     indexes.size <= 1 ? indexes.first? : Lightweight::Index.merge(indexes)
   end
 
-  private def index_source(source : String, path : String, requires : Array(String)) : Lightweight::Index?
-    if index = Lightweight::Index.from_source(source, path, requires)
+  private def index_source(source : String, path : String, requires : Array(String), flags = nil, members = nil, ast = nil) : Lightweight::Index?
+    if index = Lightweight::Index.from_source(source, path, requires, flags, members, ast: ast)
       return index
     end
     fixed = BrokenSourceFixer.fix(source)
-    if fixed != source && (index = Lightweight::Index.from_source(fixed, path, requires))
+    if fixed != source && (index = Lightweight::Index.from_source(fixed, path, requires, flags, members))
       return index
     end
     mask = SourceMask.new(source)

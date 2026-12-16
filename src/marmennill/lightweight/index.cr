@@ -825,6 +825,23 @@ module Marmennill::Lightweight
         type_info = (@types[type_name] ||= TypeInfo.new(type_name, TypeKind::Struct, node.doc, node.location, name_location))
         type_info.add_declaration(node.location, name_location)
         parent.subtypes << type_name unless parent.subtypes.includes?(type_name)
+        index_lib_body(node.body, type_info, type_name)
+      when Crystal::TypeDeclaration
+        return unless parent.kind.struct? && (field = node.var.as?(Crystal::Var))
+        type = node.declared_type.to_s
+        {false, true}.each do |writer|
+          parent.methods << MethodInfo.new(
+            name: writer ? "#{field.name}=" : field.name,
+            owner: namespace,
+            args: writer ? [ArgInfo.new("value", type)] : [] of ArgInfo,
+            return_type: type,
+            origin: :accessor,
+            doc: field.doc,
+            location: node.location,
+            name_location: field.location,
+            name_size: field.name.size,
+          )
+        end
       when Crystal::TypeDef
         type_name = qualify_type_name(node.name, namespace)
         type_info = (@types[type_name] ||= TypeInfo.new(type_name, TypeKind::Alias, node.doc, node.location, node.name_location || node.location))

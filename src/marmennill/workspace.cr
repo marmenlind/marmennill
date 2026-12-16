@@ -121,6 +121,7 @@ class Marmennill::Workspace
     owner.try(&.overlay_state.replace_file_facts(document.path, document.contents))
     invalidate_document_caches(raw_uri, uri, document) if previous || changed_dependency?(document, owner.try(&.snapshot))
     publish_document_diagnostics(server, raw_uri, document) if server
+  ensure
     emit_project_status
   end
 
@@ -870,7 +871,12 @@ class Marmennill::Workspace
     dropped = previous.reject { |key| diagnostics.has_key?(key) }.to_set
     dropped.each { |key| diagnostics.init_value(key) }
     diagnostics.each do |key, reports|
-      next if !project_compile && reports.empty? && key != focus && !previous.includes?(key)
+      if reports.empty? && key != focus && !previous.includes?(key)
+        next unless project_compile
+        # The compiler lists every require, including the entire prelude.
+        # Only send an external clear when this target had reports there.
+        next if project && !project.owns_path?(Utils.uri_to_path(key))
+      end
       next unless diagnostic_owned?(key, project)
       next if dispatch && !dropped.includes?(key) && !@diagnostic_store.snapshot_valid?(dispatch, dispatch.project_epoch, current_docs, key)
       uri = open_uris[key]? || key
@@ -936,25 +942,30 @@ class Marmennill::Workspace
     end
     version = document.version?
     token = document.open_token
-    dispatch = @documents_mutex.synchronize do
+    dispatch, overrides = @documents_mutex.synchronize do
       return unless @opened_documents[file_uri]?.same?(document) && document.version? == version && document.contents == contents
-      DiagnosticStore::DispatchSnapshot.new(project.try(&.epoch) || 0_u64, target, project.try(&.flags.dup) || [] of String,
+      snapshot = DiagnosticStore::DispatchSnapshot.new(project.try(&.epoch) || 0_u64, target, project.try(&.flags.dup) || [] of String,
         current_doc_versions_locked, supersede_overlay_locked(key))
+      {snapshot, standalone_overrides_locked(document)}
     end
     spawn do
       @scheduler.run(gen_id: dispatch.id, priority: :interactive, coalesce_key: "standalone:#{key}") do |cancel, client|
-        source = target == document.path ? contents : disk_source(target)
+        source = overrides[target]? || disk_source(target)
         next unless source
         request = WorkerProtocol::AnalyzeRequest.new(:standalone_overlay, project.try(&.root_path) || "", target, project.try(&.default_lib_path),
-          dispatch.flags, false, false, true, "", dispatch, {document.path => contents}, [{target, source}])
+          dispatch.flags, false, false, true, "", dispatch, overrides, [{target, source}])
         diagnostics = client.run(request, cancel: cancel).diagnostics
         @documents_mutex.synchronize do
           next if cancel.closed? || !diagnostics.completed? || @diagnostic_store.has_syntax?(key)
           next unless @opened_documents[file_uri]?.same?(document) && document.open_token == token &&
                       document.version? == version && document.contents == contents && !project_for_diagnostics(uri)
           next unless dispatch.flags == (project.try(&.flags) || [] of String) && dispatch.entry_point == (project.try(&.diagnostic_target(document.path)) || document.path)
-          affected = @diagnostic_store.clear_cross_overlays(key).to_set
           docs = current_doc_versions_locked
+          # A sibling may have been edited, saved, closed or reopened while
+          # this request was queued. Validate the entire input set atomically.
+          next unless overrides == standalone_overrides_locked(document)
+          next unless dispatch.doc_versions.all? { |name, captured| !captured.unsaved || docs[name]? == captured }
+          affected = @diagnostic_store.clear_cross_overlays(key).to_set
           diagnostics.each do |other, reports|
             next if other == key || reports.empty? || !diagnostic_owned?(other, project)
             next unless @diagnostic_store.snapshot_valid?(dispatch, dispatch.project_epoch, docs, other)
@@ -967,6 +978,14 @@ class Marmennill::Workspace
         end
       end
     end
+  end
+
+  private def standalone_overrides_locked(document)
+    overrides = {document.path => document.contents}
+    @opened_documents.each_value do |other|
+      overrides[other.path] = other.contents if other.path.ends_with?(".cr") && other.unsaved?
+    end
+    overrides
   end
 
   private def clear_cross_overlays_locked(server, key)
@@ -1268,22 +1287,22 @@ class Marmennill::Workspace
     if document.dirty? || completion_source || !snap.includes?(path) || external.has_key?(path)
       sources[path] = completion_source || document.contents
     end
-    indexes = sources.map do |file, contents|
-      if file == path && parsed_ast
-        Lightweight::Index.from_source(contents, file, members: edited, ast: parsed_ast) || Lightweight::Index.new.tap(&.source_files.add(file))
-      else
-        fixed_contents = (file == path && completion_source) ? contents : fix_source(contents)
-        Lightweight::Index.from_source(fixed_contents, file, members: edited) || Lightweight::Index.new.tap(&.source_files.add(file))
-      end
+    return if sources.empty?
+
+    opened_sources = open_buffer_sources.merge!(sources)
+    RelativeRequires.new(opened_sources).overlay(sources.keys, snap, flags: project.require_graph.flags,
+      members: edited, parsed_path: path, parsed_ast: parsed_ast)
+  end
+
+  private def open_buffer_sources
+    @documents_mutex.synchronize do
+      @opened_documents.values.to_h { |opened| {File.expand_path(opened.path), opened.contents} }
     end
-    indexes.size <= 1 ? indexes.first? : Lightweight::Index.merge(indexes)
   end
 
   private def relative_require_indexes(document : TextDocument, completion_source : String?, snapshot : Project::SourceIndex?)
     root = File.expand_path(document.path)
-    opened_sources = @documents_mutex.synchronize do
-      @opened_documents.values.to_h { |opened| {File.expand_path(opened.path), opened.contents} }
-    end
+    opened_sources = open_buffer_sources
     opened_sources[root] = completion_source || document.contents
     RelativeRequires.new(opened_sources, snapshot).indexes(root)
   end
@@ -1609,12 +1628,10 @@ class Marmennill::Workspace
 
   def document_symbols(server : LSP::Server, file_uri : URI)
     @opened_documents[file_uri.to_s]?.try { |text_document|
-      parser = Crystal::Parser.new(fix_source(text_document.contents))
-      parser.filename = text_document.path
-      parser.wants_doc = false
-
+      _, ast = fix_source_with_ast(text_document.contents, filename: text_document.path)
+      return unless ast
       Analysis::DocumentSymbolsVisitor.new(text_document.contents.lines).tap { |visitor|
-        parser.parse.accept(visitor)
+        ast.accept(visitor)
       }.symbols
     }
   end

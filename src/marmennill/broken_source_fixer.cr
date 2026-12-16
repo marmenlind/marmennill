@@ -95,6 +95,14 @@ class Marmennill::BrokenSourceFixer
     delimiter_fixed = balance_delimiters(fixed)
     return delimiter_fixed if parses?(delimiter_fixed)
 
+    # A stray closer cannot be repaired by appending more delimiters.
+    # Discard only the parser-reported statement, and only if the rest
+    # parses. Keep the original line numbers for symbol locations.
+    if (line = lines[error_line]?) && !line.blank? &&
+       (line.matches?(/[)\]}]/) || error_line == lines.size - 1)
+      try_line_replacement(lines, error_line, " " * line.size).try { |recovered| return recovered }
+    end
+
     lines.join("\n")
   end
 

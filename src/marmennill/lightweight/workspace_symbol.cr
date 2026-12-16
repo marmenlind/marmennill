@@ -2,6 +2,7 @@ require "lsp/server"
 require "uri"
 require "compiler/crystal/syntax"
 require "../utils"
+require "../broken_source_fixer"
 require "./index"
 
 module Marmennill::Lightweight
@@ -34,7 +35,12 @@ module Marmennill::Lightweight
       def index(root, path, source, digest = Digest::SHA256.hexdigest(source))
         cached = @lock.synchronize { @entries[path]? }
         return cached[1] if cached && cached[0] == digest
-        rows = if index = Index.from_source(source, path)
+        index = Index.from_source(source, path)
+        unless index
+          fixed = BrokenSourceFixer.fix(source)
+          index = Index.from_source(fixed, path) if fixed != source
+        end
+        rows = if index
                  WorkspaceSymbol.new(index, root, "", {path => source}).symbols
                else
                  [] of LSP::SymbolInformation

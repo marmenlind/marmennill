@@ -760,6 +760,12 @@ module Marmennill::Lightweight
               @field_location = loc
               return false
             end
+            if path && owner
+              @namespace_stack.push(owner)
+              node.block.try(&.accept(self))
+              @namespace_stack.pop
+              return false
+            end
           end
         when Crystal::ClassDef, Crystal::ModuleDef
           parent_ns = @namespace_stack.last?.try { |p| TypeUtils.lexical_namespace(p) }
@@ -800,6 +806,7 @@ module Marmennill::Lightweight
       end
 
       private def qualify(name : String) : String
+        return name.lchop("::") if name.starts_with?("::")
         p = @namespace_stack.last?.try { |ns| TypeUtils.lexical_namespace(ns) }
         p ? "#{p}::#{name}" : name
       end
