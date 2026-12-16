@@ -2,7 +2,7 @@ require "compiler/crystal/syntax"
 require "./type_utils"
 require "./type_evidence"
 require "./yield_body"
-require "./macro_source"
+require "./snapshot_extraction"
 require "./source_accessors"
 require "./member_sources"
 require "./snapshot_deferred"
@@ -89,7 +89,7 @@ module Marmennill::Lightweight
     owner.try(&.defs).try(&.[name]?).try(&.find { |item| item.def.location == location && item.def.name_location }).try(&.def)
   end
 
-  def self.method_name_origin(definition : Crystal::Def | Crystal::Macro) : {Crystal::Location?, Int32, MethodOrigin}
+  def self.method_name_origin(definition : Crystal::Def | Crystal::Macro, extraction : SnapshotExtraction? = nil) : {Crystal::Location?, Int32, MethodOrigin}
     if definition.is_a?(Crystal::Def) && !definition.name_location && (original = authored_def(definition))
       definition = original
     end
@@ -97,12 +97,15 @@ module Marmennill::Lightweight
     name = definition.name
     if location && (file = location.filename.as?(Crystal::VirtualFile)) && (origin = location.expanded_location)
       if loop = file.macro.body.as?(Crystal::MacroFor)
-        if source_origin = MacroSource.method_name_origin(loop, name.to_s)
+        source_origin = extraction ? extraction.macro_origin(loop, name) : MacroSource.method_name_origin(loop, name)
+        if source_origin
           return {source_origin, name.size, MethodOrigin::Definition}
         end
       end
       macro_def = file.macro
-      if stdlib_source?(macro_def.location.try(&.original_filename), "object/properties.cr")
+      filename = macro_def.location.try(&.original_filename)
+      property_macro = extraction ? extraction.property_macro?(filename) : stdlib_source?(filename, "object/properties.cr")
+      if property_macro
         field = name.rchop('=').rchop('?')
         expansion = file
         loop do
@@ -560,43 +563,6 @@ module Marmennill::Lightweight
     def add_macro_source(name : String, file : String?) : Nil
       sources = @macro_sources ||= {} of String => Set(String?)
       (sources[name] ||= Set(String?).new) << file
-    end
-
-    protected def index_macro_sources(type : Crystal::Type, *, top_level = false)
-      type.macros.try &.each_value do |definitions|
-        definitions.each do |definition|
-          add_macro_source(definition.name, definition.location.try(&.original_filename))
-          if top_level && definition.visibility.public?
-            @top_level_methods << method_info_for(definition, owner: "::", is_macro: true)
-          end
-        end
-      end
-    end
-
-    def self.from_program(program : Crystal::Program, *, prepare_lookups : Bool = true) : self
-      new.tap do |index|
-        index.compiled_files = program.requires.dup
-        program.file_overrides.try &.each { |file, source| index.declaration_lines(file, source) }
-        index.index_macro_sources(program.metaclass, top_level: true)
-        program.file_modules.each_value { |file| index.index_macro_sources(file.metaclass) }
-        program.types.each_value do |type|
-          index.index_type(type)
-        end
-
-        if defs = program.defs
-          defs.each_value do |items|
-            items.each do |item|
-              index.top_level_methods << index.method_info_for(item.def, owner: "::")
-            end
-          end
-        end
-        # These lines are extraction scratch space, never published source scopes.
-        index.clear_declaration_lines
-        if prepare_lookups
-          index.prepare_lookup_tables
-          index.prepare_method_lookup
-        end
-      end
     end
 
     def self.from_source(source : String, filename : String? = nil, requires : Array(String)? = nil, flags : Set(String)? = nil, members : MemberSources? = nil, *, ast : Crystal::ASTNode? = nil) : self?
@@ -1505,119 +1471,6 @@ module Marmennill::Lightweight
       "#{namespace}::#{name}"
     end
 
-    protected def index_type(type : Crystal::NamedType)
-      type_name = type.to_s
-      type_info = (@types[type_name] ||= TypeInfo.new(type_name, kind_for(type), type.doc))
-      type_info.private_type ||= type.private?
-      type.locations.try &.each do |location|
-        source = Lightweight.source_location(location)
-        type_info.add_declaration(source, declared_name_location(source, type_name))
-      end
-
-      if defs = type.defs
-        defs.each_value do |items|
-          items.each do |item|
-            info = method_info_for(item.def, owner: type_name)
-            if type.is_a?(Crystal::EnumType) && info.return_type.nil? && info.args.empty? &&
-               (predicate = item.def.body.as?(Crystal::Call)) && predicate.name.in?("==", "includes?") &&
-               predicate.obj.as?(Crystal::Var).try(&.name) == "self" &&
-               (member = predicate.args.first?.as?(Crystal::Path)) && member.location == item.def.location &&
-               info.name == "#{member.to_s.underscore}?"
-              info = info.copy_with(return_type: "Bool")
-            end
-            type_info.methods << info
-            # `delegate` macro-expanded defs are passthroughs
-            # (`def shift(*args, **kwargs); @array.shift(*args, **kwargs); end`)
-            # carrying no return type: record them as delegates so the
-            # query resolves the target's typed methods instead.
-            if type_info.delegates[item.def.name.to_s]?.nil?
-              if target = delegate_passthrough_target(item.def)
-                type_info.delegates[item.def.name.to_s] = target
-              end
-            end
-          end
-        end
-      end
-
-      if type.is_a?(Crystal::ModuleType)
-        if macros = type.macros
-          macros.each_value do |items|
-            items.each do |macro_def|
-              type_info.methods << method_info_for(macro_def, owner: type_name, is_macro: true)
-            end
-          end
-        end
-      end
-
-      if metaclass = type.metaclass
-        index_macro_sources(metaclass)
-        metaclass.macros.try &.each_value do |definitions|
-          definitions.each do |definition|
-            type_info.methods << method_info_for(definition, owner: type_name, class_method: true, is_macro: true)
-          end
-        end
-        metaclass.parents.try &.each do |parent|
-          type_info.extended_modules << parent.to_s if parent.module?
-        end
-        if defs = metaclass.defs
-          defs.each_value do |items|
-            items.each do |item|
-              type_info.methods << method_info_for(item.def, owner: type_name, class_method: true)
-            end
-          end
-        end
-      end
-
-      type_info.superclass = type.superclass.try(&.to_s)
-      type_info.abstract_type = true if type.is_a?(Crystal::ClassType) && type.abstract?
-      type.parents.try &.each do |parent_type|
-        parent_name = parent_type.to_s
-        # Crystal prints the tuple's Indexable(Union(*T)) as Indexable(*T).
-        # Preserve its single element type when specializing a mixed tuple.
-        if type.is_a?(Crystal::TupleType) && parent_name == "Indexable(*T)"
-          parent_name = "Indexable(Union(*T))"
-        end
-        next if parent_name == type_info.superclass
-        type_info.parent_types << parent_name unless type_info.parent_types.includes?(parent_name)
-      end
-      if (parent = type_info.superclass) && !parent.includes?('(')
-        type.each_namespace do |scope|
-          if scope.types?.try(&.has_key?(parent.partition("::").first))
-            type_info.superclass = "::#{parent}"
-            break
-          end
-        end
-      end
-
-      # An alias (`alias Mutex = Sync::Mutex`) carries no defs of its own:
-      # method lookups resolve through the aliased type, so record it as the
-      # single parent for the hierarchy walk.
-      if type.is_a?(Crystal::AliasType)
-        if aliased = type.remove_alias
-          aliased_name = TypeUtils.semantic_type_name(aliased)
-          type_info.parent_types << aliased_name unless type_info.parent_types.includes?(aliased_name)
-        end
-      end
-
-      if nested_types = type.types?
-        nested_types.each_value do |nested_type|
-          type_info.subtypes << nested_type.to_s unless type_info.subtypes.includes?(nested_type.to_s)
-          index_type(nested_type)
-        end
-      end
-
-      # A constant (`LSP::Log = ::Log.for(self)`) holds an instance of its
-      # value's type: record that type as the single parent so the resolver
-      # resolves `LSP::Log.info` through the value type's instance methods
-      # instead of the class-method view on the empty shell.
-      if type.is_a?(Crystal::Const)
-        index_constant_factory(type_info, type.value)
-        if value_type_name = type.value.try(&.type?).try(&.to_s) || type.value.try { |value| constant_value_type_name(value) }
-          type_info.parent_types << value_type_name unless type_info.parent_types.includes?(value_type_name)
-        end
-      end
-    end
-
     protected def declaration_lines(file, source)
       @declaration_source_lines[file] = source.lines
     end
@@ -1671,7 +1524,7 @@ module Marmennill::Lightweight
       end
     end
 
-    protected def method_info_for(definition : Crystal::Def | Crystal::Macro, *, owner : String, class_method = false, is_macro = false, visibility = definition.visibility)
+    protected def method_info_for(definition : Crystal::Def | Crystal::Macro, *, owner : String, class_method = false, is_macro = false, visibility = definition.visibility, extraction : SnapshotExtraction? = nil)
       args = Index.arguments_for(definition)
 
       double_splat = definition.double_splat.try { |arg| arg_info_for(arg) }
@@ -1708,7 +1561,7 @@ module Marmennill::Lightweight
       free_vars = definition.responds_to?(:free_vars) ? (definition.free_vars || [] of String).map(&.to_s) : [] of String
       block_restriction = block_arg.try(&.restriction)
 
-      name_location, name_size, origin = Lightweight.method_name_origin(definition)
+      name_location, name_size, origin = Lightweight.method_name_origin(definition, extraction)
       block_result = if yields && !return_type && definition.is_a?(Crystal::Def) && !definition.uses_block_arg?
                        block_result_for(definition.body)
                      else

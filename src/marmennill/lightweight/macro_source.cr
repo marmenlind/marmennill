@@ -75,16 +75,24 @@ module Marmennill::Lightweight
     end
 
     def self.method_name_origin(loop : Crystal::MacroFor, name : String) : Crystal::Location?
-      return unless variable = loop.vars.first?
-      words = loop.exp.as?(Crystal::ArrayLiteral).try(&.elements.compact_map { |element| element.as?(Crystal::StringLiteral).try(&.value) })
-      return unless words
+      each_method_origin(loop) do |definition|
+        return definition.name_location if definition.name == name
+      end
+      nil
+    end
 
-      words.each do |word|
-        source = new(loop.body, variable.name, word)
+    def self.each_method_origin(loop : Crystal::MacroFor, &) : Nil
+      return unless variable = loop.vars.first?
+      return unless words = loop.exp.as?(Crystal::ArrayLiteral)
+
+      words.elements.each do |word|
+        next unless word.is_a?(Crystal::StringLiteral)
+        source = new(loop.body, variable.name, word.value)
         ast = source.parse
         nodes = ast.is_a?(Crystal::Expressions) ? ast.expressions : {ast}
-        if definition = nodes.compact_map { |node| node.is_a?(Crystal::VisibilityModifier) ? node.exp.as?(Crystal::Def) : node.as?(Crystal::Def) }.find { |item| item.name == name }
-          return definition.name_location
+        nodes.each do |node|
+          member = node.is_a?(Crystal::VisibilityModifier) ? node.exp : node
+          yield member if member.is_a?(Crystal::Def)
         end
       end
     rescue Crystal::SyntaxException

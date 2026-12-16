@@ -93,22 +93,22 @@ module Marmennill::Lightweight
       getter fields = [] of FieldTypes
       getter bindings = [] of Hash(String, String)
 
-      def add_argument(name : String, type : Crystal::Type)
+      def add_argument(name : String, type : Crystal::Type, extraction : SnapshotExtraction = SnapshotExtraction.new)
         types = arguments[name] ||= [] of String
-        TypeUtils.expand_type_names(TypeUtils.semantic_type_name(type)).each do |raw|
+        TypeUtils.expand_type_names(extraction.semantic(type)).each do |raw|
           value = raw.lchop("::")
           types << value unless types.includes?(value)
         end
         if type.is_a?(Crystal::UnionType)
-          type.union_types.each { |member| record_virtual_argument(name, member) }
+          type.union_types.each { |member| record_virtual_argument(name, member, extraction) }
         else
-          record_virtual_argument(name, type)
+          record_virtual_argument(name, type, extraction)
         end
       end
 
-      private def record_virtual_argument(name, type)
+      private def record_virtual_argument(name, type, extraction)
         if type.virtual? || type.virtual_metaclass? || type.module?
-          (virtual_arguments[name] ||= Set(String).new) << type.devirtualize.to_s.lchop("::")
+          (virtual_arguments[name] ||= Set(String).new) << extraction.display(type.devirtualize).lchop("::")
         end
       end
 
@@ -127,12 +127,12 @@ module Marmennill::Lightweight
       @cached_bodies.try(&.[site]?).try(&.get) || @method_bodies[site]?
     end
 
-    def self.from_result(result : Crystal::Compiler::Result, *, prepare_lookups : Bool = true) : self
+    def self.from_result(result : Crystal::Compiler::Result, *, prepare_lookups : Bool = true, extraction : SnapshotExtraction = SnapshotExtraction.new) : self
       new.tap do |summary|
         visited = Set(Crystal::Type).new.compare_by_identity
         method_index = {} of {String, String} => Array(Int32)
-        summary.process_type(result.program, visited, method_index)
-        summary.read_method_bodies(result.program)
+        summary.process_type(result.program, visited, method_index, extraction)
+        summary.read_method_bodies(result.program, extraction)
         if prepare_lookups
           summary.prepare_lookup_tables
           summary.types.each_value(&.prepare_method_lookup)
@@ -144,92 +144,94 @@ module Marmennill::Lightweight
       @cached_types.try(&.[name]?).try(&.get) || @types[name]?
     end
 
-    protected def process_type(type : Crystal::Type, visited, method_index)
+    protected def process_type(type : Crystal::Type, visited, method_index, extraction)
       # The type graph can contain cycles (metaclasses, generic
       # instantiations): never process the same type twice.
       return unless visited.add?(type)
       if type.is_a?(Crystal::NamedType) || type.is_a?(Crystal::Program) || type.is_a?(Crystal::FileModule)
         type.types?.try &.each_value do |inner_type|
-          process_type(inner_type, visited, method_index)
+          process_type(inner_type, visited, method_index, extraction)
         end
       end
 
       if type.is_a?(Crystal::GenericType)
         type.each_instantiated_type do |instance|
-          process_type(instance, visited, method_index)
+          process_type(instance, visited, method_index, extraction)
         end
       end
 
-      summarize_type(type)
-      process_type(type.metaclass, visited, method_index) if type.metaclass != type
+      summarize_type(type, extraction)
+      process_type(type.metaclass, visited, method_index, extraction) if type.metaclass != type
 
       if type.is_a?(Crystal::DefInstanceContainer)
-        type.def_instances.each_value { |typed_def| summarize_typed_def(type, typed_def, method_index) }
+        type.def_instances.each_value { |typed_def| summarize_typed_def(type, typed_def, method_index, extraction) }
       end
     end
 
-    protected def read_method_bodies(program : Crystal::Program)
+    protected def read_method_bodies(program : Crystal::Program, extraction)
       fields_by_type = {} of Crystal::Type => FieldTypes
       program.method_body_instances.each do |definition, instances|
         next unless site = MethodSite.for(definition)
         body = @method_bodies[site] ||= MethodBody.new
         instances.arguments.each do |name, types|
           next if types.includes?(nil)
-          types.each { |type| body.add_argument(name, type.not_nil!) }
+          types.each { |type| body.add_argument(name, type.not_nil!, extraction) }
         end
         instances.receivers.each do |receiver|
-          fields = fields_by_type[receiver] ||= concrete_fields(receiver)
+          fields = fields_by_type[receiver] ||= concrete_fields(receiver, extraction)
           body.fields << fields unless fields.empty? || body.fields.any?(&.same?(fields))
         end
         instances.bindings.each do |scope, free_vars|
           mapping = {} of String => String
           if scope && !scope.unbound?
             scope.type_vars.each do |name, value|
-              mapping[name] = TypeUtils.semantic_type_name(value.type) if value.is_a?(Crystal::Var) && value.type?
+              mapping[name] = extraction.semantic(value.type) if value.is_a?(Crystal::Var) && value.type?
             end
           end
           definition.free_vars.try &.each { |name| mapping.delete(name) }
           free_vars.try &.each do |name, value|
-            mapping[name] = TypeUtils.semantic_type_name(value) if value.is_a?(Crystal::Type) && !value.unbound?
+            mapping[name] = extraction.semantic(value) if value.is_a?(Crystal::Type) && !value.unbound?
           end
           body.bindings << mapping unless body.bindings.includes?(mapping)
         end
       end
     end
 
-    private def concrete_fields(type : Crystal::Type) : FieldTypes
+    private def concrete_fields(type : Crystal::Type, extraction) : FieldTypes
       if type.is_a?(Crystal::GenericClassInstanceType) && !type.unbound?
-        FieldTypes.new.tap { |fields| read_instance_vars(type, fields) }
-      elsif type.is_a?(Crystal::NonGenericClassType) && (summary = @types[type.to_s]?)
+        FieldTypes.new.tap { |fields| read_instance_vars(type, fields, extraction) }
+      elsif type.is_a?(Crystal::NonGenericClassType) && (summary = @types[extraction.display(type)]?)
         summary.instance_vars
       else
         FieldTypes.new
       end
     end
 
-    private def read_instance_vars(type : Crystal::Type, fields : FieldTypes)
-      return unless type.allows_instance_vars?
+    private def read_instance_vars(type : Crystal::Type, fields : FieldTypes, extraction)
+      # Non-containers (notably constants) inherit Type#instance_vars,
+      # which raises even when allows_instance_vars? returns true.
+      return unless type.is_a?(Crystal::InstanceVarContainer) && type.allows_instance_vars?
       type.all_instance_vars.each do |name, ivar|
         if ivar_type = ivar.type?
           key = name.starts_with?('@') ? name : "@#{name}"
-          fields[key] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(ivar_type, field: true))
+          fields[key] = TypeUtils.expand_type_names(extraction.semantic(ivar_type, field: true))
         end
       end
     rescue
     end
 
-    private def summarize_type(type : Crystal::Type)
+    private def summarize_type(type : Crystal::Type, extraction)
       return unless type.is_a?(Crystal::NamedType)
 
-      summary_type = ensure_type(type.to_s)
+      summary_type = ensure_type(extraction.display(type))
 
-      read_instance_vars(type, summary_type.instance_vars)
+      read_instance_vars(type, summary_type.instance_vars, extraction)
 
       if type.is_a?(Crystal::ClassVarContainer) && type.class_var_owner.same?(type)
         begin
           type.all_class_vars.each do |name, cvar|
             if cvar_type = cvar.type?
-              summary_type.class_vars[name] = TypeUtils.expand_type_names(TypeUtils.semantic_type_name(cvar_type, field: true))
+              summary_type.class_vars[name] = TypeUtils.expand_type_names(extraction.semantic(cvar_type, field: true))
             end
           end
         rescue
@@ -237,14 +239,14 @@ module Marmennill::Lightweight
       end
     end
 
-    private def summarize_typed_def(type : Crystal::Type, typed_def : Crystal::Def, method_index)
-      owner_name, class_method = owner_info(type)
+    private def summarize_typed_def(type : Crystal::Type, typed_def : Crystal::Def, method_index, extraction)
+      owner_name, class_method = owner_info(type, extraction)
       return unless return_type = typed_def.type? || typed_def.body.type?
 
       summary_type = ensure_type(owner_name)
-      name_location, name_size, origin = Lightweight.method_name_origin(typed_def)
+      name_location, name_size, origin = Lightweight.method_name_origin(typed_def, extraction)
       original = Lightweight.authored_def(typed_def) unless typed_def.name_location
-      declaration = DetachedSymbolId.for_def(original, owner_name, class_method) if original
+      declaration = DetachedSymbolId.for_def(original, owner_name, class_method, extraction) if original
       method = MethodInfo.new(
         name: original.try(&.name) || typed_def.name.to_s,
         declaration_id: declaration,
@@ -252,12 +254,12 @@ module Marmennill::Lightweight
         visibility: (original || typed_def).visibility,
         macro_origin: DetachedSymbolId.macro_span(typed_def),
         owner: owner_name,
-        original_owner: typed_def.original_owner?.try { |original| owner_info(original)[0] },
+        original_owner: typed_def.original_owner?.try { |original| owner_info(original, extraction)[0] },
         args: typed_def.args.map { |arg|
-          restriction = arg.type?.try(&.to_s) || arg.restriction.try(&.to_s)
+          restriction = arg.type?.try { |arg_type| extraction.display(arg_type) } || arg.restriction.try(&.to_s)
           ArgInfo.new(name: arg.name.to_s, restriction: restriction)
         },
-        return_type: TypeUtils.semantic_type_name(return_type),
+        return_type: extraction.semantic(return_type),
         class_method: class_method,
         doc: typed_def.doc,
         location: Lightweight.source_location(typed_def.location),
@@ -283,11 +285,11 @@ module Marmennill::Lightweight
       end
     end
 
-    private def owner_info(type : Crystal::Type) : {String, Bool}
+    private def owner_info(type : Crystal::Type, extraction) : {String, Bool}
       if type.is_a?(Crystal::MetaclassType)
-        {type.instance_type.to_s, true}
+        {extraction.display(type.instance_type), true}
       else
-        {type.to_s, false}
+        {extraction.display(type), false}
       end
     end
 

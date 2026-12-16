@@ -30,12 +30,12 @@ module Marmennill::Lightweight
       contracts = [] of MethodContract
       # `T?` to_s-es as `T | ::Nil`: strip the absolute-path marker so
       # the structural comparisons see plain names.
-      normalized_return_types = method.return_type.try { |return_type| TypeUtils.expand_type_names(return_type).map(&.lchop("::")) }
+      normalized_return_types = method.return_type.try { |return_type| TypeUtils.expand_type_names(return_type).map!(&.lchop("::")) }
 
       if normalized_return_types
-        if normalized_return_types == [owner_name] || normalized_return_types == ["self"]
+        if normalized_return_types.size == 1 && normalized_return_types.first.in?(owner_name, "self")
           contracts << MethodContract.new(kind: MethodContractKind::PreserveReceiver, types: [owner_name], class_method: method.class_method)
-        elsif normalized_return_types.sort == [owner_name, "Nil"].sort
+        elsif normalized_return_types.size == 2 && normalized_return_types.sort == [owner_name, "Nil"].sort
           contracts << MethodContract.new(kind: MethodContractKind::ReturnValueOrNil, types: [owner_name], class_method: method.class_method)
         elsif normalized_return_types.includes?("Nil")
           contracts << MethodContract.new(kind: MethodContractKind::ReturnValueOrNil, types: normalized_return_types.reject(&.==("Nil")), class_method: method.class_method)
@@ -83,15 +83,11 @@ module Marmennill::Lightweight
         end
       end
 
-      if key_types = TypeUtils.hash_key_types(owner_name)
-        if value_types = TypeUtils.hash_value_types(owner_name)
-          if normalized_return_types
-            if normalized_return_types.sort == value_types.sort
-              contracts << MethodContract.new(kind: MethodContractKind::ReturnValue, types: value_types, class_method: method.class_method)
-            elsif normalized_return_types.sort == (value_types + ["Nil"]).uniq.sort
-              contracts << MethodContract.new(kind: MethodContractKind::ReturnValueOrNil, types: value_types, class_method: method.class_method)
-            end
-          end
+      if normalized_return_types && (value_types = TypeUtils.hash_value_types(owner_name))
+        if normalized_return_types.sort == value_types.sort
+          contracts << MethodContract.new(kind: MethodContractKind::ReturnValue, types: value_types, class_method: method.class_method)
+        elsif normalized_return_types.sort == (value_types + ["Nil"]).uniq.sort
+          contracts << MethodContract.new(kind: MethodContractKind::ReturnValueOrNil, types: value_types, class_method: method.class_method)
         end
       end
 
