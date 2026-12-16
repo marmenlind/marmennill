@@ -7,7 +7,7 @@ require "./snapshot_codec"
 
 module Marmennill::Lightweight::SnapshotCache
   MAGIC              = "MSNP"
-  FORMAT_VERSION     = 3_u16
+  FORMAT_VERSION     = 4_u16
   HEADER_SIZE        =    54
   MAX_META_BYTES     = 16_u32 * 1024 * 1024
   MAX_SNAPSHOT_BYTES = 64_u64 * 1024 * 1024

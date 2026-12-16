@@ -85,6 +85,11 @@ module Marmennill::Lightweight
 
     getter segments = [] of Segment
     getter? trivia = true
+
+    def zero_shift? : Bool
+      @segments.all? { |s| s.saved_start == s.current_start && s.saved_end == s.current_end }
+    end
+
     getter saved : DocumentFacts
     getter current : DocumentFacts
     @before : Coordinates

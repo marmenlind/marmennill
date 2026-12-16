@@ -30,7 +30,7 @@ module Marmennill::Lightweight
     getter unsafe_bodies = Set(Int32).new
     @inside : Int32?
 
-    def initialize(@facts, @macros : Set(String), ast : Crystal::ASTNode? = nil)
+    def initialize(@facts, @macros : Set(String), ast : Crystal::ASTNode? = nil, *, @verified_macros : Bool = false)
       tree = ast || begin
         parser = Crystal::Parser.new(@facts.source)
         parser.filename = @facts.uri
@@ -101,22 +101,22 @@ module Marmennill::Lightweight
         (@docs[name.rpartition("::").last] ||= [] of Tuple(Int32, String)) << {@declaration_order, doc}
       end
 
-      sensitive = case node
-                  when Crystal::MagicConstant
-                    node.name.magic_line? || node.name.magic_end_line?
-                  when Crystal::MacroExpression, Crystal::MacroIf, Crystal::MacroFor, Crystal::Macro
-                    true
-                  when Crystal::Call
-                    @macros.includes?(node.name)
-                  else
-                    false
-                  end
+      macro_syntax = case node
+                     when Crystal::MacroExpression, Crystal::MacroIf, Crystal::MacroFor, Crystal::Macro
+                       true
+                     when Crystal::Call
+                       @macros.includes?(node.name)
+                     else
+                       false
+                     end
+      magic_line = node.is_a?(Crystal::MagicConstant) && (node.name.magic_line? || node.name.magic_end_line?)
+      sensitive = magic_line || (!@verified_macros && macro_syntax)
       if sensitive
         first, last = node.location, node.end_location
         @sensitive << {first.try(&.line_number) || 0, first.try(&.column_number) || 0,
                        last.try(&.line_number) || 0, last.try(&.column_number) || 0}
       end
-      if (ordinal = @inside) && (sensitive || node.is_a?(Crystal::Yield | Crystal::Block | Crystal::ProcLiteral))
+      if (ordinal = @inside) && (magic_line || macro_syntax || node.is_a?(Crystal::Yield | Crystal::Block | Crystal::ProcLiteral))
         @unsafe_bodies << ordinal
       end
       true
@@ -185,9 +185,10 @@ module Marmennill::Lightweight
 
     private def primitive?(node)
       case node
-      when Crystal::NumberLiteral                                                                     then node.kind.i32? || node.kind.f64?
-      when Crystal::BoolLiteral, Crystal::CharLiteral, Crystal::StringLiteral, Crystal::SymbolLiteral then true
-      else                                                                                                 false
+      when Crystal::NumberLiteral, Crystal::BoolLiteral, Crystal::CharLiteral, Crystal::StringLiteral, Crystal::SymbolLiteral
+        true
+      else
+        false
       end
     end
 
@@ -212,6 +213,7 @@ module Marmennill::Lightweight
         return false unless !a.obj || a.obj.is_a?(Crystal::Var | Crystal::Path | Crystal::InstanceVar | Crystal::ClassVar)
         return false if a.name.ends_with?('=') || a.name.in?("super", "previous_def")
         return false unless a.args.size == other.args.size
+        return a.args == other.args if a.name.in?("[]", "[]?", "dig", "dig?")
         a.args.zip(other.args).all? { |x, y| same_argument?(x, y) }
       when Crystal::Return
         x, y = a.exp, b.as(Crystal::Return).exp
@@ -231,6 +233,7 @@ module Marmennill::Lightweight
       return a == b if a.is_a?(Crystal::SymbolLiteral)
       if a.is_a?(Crystal::NumberLiteral) && b.is_a?(Crystal::NumberLiteral)
         return true if a.value == b.value && a.kind == b.kind
+        return true if a.kind == b.kind && !a.kind.i32?
         return false unless a.kind.i32? && b.kind.i32?
         return {-32768, -128, 0, 128, 256, 32768, 65536}.all? do |limit|
           (a.integer_value < limit) == (b.integer_value < limit)
@@ -248,33 +251,37 @@ module Marmennill::Lightweight
     # Only the last live version per baseline is retained. Eviction and close
     # release both source trees, without retaining a compiler or publication.
     private record Entry, baseline : FileStructuralDigest, stamp : BufferStamp, proof : Proof
-    @files = {} of Tuple(UInt64, String) => Entry
+    @files = {} of Tuple(UInt64, String, Bool) => Entry
     @lock = Mutex.new
 
     def close(path)
-      @lock.synchronize { @files.reject! { |(_, file), _| file == path } }
+      @lock.synchronize { @files.reject! { |(_, file, _), _| file == path } }
     end
 
-    def classify(snapshot, document : TextDocument, stamp : BufferStamp) : Proof
+    def classify(snapshot, document : TextDocument, stamp : BufferStamp, *, verified_macros : Bool = false) : Proof
       path = stamp.path
       return Proof.new(reason: :syntax) if document.syntax_error?
       return Proof.new(reason: :macro_input) unless snapshot.includes?(path)
       expected = snapshot.generation.source_digest(path)
       return Proof.new(reason: :baseline) unless expected && document.saved_sha256 == expected
       saved = document.saved_contents || return Proof.new(reason: :baseline)
-      key = {snapshot.id, path}
-      source, ast, saved_ast = document.contents, document.parsed_ast, document.saved_ast
+      key = {snapshot.id, path, verified_macros}
+      source, ast = document.contents, document.parsed_ast
       return Proof.new(reason: :expired) unless stamp == BufferStamp.capture(document)
-      cached = @lock.synchronize { @files[key]? }
+      cached = @lock.synchronize do
+        @files.reject! { |(sid, _, _), _| sid != snapshot.id }
+        @files[key]?
+      end
       return cached.proof if cached && cached.stamp == stamp
       macros = snapshot.index.macro_sources.try(&.keys.to_set) || Set(String).new
-      base = cached.try(&.baseline) || FileStructuralDigest.new(DocumentFacts.new(path, saved), macros, saved_ast)
+      base = cached.try(&.baseline) || FileStructuralDigest.new(DocumentFacts.new(path, saved), macros, verified_macros: verified_macros)
       facts = DocumentFacts.new(path, source, stamp.version || 0)
-      live = FileStructuralDigest.new(facts, macros, ast)
+      live = FileStructuralDigest.new(facts, macros, ast, verified_macros: verified_macros)
       proof = compare(base, live)
       @lock.synchronize do
+        @files.reject! { |(sid, _, _), _| sid != snapshot.id }
         @files.delete(key)
-        @files.shift if @files.size >= 12
+        @files.shift if @files.size >= 6
         @files[key] = Entry.new(base, stamp, proof)
       end
       proof

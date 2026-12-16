@@ -110,6 +110,7 @@ describe Gate12::DirtySnapshotReuse do
       {"yield 1", "yield 2"},
       {"with x yield 1", "with x yield 2"},
       {"1", "LibC.read(out @x)"},
+      {"helper(pair[0])", "helper(pair[1])"},
       {"1", "return 2 if false; 1"},
       {"1", "{{ 1 }}"},
       {"emit(1)", "emit(2)"},
@@ -448,11 +449,43 @@ describe "v6.6.0 read views" do
     ENV["MARMENNILL_DIRTY_REUSE"] = old
   end
 
-  it "does not reuse sites after opaque macro execution" do
+  it "does not reuse sites after read_file or reflected AST edits, while allowing unrelated backticks and non-line-sensitive macros" do
     with_gate12(%(puts {{ read_file(__DIR__ + "/provider.cr") }})) do |app, ws, main, provider|
       app.change(provider, "# changed\n" + Gate12Workspace::PROVIDER)
       ws.gate12_view(main).reason.should eq(:opaque_macro)
       app.hover(provider, "puts message", "message").should contain("String")
+    end
+
+    # Backtick version probes in live compiled sessions must not disable comment/shift reuse on files with getters.
+    backtick_extra = <<-SRC
+      BACKTICK_VER = {{ `printf "1.0"`.stringify }}
+      class Store
+        getter extra_tag : Int32 = 7
+      end
+      SRC
+    with_gate12(backtick_extra) do |app, ws, main, provider|
+      app.change(provider, "# shifted comment\n" + Gate12Workspace::PROVIDER)
+      ws.gate12_view(main).eligible?.should be_true
+      app.hover(main, "sibling = store.foo", "sibling").should contain("Queue+ | Nil")
+    end
+
+    # Cross-file m.body macro reflection vetoes body edits in the reflected file while permitting pure comment shifts.
+    reflect_extra = <<-'SRC'
+      class Store
+        macro finished
+          {% if m = @type.methods.find(&.name.==("log")) %}
+            def mirrored_log : Nil
+              {{ m.body }}
+            end
+          {% end %}
+        end
+      end
+      SRC
+    with_gate12(reflect_extra) do |app, ws, main, provider|
+      app.change(provider, "# comment only\n" + Gate12Workspace::PROVIDER)
+      ws.gate12_view(main).eligible?.should be_true
+      app.change(provider, Gate12Workspace::PROVIDER.sub(%("initial"), %("mutated")))
+      ws.gate12_view(main).reason.should eq(:opaque_macro)
     end
   end
 end

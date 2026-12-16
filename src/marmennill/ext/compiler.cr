@@ -58,6 +58,11 @@ module Crystal
 
     getter resolved_requires = [] of Array(String)
     property has_opaque_macros = false
+    property has_reflective_macros = false
+    getter macro_read_files = Set(String).new
+    getter macro_line_files = Set(String).new
+    getter macro_body_files = Set(String).new
+    getter macro_doc_files = Set(String).new
     getter macro_file_exists = {} of String => Bool
     getter macro_env = {} of String => String?
     property gc_version_probe : String?
@@ -83,19 +88,50 @@ module Crystal
       result
     end
 
+    @reflective_call : Call? = nil
+
     # A macro in another file can inspect a declaration even when the
-    # edited file contains no macro call. Until the worker records those
-    # dependencies, the existing opaque-input barrier covers reflection.
+    # edited file contains no macro call. Track the exact reflected file
+    # and property instead of conflating AST reflection with shell backticks.
     def visit(node : Call)
-      result = previous_def
+      prev_call = @reflective_call
       if node.obj && node.name.in?("body", "doc", "doc_comment", "line_number", "end_line_number", "column_number", "end_column_number")
-        # The prelude's record macro copies property prose into generated
-        # docs. Splicing a supplied block likewise observes no other def.
-        property_doc = node.name == "doc" && prelude_file?(node, "macros.cr")
-        block_body = node.name == "body" && (block = @block) && @last.same?(block.body)
-        @program.has_opaque_macros = true unless property_doc || block_body
+        @reflective_call = node
+      else
+        @reflective_call = nil
+      end
+      previous_def
+    ensure
+      @reflective_call = prev_call
+    end
+
+    def interpreted_hook(node : ASTNode, *, location custom_location : Location? = nil) : ASTNode
+      result = previous_def
+      if (call = @reflective_call) && call.obj.same?(node)
+        @reflective_call = nil
+        receiver = node.is_a?(Var) ? (@vars[node.name]? || @last) : @last
+        record_macro_reflection(call, receiver)
       end
       result
+    end
+
+    private def record_macro_reflection(call : Call, receiver : ASTNode?) : Nil
+      property_doc = call.name == "doc" && prelude_file?(call, "macros.cr")
+      block_body = call.name == "body" && (block = @block) && (receiver.same?(block) || receiver.same?(block.body))
+      return if property_doc || block_body
+      target_file = receiver.try(&.location).try(&.original_filename)
+      unless target_file
+        @program.has_reflective_macros = true
+        return
+      end
+      case call.name
+      when "line_number", "end_line_number", "column_number", "end_column_number"
+        @program.macro_line_files << target_file
+      when "body"
+        @program.macro_body_files << target_file
+      when "doc", "doc_comment"
+        @program.macro_doc_files << target_file
+      end
     end
 
     def interpret_top_level_call?(node)
@@ -143,6 +179,7 @@ module Crystal
       return previous_def unless node.args.size == 1 && !node.named_args && !node.block
       node.args.first.accept self
       path = File.expand_path(@last.to_macro_id)
+      @program.macro_read_files << path
       begin
         bytes = File.read(path)
       rescue ex

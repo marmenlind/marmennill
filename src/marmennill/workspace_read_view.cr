@@ -50,18 +50,32 @@ class Marmennill::Workspace
     mode = ENV["MARMENNILL_DIRTY_REUSE"]?
     return view.veto(:disabled) if mode == "off"
     fingerprint = project.compile_fingerprint
-    if project.warm_stale? || !fingerprint || !fingerprint.outcome.complete_semantic? || fingerprint.has_opaque_macros
+    if project.warm_stale? || !fingerprint || !fingerprint.outcome.complete_semantic? || fingerprint.has_reflective_macros
       view.veto(:opaque_macro)
       return unless mode == "shadow"
     end
     started = Time.instant
     changes.each do |doc|
+      if fingerprint && fingerprint.macro_read_files.includes?(doc.path)
+        view.veto(:opaque_macro)
+        next unless mode == "shadow"
+      end
       stamp = view.stamps.find { |s| s.open_token == doc.open_token }
       unless stamp && stamp == Lightweight::BufferStamp.capture(doc)
         view.veto(:expired)
         next
       end
-      view.include_proof(doc.path, @dirty_reuse.classify(snap, doc, stamp))
+      line_reflected = fingerprint ? fingerprint.macro_line_files.includes?(doc.path) : true
+      proof = @dirty_reuse.classify(snap, doc, stamp, verified_macros: !line_reflected)
+      if fingerprint && (map = proof.map)
+        if (proof.local_edit && fingerprint.macro_body_files.includes?(doc.path)) ||
+           (!proof.changed_docs.empty? && fingerprint.macro_doc_files.includes?(doc.path)) ||
+           (line_reflected && !map.zero_shift?)
+          view.veto(:opaque_macro)
+          next unless mode == "shadow"
+        end
+      end
+      view.include_proof(doc.path, proof)
     end
     view.proof_us = (Time.instant - started).total_microseconds.to_i64
     view.veto(:shadow) if mode == "shadow"

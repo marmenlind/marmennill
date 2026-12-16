@@ -122,6 +122,7 @@ class Marmennill::Workspace
     syntax_error = update_syntax(document, owner, server)
     invalidate_document_caches(raw_uri, uri, document) if previous || changed_dependency?(document, owner.try(&.snapshot))
     publish_document_diagnostics(server, raw_uri, document, parsed_ast: document.parsed_ast, syntax_error: syntax_error) if server
+    document.release_clean_ast
   ensure
     emit_project_status
   end
@@ -333,6 +334,7 @@ class Marmennill::Workspace
           document.contents = text
         end
         document.mark_saved(disk)
+        @dirty_reuse.close(path) unless document.unsaved?
         @deferred_changes.delete(path)
         project.try(&.overlay_state.replace_file_facts(path, document.contents)) if params.text
       end

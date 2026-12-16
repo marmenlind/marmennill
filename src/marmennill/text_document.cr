@@ -13,7 +13,6 @@ class Marmennill::TextDocument
   getter! version : Int32
   # Only the original, unrepaired editor parse may certify a read.
   getter parsed_ast : Crystal::ASTNode?
-  getter saved_ast : Crystal::ASTNode?
   getter? syntax_error = false
 
   # Share the overlay parse with diagnostics and read-only features. An
@@ -23,11 +22,14 @@ class Marmennill::TextDocument
     parser.filename = @path
     parser.wants_doc = true
     @parsed_ast = parser.parse
-    @saved_ast = @parsed_ast unless unsaved?
     nil
   rescue error : Crystal::SyntaxException
     @syntax_error = true
     error
+  end
+
+  def release_clean_ast : Nil
+    @parsed_ast = nil unless unsaved?
   end
 
   # The client-assigned version, or 0 when the client never sent one.
@@ -134,7 +136,7 @@ class Marmennill::TextDocument
     @saved_contents = saved
     @saved_sha256 = nil
     @dirty = contents != saved
-    @saved_ast = @dirty ? nil : @parsed_ast
+    @parsed_ast = nil unless @dirty
   end
 
   private def partial_update(contents : String, range : LSP::Range)
