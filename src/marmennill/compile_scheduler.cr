@@ -25,6 +25,9 @@ class Marmennill::CompileScheduler
     end
   end
 
+  # Notify outside the scheduler lock. Observers can inspect active_count
+  # and acquire the workspace document lock.
+  property on_activity : Proc(Nil)?
   @mutex = Mutex.new
   @latest_gen = {} of String => UInt64
   @waiting = [] of Entry
@@ -112,6 +115,7 @@ class Marmennill::CompileScheduler
     return yield nested.cancel, nested.client if nested
     return nil unless entry.ready.receive
     begin
+      @on_activity.try(&.call)
       yield entry.cancel, entry.client unless entry.cancel.closed?
     ensure
       # WorkerClient.run has returned, including reap and cache removal.
@@ -120,6 +124,7 @@ class Marmennill::CompileScheduler
         entry.finished.close
         admit
       end
+      @on_activity.try(&.call)
     end
   end
 

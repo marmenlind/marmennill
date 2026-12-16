@@ -71,7 +71,7 @@ describe Marmennill::Lightweight::DocumentHighlight do
     ])
   end
 
-  it "returns nothing for symbols without an exact reference set" do
+  it "uses resolved same-document declarations for types and method calls" do
     source = <<-CR
     class Worker
       getter name : String
@@ -82,10 +82,8 @@ describe Marmennill::Lightweight::DocumentHighlight do
     end
     CR
 
-    # A type name, an instance variable, a method call and a token in a
-    # comment cannot be resolved without a full compilation.
-    Marmennill::Lightweight::DocumentHighlight.highlights(source, 0, 7).should be_nil
-    Marmennill::Lightweight::DocumentHighlight.highlights(source, 4, 8).should be_nil
-    Marmennill::Lightweight::DocumentHighlight.highlights(source, 4, 17).should be_nil
+    highlight_spans(source, 0, 7).try(&.map(&.[0])).should eq([0, 4])
+    highlight_spans(source, 4, 8).try(&.map(&.[0])).should eq([0, 4])
+    highlight_spans(source, 4, 17).try(&.map(&.[0])).should eq([3, 4])
   end
 end

@@ -107,6 +107,23 @@ class Marmennill::RequireGraph
     traverse([entry, document].compact, sources, indexed, hints)
   end
 
+  # Resolve only local imports here. Re-expand wildcards against disk on
+  # each routing decision, without scanning the prelude or starting workers.
+  def imports_source?(entry : String, path : String) : Bool
+    pending = [entry]
+    seen = Set(String).new
+    paths = RequirePaths.new({} of String => String, @path)
+    while file = pending.pop?
+      return true if file == path
+      next unless seen.add?(file)
+      imports = @compiled.try(&.[file]?) || (@disk_imports[file] ||= read_imports(file))
+      imports.each do |name|
+        pending.concat(paths.find(name, file)) if name.starts_with?('.')
+      end
+    end
+    false
+  end
+
   private def traverse(roots, sources, indexed, hints)
     pending = roots + @path.find("prelude")
     seen = Set(String).new

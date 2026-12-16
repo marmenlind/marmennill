@@ -788,6 +788,8 @@ module Marmennill::Lightweight
       end
       methods.map do |method|
         next method unless method.return_type.nil?
+        # A declaration location alone cannot identify a forall specialization.
+        next method unless method.free_vars.empty?
         next method if method.location && @overlay.try(&.source_files.includes?(method.location.not_nil!.original_filename))
         next method if method.backing_ivar && type_overlaid?(method.owner)
         key = {method.name, method.class_method, method.yields, method.location, method.location ? 0 : method.args.size}
@@ -962,8 +964,10 @@ module Marmennill::Lightweight
       all_methods = methods_named(receiver_type, operator, class_method: class_method)
       return all_methods if all_methods.size <= 1
 
-      candidates = all_methods.select { |method| method.args.size == 1 }
-      candidates = all_methods.select { |method| method.args.any?(&.splat) } if candidates.empty?
+      # A binary expression supplies one positional argument. Optional named
+      # arguments after a bare splat (e.g. String#=~) don't change that.
+      call = Crystal::Call.new(nil, operator, Crystal::Nop.new)
+      candidates = all_methods.select(&.accepts?(call))
       candidates = all_methods if candidates.empty?
       return candidates if candidates.size <= 1
 
@@ -1086,7 +1090,7 @@ module Marmennill::Lightweight
       resolve_type_name("::#{owner}::#{member}") if owner && owner.includes?('(')
     end
 
-    def top_level_methods : Array(MethodInfo)
+    def top_level_methods(*, include_macros = false) : Array(MethodInfo)
       methods = @index.top_level_methods.reject { |method| superseded_method?(method) }
       [@secondary, @overlay].each do |layer|
         next unless layer
@@ -1095,6 +1099,7 @@ module Marmennill::Lightweight
           methods << method unless methods.any? { |existing| Index.same_method?(existing, method) }
         end
       end
+      methods.reject!(&.macro) unless include_macros
       methods
     end
 
@@ -1459,10 +1464,6 @@ module Marmennill::Lightweight
         end
       end
 
-      if secondary_type = @secondary.try(&.types[owner]?)
-        merge_methods!(methods, specialize_methods(select_methods(secondary_type, class_method, include_macros, method_name), type_name, mapping))
-      end
-
       methods.reject! { |method| superseded_method?(method) } if @overlay
       if overlay = overlay_type(owner)
         specialize_methods(select_methods(overlay, class_method, include_macros, method_name), type_name, mapping).each do |method|
@@ -1478,6 +1479,13 @@ module Marmennill::Lightweight
             methods << method
           end
         end
+      end
+      # Merge fallback overloads last. A replaced primary declaration
+      # should keep precedence over methods from the secondary index.
+      if secondary_type = @secondary.try(&.types[owner]?)
+        secondary = specialize_methods(select_methods(secondary_type, class_method, include_macros, method_name), type_name, mapping)
+        secondary.reject! { |method| superseded_method?(method) } if @overlay
+        merge_methods!(methods, secondary)
       end
       methods.reject!(&.abstract_def) if concrete_only
 

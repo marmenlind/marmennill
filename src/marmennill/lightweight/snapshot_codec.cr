@@ -8,7 +8,7 @@ module Marmennill::Lightweight::SnapshotCodec
   # and references into the shared UTF-8 pool are all UInt32. Derived lookup
   # caches are rebuilt, never serialized. Changes to field order or types
   # require a schema bump.
-  MAGIC  = "MPRJ\x03"
+  MAGIC  = "MPRJ\x04"
   FORMAT = IO::ByteFormat::LittleEndian
   record Table, count : Int32, bytes : Int64
   record Stats, tables : Hash(String, Table) do
@@ -95,11 +95,11 @@ module Marmennill::Lightweight::SnapshotCodec
   # of that buffer for infrequently used tables. Never share a cursor or
   # carry the startup cancellation token into subsequent requests.
   private class TableSlice(T) < Deferred(T)
-    def initialize(@bytes : Bytes, @strings : Array(String))
+    def initialize(@bytes : Bytes, @strings : Array(String), @version : UInt8)
     end
 
     protected def decode : T
-      reader = Reader.new(@bytes, @strings)
+      reader = Reader.new(@bytes, @strings, @version)
       value = reader.read(T)
       reader.finish("Trailing snapshot table data")
       value.prepare_method_lookup if value.responds_to?(:prepare_method_lookup)
@@ -136,9 +136,9 @@ module Marmennill::Lightweight::SnapshotCodec
     @pos = 0
     @io : IO?
     getter? deferred = false
-    getter? legacy_type_info = false
+    getter version : UInt8
 
-    def initialize(@buffer : Bytes, @strings : Array(String))
+    def initialize(@buffer : Bytes, @strings : Array(String), @version : UInt8)
     end
 
     def initialize(@io : IO, @cancel : Channel(Nil)? = nil, *, @deferred : Bool = false)
@@ -149,8 +149,10 @@ module Marmennill::Lightweight::SnapshotCodec
         @stream = @io
       end
       header = read_string(MAGIC.bytesize)
-      raise ArgumentError.new("Invalid project snapshot header") unless header.in?(MAGIC, "MPRJ\x02", "MPRJ\x01")
-      @legacy_type_info = header != MAGIC
+      @version = header.byte_at(4)
+      unless header.starts_with?("MPRJ") && (1..MAGIC.byte_at(4)).includes?(@version)
+        raise ArgumentError.new("Invalid project snapshot header")
+      end
       size = read(UInt32)
       raise ArgumentError.new("Snapshot pool too large") if size > MAX_STRING_POOL_BYTES
       offset = 0_u32
@@ -188,7 +190,7 @@ module Marmennill::Lightweight::SnapshotCodec
     def defer(type : T.class) : Deferred(T) forall T
       start = @pos
       validate(type)
-      TableSlice(T).new(@buffer[start, @pos - start], @strings)
+      TableSlice(T).new(@buffer[start, @pos - start], @strings, @version)
     end
 
     # Traverse the same field schema as read, checking every flag, enum,
@@ -294,11 +296,21 @@ module Marmennill::Lightweight::SnapshotCodec
       {% verbatim do %}
     def self.validate_snapshot(reader)
       {% for field in @type.instance_vars %}
-        reader.validate({{field.type}})
+        {% if (@type.name.ends_with?("::MethodInfo") && ["visibility", "instantiated"].includes?(field.name.stringify)) || (@type.name.ends_with?("::ArgInfo") && field.name.stringify == "default_value") %}
+          reader.validate({{field.type}}) if reader.version >= 4
+        {% else %}
+          reader.validate({{field.type}})
+        {% end %}
       {% end %}
     end
 
     def self.read_snapshot(reader)
+      {% if @type.name.ends_with?("::MethodInfo") || @type.name.ends_with?("::ArgInfo") %}
+        if reader.version < 4
+          {% legacy = @type.instance_vars.reject { |f| ["visibility", "instantiated", "default_value"].includes?(f.name.stringify) } %}
+          return new(**{{ ("{" + legacy.map { |field| "#{field.name}: reader.read(#{field.type})" }.join(", ") + "}").id }})
+        end
+      {% end %}
       new(**{{ ("{" + @type.instance_vars.map { |field| "#{field.name}: reader.read(#{field.type})" }.join(", ") + "}").id }})
     end
       {% end %}
@@ -307,7 +319,7 @@ module Marmennill::Lightweight::SnapshotCodec
 
   # Stateful tables also contain caches and compiler-only builder scratch.
   # Explicitly enumerate just their published data.
-  macro fields(*fields, deferred = nil, since_v3 = nil)
+  macro fields(*fields, deferred = nil, since_v3 = nil, since_v4 = nil)
     def write_snapshot(writer)
       {% for field in fields %}
         {% if field == deferred %}
@@ -327,7 +339,9 @@ module Marmennill::Lightweight::SnapshotCodec
             @{{field.id}} = reader.read(typeof(@{{field.id}}))
           end
         {% elsif field == since_v3 %}
-          @{{field.id}} = reader.read(typeof(@{{field.id}})) unless reader.legacy_type_info?
+          @{{field.id}} = reader.read(typeof(@{{field.id}})) if reader.version >= 3
+        {% elsif field == since_v4 %}
+          @{{field.id}} = reader.read(typeof(@{{field.id}})) if reader.version >= 4
         {% else %}
           @{{field.id}} = reader.read(typeof(@{{field.id}}))
         {% end %}
@@ -337,7 +351,9 @@ module Marmennill::Lightweight::SnapshotCodec
     def self.validate_snapshot(reader)
       {% for field in fields %}
         {% if field == since_v3 %}
-          reader.validate(typeof(allocate.@{{field.id}})) unless reader.legacy_type_info?
+          reader.validate(typeof(allocate.@{{field.id}})) if reader.version >= 3
+        {% elsif field == since_v4 %}
+          reader.validate(typeof(allocate.@{{field.id}})) if reader.version >= 4
         {% else %}
           reader.validate(typeof(allocate.@{{field.id}}))
         {% end %}
@@ -369,7 +385,8 @@ module Marmennill::Lightweight
     SnapshotCodec.fields(name, kind, doc, location, name_location, methods, subtypes, superclass,
       parent_types, extended_modules, declaration_locations, ivars, class_vars, declared_ivars,
       shorthand_ivars, ivar_initializers, unverified_ivars, constant_factory, abstract_type,
-      delegates, forward_missing_to, initializer_readers, deferred: methods, since_v3: initializer_readers)
+      delegates, forward_missing_to, initializer_readers, private_type, deferred: methods,
+      since_v3: initializer_readers, since_v4: private_type)
   end
 
   class Index

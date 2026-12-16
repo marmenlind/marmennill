@@ -1,13 +1,14 @@
 require "lsp/server"
 require "compiler/crystal/syntax"
 require "../position_utils"
+require "../broken_source_fixer"
 require "./query"
 require "./resolver"
 
 module Marmennill::Lightweight
   # Signature help: finds the call whose arguments the cursor sits in and
-  # renders the signatures of its resolved candidates, highlighting the
-  # parameter between the last top-level comma and the cursor.
+  # renders the resolved candidates, highlighting the active positional
+  # or named parameter of the best applicable overload.
   #
   # The source is masked with the compiler lexer (a per-file `SourceMask`
   # does not know regexes, backticks, `%w()`/`%q()`/`%r()` literals or
@@ -22,15 +23,15 @@ module Marmennill::Lightweight
     # The callable before the paren, its receiver chain (empty for a bare
     # call) and the analysis position: the trailing dot for a receiver
     # call, the opening paren otherwise.
-    record Target, name : String, receiver : String, line_index : Int32, char_column : Int32
+    record Target, name : String, receiver : String, line_index : Int32, char_column : Int32, name_column : Int32
 
     @masked : Array(Span)
 
-    def self.help(source : String, line_number : Int32, column_number : Int32, query : Query?) : LSP::SignatureHelp?
-      new(source, line_number, column_number, query).run
+    def self.help(source : String, line_number : Int32, column_number : Int32, query : Query?, ast : Crystal::ASTNode? = nil) : LSP::SignatureHelp?
+      new(source, line_number, column_number, query, ast).run
     end
 
-    def initialize(@source : String, @line_number : Int32, @column_number : Int32, @query : Query?)
+    def initialize(@source : String, @line_number : Int32, @column_number : Int32, @query : Query?, @ast : Crystal::ASTNode? = nil)
       @lines = @source.lines(chomp: false)
       @chars = @source.chars
       @line_starts = [] of Int32
@@ -57,18 +58,51 @@ module Marmennill::Lightweight
       cursor = @line_starts[@line_number] + PositionUtils.utf16_to_char_index(line, @column_number)
       return if masked?(cursor)
 
-      open_offset = unclosed_paren_offset(cursor)
+      open_offset = unclosed_paren_offset(cursor) || command_offset(line, cursor)
       return unless open_offset
 
       target = call_target(open_offset)
       return unless target
 
-      methods = resolve_candidates(target, query)
+      inference = Inference.for(@source, target.line_index + 1, target.char_column + 1, query, ast: @ast)
+      unless inference
+        fixed = BrokenSourceFixer.fix(@source, cursor_line: @line_number)
+        inference = Inference.for(fixed, target.line_index + 1, target.char_column + 1, query)
+        # An unfinished keyword value can defeat delimiter balancing.
+        # Keep the receiver and its lexical scope even then.
+        unless inference
+          prefix = BrokenSourceFixer.fix(@source[0..open_offset] + ")", cursor_line: target.line_index)
+          inference = Inference.for(prefix, target.line_index + 1, target.char_column + 1, query)
+        end
+      end
+      methods = Lightweight.declarations(resolve_candidates(target, query, inference))
       return if methods.empty?
 
       signatures = methods.map { |method| signature_information(method) }
-      counts = signatures.map { |signature| signature.parameters.try(&.size) || 0 }
-      active_signature, active_parameter = active_entry(counts, top_level_commas(open_offset, cursor))
+      slots = argument_slots(open_offset, cursor)
+      preferred = [] of MethodInfo
+      if inference && (call = Resolver.call_at(inference, target.line_index + 1, target.name_column + 1))
+        actual_count = call.args.size + (call.named_args.try(&.size) || 0)
+        if actual_count + 1 == slots.size && actual_count > 0 && !slots.last
+          # A trailing comma leaves no AST argument at the cursor. An
+          # unknown final argument lets the earlier types disambiguate
+          # equal-arity signatures without inventing a value or type.
+          call = Crystal::Call.new(call.name, call.args.dup << Crystal::Nop.new, named_args: call.named_args)
+          actual_count += 1
+        end
+        if actual_count >= slots.size
+          preferred = query.applicable_methods(methods, methods.first.owner, call, require_signature: true) do |arg|
+            arg.is_a?(Crystal::Nop) ? [] of String : inference.argument_value_types(arg)
+          end
+        end
+      end
+      active_signature = methods.each_index.min_by do |i|
+        method = methods[i]
+        {preferred.empty? || preferred.includes?(method) ? 0 : 1, applicability(method, slots)}
+      end
+      method = methods[active_signature]
+      count = signatures[active_signature].parameters.not_nil!.size
+      active_parameter = parameter_index(method, slots).try(&.clamp(0, count - 1)) if count > 0
 
       LSP::SignatureHelp.new(
         signatures: signatures,
@@ -77,16 +111,42 @@ module Marmennill::Lightweight
       )
     end
 
-    # The first candidate that can hold *commas* parameters is the active
-    # one; when none can (more commas than any overload declares), the
-    # largest one is kept with its last parameter active, so the reported
-    # parameter always indexes `signatures[active_signature].parameters`.
-    private def active_entry(counts : Array(Int32), commas : Int32) : {Int32, Int32?}
-      if index = counts.index { |count| count > commas }
-        {index, counts[index].zero? ? nil : commas}
-      else
-        largest = counts.max
-        {counts.index(largest).not_nil!, largest.zero? ? nil : largest - 1}
+    # Incomplete arguments cannot always be parsed into a Call. Rank those
+    # by keyword coverage, positional capacity, then missing required args.
+    private def applicability(method, slots)
+      positional = slots.count(nil)
+      splat = method.args.index(&.splat)
+      limit = splat || method.args.size
+      variadic = splat && !method.args[splat].name.empty?
+      excess = variadic ? 0 : Math.max(0, positional - limit)
+      unknown = slots.compact.count { |name| method.args.none? { |arg| !arg.splat && arg.keyword == name } }
+      missing = method.args.each_with_index.count do |arg, i|
+        !arg.splat && !arg.optional && !(i < limit && i < positional) && !slots.includes?(arg.keyword)
+      end
+      {method.double_splat ? 0 : unknown, excess, unknown, missing, method.yields ? 1 : 0, variadic ? 1 : 0, (method.args.size - slots.size).abs}
+    end
+
+    private def parameter_index(method, slots)
+      args = method.args.reject { |arg| arg.splat && arg.name.empty? }
+      if name = slots.last
+        return args.index { |arg| arg.keyword == name }
+      end
+      positional = slots.count(nil) - 1
+      if splat = args.index(&.splat)
+        return Math.min(positional, splat)
+      end
+      # After a named argument offer the next unused parameter.
+      if slots.any?
+        return args.each_index.find { |i| i >= positional && !slots.includes?(args[i].keyword) } || args.size
+      end
+      positional
+    end
+
+    # A parenthesis-free command at the start of the current statement.
+    private def command_offset(line, cursor)
+      prefix = line[0, cursor - @line_starts[@line_number]]
+      if match = prefix.match(/\A\s*(?:(?:[\w@]+\.)*[\w]+[!?]?)(?=[ \t]+\S)/)
+        @line_starts[@line_number] + match.end
       end
     end
 
@@ -127,10 +187,11 @@ module Marmennill::Lightweight
       nil
     end
 
-    # Comma count at depth zero between the open paren and the cursor.
-    private def top_level_commas(open_offset : Int32, cursor : Int32) : Int32
+    # A nil slot is positional. Only unmasked depth-zero commas split slots.
+    private def argument_slots(open_offset : Int32, cursor : Int32)
       depth = 0
-      count = 0
+      slots = [] of String?
+      start = open_offset + 1
       span_index = @masked.bsearch_index { |span| span.end > open_offset } || @masked.size
       index = open_offset + 1
       while index < cursor
@@ -148,11 +209,18 @@ module Marmennill::Lightweight
         when ')', ']', '}'
           depth -= 1
         when ','
-          count += 1 if depth.zero?
+          if depth.zero?
+            slots << keyword(start, index)
+            start = index + 1
+          end
         end
         index += 1
       end
-      count
+      slots << keyword(start, cursor)
+    end
+
+    private def keyword(start, finish)
+      @source[start...finish].match(/\A\s*([\w]+)\s*:(?!:)/).try(&.[1])
     end
 
     # The called name before the paren, skipping the spaces `foo (1)`
@@ -172,7 +240,7 @@ module Marmennill::Lightweight
       name = String.build { |str| (name_start...name_end).each { |i| str << @chars[i] } }
       unless name_start > 0 && @chars[name_start - 1] == '.'
         opener_line = line_index_for(open_offset)
-        return Target.new(name, "", opener_line, open_offset - @line_starts[opener_line])
+        return Target.new(name, "", opener_line, open_offset - @line_starts[opener_line], name_start - @line_starts[opener_line])
       end
 
       dot = name_start - 1
@@ -184,16 +252,16 @@ module Marmennill::Lightweight
       # method instead of the receiver's.
       return if receiver.empty?
 
-      Target.new(name, receiver, line_index, char_column)
+      Target.new(name, receiver, line_index, char_column, char_column + 1)
     end
 
-    private def resolve_candidates(target : Target, query : Query) : Array(MethodInfo)
+    private def resolve_candidates(target : Target, query : Query, inference : Inference?) : Array(MethodInfo)
       if target.receiver.empty?
         # A bare call may be a self-call (`bar(1)` inside the type defining
         # `bar`): the enclosing type's methods win, the top-level ones are
         # the fallback.
         type_names, class_method = Resolver.receiver_types(
-          @source, target.line_index, target.char_column, "self", query,
+          @source, target.line_index, target.char_column, "self", query, inference,
         )
         methods = type_names.flat_map { |type_name| query.methods_named(type_name, target.name, class_method: class_method) }
         return methods unless methods.empty?
@@ -201,7 +269,7 @@ module Marmennill::Lightweight
         query.top_level_methods.select(&.name.==(target.name))
       else
         type_names, class_method = Resolver.receiver_types(
-          @source, target.line_index, target.char_column, target.receiver, query,
+          @source, target.line_index, target.char_column, target.receiver, query, inference,
         )
         type_names.flat_map { |type_name| query.methods_named(type_name, target.name, class_method: class_method) }
       end
@@ -213,50 +281,28 @@ module Marmennill::Lightweight
       LSP::SignatureInformation.new(label: label, documentation: nil, parameters: parameters)
     end
 
-    # `name(a : Int32, *args, **options, &block) : Return`, recording each
-    # parameter's byte span in the label so clients can highlight the
-    # active one. Splat, double-splat and block arguments are never
-    # dropped: a wrong signature is worse than none.
+    # LSP parameter label offsets are UTF-16 code units. A bare star
+    # separates keyword-only arguments but cannot itself be selected.
     private def signature_label(method : MethodInfo, parameters : Array(LSP::ParameterInformation)) : String
-      String.build do |str|
-        str << method.name
-        str << '('
-        printed = false
-        method.args.each do |arg|
-          str << ", " if printed
-          printed = true
-          str << '*' if arg.splat
-          parameters << parameter_information(str, arg)
+      parts = [] of String
+      offset = PositionUtils.char_to_utf16_index(method.name, method.name.size) + 1
+      method.each_parameter do |arg, prefix|
+        label = prefix + arg.label
+        finish = offset + PositionUtils.char_to_utf16_index(label, label.size)
+        unless arg.splat && arg.name.empty?
+          parameters << LSP::ParameterInformation.new(label: {offset, finish}, documentation: nil)
         end
-        if double_splat = method.double_splat
-          str << ", " if printed
-          printed = true
-          str << "**"
-          parameters << parameter_information(str, double_splat)
-        end
-        if block_arg = method.block_arg
-          str << ", " if printed
-          str << '&'
-          parameters << parameter_information(str, block_arg)
-        end
-        str << ')'
-        str << " : " << method.return_type if method.return_type
+        parts << label
+        offset = finish + 2
       end
-    end
-
-    private def parameter_information(str : String::Builder, arg : ArgInfo) : LSP::ParameterInformation
-      start = str.bytesize
-      if external = arg.external_name
-        str << external << ' '
-      end
-      str << arg.name
-      str << " : " << arg.restriction if arg.restriction
-      LSP::ParameterInformation.new(label: {start, str.bytesize}, documentation: nil)
+      label = "#{method.name}(#{parts.join(", ")})"
+      label += " : #{method.return_type}" if method.return_type
+      label
     end
 
     private def masked?(offset : Int32) : Bool
       index = @masked.bsearch_index { |span| span.end > offset }
-      index ? offset >= @masked[index].start : false
+      index ? offset > @masked[index].start : false
     end
 
     private def line_index_for(offset : Int32) : Int32

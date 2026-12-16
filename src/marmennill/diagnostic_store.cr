@@ -19,7 +19,12 @@ module Marmennill
     class UriLanes
       property provisional_worker : Array(LSP::Diagnostic)? = nil
       property provisional_gen_id : UInt64? = nil
-      property saved_compiler : Array(LSP::Diagnostic) = [] of LSP::Diagnostic
+      property provisional_owner = ""
+      # A spec and a binary can both diagnose the same source. Only a
+      # replacement for the same target may withdraw its contribution.
+      getter saved = {} of String => Array(LSP::Diagnostic)
+      property saved_source : String?
+      getter cross_overlays = {} of String => Array(LSP::Diagnostic)
       property syntax : Array(LSP::Diagnostic)? = nil
       property local_proved : Array(LSP::Diagnostic) = [] of LSP::Diagnostic
       property? tracking_local : Bool = false
@@ -37,6 +42,12 @@ module Marmennill
     def clear : Nil
       @lanes.clear
       @provisional_uris_by_gen.clear
+    end
+
+    def delete(key : String) : Nil
+      if generation = @lanes.delete(key).try(&.provisional_gen_id)
+        @provisional_uris_by_gen[generation]?.try(&.delete(key))
+      end
     end
 
     def has_syntax?(key : String) : Bool
@@ -78,10 +89,11 @@ module Marmennill
       true
     end
 
-    def stage_provisional(gen_id : UInt64, key : String, diags : Array(LSP::Diagnostic)) : Nil
+    def stage_provisional(gen_id : UInt64, key : String, diags : Array(LSP::Diagnostic), owner = "") : Nil
       lane = ensure_lane(key)
       return if (lane.provisional_gen_id || 0_u64) > gen_id
       lane.provisional_gen_id = gen_id
+      lane.provisional_owner = owner
       lane.provisional_worker = diags
       (@provisional_uris_by_gen[gen_id] ||= Set(String).new) << key
     end
@@ -98,7 +110,7 @@ module Marmennill
       affected = Set(String).new
       @provisional_uris_by_gen.delete(gen_id).try &.each do |key|
         next unless (lane = @lanes[key]?) && lane.provisional_gen_id == gen_id
-        lane.saved_compiler = lane.provisional_worker.not_nil! if promote
+        set_saved_compiler(key, lane.provisional_worker.not_nil!, lane.provisional_owner) if promote
         lane.provisional_worker = nil
         lane.provisional_gen_id = nil
         prune_if_empty(key, lane)
@@ -107,25 +119,57 @@ module Marmennill
       affected
     end
 
-    def set_saved_compiler(key : String, diags : Array(LSP::Diagnostic)) : Nil
+    def set_saved_compiler(key : String, diags : Array(LSP::Diagnostic), owner = "", source : String? = nil) : Nil
       if diags.empty?
         if lane = @lanes[key]?
-          lane.saved_compiler = [] of LSP::Diagnostic
+          lane.saved.delete(owner)
           prune_if_empty(key, lane)
         end
       else
-        ensure_lane(key).saved_compiler = diags
+        lane = ensure_lane(key)
+        lane.saved[owner] = diags
+        lane.saved_source = source if source
       end
     end
 
-    def saved_compiler(key : String) : Array(LSP::Diagnostic)
-      @lanes[key]?.try(&.saved_compiler) || [] of LSP::Diagnostic
+    def saved_compiler(key : String, owner : String? = nil) : Array(LSP::Diagnostic)
+      return [] of LSP::Diagnostic unless lane = @lanes[key]?
+      return lane.saved[owner]? || [] of LSP::Diagnostic if owner
+      deduplicate(lane.saved.values.flatten)
+    end
+
+    def saved_keys(owner : String)
+      @lanes.compact_map { |key, lane| key if lane.saved.has_key?(owner) }
+    end
+
+    # mark_saved changes the editor baseline immediately. Reconcile the
+    # previous compiler text first, even if the new worker never commits.
+    def rebase_saved(key : String, disk : String?) : Bool
+      return false unless lane = @lanes[key]?
+      return false unless (original = lane.saved_source) && original != disk
+      # A fix can add an overload without changing the failing call line.
+      # Only use line matching for unsaved edits, never across disk revisions.
+      had_reports = !lane.saved.empty?
+      lane.saved.clear
+      lane.saved_source = nil
+      prune_if_empty(key, lane)
+      had_reports
     end
 
     def delete_saved_compiler(key : String) : Nil
       return unless lane = @lanes[key]?
-      lane.saved_compiler = [] of LSP::Diagnostic
+      lane.saved.clear
       prune_if_empty(key, lane)
+    end
+
+    def set_cross_overlay(owner, key, reports)
+      ensure_lane(key).cross_overlays[owner] = reports
+    end
+
+    def clear_cross_overlays(owner) : Array(String)
+      keys = @lanes.compact_map { |key, lane| key if lane.cross_overlays.delete(owner) }
+      keys.each { |key| prune_if_empty(key, @lanes[key]) }
+      keys
     end
 
     def set_overlay_compiler(key : String, diags : Array(LSP::Diagnostic), open_token : UInt64, version : Int32?) : Nil
@@ -147,7 +191,7 @@ module Marmennill
 
     def clear_on_close(key : String) : Bool
       return false unless lane = @lanes[key]?
-      had = !lane.syntax.nil? || !lane.local_proved.empty? || !lane.overlay_compiler.nil?
+      had = lane.tracking_local? || !lane.syntax.nil? || !lane.local_proved.empty? || !lane.overlay_compiler.nil?
       lane.syntax = nil
       lane.local_proved = [] of LSP::Diagnostic
       lane.tracking_local = false
@@ -159,7 +203,11 @@ module Marmennill
     end
 
     def clear_on_save(key : String) : Nil
-      # Keep the last committed diagnostics until the new generation commits.
+      # The provisional worker can still be unwinding on a superseded save.
+      if lane = @lanes[key]?
+        lane.provisional_worker = nil
+        lane.provisional_gen_id = nil
+      end
       clear_local_proved(key)
       clear_overlay_compiler(key)
     end
@@ -202,8 +250,12 @@ module Marmennill
         end
       end
 
-      retained = retain_saved_diagnostics(lane.provisional_worker || lane.saved_compiler, saved_contents, current_contents, checked)
-      merged = lane.local_proved + retained
+      reports = lane.saved.flat_map do |owner, items|
+        lane.provisional_worker && lane.provisional_owner == owner ? [] of LSP::Diagnostic : items
+      end
+      lane.provisional_worker.try { |staged| reports.concat(staged) }
+      retained = retain_saved_diagnostics(reports, lane.saved_source || saved_contents, current_contents, checked)
+      merged = lane.local_proved + retained + lane.cross_overlays.values.flatten
       deduplicate(merged)
     end
 
@@ -254,7 +306,8 @@ module Marmennill
     end
 
     private def prune_if_empty(key : String, lane : UriLanes) : Nil
-      if lane.provisional_worker.nil? && lane.saved_compiler.empty? && lane.syntax.nil? && lane.local_proved.empty? && !lane.tracking_local? && lane.overlay_compiler.nil?
+      lane.saved_source = nil if lane.saved.empty?
+      if lane.provisional_worker.nil? && lane.saved.empty? && lane.cross_overlays.empty? && lane.syntax.nil? && lane.local_proved.empty? && !lane.tracking_local? && lane.overlay_compiler.nil?
         @lanes.delete(key)
       end
     end

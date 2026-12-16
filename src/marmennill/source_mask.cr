@@ -7,7 +7,8 @@ module Marmennill
     @ranges = {} of Int32 => Array(Range(Int32, Int32))
     @interpolations = {} of Int32 => Array(Range(Int32, Int32))
     @comment_starts = {} of Int32 => Int32
-    @heredoc_terminators = [] of String
+    @heredoc_terminators = [] of {String, Bool}
+    @heredoc_depth : Int32?
 
     def initialize(source : String)
       scan(source)
@@ -30,18 +31,54 @@ module Marmennill
 
     private def scan(source : String)
       source.lines(chomp: false).each_with_index do |line, line_index|
-        # Heredoc bodies span lines: mask everything until the terminator.
-        if terminator = @heredoc_terminators.first?
-          if line.strip == terminator
-            @heredoc_terminators.delete_at(0)
+        if heredoc = @heredoc_terminators.first?
+          if line.strip == heredoc[0]
+            @heredoc_terminators.shift
+            @heredoc_depth = nil
           else
-            (@ranges[line_index] ||= [] of Range(Int32, Int32)) << (0...line.size)
-            next
+            mask_heredoc(line, line_index, heredoc[1])
           end
+          next
         end
 
         mask_line(line, line_index)
-        detect_heredoc(line)
+        line.scan(/<<[-~](?:'([A-Za-z_]\w*)'|([A-Za-z_]\w*))/) do |match|
+          next if comment_or_string?(line_index, match.begin)
+          @heredoc_terminators << {match[1]? || match[2], match[1]?.nil?}
+        end
+      end
+    end
+
+    private def mask_heredoc(line, row, interpolates)
+      ranges = @ranges[row] = [] of Range(Int32, Int32)
+      index = 0
+      if interpolates
+        while index < line.size
+          unless @heredoc_depth
+            start = index
+            while index < line.size
+              if line[index] == '\\'
+                index += 2
+              elsif line[index] == '#' && line[index + 1]? == '{'
+                index += 2
+                @heredoc_depth = 0
+                break
+              else
+                index += 1
+              end
+            end
+            ranges << (start...(@heredoc_depth ? index : line.size + 1))
+            break unless @heredoc_depth
+          end
+          start = index
+          index = scan_code(line, row, start, ranges, stop_on_brace: true, heredoc: true)
+          (@interpolations[row] ||= [] of Range(Int32, Int32)) << (start..index)
+          break if index >= line.size
+          @heredoc_depth = nil
+          index += 1
+        end
+      else
+        ranges << (0..line.size)
       end
     end
 
@@ -52,11 +89,12 @@ module Marmennill
       @ranges[line_index] = ranges unless ranges.empty?
     end
 
-    private def scan_code(line : String, line_index : Int32, index : Int32, ranges : Array(Range(Int32, Int32)), stop_on_brace : Bool) : Int32
-      brace_depth = 0
+    private def scan_code(line : String, line_index : Int32, index : Int32, ranges : Array(Range(Int32, Int32)), stop_on_brace : Bool, heredoc = false) : Int32
+      brace_depth = heredoc ? (@heredoc_depth || 0) : 0
       while index < line.size
         case line[index]
         when '#'
+          @heredoc_depth = brace_depth if heredoc
           @comment_starts[line_index] ||= index
           ranges << (index...(line.size + 1))
           return line.size
@@ -92,6 +130,7 @@ module Marmennill
           index += 1
         end
       end
+      @heredoc_depth = brace_depth if heredoc
       index
     end
 
@@ -122,14 +161,6 @@ module Marmennill
       end
       ranges << (string_start...(line.size + 1))
       line.size
-    end
-
-    # Detects `<<-IDENT` / `<<~IDENT` heredoc openers (the unambiguous forms;
-    # a bare `<<IDENT` is indistinguishable from a shift-left expression).
-    private def detect_heredoc(line : String)
-      if match = line.match(/\<\<[-~]([A-Za-z_]\w*)\s*$/)
-        @heredoc_terminators << match[1]
-      end
     end
   end
 end

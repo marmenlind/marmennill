@@ -14,3 +14,5 @@
 *.exp
 .DS_Store
 Thumbs.db
+
+.marmennill.yml

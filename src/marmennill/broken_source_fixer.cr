@@ -95,6 +95,14 @@ class Marmennill::BrokenSourceFixer
     delimiter_fixed = balance_delimiters(fixed)
     return delimiter_fixed if parses?(delimiter_fixed)
 
+    # A stray closer cannot be repaired by appending more delimiters.
+    # Discard only the parser-reported statement, and only if the rest
+    # parses. Keep the original line numbers for symbol locations.
+    if (line = lines[error_line]?) && !line.blank? &&
+       (line.matches?(/[)\]}]/) || error_line == lines.size - 1)
+      try_line_replacement(lines, error_line, " " * line.size).try { |recovered| return recovered }
+    end
+
     lines.join("\n")
   end
 
@@ -967,7 +975,14 @@ class Marmennill::BrokenSourceFixer
     # Exclude ranges (`a..`), splats (`*..`) and floats (`1.`), which are
     # either valid or not something a placeholder can fix.
     return if previous == '.'
-    return if previous.ascii_number?
+    if previous.ascii_number?
+      # A digit can also terminate an identifier (client1., @http2.).
+      start = dot_index - 1
+      while start > 0 && (stripped[start - 1].alphanumeric? || stripped[start - 1] == '_')
+        start -= 1
+      end
+      return if stripped[start].ascii_number?
+    end
 
     dot_index
   end

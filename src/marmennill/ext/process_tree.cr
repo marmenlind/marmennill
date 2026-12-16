@@ -5,6 +5,7 @@
     fun dup(oldfd : Int) : Int
     fun nice(inc : Int) : Int
     {% if flag?(:linux) %}
+      PR_SET_PDEATHSIG = 1
       PR_SET_CHILD_SUBREAPER = 36
       fun prctl(option : Int, ...) : Int
     {% end %}
@@ -60,6 +61,24 @@ module Marmennill::ProcessTree
     {% if flag?(:win32) %}
       Process.pid
     {% else %}
+      {% if flag?(:linux) %}
+        raise IO::Error.from_errno("prctl") if LibC.prctl(LibC::PR_SET_PDEATHSIG, Signal::KILL.value, 0, 0, 0) == -1
+        # The parent could have died between spawn and arming PDEATHSIG.
+        if (ppid_str = ENV["MARMENNILL_PARENT_PID"]?) && (expected_ppid = ppid_str.to_i64?) && LibC.getppid.to_i64 != expected_ppid
+          LibC._exit(1)
+        end
+      {% else %}
+        if expected_ppid = ENV["MARMENNILL_PARENT_PID"]?.try(&.to_i64?)
+          # A compiler pass may monopolize the worker's main fiber.
+          Analysis.run_background do
+            loop do
+              parent = Process.ppid
+              LibC._exit(1) if parent == 1 || parent != expected_ppid
+              sleep 250.milliseconds
+            end
+          end
+        end
+      {% end %}
       failed = LibC.setpgid(0, 0) == -1
       raise IO::Error.from_errno("setpgid") if failed && Errno.value != Errno::EPERM
       pgid = LibC.getpgid(0).to_i64

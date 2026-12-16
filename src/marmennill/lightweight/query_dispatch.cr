@@ -28,6 +28,19 @@ module Marmennill::Lightweight
       subtype_methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
     end
 
+    # Crystal looks up macros on the metaclass even in instance methods.
+    # An explicit receiver must never fall back to a global macro.
+    def callable_macros(owner : String?, call : Crystal::Call) : Array(MethodInfo)?
+      return unless {@overlay, @index, @secondary}.any? { |layer| layer.try(&.macro_sources.try(&.has_key?(call.name))) }
+      if owner && owner != "::" && !call.global?
+        found = methods_named(owner, call.name, class_method: true, include_macros: true).select { |m| m.macro && m.accepts?(call) }
+        return found unless found.empty?
+      end
+      return if call.obj
+      top = top_level_methods(include_macros: true).select { |m| m.macro && m.name == call.name && m.accepts?(call) }
+      top unless top.empty?
+    end
+
     def abstract_or_module?(type_name : String) : Bool
       canonical = canonical_dispatch_type(type_name)
       return false if NON_VIRTUAL_ROOT_TYPES.includes?(canonical.partition('(').first)
@@ -64,6 +77,40 @@ module Marmennill::Lightweight
         arms[index, 1] = resolved
       end
       expansions > 0 ? arms.uniq! : arms
+    end
+
+    def accessors_at(owner : String, location : Crystal::Location) : Array(MethodInfo)
+      direct_type_methods(owner).select { |m| m.origin.accessor? && m.name_location == location }
+    end
+
+    def declaration_for(id : DetachedSymbolId) : MethodInfo?
+      direct_type_methods(id.owner).find do |candidate|
+        candidate.name == id.name && candidate.class_method == id.class_method &&
+          reference_id(candidate).try(&.name_span) == id.name_span
+      end
+    end
+
+    def contract_family(method : MethodInfo) : Array(MethodInfo)?
+      return if method.class_method || method.macro || method.name.in?("initialize", "new")
+      contract = method if method.abstract_def
+      unless contract
+        type_hierarchy_depths(method.owner).each_key do |parent|
+          next if parent == method.owner || NON_VIRTUAL_ROOT_TYPES.includes?(parent)
+          contract = direct_type_methods(parent).find do |base|
+            base.abstract_def && base.name == method.name && !base.class_method && base.yields == method.yields && implements_contract?(method, base)
+          end
+          break if contract
+        end
+      end
+      return unless base = contract
+      members = [base]
+      type_family([base.owner]).each do |owner|
+        direct_type_methods(owner).each do |candidate|
+          next if candidate.class_method || candidate.macro || candidate.name != base.name
+          members << candidate if candidate.yields == base.yields && implements_contract?(candidate, base)
+        end
+      end
+      members
     end
 
     def abstract_signature(method : MethodInfo) : MethodInfo?

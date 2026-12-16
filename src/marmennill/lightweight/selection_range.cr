@@ -44,7 +44,7 @@ module Marmennill::Lightweight
         # 1-based columns of `Crystal::Location`.
         cursor = {position.line + 1, PositionUtils.utf16_to_char_index(line, position.character) + 1}
         enclosing_spans(ast, cursor).each do |span|
-          ranges << node_range(span)
+          append_range(ranges, node_range(span))
         end
       end
 
@@ -148,7 +148,9 @@ module Marmennill::Lightweight
 
     private def append_range(ranges : Array(LSP::Range), range : LSP::Range?)
       return unless range
-      return unless ranges.empty? || covers?(range, ranges.last)
+      if previous = ranges.last?
+        return unless covers?(range, previous) && !covers?(previous, range)
+      end
 
       ranges << range
     end

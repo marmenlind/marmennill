@@ -7,7 +7,7 @@ require "./snapshot_codec"
 
 module Marmennill::Lightweight::SnapshotCache
   MAGIC              = "MSNP"
-  FORMAT_VERSION     = 1_u16
+  FORMAT_VERSION     = 3_u16
   HEADER_SIZE        =    54
   MAX_META_BYTES     = 16_u32 * 1024 * 1024
   MAX_SNAPSHOT_BYTES = 64_u64 * 1024 * 1024
@@ -42,6 +42,7 @@ module Marmennill::Lightweight::SnapshotCache
     snapshot : ProjectSnapshot,
     fingerprint : Project::CompileFingerprint?,
     macro_env : Hash(String, String?)?,
+    macro_file_exists : Hash(String, Bool),
     cache_path : String
 
   def self.enabled? : Bool
@@ -208,20 +209,25 @@ module Marmennill::Lightweight::SnapshotCache
     false
   end
 
-  private def self.read_entry(path, store)
+  private def self.read_entry(path, store, read_only)
+    # Writers use atomic replacement. A doctor probe can read the open
+    # file without creating a lock or removing a corrupt entry.
+    return read_bytes(path) if read_only
     File.open(File.join(store, ".lock"), "a+") do |lock|
-      lock.flock_shared do
-        File.open(path) do |file|
-          info = file.info
-          max_bytes = HEADER_SIZE + MAX_META_BYTES + MAX_SNAPSHOT_BYTES
-          return {info, Bytes.empty} unless info.size.in?(HEADER_SIZE..max_bytes)
-          # read_fully fills the entire private buffer or raises. Avoid
-          # zero-filling a second copy of the snapshot's worth of bytes.
-          bytes = Bytes.new(GC.malloc_atomic(info.size).as(UInt8*), info.size.to_i)
-          file.read_fully(bytes)
-          {info, bytes}
-        end
-      end
+      lock.flock_shared { read_bytes(path) }
+    end
+  end
+
+  private def self.read_bytes(path)
+    File.open(path) do |file|
+      info = file.info
+      max_bytes = HEADER_SIZE + MAX_META_BYTES + MAX_SNAPSHOT_BYTES
+      return {info, Bytes.empty} unless info.size.in?(HEADER_SIZE..max_bytes)
+      # read_fully fills the entire private buffer or raises. Avoid
+      # zero-filling a second copy of the snapshot's worth of bytes.
+      bytes = Bytes.new(GC.malloc_atomic(info.size).as(UInt8*), info.size.to_i)
+      file.read_fully(bytes)
+      {info, bytes}
     end
   end
 
@@ -246,6 +252,7 @@ module Marmennill::Lightweight::SnapshotCache
     snapshot_id : UInt64 = ProjectSnapshot.next_id,
     dir : String? = store_dir,
     cancel : Channel(Nil)? = nil,
+    read_only : Bool = false,
   ) : Restored?
     return unless enabled? && config.shard_yaml_sha256 && !cancel.try(&.closed?)
     return unless entry = config.entry_point
@@ -253,7 +260,7 @@ module Marmennill::Lightweight::SnapshotCache
     store = dir || return
     return unless File.file?(path)
 
-    info, raw = read_entry(path, store)
+    info, raw = read_entry(path, store, read_only)
     io = IO::Memory.new(raw)
     unless io.read_string(MAGIC.bytesize) == MAGIC && io.read_bytes(UInt16, FORMAT) == FORMAT_VERSION
       raise ArgumentError.new("Invalid disk snapshot header")
@@ -307,11 +314,11 @@ module Marmennill::Lightweight::SnapshotCache
     macro_env = meta.fingerprint_data.macro_env if exact_hit || fingerprint.macro_inputs_match?
     return if cancel.try(&.closed?)
     kind = exact_hit ? RestoreKind::ExactHit : RestoreKind::WarmStale
-    Restored.new(kind, snapshot, exact_hit ? fingerprint : nil, macro_env, path)
+    Restored.new(kind, snapshot, exact_hit ? fingerprint : nil, macro_env, meta.fingerprint_data.macro_file_exists, path)
   rescue SnapshotCodec::CancelledError
     nil
   rescue ex : ArgumentError | IO::EOFError
-    discard(path, store, info) if path && store && info
+    discard(path, store, info) if !read_only && path && store && info
     LSP::Log.debug(exception: ex) { "[snapshot-cache] discarded corrupt cache: #{ex.message}" }
     nil
   rescue ex : IO::Error

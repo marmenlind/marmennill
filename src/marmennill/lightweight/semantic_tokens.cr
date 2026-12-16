@@ -10,12 +10,8 @@ module Marmennill::Lightweight
   #
   # Tokens come from the syntax tree, with the source text checked before a
   # token is emitted: macro generated nodes carry locations of the macro call
-  # site (or none), and a wrong token is worse than a missing one. Literals
-  # spanning several lines (heredocs) only color their first line, the
-  # remaining lines are left to the client's own grammar.
-  #
-  # Clients keep their grammar based highlighting for everything that is not
-  # tokenized here (keywords inside expressions, operators, interpolations).
+  # site (or none). Literal pieces are emitted independently of code
+  # inside interpolations and of calls chained to heredoc openers.
   class SemanticTokens
     TOKEN_TYPES = [
       "namespace",
@@ -168,6 +164,47 @@ module Marmennill::Lightweight
       end
     end
 
+    # Interpolated expressions have precise source spans. The literal
+    # pieces usually have no locations, and a plain heredoc has a synthetic
+    # child sharing its entire span. Emit the gaps between expressions.
+    def add_interpolation(node : Crystal::StringInterpolation, &)
+      first = node.location || return
+      last = node.end_location || return
+      row = first.line_number - 1
+      col = first.column_number - 1
+      if opener = @lines[row][col..].match(/\A<<[-~](?:'\w+'|\w+)/)
+        add_token(row, col, opener[0].size, STRING)
+        row += 1
+        col = 0
+      end
+      node.expressions.each do |part|
+        start = part.location
+        finish = part.end_location
+        next unless start && finish && start != first
+        line = start.line_number - 1
+        left = start.column_number - 1
+        # Leave interpolation delimiters to the client's grammar.
+        left = @lines[line].rindex("\#{", left) || left
+        add_piece(row, col, line, left)
+        yield part
+        row = finish.line_number - 1
+        col = finish.column_number
+        if brace = @lines[row].index('}', col)
+          col = brace + 1
+        end
+      end
+      add_piece(row, col, last.line_number - 1, last.column_number)
+    end
+
+    private def add_piece(row, col, last_row, last_column)
+      while row < last_row
+        add_token(row, col, @lines[row].chomp.size - col, STRING)
+        col = 0
+        row += 1
+      end
+      add_token(row, col, last_column - col, STRING) if row == last_row
+    end
+
     # Internal: adds a token covering a node span (literals).
     def add_span(location : Crystal::Location?, end_location : Crystal::Location?, type : Int32) : Nil
       return unless location && end_location
@@ -216,6 +253,7 @@ module Marmennill::Lightweight
     private class Visitor < Crystal::Visitor
       def initialize(@tokens : SemanticTokens)
         @type_depth = 0
+        @parameters = [Set(String).new]
       end
 
       def visit(node : Crystal::ClassDef)
@@ -285,12 +323,28 @@ module Marmennill::Lightweight
 
       def visit(node : Crystal::Def)
         add_keyword(node, "def")
-        @tokens.add_text(node.name_location, node.name.sub(/=$/, ""), @type_depth > 0 ? METHOD : FUNCTION)
+        @tokens.add_text(node.name_location, node.name, @type_depth > 0 ? METHOD : FUNCTION)
+        params = node.args.map(&.name).to_set
+        node.block_arg.try { |arg| params << arg.name }
+        node.double_splat.try { |arg| params << arg.name }
+        @parameters << params
         true
       end
 
       def end_visit(node : Crystal::Def)
+        @parameters.pop
         add_end_keyword(node)
+      end
+
+      def visit(node : Crystal::Block)
+        params = @parameters.last.dup
+        node.args.each { |arg| params.delete(arg.name) }
+        @parameters << params
+        true
+      end
+
+      def end_visit(node : Crystal::Block)
+        @parameters.pop
       end
 
       def visit(node : Crystal::Macro)
@@ -310,7 +364,7 @@ module Marmennill::Lightweight
 
       # Block arguments are `Var` nodes and handled as variables.
       def visit(node : Crystal::Var)
-        @tokens.add_text(node.location, node.name, VARIABLE)
+        @tokens.add_text(node.location, node.name, @parameters.last.includes?(node.name) ? PARAMETER : VARIABLE)
         true
       end
 
@@ -326,7 +380,7 @@ module Marmennill::Lightweight
 
       def visit(node : Crystal::Call)
         if name_location = node.name_location
-          size = node.name_size
+          size = node.name.in?("==", "===", "!=", "<=", ">=") ? node.name.size : node.name_size
           @tokens.add_text(name_location, node.name[0, size], METHOD) if size > 0
         end
         true
@@ -343,8 +397,8 @@ module Marmennill::Lightweight
       end
 
       def visit(node : Crystal::StringInterpolation)
-        @tokens.add_span(node.location, node.end_location, STRING)
-        true
+        @tokens.add_interpolation(node) { |part| part.accept(self) }
+        false
       end
 
       def visit(node : Crystal::RegexLiteral)

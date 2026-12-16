@@ -33,15 +33,56 @@ module Crystal
         @source_non_bmp << filename
       end
     end
+
+    # Location pragmas may switch back to a real filename while retaining
+    # generated columns. Key by the exact parse token, never its coordinates.
+    getter spliced_tokens = Hash(Location, Location).new.compare_by_identity
+
+    # The generated getter/setter locations point at the macro invocation.
+    # Preserve the individual authored arguments before normalization.
+    def parse_macro_source(generated_source, macro_expansion_pragmas, the_macro, node, vars, current_def = nil, inside_type = false, inside_exp = false, visibility : Visibility = :public, &)
+      previous_def(generated_source, macro_expansion_pragmas, the_macro, node, vars, current_def, inside_type, inside_exp, visibility) do |parser|
+        file = parser.expansion_file
+        parsed = yield parser
+        if file && node.is_a?(Call) && node.location.try(&.filename).is_a?(String)
+          if ::Marmennill::Lightweight.accessor_call?(node)
+            file.field_locations = node.args.compact_map { |arg| ::Marmennill::Lightweight.field_token(arg) }.to_h
+          end
+          if node.spliced_body? && (block = node.block)
+            ::Marmennill::Lightweight::SpliceTokens.map(@spliced_tokens, block.body, parsed)
+          end
+        end
+        parsed
+      end
+    end
+
     getter resolved_requires = [] of Array(String)
     property has_opaque_macros = false
+    getter macro_file_exists = {} of String => Bool
     getter macro_env = {} of String => String?
     property gc_version_probe : String?
     getter semantic_failure : ::Exception?
     getter(method_body_instances) { Hash(Def, MethodBodyInstances).new.compare_by_identity }
   end
 
+  class Lexer
+    def expansion_file
+      @filename.as?(VirtualFile)
+    end
+  end
+
   class MacroInterpreter
+    # Require the caller's actual AST. A quoted copy or computed expression
+    # is not an authored splice.
+    def visit(node : MacroExpression)
+      result = previous_def
+      if node.output? && node.exp.as?(Call).try(&.name) == "body" &&
+         (call = @call) && (block = @block) && @last.same?(block.body)
+        call.spliced_body = true
+      end
+      result
+    end
+
     def interpret_top_level_call?(node)
       case node.name
       when "`"
@@ -57,19 +98,28 @@ module Crystal
           return result
         end
         @program.has_opaque_macros = true
-      when "run", "system", "read_file", "read_file?", "file_exists?"
-        @program.has_opaque_macros = true
-      when "env"
-        # The standard prelude selects its regex engine via USE_PCRE1.
-        # Track the observed value so it doesn't disable every clean skip.
-        if prelude_file?(node, "regex/engine.cr") && node.args.first?.as?(StringLiteral).try(&.value) == "USE_PCRE1"
-          result = previous_def
-          @program.macro_env["USE_PCRE1"] = result.as?(StringLiteral).try(&.value)
-          return result
-        end
+      when "run", "system", "read_file", "read_file?"
         @program.has_opaque_macros = true
       end
       previous_def
+    end
+
+    # Evaluate each argument once, including nested macro expressions. Let
+    # Crystal diagnose invalid invocations with its usual source locations.
+    def interpret_env(node)
+      return previous_def unless node.args.size == 1 && !node.named_args && !node.block
+      node.args.first.accept self
+      key = @last.to_macro_id
+      value = @program.macro_env[key] = ENV[key]?
+      @last = value ? StringLiteral.new(value) : NilLiteral.new
+    end
+
+    def interpret_file_exists?(node)
+      return previous_def unless node.args.size == 1 && !node.named_args && !node.block
+      node.args.first.accept self
+      path = File.expand_path(@last.to_macro_id)
+      exists = @program.macro_file_exists[path] = File.exists?(path)
+      @last = BoolLiteral.new(exists)
     end
 
     # Capture the exact macro input, including a computed filename. Keep
@@ -82,6 +132,7 @@ module Crystal
         bytes = File.read(path)
       rescue ex
         node.raise ex.to_s unless nilable
+        @program.macro_file_exists[path] = false
         return @last = NilLiteral.new
       end
       @program.record_source_digest(path, bytes)
@@ -137,6 +188,8 @@ module Crystal
   end
 
   class Call
+    property? spliced_body = false
+
     def instantiate(signature, matches, owner, self_type, with_autocast)
       previous_def.tap do |instances|
         matches.each_with_index do |match, index|
@@ -314,13 +367,32 @@ module Crystal
     end
   end
 
+  class MainVisitor
+    # Like exp_nest, these counters are paired around child visits in the
+    # compiler. A recovered exception can bypass their decrements.
+    def recovery_depths
+      {@in_type_args, @typeof_nest, @block_nest, @needs_type_filters}
+    end
+
+    def recovery_depths=(depths)
+      @in_type_args, @typeof_nest, @block_nest, @needs_type_filters = depths
+    end
+  end
+
   class ASTNode
     def accept(visitor)
       depth = visitor.exp_nest if visitor.is_a?(SemanticVisitor)
+      counters = visitor.recovery_depths if visitor.is_a?(MainVisitor)
       previous_def
     rescue e : Crystal::CodeError
       if !visitor.is_a?(Crystal::TopLevelVisitor) && visitor.responds_to? :program && visitor.program.error_tolerant
         visitor.exp_nest = depth if visitor.is_a?(SemanticVisitor) && depth
+        visitor.recovery_depths = counters if visitor.is_a?(MainVisitor) && counters
+        # The compiler adds instantiation frames as an exception unwinds.
+        # Let synthetic primitives reach the calling visitor before recovery.
+        if visitor.is_a?(MainVisitor) && visitor.call && e.is_a?(TypeException)
+          ::raise e if e.true_filename.empty? || e.inner.try(&.true_filename.empty?)
+        end
         visitor.program.error_stack << e
       else
         ::raise e

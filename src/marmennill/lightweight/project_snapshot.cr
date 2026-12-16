@@ -17,7 +17,7 @@ module Marmennill::Lightweight
 
     alias Resolutions = Array(Tuple(String, String?, Array(String)))
 
-    @earlier_candidates = Set(String).new
+    @earlier_candidates = {} of String => Set(String)
     @dynamic_requires = Resolutions.new
 
     getter id : UInt64
@@ -71,7 +71,7 @@ module Marmennill::Lightweight
               found = true
               break
             end
-            @earlier_candidates << path
+            (@earlier_candidates[File.dirname(path)] ||= Set(String).new) << path
           end
           break if found
         end
@@ -81,12 +81,13 @@ module Marmennill::Lightweight
 
     # Reuse the read buffer and OpenSSL context across the closure. Allocating
     # a new copy of every source for every cursor is expensive.
-    def changed_inputs(external : Hash(String, String)?) : Bool
+    def changed_inputs(external : Hash(String, String)?, *, macro_only = false) : Bool
       scratch = Bytes.new(16 * 1024)
       hex = Bytes.new(64)
       sha = Digest::SHA256.new
       stale = false
       @generation.each_source_digest do |file, digest|
+        next if macro_only && includes?(file)
         begin
           sha.reset
           File.open(file) do |input|
@@ -111,7 +112,10 @@ module Marmennill::Lightweight
       return false unless @dependencies.all? { |file| @generation.source_digest(file) }
       resolver = Crystal::CrystalPath.for_project(lib_path)
       return false unless @search_paths == resolver.entries
-      return false if @earlier_candidates.any? { |candidate| File.file?(candidate) }
+      @earlier_candidates.each do |dir, candidates|
+        next if candidates.size > 1 && !Dir.exists?(dir)
+        return false if candidates.any? { |candidate| File.file?(candidate) }
+      end
       @dynamic_requires.all? { |name, from, paths| resolver.find(name, from) == paths }
     rescue IO::Error | Crystal::CrystalPath::NotFoundError
       false

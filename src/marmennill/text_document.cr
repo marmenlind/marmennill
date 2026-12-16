@@ -17,9 +17,6 @@ class Marmennill::TextDocument
     @version || 0
   end
 
-  # Changes received before their version, ordered by version and, within a
-  # version, in arrival order.
-  @pending_changes = [] of {Int32, String, LSP::Range}
   getter? project : Project?
   @@next_open_token = Atomic(UInt64).new(0_u64)
 
@@ -88,7 +85,7 @@ class Marmennill::TextDocument
       if last_line.ends_with?("\n")
         LSP::Position.new(line: @inner_contents.size, character: 0)
       else
-        LSP::Position.new(line: @inner_contents.size - 1, character: last_line.size)
+        LSP::Position.new(line: @inner_contents.size - 1, character: PositionUtils.char_to_utf16_index(last_line, last_line.size))
       end
     else
       LSP::Position.new(line: 0, character: 0)
@@ -96,21 +93,14 @@ class Marmennill::TextDocument
   end
 
   def update_contents(content_changes : Array({String, LSP::Range?}), version : Int32? = nil)
-    content_changes.each { |change|
-      update_contents(*change, version: version)
-    }
-
-    # Apply the pending changes that can now follow the document version, in order.
-    #
-    # A queued version holds one entry per change of the notification that carried
-    # it: the first is drained once the document reaches the previous version, the
-    # following ones right after, as the current version.
-    while (pending = @pending_changes.first?) && (pending[0] == version_number || pending[0] == version_number + 1)
-      @pending_changes.shift
-      partial_update(pending[1], pending[2], version: pending[0])
+    # The reader serializes notifications. Client versions can skip ticks.
+    return false if version && (current = @version) && version < current
+    @version = version if version
+    content_changes.each do |text, range|
+      range ? partial_update(text, range) : full_update(text)
     end
-
-    @dirty = (saved = @saved_contents) ? (contents != saved) : true
+    @dirty = unsaved?
+    true
   end
 
   record SaveSnapshot, open_token : UInt64, version : Int32?, dirty : Bool,
@@ -126,38 +116,7 @@ class Marmennill::TextDocument
     @dirty = contents != saved
   end
 
-  private def update_contents(contents : String, range : LSP::Range? = nil, version : Int32? = nil)
-    if range
-      # Incremental update
-      if version && check_version(version)
-        # Version is up-to-date
-        partial_update(contents, range, version)
-      elsif version
-        # Some updates are missing
-        queue_change(version, contents, range)
-      else
-        # No version field.
-        partial_update(contents, range, version)
-      end
-    else
-      # Full update
-      full_update(contents, version)
-    end
-  end
-
-  private def check_version(version : Int32)
-    @version ||= version
-    @version == version - 1 || @version == version
-  end
-
-  # Queue a change that arrived before its version, keeping the queue ordered by
-  # version and stable within a version.
-  private def queue_change(version : Int32, contents : String, range : LSP::Range)
-    index = @pending_changes.bsearch_index { |(queued_version, _, _)| queued_version > version } || @pending_changes.size
-    @pending_changes.insert(index, {version, contents, range})
-  end
-
-  private def partial_update(contents : String, range : LSP::Range, version : Int32? = nil)
+  private def partial_update(contents : String, range : LSP::Range)
     start_line = @inner_contents[range.start.line]? || ""
     end_line = @inner_contents[range.end.line]? || ""
     # LSP columns are UTF-16 code units, unlike Crystal string indices.
@@ -175,12 +134,9 @@ class Marmennill::TextDocument
     @inner_contents = (@inner_contents[...range.start.line]? || [] of String) + replacement_lines + (@inner_contents[range.end.line + 1...]? || [] of String)
     @contents = nil
     @content_sha256 = nil
-    @version = version if version
   end
 
-  private def full_update(contents : String, version : Int32? = nil)
-    @pending_changes.clear
+  private def full_update(contents : String)
     self.contents = contents
-    @version = version if version
   end
 end

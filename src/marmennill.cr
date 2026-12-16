@@ -11,4 +11,4 @@ if ARGV.includes?("--version")
   exit
 end
 
-Marmennill.init
+exit Marmennill::CLI.run(ARGV)

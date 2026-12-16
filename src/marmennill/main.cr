@@ -18,11 +18,7 @@ module Marmennill
     document_formatting_provider: true,
     document_range_formatting_provider: true,
     completion_provider: LSP::CompletionOptions.new(
-      # Identifier characters included so clients fire completion while the
-      # user is typing a plain word (not just after `.`, `::` or `@`). The
-      # lightweight path answers in tens of milliseconds, so per-keystroke
-      # requests are cheap.
-      trigger_characters: [".", ":", "@"] + ('a'..'z').to_a.map(&.to_s) + ('A'..'Z').to_a.map(&.to_s) + ["_"],
+      trigger_characters: [".", ":", "@", "/", "\""],
     ),
     hover_provider: true,
     definition_provider: true,
@@ -86,11 +82,13 @@ module Marmennill
     # the next `crystal env` run re-escapes, growing the variable
     # exponentially until subprocess spawning fails with E2BIG.
     def self.parse_crystal_env_output(output : String) : Hash(String, String)
-      output
-        .lines
-        .map { |line| line.split('=', 2) }
-        .to_h
-        .transform_values { |value| unquote_env_value(value) }
+      env = {} of String => String
+      output.each_line do |line|
+        key, sep, value = line.partition('=')
+        next if sep.empty? || key.empty?
+        env[key] = unquote_env_value(value)
+      end
+      env
     end
 
     # Accept a single value as emitted by Process.quote_posix or
@@ -111,22 +109,27 @@ module Marmennill
     end
 
     private def self.crystal_env
+      return "" unless binary = Process.find_executable("crystal")
       String.build do |io|
-        Process.run("crystal", ["env"], output: io)
+        Process.run(binary, ["env"], output: io, error: Process::Redirect::Close)
       end
+    rescue IO::Error
+      ""
     end
   end
 
-  def self.init(*, input : IO = STDIN, output : IO = STDOUT)
+  def self.init(*, input : IO = STDIN, output : IO = STDOUT, log_file : IO? = nil, log_level : ::Log::Severity = :info)
     {% if flag?(:win32) %}
       input = Win32NonBlockingStdin.new if input.same?(STDIN)
     {% end %}
+    server = LSP::Server.new(input, output, SERVER_CAPABILITIES)
+    backend = LSP::Log.backend.not_nil!
+    ::Log.setup do |config|
+      config.bind(LSP::Log.source, log_level, backend)
+      config.bind("*", log_level, ::Log::IOBackend.new(log_file, dispatcher: :sync)) if log_file
+    end
     EnvironmentConfig.run
     default_crystal_flags
-    {% if flag?(:debug) %}
-      ::Log.setup(:debug, LSP::Log.backend.not_nil!)
-    {% end %}
-    server = LSP::Server.new(input, output, SERVER_CAPABILITIES)
     Controller.new(server)
   rescue ex
     LSP::Log.error(exception: ex) { %(#{ex.message || "Unknown error during init."}\n#{ex.backtrace.join('\n')}) }

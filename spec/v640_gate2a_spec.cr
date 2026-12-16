@@ -6,12 +6,14 @@ require "./progress_client"
 private def gate2a_snapshot(project, mode, epoch = project.epoch)
   target = Marmennill::Utils.uri_to_path(project.entry_point?.not_nil!)
   generation = Marmennill::Lightweight::AnalysisGeneration.new(target, project.flags, "closure",
-    Hash(String, Int32).new, Crystal::VERSION, epoch, mode)
+    Hash(String, Int32).new, Crystal::VERSION, epoch, mode,
+    {target => Digest::SHA256.hexdigest(File.read(target))})
   index = Marmennill::Lightweight::Index.new
   calls = Marmennill::ProjectCallDiagnostics.new(project_index: index, prelude_index: index)
   detached = Marmennill::Lightweight::DetachedSnapshot.from_index(generation, index)
   Marmennill::Lightweight::ProjectSnapshot.new(generation, Set{target}, {target => [] of String},
-    index, Marmennill::Lightweight::Summary.new, calls, detached)
+    index, Marmennill::Lightweight::Summary.new, calls, detached,
+    search_paths: Crystal::CrystalPath.for_project(project.default_lib_path).entries)
 end
 
 private def with_gate2a_project(source : String, &)
@@ -95,6 +97,9 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       overlay.file_facts.has_key?(path).should be_false
       detached.effective_file_facts(overlay).should eq(detached.file_facts)
       workspace.recalculate_dependencies(server, project)
+      project.snapshot.should be(snap)
+      project.current_snapshot?(snap).should be_true
+      workspace.compile(server, uri, ignore_cached_result: true).not_nil!.committed.should be_true
       project.snapshot.not_nil!.id.should be > snap.id
       after = IO::Memory.new
       detached.serialize(after)

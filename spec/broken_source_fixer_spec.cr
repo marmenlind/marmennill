@@ -20,7 +20,7 @@ SITES = [
   {"src/marmennill/completion_context.cr", "tokens.find do |token|", 1, "do-block header cut"},
   {"src/marmennill/utils.cr", "start: LSP::Position.new(line: first, character: from),", 1, "three-level call cut"},
   {"src/marmennill/controller.cr", "range: message.params.range,", 1, "array-in-blocks cut"},
-  {"src/marmennill/lightweight/index.cr", "record_info.methods << MethodInfo.new(", 1, "MethodInfo cut"},
+  {"src/marmennill/lightweight/source_accessors.cr", "method = MethodInfo.new(", 1, "MethodInfo cut"},
 ]
 
 def it_fixes(from, to, file = __FILE__, line = __LINE__)

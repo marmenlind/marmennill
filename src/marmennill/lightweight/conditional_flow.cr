@@ -176,6 +176,16 @@ module Marmennill::Lightweight
           apply_condition_refinement(node.left, truthy: false)
           apply_condition_refinement(node.right, truthy: false)
         end
+      when Crystal::RespondsTo
+        if types = reference_types(node.obj)
+          narrowed = @query.receiver_arms(normalized_types(types)).select do |type|
+            # Unknown or open receivers can still acquire the method in a subtype.
+            next true if type_parameter?(type) || !@query.find_type_info(type.rchop(".class"))
+            present = !@query.methods_named(type.rchop(".class"), node.name, class_method: type.ends_with?(".class")).empty?
+            present == truthy || (!present && (type.ends_with?('+') || @query.abstract_or_module?(type)))
+          end
+          set_reference_types(node.obj, narrowed) unless narrowed.empty?
+        end
       when Crystal::IsA
         refine_is_a(node, truthy: truthy)
       when Crystal::Call

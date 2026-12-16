@@ -11,7 +11,9 @@ end
 
 private def prelude_index : Marmennill::Lightweight::Index
   Marmennill::Lightweight::PreludeIndex.ensure_loaded
-  until (index = Marmennill::Lightweight::PreludeIndex.get)
+  deadline = Time.instant + 30.seconds
+  until (index = Marmennill::Lightweight::PreludeIndex.get) && index.types.has_key?("Crystal::Token")
+    raise "Compiler prelude failed to load" if Time.instant >= deadline
     sleep 50.milliseconds
   end
   index
@@ -52,8 +54,27 @@ describe Marmennill::Lightweight do
     end
 
     it "keeps the caller-walk token family resolving through the cache" do
-      source = File.read(File.join(repo_root, "src/marmennill/completion_context.cr"))
-      query = lightweight_query_for_repo_file("src/marmennill/completion_context.cr", source)
+      # Keep the caller unambiguous. Lexer#next_token has no declared
+      # return type, whereas the public #token getter has one. The argument
+      # of token_length must still be inferred by walking back to its caller.
+      source = <<-CR
+        class TokenReader
+          def measure(lexer : Crystal::Lexer)
+            lexer.next_token
+            token_length(lexer.token)
+          end
+
+          private def token_length(token)
+            case token.type
+            when .ident?
+              token.value.to_s.size
+            else
+              token.type.to_s.size
+            end
+          end
+        end
+        CR
+      query = lightweight_query_for_repo_file("src/token_reader.cr", source)
       li = source.lines.index { |l| l.includes?("case token.type") } || raise "token site line not found"
       col = source.lines[li].index("type").not_nil!
 

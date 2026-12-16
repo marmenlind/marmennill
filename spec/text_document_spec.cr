@@ -7,7 +7,7 @@ private def doc(contents : String)
 end
 
 describe Marmennill::TextDocument do
-  it "reuses text until an applied change, including drained queued changes" do
+  it "reuses text until an applied change, ignoring older notifications" do
     document = doc("a😀b\r\n")
     original = document.contents
     document.contents.should be(original)
@@ -22,16 +22,17 @@ describe Marmennill::TextDocument do
     document.contents.should be(applied)
 
     document.update_contents([{"d", range}], version: 3)
-    document.contents.should be(applied)
+    latest = document.contents
+    latest.should eq("a😀d\r\n")
+    latest.should_not be(applied)
     document.update_contents([{"e", range}], version: 2)
-    drained = document.contents
-    drained.should eq("a😀d\r\n")
-    drained.should_not be(applied)
-    document.contents.should be(drained)
+    document.update_contents([{"obsolete", nil}], version: 1)
+    document.contents.should be(latest)
+    document.version.should eq(3)
 
     document.update_contents([{"full\n", nil}], version: 4)
     document.contents.should eq("full\n")
-    document.contents.should_not be(drained)
+    document.contents.should_not be(latest)
     document.contents = "direct\n"
     document.contents.should eq("direct\n")
     document.contents.should be(document.contents)
@@ -158,88 +159,35 @@ describe Marmennill::TextDocument do
     document.version.should eq(7)
   end
 
-  it "applies queued changes in order once the missing version arrives" do
-    document = doc("one\ntwo\nthree\n")
-
-    document.update_contents([{"ONE", LSP::Range.new(
-      start: LSP::Position.new(line: 0, character: 0),
-      end: LSP::Position.new(line: 0, character: 3),
-    )}], version: 1)
-
-    # Version 2 is missing: both version 3 changes are queued.
-    document.update_contents([{"TWO", LSP::Range.new(
-      start: LSP::Position.new(line: 1, character: 0),
-      end: LSP::Position.new(line: 1, character: 3),
-    )}], version: 3)
-    document.update_contents([{"THREE", LSP::Range.new(
-      start: LSP::Position.new(line: 2, character: 0),
-      end: LSP::Position.new(line: 2, character: 5),
-    )}], version: 3)
-
-    document.update_contents([{"two", LSP::Range.new(
-      start: LSP::Position.new(line: 1, character: 0),
-      end: LSP::Position.new(line: 1, character: 3),
-    )}], version: 2)
-
-    document.contents.should eq("ONE\nTWO\nTHREE\n")
+  it "applies skipped versions and sequential batch ranges in UTF-16" do
+    document = doc("first\r\na🎉b")
+    range = ->(left : Int32, right : Int32) {
+      LSP::Range.new(start: LSP::Position.new(line: 1, character: left),
+        end: LSP::Position.new(line: 1, character: right))
+    }
+    document.eof_position.line.should eq(1)
+    document.eof_position.character.should eq(4)
+    document.update_contents([{"!", range.call(3, 4)}], version: 4)
+    document.update_contents([{"🎉", range.call(1, 1)}, {"?", range.call(5, 6)}], version: 6)
+    document.contents.should eq("first\r\na🎉🎉?")
+    document.version.should eq(6)
+    document.eof_position.character.should eq(6)
+    document.update_contents([{"b", range.call(1, 3)}], version: 7)
+    document.contents.should eq("first\r\nab🎉?")
+    document.version.should eq(7)
   end
 
-  it "keeps changes queued while a version is still missing" do
-    document = doc("first\n")
-
-    document.update_contents([{"SECND", LSP::Range.new(
-      start: LSP::Position.new(line: 0, character: 0),
-      end: LSP::Position.new(line: 0, character: 5),
-    )}], version: 1)
-    document.update_contents([{"FORTH", LSP::Range.new(
-      start: LSP::Position.new(line: 0, character: 0),
-      end: LSP::Position.new(line: 0, character: 5),
-    )}], version: 4)
-
-    document.update_contents([{"THIRD", LSP::Range.new(
-      start: LSP::Position.new(line: 0, character: 0),
-      end: LSP::Position.new(line: 0, character: 5),
-    )}], version: 2)
-
-    # Version 3 is still missing: the version 4 change must stay queued.
-    document.contents.should eq("THIRD\n")
-
-    document.update_contents([{"FOURT", LSP::Range.new(
-      start: LSP::Position.new(line: 0, character: 0),
-      end: LSP::Position.new(line: 0, character: 5),
-    )}], version: 3)
-
-    # The gap is filled: the queued version 4 change now applies.
-    document.contents.should eq("FORTH\n")
-  end
-
-  it "clears stale pending changes when a full update arrives" do
-    document = doc("foo\n")
-
-    document.update_contents([
-      {"bar\n", nil},
-    ], version: 1)
-
-    document.update_contents([
-      {"baz", LSP::Range.new(
-        start: LSP::Position.new(line: 0, character: 0),
-        end: LSP::Position.new(line: 0, character: 3),
-      )},
-    ], version: 3)
-
-    document.update_contents([
-      {"qux\n", nil},
-    ], version: 4)
-
-    document.update_contents([
-      {"zap", LSP::Range.new(
-        start: LSP::Position.new(line: 0, character: 0),
-        end: LSP::Position.new(line: 0, character: 3),
-      )},
-    ], version: 5)
-
-    document.contents.should eq("zap\n")
-    document.version.should eq(5)
+  it "applies equal and absent versions without losing the high water mark" do
+    document = doc("")
+    range = LSP::Range.new(start: LSP::Position.new(line: 0, character: 0),
+      end: LSP::Position.new(line: 0, character: 1))
+    document.update_contents([{"a", nil}, {"b", range}], version: 4)
+    document.contents.should eq("b")
+    document.update_contents([{"c", range}], version: 4)
+    document.contents.should eq("c")
+    document.update_contents([{"d", range}])
+    document.contents.should eq("d")
+    document.version.should eq(4)
   end
 
   it "tracks dirty state across edits and saves" do

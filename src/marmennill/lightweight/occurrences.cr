@@ -26,10 +26,16 @@ private def collect_unpacked_vars(node : Crystal::ASTNode, acc : Array(ScopeArg)
   end
 end
 
-private def scope_parts(node : Crystal::ASTNode) : {Array(ScopeArg), Crystal::ASTNode?}
+private def scope_parts(node : Crystal::ASTNode, lines : Array(String)? = nil) : {Array(ScopeArg), Crystal::ASTNode?}
   case node
   when Crystal::Def
     {node.args.map { |arg| ScopeArg.new(arg.name, arg.location, arg.default_value) }, node.body}
+  when Crystal::Rescue
+    args = [] of ScopeArg
+    if name = node.name
+      args << ScopeArg.new(name, lines.try { |text| Marmennill::Lightweight.rescue_location(node, text) })
+    end
+    {args, node.body}
   when Crystal::Block
     args = [] of ScopeArg
     node.args.each { |arg| args << ScopeArg.new(arg.name, arg.location) unless arg.name.empty? }
@@ -126,7 +132,7 @@ module Marmennill::Lightweight
         @scopes.find { |scope| assigns?(scope) } || @scopes.last? || node
       end
 
-      def visit(node : Crystal::Def | Crystal::Block | Crystal::ProcLiteral)
+      def visit(node : Crystal::Def | Crystal::Block | Crystal::ProcLiteral | Crystal::Rescue)
         @scopes << node if contains?(node)
         true
       end
@@ -267,7 +273,7 @@ module Marmennill::Lightweight
       end
 
       def collect(scope : Crystal::ASTNode) : Array(Occurrence)
-        args, body = scope_parts(scope)
+        args, body = scope_parts(scope, @lines)
         args.each do |arg|
           if arg.name == @name && arg.location
             @declared = true
@@ -277,7 +283,7 @@ module Marmennill::Lightweight
         end
 
         case scope
-        when Crystal::Def, Crystal::Block, Crystal::ProcLiteral
+        when Crystal::Def, Crystal::Block, Crystal::ProcLiteral, Crystal::Rescue
           body.try &.accept(self)
         else
           # No enclosing def/block/proc: top level variables.
@@ -323,6 +329,24 @@ module Marmennill::Lightweight
       def visit(node : Crystal::Var)
         record(node.location, write: false, name: node.name)
         true
+      end
+
+      def visit(node : Crystal::Rescue)
+        node.name != @name
+      end
+
+      def visit(node : Crystal::Call)
+        return true unless Lightweight.accessor_call?(node)
+        # A typed field argument parses like a local declaration. Only
+        # expressions in its initializer or block can refer to a local.
+        node.args.each do |arg|
+          case arg
+          when Crystal::TypeDeclaration then arg.value.try(&.accept(self))
+          when Crystal::Assign          then arg.value.accept(self)
+          end
+        end
+        node.block.try(&.accept(self))
+        false
       end
 
       # Only arguments shadow: assigning a name declared outside writes the

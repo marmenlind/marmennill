@@ -13,8 +13,8 @@ class Marmennill::CompletionContext
   getter replace_start : Int32
   getter replace_end : Int32
 
-  def self.detect(line : String, cursor : Int32, trigger_character : String?) : self?
-    new(line, cursor, trigger_character).detect
+  def self.detect(line : String, cursor : Int32, trigger_character : String?, mask : SourceMask? = nil, row = 0) : self?
+    new(line, cursor, trigger_character).detect(mask, row)
   end
 
   def initialize(@line : String, @cursor : Int32, @trigger_character : String?)
@@ -23,15 +23,15 @@ class Marmennill::CompletionContext
     @replace_end = cursor
   end
 
-  def detect : self?
+  def detect(mask : SourceMask? = nil, row = 0) : self?
     # The LSP cursor column is UTF-16-based; everything computed from it
     # (fragments, token spans, analysis column) is character-based.
     @cursor = PositionUtils.utf16_to_char_index(@line, @cursor)
 
     tokens, in_delimited_literal = lex_line
-    mask = SourceMask.new(@line)
-    return if mask.comment_or_string?(0, @cursor)
-    return if !mask.inside_interpolation?(0, @cursor) && (inside_comment?(tokens) || in_delimited_literal)
+    mask ||= SourceMask.new(@line)
+    return if mask.comment_or_string?(row, @cursor)
+    return if !mask.inside_interpolation?(row, @cursor) && (inside_comment?(tokens) || in_delimited_literal)
 
     if token = receiver_operator(tokens)
       @trigger_character = "."
@@ -47,7 +47,7 @@ class Marmennill::CompletionContext
 
     trigger = @trigger_character
     if trigger.nil? || trigger.matches?(/\A[A-Za-z]\z/) || trigger == "_"
-      # Clients register the identifier characters as completion triggers
+      # Older clients may still report identifier characters as triggers
       # (per-keystroke completions), so typing `foo.a` arrives with
       # trigger "a" — but the receiver is still `foo`, and the analysis
       # must end at the trigger dot (or `::`/sigil) or the method list is
@@ -84,13 +84,12 @@ class Marmennill::CompletionContext
     when "@"
       # The replace range covers the sigil (`@documents_`), so the edit
       # text carries the full name and VSCode's filter word matches the
-      # filterText as a clean prefix. The range ends at the cursor: the
-      # fixer may have appended a placeholder name to the sigil, which the
-      # user has not typed.
+      # filterText as a clean prefix. Keep a real suffix in the edit but
+      # do not consume the fixer's synthetic placeholder after a bare sigil.
       if sigil = current_sigiled_token(tokens)
         @analysis_column = sigil.start_char
         @replace_start = sigil.start_char
-        @replace_end = @cursor
+        @replace_end = @line[@cursor...fragment_end] == "placeholder" ? @cursor : fragment_end
       elsif @cursor > 1 && @line[@cursor - 2, 2]? == "@@"
         @analysis_column = @cursor - 2
         @replace_start = @cursor - 2
@@ -107,6 +106,10 @@ class Marmennill::CompletionContext
     self
   rescue Crystal::SyntaxException
     nil
+  end
+
+  def mid_token? : Bool
+    @replace_end > @cursor
   end
 
   # Filter only by the characters already typed. The replacement can

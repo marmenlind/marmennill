@@ -120,8 +120,8 @@ module Marmennill::Lightweight
       return family if queue.empty?
 
       if follow_ancestor
-        queue.each do |owner|
-          type_hierarchy_depths(owner).each_key { |ancestor| family << ancestor.partition('(').first }
+        queue.dup.each do |owner|
+          add_family_ancestors(owner, family, queue, follow_ancestor)
         end
       end
 
@@ -146,17 +146,21 @@ module Marmennill::Lightweight
         bare = ancestor.partition('(').first
         next if bare.empty? || family.includes?(bare) || NON_VIRTUAL_ROOT_TYPES.includes?(bare) || bare == "Class"
         next unless info = find_type(bare)
-        unless info.kind.module?
-          next unless follow_ancestor.call(info)
-          queue << bare
-        end
+        declares = follow_ancestor.call(info)
+        next unless info.kind.module? || declares
+        queue << bare if declares
         family << bare
       end
     end
 
     def var_owner_family(owner : String, var_name : String, *, class_var : Bool) : Set(String)
-      from_module = find_type(owner).try(&.kind.module?) || false
-      type_family([owner], follow_ancestor: ->(info : TypeInfo) { from_module && info.defines_var?(var_name, class_var: class_var) })
+      type_family([owner], follow_ancestor: ->(info : TypeInfo) {
+        # The semantic index keeps fields in the detached summary, while
+        # source overlays record them on TypeInfo.
+        info.defines_var?(var_name, class_var: class_var) || summary_types_for(info.name).any? do |type|
+          (class_var ? type.class_vars : type.instance_vars).has_key?(var_name)
+        end
+      })
     end
 
     def class_method_receiver_short_names(owners : Array(String)) : Set(String)

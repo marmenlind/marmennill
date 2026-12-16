@@ -74,9 +74,23 @@ Point your editor's Crystal LSP client at `./bin/marmennill` (`bin\marmennill.ex
 - **Emacs (`lsp-mode`):** Register `(lsp-stdio-connection '("marmennill"))` for `crystal-mode`.
 - **JetBrains IDEs:** Works across all editions (including Community) via Red Hat's [LSP4IJ](https://plugins.jetbrains.com/plugin/23257-lsp4ij) plugin as a custom stdio server for `*.cr`, or via JetBrains' native LSP Client API (IntelliJ Platform `2026.2+` / `2026.1.4+`).
 
-## Project configuration (`shard.yml`)
+### Diagnostics and logging
 
-By default, Marmennill uses the main target matching `name` in `shard.yml`. To override the entrypoint, workspace subprojects, or compiler flags:
+Run `marmennill --doctor [dir]` to inspect Crystal, the nearest shard manifest, installed shards and the snapshot cache. The default directory is the current working directory.
+
+Use `marmennill --log-file /path/to/server.log --log-level debug` to append timestamped logs. The corresponding environment variables are `MARMENNILL_LOG_FILE` and `MARMENNILL_LOG_LEVEL`. Flags take precedence. Supported levels are `debug`, `info` (default), `warn` and `error`. Debug logging includes message contents and can contain source code.
+
+### File changes and project status
+
+Clients with dynamic registration receive watchers for Crystal files, `shard.yml`, `shard.lock` and `.marmennill.yml`. Other clients can send `workspace/didChangeWatchedFiles` directly. Open buffers remain authoritative until save or close.
+
+To receive `marmennill/projectStatus`, set `initializationOptions.projectStatus` or `initializationOptions.marmennill.projectStatus` to `true`. Each notification includes the project root path, a session-wide increasing `seq`, `activeCompiles`, the project `epoch`, `dirtyDocs` and a `state` of `starting`, `analyzing`, `ready`, `modified`, `warm_stale` or `limited`.
+
+## Project configuration
+
+Marmennill prefers the target matching the shard name, then the first declared target with an existing main file. A library can use `src/<shard_name>.cr`. Other binaries and specs are analyzed on demand. Run `marmennill --doctor` to see the primary entrypoint, targets and active compiler flags.
+
+The server discovers nested shards up to three directories below the workspace root, skipping hidden and dependency directories. Each file belongs to its nearest project. Set `marmennill.projects` in the root `shard.yml` to choose subprojects explicitly. Glob patterns are relative to that root.
 
 ```yml
 marmennill:
@@ -88,6 +102,19 @@ marmennill:
 ```
 
 Legacy `crystalline:` keys in existing `shard.yml` files remain supported as fallbacks.
+
+For local overrides, create `.marmennill.yml` beside `shard.yml`. In other repositories, add `.marmennill.yml` to `.git/info/exclude` to keep it local. Use `target` for a declared target name or `main` for a file path.
+
+```yml
+target: lavinmqctl
+flags: [patched_libgc]
+```
+
+Editor settings override the local file, which overrides the manifest. Set `initializationOptions` or send `workspace/didChangeConfiguration` with the following `settings` object. Top-level keys also work. A supplied flag list replaces the inherited list, including when empty.
+
+```json
+{"marmennill": {"main": "src/lavinmq.cr", "flags": ["patched_libgc"]}}
+```
 
 For library shards whose code is only exercised by tests, pointing `main` at a spec entrypoint lets the background compiler analyze library code too:
 
@@ -106,8 +133,6 @@ MARMENNILL_WORKER_BIN=$PWD/bin/marmennill crystal spec
 # Format source files
 crystal tool format
 ```
-
-To enable debug LSP logging, compile with `-Ddebug`.
 
 ## Credits & name
 

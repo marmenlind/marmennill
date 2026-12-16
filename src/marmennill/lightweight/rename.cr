@@ -71,6 +71,8 @@ module Marmennill::Lightweight
           fields(query, syntax, cursor, name, replacement)
         elsif constant
           types(query, name, replacement)
+        elsif site = syntax.accessor_tokens[cursor]?
+          rename_accessor(query, site, cursor, name, replacement)
         else
           methods(query, syntax, cursor, name, replacement)
         end
@@ -240,6 +242,8 @@ module Marmennill::Lightweight
     private class Syntax < Crystal::Visitor
       getter bindings = [] of Binding
       getter fields = [] of {String, Location, Bool, Binding?}
+      getter accessor_tokens = {} of Location => {String, String}
+      getter writers = [] of Crystal::Call
       getter accessors = Set({String, Bool}).new
       getter template_owners = Set(String).new
       getter indirect = [] of Crystal::ReadInstanceVar
@@ -338,10 +342,14 @@ module Marmennill::Lightweight
             return false
           end
           if path = Lightweight.record_type_path(node)
-            scope(qualify(path)) { node.block.try(&.accept(self)) }
+            scope(qualify(path)) do
+              accessor(node)
+              node.block.try(&.accept(self))
+            end
             return false
           end
           @calls << node if node.name == @name
+          @writers << node if node.name == "#{@name}="
           @named_calls << node if node.named_args.try(&.any? { |arg| arg.name == @name })
         end
         true
@@ -423,17 +431,62 @@ module Marmennill::Lightweight
 
       private def accessor(call)
         call.args.each do |arg|
-          target = case arg
-                   when Crystal::TypeDeclaration then arg.var
-                   when Crystal::Assign          then arg.target
-                   else                               arg
-                   end
-          name = case target
-                 when Crystal::Call, Crystal::Var, Crystal::InstanceVar, Crystal::ClassVar then target.name.lstrip('@')
-                 when Crystal::SymbolLiteral                                               then target.value
-                 end
-          @accessors << {@owner, call.name.starts_with?("class_")} if name == @name
+          next unless field = Lightweight.field_token(arg)
+          next unless field[0] == @name
+          @accessors << {@owner, call.name.starts_with?("class_")}
+          @accessor_tokens[field[1]] = {@owner, call.name} unless call.block && call.name != "record"
         end
+      end
+    end
+
+    # Only an explicit field argument authorizes renaming a generated
+    # reader/writer pair. An arbitrary generated method call does not.
+    private def rename_accessor(query, site, cursor, name, replacement)
+      owner, kind = site
+      refuse(ACCESSOR) unless kind.in?("property", "getter", "setter", "record") && LOCAL.matches?(replacement)
+      accessors = query.accessors_at(owner, cursor)
+      refuse(ACCESSOR) if accessors.empty?
+      span = DetachedSpan.from_location(cursor, name.size) || refuse(UNSAFE)
+      family = query.var_owner_family(owner, "@#{name}", class_var: false)
+      family.each do |type|
+        next unless info = query.find_type_info(type)
+        if name != replacement
+          refuse(UNSAFE) if info.defines_var?("@#{replacement}", class_var: false) ||
+                            query.methods_for(type).any? { |m| m.name.rchop('=') == replacement }
+        end
+        query.methods_for(type).each do |method|
+          next unless method.name.rchop('=') == name
+          refuse(ACCESSOR) unless method.origin.accessor? && method.name_location == cursor
+        end
+      end
+      add(cursor, name, replacement)
+      matches = matching_files(name)
+      calls = Set(DetachedSpan).new
+      matches.each_key do |path|
+        check_cancelled
+        syntax = sites_for(path, name)
+        refuse(UNSAFE) if syntax.template_owners.intersects?(family) || !syntax.indirect.empty?
+        refuse(UNSAFE) if kind == "record" && !syntax.named_calls.empty?
+        syntax.accessor_tokens.each { |loc, field| refuse(ACCESSOR) if family.includes?(field[0]) && loc != cursor }
+        syntax.fields.each do |type, loc, side, binding|
+          next if side || !family.includes?(type)
+          refuse(UNSAFE) if binding # constructor shorthand also changes a named parameter
+          add(loc, "@#{name}", "@#{replacement}")
+        end
+        (syntax.calls + syntax.writers).each do |call|
+          next unless accessors.any? { |m| m.name == call.name }
+          loc = call.name_location || refuse(UNSAFE)
+          resolved = targets(query, loc)
+          refuse(UNSAFE) if resolved.empty?
+          next unless resolved.any? { |id| id.name_span == span }
+          refuse(UNSAFE) unless resolved.all? { |id| id.name_span == span }
+          calls << (DetachedSpan.from_location(loc, name.size) || refuse(UNSAFE))
+          add(loc, name, replacement)
+        end
+      end
+      accessors.each do |method|
+        id = query.reference_id(method) || refuse(UNSAFE)
+        @edges.try &.each_for_target(id) { |edge| refuse(UNSAFE) unless calls.includes?(edge.from_span) }
       end
     end
 

@@ -114,7 +114,7 @@ module Marmennill::Lightweight
       end
 
       # Check headers before dotted calls, including `def self.name`.
-      if Resolver.local_name?(token) && line.matches?(/\bdef\s/) && (header = resolve_def_header(token, start_index, query))
+      if Resolver.local_name?(token) && (header = resolve_def_header(token, start_index, query))
         return method_references_for(header, query)
       end
 
@@ -187,6 +187,7 @@ module Marmennill::Lightweight
       elsif project = @project
         root_prefix = Utils.directory_prefix(project.root_path)
         lib_prefix = Utils.directory_prefix(project.default_lib_path)
+        cur_query_path = Utils.uri_to_path(@file_uri)
         src_dir = Path[project.root_path, "src"]
         if Dir.exists?(src_dir)
           Dir.glob(Path[src_dir, "**", "*.cr"]).sort.each do |path|
@@ -194,6 +195,28 @@ module Marmennill::Lightweight
             content = @open_buffers[path]? || @reference_index.read_disk_source(path)
             files[path] = content if content
           end
+        else
+          Dir.glob(Path[project.root_path, "*.cr"]).sort.each do |path|
+            next unless File.file?(path)
+            content = @open_buffers[path]? || @reference_index.read_disk_source(path)
+            files[path] = content if content
+          end
+        end
+        spec_dir = File.join(project.root_path, "spec")
+        if cur_query_path.starts_with?(Utils.directory_prefix(spec_dir)) && Dir.exists?(spec_dir)
+          Dir.glob(Path[spec_dir, "**", "*.cr"]).sort.each do |path|
+            next unless File.file?(path)
+            content = @open_buffers[path]? || @reference_index.read_disk_source(path)
+            files[path] = content if content
+          end
+        end
+        project.watched_sources_snapshot.each do |path|
+          next if files.has_key?(path) || !File.file?(path)
+          content = @open_buffers[path]? || @reference_index.read_disk_source(path)
+          files[path] = content if content
+        end
+        @open_buffers.each do |path, source|
+          files[path] = source if project.workspace_source?(path)
         end
         (@snapshot.try(&.dependencies) || project.dependencies).each do |path|
           next if files.has_key?(path)
@@ -226,10 +249,10 @@ module Marmennill::Lightweight
     # Instance & Class Variables (@x, @@x)
     # ========================================================================
 
-    private def var_references_for(var_name : String, start_index : Int32, query : Query) : Array(LSP::Location)
+    private def var_references_for(var_name : String, start_index : Int32, query : Query, owner : String? = nil, *, backing = false) : Array(LSP::Location)
       is_cvar = Resolver.class_var_name?(var_name)
-      inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename)
-      owner = inference.try(&.current_type_name).try(&.partition('(').first)
+      owner ||= Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename).try(&.current_type_name)
+      owner = owner.try(&.partition('(').first)
       owners = owner ? query.var_owner_family(owner, var_name, class_var: is_cvar) : nil
 
       decl_spans = [] of DetachedSpan
@@ -251,7 +274,7 @@ module Marmennill::Lightweight
       end
 
       # Promote first assignment to declaration only when no explicit decl or shorthand exists
-      if decl_spans.empty? && !assign_spans.empty?
+      if !backing && decl_spans.empty? && !assign_spans.empty?
         first_assign = assign_spans.shift
         decl_spans << first_assign
       end
@@ -268,7 +291,7 @@ module Marmennill::Lightweight
       sort_locations(result)
     end
 
-    private class VarRefCollector < Crystal::Visitor
+    class VarRefCollector < Crystal::Visitor
       getter decls = [] of DetachedSpan
       getter assigns = [] of DetachedSpan
       getter uses = [] of DetachedSpan
@@ -293,6 +316,13 @@ module Marmennill::Lightweight
           node.body.accept(self)
           @namespace_stack.pop
           return false
+        when Crystal::Call
+          if path = Lightweight.record_type_path(node)
+            @namespace_stack.push(qualify(path.to_s, path.global?))
+            node.block.try(&.accept(self))
+            @namespace_stack.pop
+            return false
+          end
         when Crystal::Def
           return true unless matching_owner?
           # Detect shorthand ivar/cvar parameters (`def initialize(@host : String)`)
@@ -357,7 +387,7 @@ module Marmennill::Lightweight
         line = @lines[loc.line_number - 1]? || return false
         col0 = loc.column_number - 1
         return false if col0 < 0 || col0 >= line.size
-        line[col0..].starts_with?(@var_name)
+        line[col0..].starts_with?(@var_name) && !line[col0 + @var_name.size]?.try { |c| c.alphanumeric? || c == '_' }
       end
 
       private def matches_var_node?(node : Crystal::ASTNode) : Bool
@@ -397,6 +427,12 @@ module Marmennill::Lightweight
       path = Utils.uri_to_path(@file_uri)
       entry = @reference_index.parsed_file(path, @source)
       return [] of LSP::Location unless entry
+
+      if binding = TypeParameterBinding.at(entry.ast, entry.lines, short_name, @line_number, end_index - short_name.size)
+        binding.shift unless @include_declaration
+        return binding.map { |loc| LSP::Location.new(uri: @file_uri.to_s, range: Utils.lsp_range(entry.lines, loc, short_name.size)) }
+          .sort_by { |loc| {loc.range.start.line, loc.range.start.character} }
+      end
 
       target : String? = nil
       entry.ast.accept(TypeRefCollector.new(path, short_name, query, entry.lines) do |name, span, _|
@@ -484,6 +520,11 @@ module Marmennill::Lightweight
               end
             end
           end
+        when Crystal::TypeDef
+          if loc = node.name_location
+            add_match(qualify(@namespace, node.name), node.name, loc.line_number - 1, loc.column_number - 1, declaration: true)
+          end
+          node.type_spec.accept(self)
         when Crystal::Alias
           _, owner = declaration(node.name)
           in_scope(owner) { node.value.accept(self) }
@@ -606,6 +647,10 @@ module Marmennill::Lightweight
       type_names, class_method, call, inference = Resolver.receiver_call(@source, @line_number, analysis_column, receiver, query, filename: @filename)
       return [] of MethodInfo if type_names.empty?
 
+      if call && class_method && (macros = query.callable_macros(type_names.first, call))
+        return macros
+      end
+      method_name = Resolver.call_name(method_name, call)
       exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, method_name, call, inference, query)
       enclosing_name = receiver == "self" ? inference.try(&.current_def).try(&.name) : nil
 
@@ -640,9 +685,16 @@ module Marmennill::Lightweight
       if entry = @reference_index.parsed_file(Utils.uri_to_path(@file_uri), @source)
         def_finder = DefAtCursor.new(@line_number + 1, start_index + 1, token)
         entry.ast.accept(def_finder)
+        if (owner = def_finder.field_owner) && (loc = def_finder.field_location)
+          return query.accessors_at(owner, loc)
+        end
         if found_def = def_finder.found_def
           owner = def_finder.owner || "::"
           owner = query.find_type(owner).try(&.name) || owner unless owner == "::"
+          unless found_def.is_a?(Crystal::Def)
+            candidates = owner == "::" ? query.top_level_methods(include_macros: true) : query.methods_named(owner, token, class_method: true, include_macros: true)
+            return candidates.select { |item| item.name == token && item.name_location == found_def.name_location }
+          end
           class_method = !found_def.receiver.nil?
           id = DetachedSymbolId.for_def(found_def, owner, class_method)
           candidates = owner == "::" ? query.top_level_methods.select { |m| m.name == token } : query.methods_named(owner, token, class_method: class_method)
@@ -673,25 +725,48 @@ module Marmennill::Lightweight
       end
 
       top = query.top_level_methods.select { |m| m.name == token }
-      if top.size > 1 && entry && (inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, ast: entry.ast))
+      if !top.empty? && entry && (inference = Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename, ast: entry.ast))
         if call = Resolver.call_at(inference, @line_number + 1, start_index + 1)
-          top = inference.applicable_methods(top, "::", call)
+          top = inference.applicable_methods(top.select(&.accepts?(call)), "::", call)
         end
       end
       top.empty? ? nil : top
     end
 
     private class DefAtCursor < Crystal::Visitor
-      getter found_def : Crystal::Def? = nil
+      getter found_def : Crystal::Def | Crystal::FunDef | Crystal::Macro | Nil
       getter owner : String? = nil
+      getter field_owner : String?
+      getter field_location : Crystal::Location?
       @namespace_stack = [] of String
 
       def initialize(@line : Int32, @col : Int32, @token : String)
       end
 
       def visit(node : Crystal::ASTNode)
-        return false if @found_def
+        return false if @found_def || @field_location
+        return false if (start = node.location) && start.line_number > @line
+        return false if (finish = node.end_location) && finish.line_number < @line
         case node
+        when Crystal::Call
+          if Lightweight.accessor_call?(node)
+            path = Lightweight.record_type_path(node)
+            owner = path ? qualify(path.to_s) : @namespace_stack.last?
+            node.args.each do |arg|
+              next unless field = Lightweight.field_token(arg)
+              name, loc = field
+              next unless name == @token && loc.line_number == @line && loc.column_number == @col
+              @field_owner = owner
+              @field_location = loc
+              return false
+            end
+            if path && owner
+              @namespace_stack.push(owner)
+              node.block.try(&.accept(self))
+              @namespace_stack.pop
+              return false
+            end
+          end
         when Crystal::ClassDef, Crystal::ModuleDef
           parent_ns = @namespace_stack.last?.try { |p| TypeUtils.lexical_namespace(p) }
           base = if node.name.global?
@@ -710,11 +785,16 @@ module Marmennill::Lightweight
           node.body.accept(self)
           @namespace_stack.pop
           return false
-        when Crystal::Def
+        when Crystal::LibDef
+          @namespace_stack.push(node.name.global? ? node.name.to_s.lchop("::") : qualify(node.name.to_s))
+          node.body.accept(self)
+          @namespace_stack.pop
+          return false
+        when Crystal::Def, Crystal::FunDef, Crystal::Macro
           loc = node.name_location || node.location
           if loc && loc.line_number == @line && @col >= loc.column_number && @col < loc.column_number + node.name.size && node.name == @token
             @found_def = node
-            @owner = if rec = node.receiver
+            @owner = if node.is_a?(Crystal::Def) && (rec = node.receiver)
                        rec.to_s == "self" ? (@namespace_stack.last? || "::") : qualify(rec.to_s)
                      else
                        @namespace_stack.last? || "::"
@@ -726,6 +806,7 @@ module Marmennill::Lightweight
       end
 
       private def qualify(name : String) : String
+        return name.lchop("::") if name.starts_with?("::")
         p = @namespace_stack.last?.try { |ns| TypeUtils.lexical_namespace(ns) }
         p ? "#{p}::#{name}" : name
       end
@@ -776,9 +857,33 @@ module Marmennill::Lightweight
     end
 
     private def collect_method_references(query, target_keys, search_names, compiled, allowed_receivers)
-      decl_spans = target_keys.map(&.name_span).uniq
-
       result = {} of SpanKey => LSP::Location
+      # Expand after compiled overload selection so declaration and callsite
+      # requests see the same contract, including all its implementations.
+      contracts = false
+      fields = Set({String, String}).new
+      target_keys.to_a.each do |id|
+        next unless id.kind.method? && id.owner != "::"
+        if method = query.declaration_for(id)
+          if method.origin.accessor?
+            if loc = method.name_location
+              query.accessors_at(method.owner, loc).each do |accessor|
+                query.reference_id(accessor).try { |key| target_keys << key }
+                search_names << accessor.name.rchop('=')
+              end
+              var_name = (method.class_method ? "@@" : "@") + method.name.rchop('=').rchop('?')
+              fields << {method.owner, var_name}
+            end
+          elsif family = query.contract_family(method)
+            contracts = true
+            family.each { |m| query.reference_id(m).try { |key| target_keys << key } }
+          end
+        end
+      end
+      fields.each do |owner, var_name|
+        var_references_for(var_name, 0, query, owner, backing: true).each { |loc| add_unique_location(result, loc) }
+      end
+      decl_spans = target_keys.map(&.name_span).uniq
 
       # Seed with compiled DetachedSnapshot edges when buffer & saved state are clean,
       # then supplement via cached lightweight scan so uncompiled methods, macro
@@ -795,7 +900,7 @@ module Marmennill::Lightweight
 
       # Live lightweight verification across workspace files mentioning any target call name
       search_list = search_names.to_a
-      include_super = search_names.includes?("new") || search_names.includes?("initialize")
+      include_super = contracts || search_names.includes?("new") || search_names.includes?("initialize")
       if !include_super && search_list.size == 1 && search_list.first.matches?(/\A[a-zA-Z_]\w*\z/)
         identifier = Regex.new("(?<![a-zA-Z0-9_])#{Regex.escape(search_list.first)}(?![a-zA-Z0-9_])")
       end
