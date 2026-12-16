@@ -15,9 +15,59 @@ module Marmennill::Lightweight
       new(index, root_path, query).symbols
     end
 
+    # Cache only the symbol rows for sources outside the compiled graph.
+    # Reconcile by content, including clients which never send file events.
+    class Inventory
+      @entries = {} of String => {String, Array(LSP::SymbolInformation)}
+      @lock = Mutex.new
+
+      def invalidate(path)
+        @lock.synchronize { @entries.delete(path) }
+      end
+
+      def index(root, path, source, digest = Digest::SHA256.hexdigest(source))
+        cached = @lock.synchronize { @entries[path]? }
+        return cached[1] if cached && cached[0] == digest
+        rows = if index = Index.from_source(source, path)
+                 WorkspaceSymbol.new(index, root, "", {path => source}).symbols
+               else
+                 [] of LSP::SymbolInformation
+               end
+        @lock.synchronize { @entries[path] = {digest, rows} }
+        rows
+      end
+
+      def symbols(project, snapshot, buffers, query)
+        root = project.root_path
+        needle = query.downcase
+        files = project.workspace_source_paths.to_set
+        buffers.each_key { |path| files << path if project.workspace_source?(path) }
+        @lock.synchronize { @entries.reject! { |path, _| !files.includes?(path) } }
+        compiled = {} of String => String
+        results = [] of LSP::SymbolInformation
+        files.each do |path|
+          source = buffers[path]? || File.read(path)
+          digest = Digest::SHA256.hexdigest(source)
+          if snapshot && snapshot.includes?(path) && snapshot.generation.source_digest(path) == digest
+            compiled[path] = source
+          else
+            index(root, path, source, digest).each do |row|
+              results << row if row.name.downcase.includes?(needle)
+            end
+          end
+        rescue File::Error
+          invalidate(path)
+        end
+        if snapshot && !compiled.empty?
+          results.concat(WorkspaceSymbol.new(snapshot.index, root, query, compiled).symbols)
+        end
+        results
+      end
+    end
+
     @lines = {} of String => Array(String)?
 
-    def initialize(@index : Index, @root_path : String, @query : String)
+    def initialize(@index : Index, @root_path : String, @query : String, @sources : Hash(String, String)? = nil)
       # Anchored with a separator: `/proj-app` must not match the root `/proj`.
       @root_prefix = Utils.directory_prefix(root_path)
       @dependency_path = File.join(root_path, "lib", "")
@@ -109,7 +159,12 @@ module Marmennill::Lightweight
       return unless location
       return unless filename = location.original_filename
 
-      filename if filename.starts_with?(@root_prefix) && !filename.starts_with?(@dependency_path)
+      return unless filename.starts_with?(@root_prefix) && !filename.starts_with?(@dependency_path)
+      if sources = @sources
+        filename if sources.has_key?(filename)
+      else
+        filename if File.file?(filename)
+      end
     end
 
     private def file_lines(filename : String) : Array(String)
@@ -117,7 +172,7 @@ module Marmennill::Lightweight
         return @lines[filename] || [] of String
       end
 
-      lines = File.exists?(filename) ? File.read(filename).lines(chomp: false) : nil
+      lines = (@sources.try(&.[filename]?) || File.read(filename)).lines(chomp: false)
       @lines[filename] = lines
       lines || [] of String
     end

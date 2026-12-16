@@ -104,6 +104,37 @@ module LSP
     property params : WorkDoneProgressCancelParams
   end
 
+  struct FileEvent
+    include Initializer
+    include JSON::Serializable
+
+    property uri : String
+    property type : Int32
+  end
+
+  struct DidChangeWatchedFilesParams
+    include Initializer
+    include JSON::Serializable
+
+    property changes : Array(FileEvent)
+  end
+
+  class DidChangeWatchedFilesNotification < NotificationMessage
+    @method = "workspace/didChangeWatchedFiles"
+    property params : DidChangeWatchedFilesParams
+  end
+
+  class RegisterCapabilityRequest < RequestMessage(Nil)
+    @method = "client/registerCapability"
+    property params : JSON::Any
+  end
+
+  class ProjectStatusNotification < NotificationMessage
+    @method = "marmennill/projectStatus"
+    property params : NamedTuple(root: String, seq: Int64, activeCompiles: Int32,
+      epoch: Int64, dirtyDocs: Int32, state: String)
+  end
+
   class NotificationMessage
     def self.new(pull : ::JSON::PullParser)
       raw = pull.read_raw
@@ -116,7 +147,10 @@ module LSP
           parser.skip
         end
       end
-      if method_name == "window/workDoneProgress/cancel"
+      case method_name
+      when "workspace/didChangeWatchedFiles"
+        DidChangeWatchedFilesNotification.from_json(raw)
+      when "window/workDoneProgress/cancel"
         WorkDoneProgressCancelNotification.from_json(raw)
       else
         previous_def(::JSON::PullParser.new(raw))

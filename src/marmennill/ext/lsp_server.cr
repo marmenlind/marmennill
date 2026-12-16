@@ -8,7 +8,9 @@ class LSP::Server
     if controller.responds_to?(:on_shutdown)
       weak = WeakRef.new(controller)
       hook = -> { weak.value.try(&.on_shutdown); nil }
-      @shutdown_hook = hook
+      # Keep the controller live through the EOF ensure. Only the global
+      # at_exit fallback needs a weak reference.
+      @shutdown_hook = -> { controller.on_shutdown; nil }
       at_exit { hook.call }
     end
     previous_def
@@ -36,7 +38,8 @@ class LSP::Server
     message.is_a?(LSP::DidOpenNotification) ||
       message.is_a?(LSP::DidChangeNotification) ||
       message.is_a?(LSP::DidCloseNotification) ||
-      message.is_a?(LSP::DidSaveNotification)
+      message.is_a?(LSP::DidSaveNotification) ||
+      message.is_a?(LSP::DidChangeWatchedFilesNotification)
   end
 
   private def delegate(controller, message : LSP::NotificationMessage)

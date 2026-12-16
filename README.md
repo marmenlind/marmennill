@@ -74,6 +74,18 @@ Point your editor's Crystal LSP client at `./bin/marmennill` (`bin\marmennill.ex
 - **Emacs (`lsp-mode`):** Register `(lsp-stdio-connection '("marmennill"))` for `crystal-mode`.
 - **JetBrains IDEs:** Works across all editions (including Community) via Red Hat's [LSP4IJ](https://plugins.jetbrains.com/plugin/23257-lsp4ij) plugin as a custom stdio server for `*.cr`, or via JetBrains' native LSP Client API (IntelliJ Platform `2026.2+` / `2026.1.4+`).
 
+### Diagnostics and logging
+
+Run `marmennill --doctor [dir]` to inspect Crystal, the nearest shard manifest, installed shards and the snapshot cache. The default directory is the current working directory.
+
+Use `marmennill --log-file /path/to/server.log --log-level debug` to append timestamped logs. The corresponding environment variables are `MARMENNILL_LOG_FILE` and `MARMENNILL_LOG_LEVEL`. Flags take precedence. Supported levels are `debug`, `info` (default), `warn` and `error`. Debug logging includes message contents and can contain source code.
+
+### File changes and project status
+
+Clients with dynamic registration receive watchers for Crystal files, `shard.yml`, `shard.lock` and `.marmennill.yml`. Other clients can send `workspace/didChangeWatchedFiles` directly. Open buffers remain authoritative until save or close.
+
+To receive `marmennill/projectStatus`, set `initializationOptions.projectStatus` or `initializationOptions.marmennill.projectStatus` to `true`. Each notification includes the project root path, a session-wide increasing `seq`, `activeCompiles`, the project `epoch`, `dirtyDocs` and a `state` of `starting`, `analyzing`, `ready`, `modified`, `warm_stale` or `limited`.
+
 ## Project configuration (`shard.yml`)
 
 By default, Marmennill uses the main target matching `name` in `shard.yml`. To override the entrypoint, workspace subprojects, or compiler flags:
@@ -106,8 +118,6 @@ MARMENNILL_WORKER_BIN=$PWD/bin/marmennill crystal spec
 # Format source files
 crystal tool format
 ```
-
-To enable debug LSP logging, compile with `-Ddebug`.
 
 ## Credits & name
 

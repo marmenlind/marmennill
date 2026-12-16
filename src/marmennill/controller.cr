@@ -16,7 +16,10 @@ class Marmennill::Controller
   end
 
   def on_init(init_params : LSP::InitializeParams) : Nil
-    @workspace = Workspace.new(@server, init_params.root_uri)
+    options = init_params.initialization_options.try(&.as_h?)
+    emit_status = options.try(&.["projectStatus"]?).try(&.as_bool?) == true ||
+                  options.try(&.["marmennill"]?).try(&.as_h?).try(&.["projectStatus"]?).try(&.as_bool?) == true
+    @workspace = Workspace.new(@server, init_params.root_uri, emit_project_status: emit_status)
   end
 
   def on_shutdown : Nil
@@ -31,6 +34,7 @@ class Marmennill::Controller
         {project, workspace.restore_cached_snapshot(@server, project)}
       end
 
+      workspace.startup_restored
       # Let requests woken by publication run before spawning a refresh worker.
       Fiber.yield if startup.any?(&.[1])
       next if workspace.shutting_down?
@@ -196,6 +200,15 @@ class Marmennill::Controller
 
   def on_notification(message : LSP::NotificationMessage) : Nil
     case message
+    when LSP::InitializedNotification
+      if @server.client_capabilities?.try(&.workspace).try(&.did_change_watched_files).try(&.dynamic_registration)
+        watchers = %w(**/*.cr **/shard.yml **/shard.lock **/.marmennill.yml).map { |pattern| {globPattern: pattern} }
+        registration = {id: "marmennill-files", method: "workspace/didChangeWatchedFiles", registerOptions: {watchers: watchers}}
+        @server.send(LSP::RegisterCapabilityRequest.new(id: @server.next_request_id,
+          params: JSON.parse({registrations: [registration]}.to_json)))
+      end
+    when LSP::DidChangeWatchedFilesNotification
+      @documents_lock.synchronize { workspace.did_change_watched_files(@server, message.params) }
     when LSP::DidOpenNotification
       @documents_lock.synchronize {
         workspace.open_document(message.params, server: @server)

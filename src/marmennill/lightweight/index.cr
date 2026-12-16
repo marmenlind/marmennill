@@ -1484,6 +1484,11 @@ module Marmennill::Lightweight
       type_info.abstract_type = true if type.is_a?(Crystal::ClassType) && type.abstract?
       type.parents.try &.each do |parent_type|
         parent_name = parent_type.to_s
+        # Crystal prints the tuple's Indexable(Union(*T)) as Indexable(*T).
+        # Preserve its single element type when specializing a mixed tuple.
+        if type.is_a?(Crystal::TupleType) && parent_name == "Indexable(*T)"
+          parent_name = "Indexable(Union(*T))"
+        end
         next if parent_name == type_info.superclass
         type_info.parent_types << parent_name unless type_info.parent_types.includes?(parent_name)
       end

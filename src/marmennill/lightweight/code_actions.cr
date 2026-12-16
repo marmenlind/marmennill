@@ -477,7 +477,7 @@ module Marmennill::Lightweight
       else
         syntax, lines = @providers[file] ||= begin
           return unless source = indexed_source(file)
-          return unless @opened.any? { |doc| doc.path == file } || File.read(file) == source
+          return unless @opened.any? { |doc| doc.path == file } || (File.file?(file) && File.read(file) == source)
           provider = Syntax.new
           Crystal::Parser.parse(source).accept(provider)
           {provider, source.lines}

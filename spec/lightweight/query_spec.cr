@@ -148,6 +148,13 @@ describe Marmennill::Lightweight::Query do
           value.to_s
         end
       end
+
+      abstract class Middle < Parent(String)
+        abstract def label(value : String) : Int32
+      end
+
+      class Leaf < Middle
+      end
     CRYSTAL
     secondary = Marmennill::Lightweight::Index.from_source(<<-CRYSTAL, "/tmp/dispatch_secondary.cr").not_nil!
       class Parent(T)

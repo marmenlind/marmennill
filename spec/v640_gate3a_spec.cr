@@ -181,7 +181,7 @@ end
 
 private def gate3a_header(io, size = 1_u32, seq = 0_u32, kind = Wire::MsgKind::SnapshotChunk)
   io << "MARW"
-  {1_u16, kind.value, 123_u64, seq, size}.each { |n| io.write_bytes(n, Wire::FORMAT) }
+  {Wire::VERSION, kind.value, 123_u64, seq, size}.each { |n| io.write_bytes(n, Wire::FORMAT) }
 end
 
 describe Marmennill::WorkerProtocol do

@@ -1459,10 +1459,6 @@ module Marmennill::Lightweight
         end
       end
 
-      if secondary_type = @secondary.try(&.types[owner]?)
-        merge_methods!(methods, specialize_methods(select_methods(secondary_type, class_method, include_macros, method_name), type_name, mapping))
-      end
-
       methods.reject! { |method| superseded_method?(method) } if @overlay
       if overlay = overlay_type(owner)
         specialize_methods(select_methods(overlay, class_method, include_macros, method_name), type_name, mapping).each do |method|
@@ -1478,6 +1474,13 @@ module Marmennill::Lightweight
             methods << method
           end
         end
+      end
+      # Merge fallback overloads last. A replaced primary declaration
+      # should keep precedence over methods from the secondary index.
+      if secondary_type = @secondary.try(&.types[owner]?)
+        secondary = specialize_methods(select_methods(secondary_type, class_method, include_macros, method_name), type_name, mapping)
+        secondary.reject! { |method| superseded_method?(method) } if @overlay
+        merge_methods!(methods, secondary)
       end
       methods.reject!(&.abstract_def) if concrete_only
 

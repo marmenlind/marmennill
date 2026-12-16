@@ -123,6 +123,13 @@ module Marmennill::Lightweight
       targets
     end
 
+    def invalidate(path : String) : Nil
+      @cache_lock.synchronize do
+        @disk_cache.delete(path)
+        @parsed_cache.delete(path)
+      end
+    end
+
     def read_disk_source(path : String) : String?
       info = File.info?(path)
       return nil unless info && info.file?

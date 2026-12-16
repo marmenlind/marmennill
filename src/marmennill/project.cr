@@ -3,6 +3,7 @@ require "yaml"
 require "uri"
 require "./ext/uri"
 require "./lightweight/index"
+require "./lightweight/workspace_symbol"
 require "./lightweight/summary"
 require "./lightweight/member_bindings"
 require "./project_call_diagnostics"
@@ -16,10 +17,12 @@ class Marmennill::Project
   @snapshot : Lightweight::ProjectSnapshot?
   @snapshot_configuration : Configuration?
   @snapshot_macro_env : Hash(String, String?)?
+  @snapshot_macro_file_exists = {} of String => Bool
   @warm_stale = false
   @lock = Mutex.new(:reentrant)
   @epoch = 0_u64
   @dependencies = Set(String).new
+  getter symbol_inventory = Lightweight::WorkspaceSymbol::Inventory.new
   getter reference_index = Lightweight::ReferenceIndex.new
   getter overlay_state = OverlayState.new
 
@@ -73,7 +76,20 @@ class Marmennill::Project
   end
 
   def current_snapshot?(snapshot : Lightweight::ProjectSnapshot) : Bool
-    @lock.synchronize { !@warm_stale && installed?(snapshot) }
+    return false unless @lock.synchronize { !@warm_stale && installed?(snapshot) }
+    editor_snapshot?(snapshot) { true }
+  end
+
+  def warm_stale? : Bool
+    @lock.synchronize { @warm_stale }
+  end
+
+  def macro_inputs_match?(snapshot) : Bool
+    @lock.synchronize do
+      return false unless @snapshot.same?(snapshot) && (env = @snapshot_macro_env)
+      env.all? { |key, value| ENV[key]? == value } &&
+        @snapshot_macro_file_exists.all? { |path, exists| File.exists?(path) == exists }
+    end
   end
 
   private def installed?(snapshot)
@@ -86,9 +102,8 @@ class Marmennill::Project
     config = configuration
     return false unless config.entry_point && config == read_configuration && snapshot.inputs_match?(config.lib_path)
     @lock.synchronize do
-      return false unless env = @snapshot_macro_env
       installed?(snapshot) && @configuration == config && @snapshot_configuration == config &&
-        @dependencies == snapshot.dependencies && env.all? { |key, value| ENV[key]? == value }
+        @dependencies == snapshot.dependencies && macro_inputs_match?(snapshot)
     end
   end
 
@@ -106,6 +121,20 @@ class Marmennill::Project
   # or closed.
   @source_index : SourceIndex?
   @source_index_lock = Mutex.new
+  @watched_sources = Set(String).new
+
+  # Keep extra files reported by the editor visible to navigation without
+  # implicitly importing every unrelated file in the project root.
+  def watched_source(path : String, deleted : Bool)
+    return unless workspace_source?(path)
+    @source_index_lock.synchronize do
+      deleted ? @watched_sources.delete(path) : @watched_sources.add(path)
+    end
+  end
+
+  def watched_sources_snapshot : Array(String)
+    @source_index_lock.synchronize { @watched_sources.to_a }
+  end
 
   def source_snapshot : SourceIndex?
     if existing = @source_index_lock.synchronize { @source_index }
@@ -117,6 +146,47 @@ class Marmennill::Project
 
   def source_index : Lightweight::Index?
     source_snapshot.try(&.index)
+  end
+
+  def workspace_source?(path : String) : Bool
+    path.ends_with?(".cr") && path.starts_with?(Utils.directory_prefix(root_path)) &&
+      !path.starts_with?(Utils.directory_prefix(default_lib_path)) && !Path[path].parts.includes?(".git")
+  end
+
+  def workspace_source_paths : Array(String)
+    files = [] of String
+    pending = [root_path]
+    while dir = pending.pop?
+      begin
+        Dir.each_child(dir) do |child|
+          next if child == ".git" || (child == "lib" && dir == root_path)
+          path = File.join(dir, child)
+          if File.directory?(path)
+            pending << path unless File.symlink?(path)
+          elsif path.ends_with?(".cr") && File.file?(path)
+            files << path
+          end
+        end
+      rescue File::Error
+        # A checkout can move a directory while the inventory is enumerated.
+      end
+    end
+    files.sort!
+  end
+
+  # Do not mutate a published generation while requests may still hold it.
+  # Fall back to the source index until the debounced compile publishes.
+  def disk_changed(config : Configuration)
+    clear_source_index
+    @lock.synchronize do
+      @epoch += 1_u64
+      @snapshot = nil
+      @warm_stale = false
+      @compile_fingerprint = nil
+      @dependencies = Set(String).new
+      @reference_index.load_edges(nil)
+      apply_configuration(config)
+    end
   end
 
   def clear_source_index
@@ -144,7 +214,8 @@ class Marmennill::Project
   end
 
   def install_snapshot(snapshot : Lightweight::ProjectSnapshot, expected_epoch : UInt64, *, warm_stale : Bool = false,
-                       macro_env : Hash(String, String?)? = {} of String => String?) : Bool
+                       macro_env : Hash(String, String?)? = {} of String => String?,
+                       macro_file_exists = {} of String => Bool) : Bool
     @lock.synchronize do
       generation = snapshot.generation
       return false unless @epoch == expected_epoch && generation.epoch == expected_epoch
@@ -177,6 +248,7 @@ class Marmennill::Project
       @warm_stale = warm_stale
       @snapshot_configuration = configuration
       @snapshot_macro_env = macro_env.try(&.dup)
+      @snapshot_macro_file_exists = macro_file_exists.dup
       @snapshot = snapshot
       true
     end
@@ -211,6 +283,7 @@ class Marmennill::Project
     digests : Hash(String, String),
     has_opaque_macros : Bool,
     macro_env : Hash(String, String?),
+    macro_file_exists : Hash(String, Bool),
     gc_version_probe : String?,
     search_paths : Array(String) do
     include Marmennill::Lightweight::SnapshotCodec::Value
@@ -218,7 +291,7 @@ class Marmennill::Project
     def self.from_program(program : Crystal::Program)
       new(program.recorded_requires.map { |edge| {edge.filename, edge.relative_to} },
         program.resolved_requires.dup, program.requires.to_a, program.source_digests.dup,
-        program.has_opaque_macros, program.macro_env.dup, program.gc_version_probe,
+        program.has_opaque_macros, program.macro_env.dup, program.macro_file_exists.dup, program.gc_version_probe,
         program.crystal_path.entries.map { |path| File.expand_path(path) })
     end
   end
@@ -233,8 +306,10 @@ class Marmennill::Project
     getter digests = {} of String => String
     getter has_opaque_macros = false
     @macro_env = {} of String => String?
+    @macro_file_exists = {} of String => Bool
     @search_paths = [] of String
     @gc_version_probe : String?
+    @stdlib_files = {} of String => File::Info
 
     def initialize(@outcome, @configuration, program : Crystal::Program? = nil)
       load_data(CompileFingerprintData.from_program(program)) if program
@@ -251,23 +326,38 @@ class Marmennill::Project
       @digests = data.digests
       @has_opaque_macros = data.has_opaque_macros
       @macro_env = data.macro_env
+      @macro_file_exists = data.macro_file_exists
       @gc_version_probe = data.gc_version_probe
       @search_paths = data.search_paths
     end
 
-    def matches?(current : Configuration, path : String? = nil, contents : String? = nil) : Bool
+    def matches?(current : Configuration, path : String? = nil, contents : String? = nil, *, snapshot : Lightweight::ProjectSnapshot? = nil) : Bool
       return false unless outcome.complete_semantic? && !has_opaque_macros
       return false unless shard_yaml_sha256 && configuration == current
       return false unless entry = entry_point
       return false if path && !digests.has_key?(path)
       return false unless digests.has_key?(Utils.uri_to_path(entry))
-      return false unless macro_inputs_match?
-      inputs_current?(path, contents)
+      # The installed snapshot has already expanded the require search
+      # candidates. Reuse them on save instead of resolving every import.
+      if snapshot
+        return false unless snapshot.generation.source_digests == digests
+        return false unless snapshot.inputs_match?(lib_path)
+        # Publication and cache restore already verified the toolchain's
+        # fixed Boehm probe. Recheck all user macro inputs on every save.
+        return tracked_inputs_match? && digests_match?(path, contents, on_save: true)
+      end
+      macro_inputs_match? && inputs_current?(path, contents)
+    end
+
+    private def tracked_inputs_match?
+      @macro_env.all? { |key, value| ENV[key]? == value } &&
+        @macro_file_exists.all? { |path, exists| File.exists?(path) == exists }
     end
 
     def macro_inputs_match? : Bool
-      return false unless @macro_env.all? { |key, value| ENV[key]? == value }
+      return false unless tracked_inputs_match?
       if version = @gc_version_probe
+        return version == "0.0.0" unless Process.find_executable("pkg-config")
         output = IO::Memory.new
         status = Process.run("pkg-config", ["bdw-gc", "--silence-errors", "--modversion"], output: output)
         # Match the prelude's fallback when bdw-gc.pc is unavailable.
@@ -288,17 +378,43 @@ class Marmennill::Project
       recorded_requires.each_with_index do |(name, relative_to), index|
         return false unless resolver.find(name, relative_to) == resolved_requires[index]
       end
+      # Record identities before validating the bytes. A concurrent
+      # rewrite during publication must not authorize later reuse.
+      roots = @search_paths.skip(1).compact_map do |dir|
+        Utils.directory_prefix(dir) if dependencies.includes?(File.join(dir, "prelude.cr"))
+      end
+      project = Utils.directory_prefix(File.dirname(lib_path))
+      stdlib = {} of String => File::Info
+      dependencies.each do |file|
+        next if file.starts_with?(project)
+        stdlib[file] = File.info(file) if roots.any? { |dir| file.starts_with?(dir) }
+      end
+      return false unless digests_match?(path, contents)
+      @stdlib_files = stdlib
+      true
+    rescue IO::Error | Crystal::CrystalPath::NotFoundError
+      false
+    end
+
+    # Only the no-op save path may reuse metadata for the installed
+    # standard library. Project files, shards and read_file inputs always
+    # receive byte checks, even after a same-size, same-mtime rewrite.
+    private def digests_match?(path, contents, *, on_save = false)
       hex = Bytes.new(64)
       sha = Digest::SHA256.new
-      digests.all? do |file, digest|
+      digests.each do |file, digest|
         if file == path && contents
-          Digest::SHA256.hexdigest(contents) == digest
-        else
-          sha.reset.file(file).hexfinal(hex)
-          hex == digest.to_slice
+          return false unless Digest::SHA256.hexdigest(contents) == digest
+          next
         end
+        if on_save && (previous = @stdlib_files[file]?) && (info = File.info?(file))
+          next if info.same_file?(previous) && info.size == previous.size && info.modification_time == previous.modification_time
+        end
+        sha.reset.file(file).hexfinal(hex)
+        return false unless hex == digest.to_slice
       end
-    rescue File::Error | IO::Error | Crystal::CrystalPath::NotFoundError
+      true
+    rescue IO::Error
       false
     end
   end
@@ -528,10 +644,16 @@ class Marmennill::Project
     indexes = [] of Marmennill::Lightweight::Index
     members = Lightweight::MemberSources.new
     imports = {} of String => Array(String)
+    files.concat(@watched_sources).uniq!
     files.each do |file|
       next unless File.file?(file)
       requires = [] of String
-      if index = Lightweight::Index.from_source(File.read(file), file, requires, build_flags, members)
+      source = begin
+        File.read(file)
+      rescue File::Error
+        next
+      end
+      if index = Lightweight::Index.from_source(source, file, requires, build_flags, members)
         indexes << index
         imports[file] = requires
       end

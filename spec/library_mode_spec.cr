@@ -250,7 +250,12 @@ describe "Source library call results" do
       targets.should contain("bool.cr")
       targets.should contain("string.cr")
       targets.should contain("int.cr")
-      {"Labels.decode(text, missing)", "Labels.decode(text, flag", "Labels.decode(missing, true)", "Labels.pattern(text)"}.each do |call|
+      # The subject is unknown, but every returning branch is Bool when
+      # the fallback is true. An unknown fallback still blocks inference.
+      signature, targets = probe.call("Labels.decode(missing, true)", "decode")
+      signature.should eq("Labels.decode(text, fallback) : Bool")
+      targets.should contain("bool.cr")
+      {"Labels.decode(text, missing)", "Labels.decode(text, flag", "Labels.pattern(text)"}.each do |call|
         token = call.partition('.').last.partition('(').first
         signature, targets = probe.call(call, token)
         signature.not_nil!.should end_with(")")
@@ -992,7 +997,7 @@ describe "Class-valued library receivers" do
     path = "/tmp/example.cr"
     uri = Marmennill::Utils.parse_file_uri(path)
     index = Marmennill::Lightweight::Index.merge([Marmennill::Lightweight::Index.from_source(provider, dep).not_nil!,
-                                                 Marmennill::Lightweight::Index.from_source(consumer, path).not_nil!])
+                                                  Marmennill::Lightweight::Index.from_source(consumer, path).not_nil!])
     prelude = Marmennill::Lightweight::PreludeIndex.early_source_index_for_test
     {"Adapter", "Replacement", "Adapter"}.each_with_index do |selected, i|
       source = provider.gsub("Adapter.class", "#{selected}.class")

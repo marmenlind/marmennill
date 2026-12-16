@@ -187,6 +187,7 @@ module Marmennill::Lightweight
       elsif project = @project
         root_prefix = Utils.directory_prefix(project.root_path)
         lib_prefix = Utils.directory_prefix(project.default_lib_path)
+        cur_query_path = Utils.uri_to_path(@file_uri)
         src_dir = Path[project.root_path, "src"]
         if Dir.exists?(src_dir)
           Dir.glob(Path[src_dir, "**", "*.cr"]).sort.each do |path|
@@ -194,6 +195,28 @@ module Marmennill::Lightweight
             content = @open_buffers[path]? || @reference_index.read_disk_source(path)
             files[path] = content if content
           end
+        else
+          Dir.glob(Path[project.root_path, "*.cr"]).sort.each do |path|
+            next unless File.file?(path)
+            content = @open_buffers[path]? || @reference_index.read_disk_source(path)
+            files[path] = content if content
+          end
+        end
+        spec_dir = File.join(project.root_path, "spec")
+        if cur_query_path.starts_with?(Utils.directory_prefix(spec_dir)) && Dir.exists?(spec_dir)
+          Dir.glob(Path[spec_dir, "**", "*.cr"]).sort.each do |path|
+            next unless File.file?(path)
+            content = @open_buffers[path]? || @reference_index.read_disk_source(path)
+            files[path] = content if content
+          end
+        end
+        project.watched_sources_snapshot.each do |path|
+          next if files.has_key?(path) || !File.file?(path)
+          content = @open_buffers[path]? || @reference_index.read_disk_source(path)
+          files[path] = content if content
+        end
+        @open_buffers.each do |path, source|
+          files[path] = source if project.workspace_source?(path)
         end
         (@snapshot.try(&.dependencies) || project.dependencies).each do |path|
           next if files.has_key?(path)

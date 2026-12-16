@@ -33,8 +33,10 @@ module Crystal
         @source_non_bmp << filename
       end
     end
+
     getter resolved_requires = [] of Array(String)
     property has_opaque_macros = false
+    getter macro_file_exists = {} of String => Bool
     getter macro_env = {} of String => String?
     property gc_version_probe : String?
     getter semantic_failure : ::Exception?
@@ -57,19 +59,28 @@ module Crystal
           return result
         end
         @program.has_opaque_macros = true
-      when "run", "system", "read_file", "read_file?", "file_exists?"
-        @program.has_opaque_macros = true
-      when "env"
-        # The standard prelude selects its regex engine via USE_PCRE1.
-        # Track the observed value so it doesn't disable every clean skip.
-        if prelude_file?(node, "regex/engine.cr") && node.args.first?.as?(StringLiteral).try(&.value) == "USE_PCRE1"
-          result = previous_def
-          @program.macro_env["USE_PCRE1"] = result.as?(StringLiteral).try(&.value)
-          return result
-        end
+      when "run", "system", "read_file", "read_file?"
         @program.has_opaque_macros = true
       end
       previous_def
+    end
+
+    # Evaluate each argument once, including nested macro expressions. Let
+    # Crystal diagnose invalid invocations with its usual source locations.
+    def interpret_env(node)
+      return previous_def unless node.args.size == 1 && !node.named_args && !node.block
+      node.args.first.accept self
+      key = @last.to_macro_id
+      value = @program.macro_env[key] = ENV[key]?
+      @last = value ? StringLiteral.new(value) : NilLiteral.new
+    end
+
+    def interpret_file_exists?(node)
+      return previous_def unless node.args.size == 1 && !node.named_args && !node.block
+      node.args.first.accept self
+      path = File.expand_path(@last.to_macro_id)
+      exists = @program.macro_file_exists[path] = File.exists?(path)
+      @last = BoolLiteral.new(exists)
     end
 
     # Capture the exact macro input, including a computed filename. Keep
@@ -82,6 +93,7 @@ module Crystal
         bytes = File.read(path)
       rescue ex
         node.raise ex.to_s unless nilable
+        @program.macro_file_exists[path] = false
         return @last = NilLiteral.new
       end
       @program.record_source_digest(path, bytes)

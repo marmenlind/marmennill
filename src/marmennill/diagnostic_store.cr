@@ -39,6 +39,12 @@ module Marmennill
       @provisional_uris_by_gen.clear
     end
 
+    def delete(key : String) : Nil
+      if generation = @lanes.delete(key).try(&.provisional_gen_id)
+        @provisional_uris_by_gen[generation]?.try(&.delete(key))
+      end
+    end
+
     def has_syntax?(key : String) : Bool
       !@lanes[key]?.try(&.syntax).nil?
     end
@@ -147,7 +153,7 @@ module Marmennill
 
     def clear_on_close(key : String) : Bool
       return false unless lane = @lanes[key]?
-      had = !lane.syntax.nil? || !lane.local_proved.empty? || !lane.overlay_compiler.nil?
+      had = lane.tracking_local? || !lane.syntax.nil? || !lane.local_proved.empty? || !lane.overlay_compiler.nil?
       lane.syntax = nil
       lane.local_proved = [] of LSP::Diagnostic
       lane.tracking_local = false
