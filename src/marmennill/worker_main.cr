@@ -4,13 +4,19 @@ module Marmennill::WorkerMain
   include WorkerProtocol
 
   def self.run(args : Array(String)) : Int32
+    stage = "worker_launch"
     pgid = ProcessTree.enter_worker_process_group
     input, output = ProcessStreams.isolate_worker_stdio
     generation = args[args.index!("--analyze") + 1]?.try(&.to_u64) || 0_u64
-    tx = Stream.new(output, generation, true)
-    rx = Stream.new(input, generation, false)
+    index = args.index!("--max-snapshot-mb")
+    mb = SnapshotLimits.parse(args[index + 1]?) || raise ArgumentError.new("Invalid --max-snapshot-mb")
+    limits = SnapshotLimits.new(mb)
+    tx = Stream.new(output, generation, true, limits)
+    rx = Stream.new(input, generation, false, limits)
     tx.write(:worker_ready, WorkerProtocol.encode(WorkerReady.new(Process.pid, pgid)))
+    stage = "worker_request"
     req = rx.expect(:analyze_request, AnalyzeRequest)
+    raise ArgumentError.new("AnalyzeRequest disagrees with --max-snapshot-mb") unless req.max_snapshot_mb == mb
     ENV["CRYSTAL_CACHE_DIR"] = req.cache_dir
     if ENV["CRYSTAL_PATH"]?
       EnvironmentConfig.ensure_crystal_path!
@@ -21,21 +27,27 @@ module Marmennill::WorkerMain
       raise "Worker cache directory mismatch"
     end
     Dir.cd(req.project_root) if !req.operation.prelude? && !req.project_root.empty? && Dir.exists?(req.project_root)
+    stage = "analysis"
     reply = execute_request(req, ->(reports : Diagnostics) {
       tx.write_message(:provisional_diagnostics_chunk, reports)
       nil
     })
-    if error = reply.error
-      tx.write_message(:worker_error, WorkerError.new(reply.outcome, error, reply.diagnostics))
-    else
-      send_result(reply, rx, tx)
+    if issue = reply.issue
+      raise SnapshotError.new(issue)
     end
+    stage = "worker_encode"
+    reply = encode_snapshot(reply, limits)
+    stage = "worker_transfer"
+    send_result(reply, rx, tx, limits)
     0
   rescue ex
+    issue = SnapshotIssue.from(ex, stage || "worker_launch")
     begin
-      tx.try &.write_message(:worker_error, WorkerError.new(:internal_failure, ex.message || ex.class.name))
-    rescue
-      # The parent may have already cancelled and closed the pipes.
+      raise IO::Error.new("Worker pipe unavailable") unless tx
+      tx.write_error(WorkerError.new(:internal_failure, issue))
+    rescue secondary
+      STDERR.puts SnapshotIssue.clean("Worker failure: #{issue.description}", 2048) +
+                  SnapshotIssue.clean(" | Error transfer failed: #{secondary.message || secondary.class.name}", 1024)
     end
     1
   ensure
@@ -65,7 +77,7 @@ module Marmennill::WorkerMain
       on_provisional_diagnostics.try &.call(diagnostics)
     end
     if diagnostics.outcome.internal_failure? || (!result && operation.prelude?)
-      return WorkerClient::Result.new(diagnostics.outcome, diagnostics, error: "Compilation failed")
+      return WorkerClient::Result.new(:internal_failure, diagnostics, issue: SnapshotIssue.new("worker_internal_error", "analysis", "The compiler could not complete analysis."))
     end
 
     if result && operation.prelude?
@@ -89,14 +101,22 @@ module Marmennill::WorkerMain
     File.delete?(path) if path
   end
 
-  private def self.send_result(reply, rx, tx)
-    blob = reply.prelude_bytes || Bytes.empty
-    if snapshot = reply.snapshot
-      cap = snapshot.generation.mode.full_semantic? ? 16 * 1024 * 1024 : 4 * 1024 * 1024
-      io = IO::Memory.new(cap)
-      snapshot.serialize(io)
-      blob = io.to_slice
+  # Keep the compiler graph out of scope while constructing the wire buffer.
+  def self.encode_snapshot(reply : WorkerClient::Result, limits : SnapshotLimits)
+    return reply unless snapshot = reply.snapshot
+    io = IO::Memory.new(Math.min(limits.snapshot_bytes, 16 * 1024 * 1024).to_i)
+    stats = snapshot.serialize(io, limits.snapshot_bytes)
+    reply.copy_with(snapshot_bytes: io.to_slice, body_seeds: stats.body_seeds)
+  end
+
+  private def self.send_result(reply, rx, tx, limits)
+    blob = reply.snapshot_bytes || reply.prelude_bytes || Bytes.empty
+    if blob.size > limits.snapshot_bytes
+      raise SnapshotError.new(SnapshotIssue.size("snapshot_too_large", "worker_encode", blob.size, limits.snapshot_bytes))
     end
+    commit = CommitSnapshot.new(reply.outcome, blob.size.to_u64,
+      Digest::SHA256.digest(blob), Digest::CRC32.checksum(blob), reply.fingerprint_data, reply.diagnostics, reply.body_seeds)
+    tx.begin_snapshot(blob.size.to_u64)
     remaining = blob
     until remaining.empty?
       n = Math.min(remaining.size, MAX_CHUNK_BYTES.to_i)
@@ -105,7 +125,6 @@ module Marmennill::WorkerMain
       raise "Invalid snapshot credit" unless ack.acked_seq == seq && ack.credits == 1
       remaining = remaining[n..]
     end
-    tx.write_message(:commit_snapshot, CommitSnapshot.new(reply.outcome, blob.size.to_u64,
-      Digest::SHA256.digest(blob), Digest::CRC32.checksum(blob), reply.fingerprint_data, reply.diagnostics))
+    tx.write_message(:commit_snapshot, commit)
   end
 end

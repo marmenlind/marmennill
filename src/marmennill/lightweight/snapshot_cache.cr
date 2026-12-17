@@ -6,14 +6,12 @@ require "../project"
 require "./snapshot_codec"
 
 module Marmennill::Lightweight::SnapshotCache
-  MAGIC              = "MSNP"
-  FORMAT_VERSION     = 4_u16
-  HEADER_SIZE        =    54
-  MAX_META_BYTES     = 16_u32 * 1024 * 1024
-  MAX_SNAPSHOT_BYTES = 64_u64 * 1024 * 1024
-  MAX_CACHED_FILES   = 16
-  TMP_STALE_AGE      = 1.hour
-  FORMAT             = IO::ByteFormat::LittleEndian
+  MAGIC            = "MSNP"
+  FORMAT_VERSION   = 5_u16
+  HEADER_SIZE      =    54
+  MAX_CACHED_FILES =    16
+  TMP_STALE_AGE    = 1.hour
+  FORMAT           = IO::ByteFormat::LittleEndian
 
   enum RestoreKind
     ExactHit
@@ -33,7 +31,8 @@ module Marmennill::Lightweight::SnapshotCache
     shard_yaml_sha256 : String?,
     shard_lock_sha256 : String?,
     outcome : CompileOutcome,
-    fingerprint_data : Project::CompileFingerprintData do
+    fingerprint_data : Project::CompileFingerprintData,
+    body_seeds : BodySeeds do
     include SnapshotCodec::Value
   end
 
@@ -43,7 +42,16 @@ module Marmennill::Lightweight::SnapshotCache
     fingerprint : Project::CompileFingerprint?,
     macro_env : Hash(String, String?)?,
     macro_file_exists : Hash(String, Bool),
-    cache_path : String
+    cache_path : String,
+    snapshot_bytes : Int64,
+    body_seeds : BodySeeds
+
+  record LoadResult, report : CacheStatus, restored : Restored? = nil do
+    delegate status, issue, message, to: report
+  end
+
+  class Incompatible < Exception
+  end
 
   def self.enabled? : Bool
     ENV["MARMENNILL_SNAPSHOT_CACHE"]? != "0"
@@ -85,17 +93,17 @@ module Marmennill::Lightweight::SnapshotCache
     nil
   end
 
-  private def self.encode_meta(meta : DiskMeta) : Bytes
-    writer = SnapshotCodec::Writer.new(pool_capacity: 8 * 1024, data_capacity: 16 * 1024, string_capacity: 256)
+  private def self.encode_meta(meta : DiskMeta, budget) : Bytes
+    writer = SnapshotCodec::Writer.new(budget: budget, code: "cache_metadata_too_large", stage: "cache_save", data_capacity: 16 * 1024, string_capacity: 256)
     writer.table("disk_meta", 1) { writer.write(meta, DiskMeta) }
     io = IO::Memory.new(32 * 1024)
     writer.finish(io)
     io.to_slice
   end
 
-  private def self.decode_meta(bytes : Bytes) : DiskMeta
+  private def self.decode_meta(bytes : Bytes, budget) : DiskMeta
     io = IO::Memory.new(bytes)
-    reader = SnapshotCodec::Reader.new(io)
+    reader = SnapshotCodec::Reader.new(io, budget: budget, current: true)
     meta = reader.read(DiskMeta)
     reader.finish("Trailing snapshot meta data")
     meta
@@ -150,21 +158,31 @@ module Marmennill::Lightweight::SnapshotCache
     fingerprint_data : Project::CompileFingerprintData,
     *,
     snapshot_bytes : Bytes? = nil,
+    body_seeds : BodySeeds? = nil,
     current : (-> Bool)? = nil,
     dir : String? = store_dir,
-  ) : Bool
-    return false unless enabled? && outcome.complete_semantic? && config.shard_yaml_sha256
-    return false unless entry = config.entry_point
-    return false unless consistent?(snapshot, entry, config, fingerprint_data)
-    return false unless path = cache_path(project_root, config, dir: dir)
-    store = dir || return false
-
-    snap_slice = snapshot_bytes || begin
-      io = IO::Memory.new(16 * 1024 * 1024)
-      snapshot.serialize(io)
-      io.to_slice
+  ) : CacheStatus
+    path = cache_path(project_root, config, dir: dir)
+    unless enabled? && (store = dir)
+      return CacheStatus.failure("disabled", SnapshotIssue.new("cache_disabled", "cache_save", "Snapshot cache disabled."), path)
     end
-    return false if snap_slice.empty? || snap_slice.size.to_u64 > MAX_SNAPSHOT_BYTES
+    unless path && outcome.complete_semantic? && config.shard_yaml_sha256 && (entry = config.entry_point) &&
+           consistent?(snapshot, entry, config, fingerprint_data)
+      return CacheStatus.new("skipped", "No reusable full snapshot.", path)
+    end
+    return superseded(path) if current && !current.call
+    limits = config.limits
+    if snap_slice = snapshot_bytes
+      if snap_slice.size > limits.snapshot_bytes
+        raise SnapshotError.new(SnapshotIssue.size("cache_snapshot_too_large", "cache_save", snap_slice.size, limits.snapshot_bytes))
+      end
+      return CacheStatus.new("skipped", "Empty snapshot.", path) if snap_slice.empty?
+      body_seeds ||= snapshot.serialized_stats(limits.snapshot_bytes).body_seeds
+    else
+      io = IO::Memory.new
+      body_seeds = snapshot.serialize(io, limits.snapshot_bytes).body_seeds
+      snap_slice = io.to_slice
+    end
 
     meta = DiskMeta.new(
       Crystal::VERSION,
@@ -180,16 +198,16 @@ module Marmennill::Lightweight::SnapshotCache
       config.shard_lock_sha256,
       outcome,
       fingerprint_data,
+      body_seeds.not_nil!,
     )
-    meta_bytes = encode_meta(meta)
-    return false if meta_bytes.size.to_u32 > MAX_META_BYTES
+    meta_bytes = encode_meta(meta, limits.metadata_bytes)
 
     crc, sha256 = checksums(meta_bytes, snap_slice)
     Dir.mkdir_p(store)
     File.open(File.join(store, ".lock"), "a+") do |lock|
       lock.flock_exclusive do
         # An older writer can finish encoding after a newer publication.
-        return false if current && !current.call
+        return superseded(path) if current && !current.call
         CachePaths.write_atomic(path) do |io|
           io << MAGIC
           io.write_bytes(FORMAT_VERSION, FORMAT)
@@ -203,41 +221,64 @@ module Marmennill::Lightweight::SnapshotCache
         prune_store(store, path)
       end
     end
-    true
-  rescue ex : IO::Error | ArgumentError
-    LSP::Log.debug(exception: ex) { "[snapshot-cache] save failed: #{ex.message}" }
-    false
+    CacheStatus.new("saved", "Saved snapshot.", path)
+  rescue ex : SnapshotError
+    issue = ex.issue
+    code = issue.code == "snapshot_too_large" ? "cache_snapshot_too_large" : issue.code
+    CacheStatus.failure("oversize", issue.copy_with(code: code, stage: "cache_save", limit_source: config.limit_source), path)
+  rescue ex
+    CacheStatus.failure("io_error", SnapshotIssue.new("cache_io_error", "cache_save", "Could not save snapshot: #{ex.message}"), path)
   end
 
-  private def self.read_entry(path, store, read_only)
-    # Writers use atomic replacement. A doctor probe can read the open
-    # file without creating a lock or removing a corrupt entry.
-    return read_bytes(path) if read_only
-    File.open(File.join(store, ".lock"), "a+") do |lock|
-      lock.flock_shared { read_bytes(path) }
-    end
+  def self.superseded(path)
+    CacheStatus.new("superseded", "A newer generation replaced this save.", path)
   end
 
-  private def self.read_bytes(path)
-    File.open(path) do |file|
-      info = file.info
-      max_bytes = HEADER_SIZE + MAX_META_BYTES + MAX_SNAPSHOT_BYTES
-      return {info, Bytes.empty} unless info.size.in?(HEADER_SIZE..max_bytes)
-      # read_fully fills the entire private buffer or raises. Avoid
-      # zero-filling a second copy of the snapshot's worth of bytes.
-      bytes = Bytes.new(GC.malloc_atomic(info.size).as(UInt8*), info.size.to_i)
-      file.read_fully(bytes)
-      {info, bytes}
+  # Writers publish by atomic rename. Validate lengths against the same
+  # open file that provides the bytes, before allocating either section.
+  private def self.read_entry(file, info, limits)
+    header = Bytes.new(HEADER_SIZE)
+    file.read_fully(header)
+    io = IO::Memory.new(header)
+    raise ArgumentError.new("Invalid disk snapshot header") unless io.read_string(4) == MAGIC
+    version = io.read_bytes(UInt16, FORMAT)
+    raise Incompatible.new("Expected MSNP #{FORMAT_VERSION}, found #{version}.") unless version == FORMAT_VERSION
+    meta_len = io.read_bytes(UInt32, FORMAT)
+    snap_len = io.read_bytes(UInt64, FORMAT)
+    if meta_len == 0 || snap_len == 0 || snap_len > Int64::MAX ||
+       HEADER_SIZE.to_u64 + meta_len + snap_len != info.size.to_u64
+      raise ArgumentError.new("Invalid disk snapshot size")
     end
+    if meta_len > limits.metadata_bytes
+      raise SnapshotError.new(SnapshotIssue.size("cache_metadata_too_large", "cache_load", meta_len, limits.metadata_bytes, limits.source))
+    end
+    if snap_len > limits.snapshot_bytes
+      raise SnapshotError.new(SnapshotIssue.size("cache_snapshot_too_large", "cache_load", snap_len, limits.snapshot_bytes, limits.source))
+    end
+    raise ArgumentError.new("Invalid disk snapshot size") if info.size > Int32::MAX
+    expected_crc = io.read_bytes(UInt32, FORMAT)
+    expected_sha = io.peek
+    length = (info.size - HEADER_SIZE).to_i
+    bytes = Bytes.new(GC.malloc_atomic(length).as(UInt8*), length)
+    file.read_fully(bytes)
+    meta, snap = bytes[0, meta_len], bytes[meta_len.to_i..]
+    crc, sha = checksums(meta, snap)
+    raise ArgumentError.new("Invalid disk snapshot checksum") unless crc == expected_crc && sha == expected_sha
+    {meta, snap}.each do |section|
+      if section.size >= 5 && section[0, 4] == "MPRJ".to_slice && section[4] != SnapshotCodec::VERSION
+        raise Incompatible.new("Expected MPRJ #{SnapshotCodec::VERSION}, found #{section[4]}.")
+      end
+    end
+    {meta, snap}
   end
 
   # Validation yields while decoding. Never unlink another writer's replacement.
-  private def self.discard(path, store, info)
+  private def self.discard(path, store, info, cancel)
     File.open(File.join(store, ".lock"), "a+") do |lock|
       lock.flock_exclusive do
         if (current = File.info?(path)) && current.same_file?(info) &&
            current.size == info.size && current.modification_time == info.modification_time
-          File.delete?(path)
+          File.delete?(path) unless cancel.try(&.closed?)
         end
       end
     end
@@ -253,51 +294,36 @@ module Marmennill::Lightweight::SnapshotCache
     dir : String? = store_dir,
     cancel : Channel(Nil)? = nil,
     read_only : Bool = false,
-  ) : Restored?
-    return unless enabled? && config.shard_yaml_sha256 && !cancel.try(&.closed?)
-    return unless entry = config.entry_point
-    return unless path = cache_path(project_root, config, dir: dir)
-    store = dir || return
-    return unless File.file?(path)
-
-    info, raw = read_entry(path, store, read_only)
-    io = IO::Memory.new(raw)
-    unless io.read_string(MAGIC.bytesize) == MAGIC && io.read_bytes(UInt16, FORMAT) == FORMAT_VERSION
-      raise ArgumentError.new("Invalid disk snapshot header")
+  ) : LoadResult
+    path = cache_path(project_root, config, dir: dir)
+    unless enabled? && (store = dir)
+      return LoadResult.new(CacheStatus.failure("disabled", SnapshotIssue.new("cache_disabled", "cache_load", "Snapshot cache disabled."), path))
     end
-    meta_len = io.read_bytes(UInt32, FORMAT)
-    snap_len = io.read_bytes(UInt64, FORMAT)
-    expected_crc = io.read_bytes(UInt32, FORMAT)
-    expected_sha = Bytes.new(32)
-    io.read_fully(expected_sha)
-    if meta_len == 0 || meta_len > MAX_META_BYTES || snap_len == 0 || snap_len > MAX_SNAPSHOT_BYTES ||
-       io.pos.to_u64 + meta_len.to_u64 + snap_len != raw.size.to_u64
-      raise ArgumentError.new("Invalid disk snapshot size")
+    miss = LoadResult.new(CacheStatus.new("miss", "No cached snapshot.", path))
+    return miss unless path && config.shard_yaml_sha256 && (entry = config.entry_point) && !cancel.try(&.closed?)
+    info = nil
+    meta_bytes, snap_bytes = File.open(path) do |file|
+      info = file.info
+      read_entry(file, info, config.limits)
     end
-
-    meta_bytes = raw[io.pos, meta_len]
-    snap_bytes = raw[io.pos + meta_len.to_i, snap_len.to_i]
-    crc, sha256 = checksums(meta_bytes, snap_bytes)
-    raise ArgumentError.new("Invalid disk snapshot checksum") unless crc == expected_crc && sha256 == expected_sha
-
-    meta = decode_meta(meta_bytes)
+    meta = decode_meta(meta_bytes, config.limits.metadata_bytes)
     expanded_root = File.expand_path(project_root)
     expanded_entry = File.expand_path(Utils.uri_to_path(entry))
     expanded_lib = File.expand_path(config.lib_path)
-    return unless meta.crystal_version == Crystal::VERSION &&
-                  meta.marmennill_version == Marmennill::VERSION &&
-                  meta.snapshot_magic == SnapshotCodec::MAGIC &&
-                  meta.outcome.complete_semantic? &&
-                  meta.project_root == expanded_root &&
-                  meta.entry_point == expanded_entry &&
-                  meta.entry_kind == config.kind.to_s &&
-                  meta.flags == config.flags &&
-                  meta.lib_path == expanded_lib &&
-                  meta.crystal_path == Crystal::CrystalPath.normalized_path &&
-                  meta.shard_yaml_sha256 == config.shard_yaml_sha256 &&
-                  meta.shard_lock_sha256 == config.shard_lock_sha256
+    raise Incompatible.new("Snapshot configuration changed.") unless meta.crystal_version == Crystal::VERSION &&
+                                                                     meta.marmennill_version == Marmennill::VERSION &&
+                                                                     meta.snapshot_magic == SnapshotCodec::MAGIC &&
+                                                                     meta.outcome.complete_semantic? &&
+                                                                     meta.project_root == expanded_root &&
+                                                                     meta.entry_point == expanded_entry &&
+                                                                     meta.entry_kind == config.kind.to_s &&
+                                                                     meta.flags == config.flags &&
+                                                                     meta.lib_path == expanded_lib &&
+                                                                     meta.crystal_path == Crystal::CrystalPath.normalized_path &&
+                                                                     meta.shard_yaml_sha256 == config.shard_yaml_sha256 &&
+                                                                     meta.shard_lock_sha256 == config.shard_lock_sha256
 
-    return unless Crystal::CrystalPath.for_project(config.lib_path).entries == meta.fingerprint_data.search_paths
+    raise Incompatible.new("Crystal search paths changed.") unless Crystal::CrystalPath.for_project(config.lib_path).entries == meta.fingerprint_data.search_paths
 
     snapshot = ProjectSnapshot.deserialize(
       IO::Memory.new(snap_bytes),
@@ -306,23 +332,35 @@ module Marmennill::Lightweight::SnapshotCache
       override_epoch: epoch,
       clear_doc_versions: true,
       defer_tables: true,
+      budget: config.limits.snapshot_bytes,
     )
-    return unless consistent?(snapshot, entry, config, meta.fingerprint_data)
+    raise Incompatible.new("Snapshot inputs changed.") unless consistent?(snapshot, entry, config, meta.fingerprint_data)
 
     fingerprint = Project::CompileFingerprint.from_data(meta.outcome, config, meta.fingerprint_data)
     exact_hit = fingerprint.matches?(config)
+    seeds = meta.body_seeds
+    # Refresh a previously exact entry once the full seed table fits.
+    if seeds.status == "omitted_size_limit" && seeds.bytes <= config.limits.snapshot_bytes - snap_bytes.size
+      exact_hit = false
+    end
     macro_env = meta.fingerprint_data.macro_env if exact_hit || fingerprint.macro_inputs_match?
-    return if cancel.try(&.closed?)
+    return miss if cancel.try(&.closed?)
     kind = exact_hit ? RestoreKind::ExactHit : RestoreKind::WarmStale
-    Restored.new(kind, snapshot, exact_hit ? fingerprint : nil, macro_env, meta.fingerprint_data.macro_file_exists, path)
-  rescue SnapshotCodec::CancelledError
-    nil
-  rescue ex : ArgumentError | IO::EOFError
-    discard(path, store, info) if !read_only && path && store && info
-    LSP::Log.debug(exception: ex) { "[snapshot-cache] discarded corrupt cache: #{ex.message}" }
-    nil
-  rescue ex : IO::Error
-    LSP::Log.debug(exception: ex) { "[snapshot-cache] read failed: #{ex.message}" }
-    nil
+    restored = Restored.new(kind, snapshot, exact_hit ? fingerprint : nil, macro_env, meta.fingerprint_data.macro_file_exists, path,
+      snap_bytes.size.to_i64, seeds)
+    LoadResult.new(CacheStatus.new(exact_hit ? "exact" : "warm_stale", "Loaded snapshot.", path), restored)
+  rescue File::NotFoundError | SnapshotCodec::CancelledError
+    LoadResult.new(CacheStatus.new("miss", "No cached snapshot.", path))
+  rescue ex : Incompatible
+    LoadResult.new(CacheStatus.failure("incompatible", SnapshotIssue.new("cache_incompatible", "cache_load", ex.message.not_nil!), path))
+  rescue ex : ArgumentError | IO::EOFError | OverflowError | IndexError
+    if ex.is_a?(SnapshotError) && (ex.issue.stage == "cache_load" || ex.issue.code == "collection_too_large")
+      issue = ex.issue.copy_with(stage: "cache_load", limit_source: config.limit_source)
+      return LoadResult.new(CacheStatus.failure("oversize", issue, path))
+    end
+    discard(path, store, info, cancel) if !read_only && !cancel.try(&.closed?) && path && store && info
+    LoadResult.new(CacheStatus.failure("corrupt", SnapshotIssue.new("cache_corrupt", "cache_load", "Cached snapshot invalid: #{ex.message}"), path))
+  rescue ex
+    LoadResult.new(CacheStatus.failure("io_error", SnapshotIssue.new("cache_io_error", "cache_load", "Could not load snapshot: #{ex.message}"), path))
   end
 end

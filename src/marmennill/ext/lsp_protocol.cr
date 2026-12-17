@@ -143,8 +143,7 @@ module LSP
 
   class ProjectStatusNotification < NotificationMessage
     @method = "marmennill/projectStatus"
-    property params : NamedTuple(root: String, seq: Int64, activeCompiles: Int32,
-      epoch: Int64, dirtyDocs: Int32, state: String)
+    property params : JSON::Any
   end
 
   class NotificationMessage

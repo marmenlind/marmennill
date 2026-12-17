@@ -170,8 +170,7 @@ module Marmennill::Lightweight
 
     protected def read_method_bodies(program : Crystal::Program, extraction)
       fields_by_type = {} of Crystal::Type => FieldTypes
-      budget = CompilerBodySeed::MAX_BYTES
-      budget = 0 if ENV["MARMENNILL_BODY_SEED_WRITER"]? == "off"
+      @seeds_disabled = ENV["MARMENNILL_BODY_SEED_WRITER"]? == "off"
       program.method_body_instances.each do |definition, instances|
         next unless site = MethodSite.for(definition)
         # Preserve the aggregate argument table for clean and library
@@ -180,8 +179,11 @@ module Marmennill::Lightweight
           body = @method_bodies[site] ||= MethodBody.new
           aggregate_body(body, instances, definition, fields_by_type, extraction)
         end
-        if budget > 0 && (variants = instances.variants)
-          budget -= capture_family(site, definition, variants, extraction, fields_by_type, budget)
+        next if @seeds_disabled
+        if variants = instances.variants
+          capture_family(site, definition, variants, extraction, fields_by_type)
+        else
+          @capped += 1
         end
       end
     end

@@ -118,8 +118,10 @@ module Marmennill::CLI
   end
 
   private def self.doctor(dir)
+    ::Log.setup(LSP::Log.source, :warn, ::Log::IOBackend.new(STDERR, dispatcher: :sync))
     binary = Process.find_executable("crystal")
     env = crystal_environment(binary)
+    ENV["CRYSTAL_PATH"] ||= env.try(&.["CRYSTAL_PATH"]?)
     root = dir
     until File.file?(File.join(root, "shard.yml"))
       parent = File.dirname(root)
@@ -146,7 +148,8 @@ module Marmennill::CLI
     count = Dir.children(lib_dir).count { |child| Dir.exists?(File.join(lib_dir, child)) } if Dir.exists?(lib_dir)
     cache = Lightweight::SnapshotCache
     path = cache.cache_path(root, config)
-    restored = cache.load(root, config, epoch: 0_u64, read_only: true) if path
+    report = cache.load(root, config, epoch: 0_u64, read_only: true)
+    restored = report.restored
     puts "Marmennill #{Marmennill::VERSION} (built with Crystal #{Crystal::VERSION})"
     puts "crystal          #{binary || "MISSING — install Crystal or launch editor inside devbox/nix shell"}"
     puts "CRYSTAL_PATH     #{env.try(&.["CRYSTAL_PATH"]?) || ENV["CRYSTAL_PATH"]? || "unknown"}"
@@ -159,6 +162,17 @@ module Marmennill::CLI
     puts "Active flags     #{config.flags.map { |flag| "-D#{flag}" }.join(" ").presence || "none"}"
     puts "lib/             #{count ? "present (#{count} #{count == 1 ? "shard" : "shards"})" : "missing"}"
     puts "Snapshot cache   #{path || cache.store_dir || "unavailable"}"
-    puts "Cached snapshot  #{restored ? "valid (#{restored.kind})" : "missing or invalid"}"
+    puts "Snapshot limit: #{config.limits.description}"
+    label = case report.status
+            when "exact", "warm_stale" then "valid (#{report.status})"
+            when "miss"                then "missing"
+            when "disabled"            then "disabled"
+            else                            "#{report.status} (#{report.message})"
+            end
+    puts "Cached snapshot  #{label}"
+    puts "Body seeds: #{restored.try(&.body_seeds.description) || "unavailable"}"
+    if failure = SnapshotHistory.failure(root, config)
+      puts failure
+    end
   end
 end

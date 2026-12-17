@@ -1,3 +1,4 @@
+require "./workspace_status"
 require "uri"
 require "yaml"
 require "wait_group"
@@ -100,42 +101,6 @@ class Marmennill::Workspace
           version: doc.try(&.version?), saved_contents: doc.try(&.saved_contents), current_contents: doc.try(&.contents))}
       end
     end
-  end
-
-  # Serialize the write as well as sequence assignment so concurrent worker
-  # and editor events cannot be delivered in reverse order.
-  private def emit_project_status : Nil
-    return unless @emit_project_status && !shutting_down?
-    @status_lock.synchronize do
-      active = @scheduler.active_count
-      documents = @documents_mutex.synchronize { @opened_documents.values.select(&.unsaved?) }
-      roots = @projects.empty? ? [nil] : @projects
-      roots.each do |project|
-        dirty = documents.count { |doc| !project || project_for_file(doc.uri, require_dependency: false).same?(project) }
-        epoch = project.try(&.epoch) || 0_u64
-        snapshot = project.try(&.snapshot)
-        state = if active > 0
-                  "analyzing"
-                elsif dirty > 0
-                  "modified"
-                elsif !@startup_complete
-                  "starting"
-                elsif project.try(&.warm_stale?)
-                  "warm_stale"
-                elsif snapshot && snapshot.generation.epoch == epoch && snapshot.generation.mode.full_semantic?
-                  "ready"
-                else
-                  "limited"
-                end
-        @status_seq += 1
-        @server.send(LSP::ProjectStatusNotification.new(params: {
-          root: project.try(&.root_path) || "", seq: @status_seq, activeCompiles: active,
-          epoch: epoch.to_i64, dirtyDocs: dirty, state: state,
-        }))
-      end
-    end
-  rescue IO::Error
-    # The editor may have closed its pipe during worker teardown.
   end
 
   def open_document(params : LSP::DidOpenTextDocumentParams, *, server : LSP::Server? = nil, disk_baseline : String? = nil)
@@ -366,7 +331,7 @@ class Marmennill::Workspace
     # Never trust the optional editor text as evidence of what is on disk.
     disk = disk_source(path) if uri.scheme == "file" && File.file?(path)
     config = project.try(&.read_configuration)
-    unchanged = before && disk && (params.text || before.contents) == disk &&
+    unchanged = !project.try(&.snapshot_status.last_failure) && before && disk && (params.text || before.contents) == disk &&
                 config && fingerprint && fingerprint.matches?(config, path, disk, snapshot: snapshot) &&
                 config.entry_point.try { |entry| Utils.uri_to_path(entry) } == project.try(&.diagnostic_target(path))
 
@@ -516,7 +481,6 @@ class Marmennill::Workspace
   end
 
   def restore_cached_snapshot(server : LSP::Server, project : Project) : Lightweight::SnapshotCache::RestoreKind?
-    return unless Lightweight::SnapshotCache.enabled?
     key = coalesce_key_for_project(project, project.root_uri)
     initial_epoch, snapshot_id = @documents_mutex.synchronize do
       return nil if @full_dispatches.has_key?(key) || project.snapshot
@@ -526,10 +490,10 @@ class Marmennill::Workspace
     return nil unless config.entry_point && config == project.read_configuration
 
     started = Time.instant
-    restored = Analysis.run_dedicated do
+    load = Analysis.run_dedicated do
       Lightweight::SnapshotCache.load(project.root_path, config, epoch: initial_epoch, snapshot_id: snapshot_id, cancel: @shutdown)
     end
-    return nil unless restored
+    restored = load.restored
 
     installed_kind : Lightweight::SnapshotCache::RestoreKind? = nil
     @documents_mutex.synchronize do
@@ -537,6 +501,8 @@ class Marmennill::Workspace
         next unless project.snapshot.nil? && project.epoch == initial_epoch &&
                     !@full_dispatches.has_key?(key) && !@scheduler.superseded?(key, snapshot_id) &&
                     project.configuration == config && config == project.read_configuration
+        project.cache_checked(load.report)
+        next unless restored
         kind = restored.kind
         changed = @opened_documents.any? do |_, doc|
           restored.snapshot.includes?(doc.path) && changed_dependency?(doc, restored.snapshot)
@@ -546,42 +512,22 @@ class Marmennill::Workspace
         end
         if project.install_snapshot(restored.snapshot, initial_epoch, warm_stale: kind.warm_stale?, macro_env: restored.macro_env, macro_file_exists: restored.macro_file_exists)
           project.compile_fingerprint = kind.exact_hit? ? restored.fingerprint : nil
+          project.cache_restored(restored, kind)
           installed_kind = kind
         end
       end
     end
-    return nil unless final_kind = installed_kind
+    return nil unless (final_kind = installed_kind) && restored
 
     snapshot_installed(server, project, restored.snapshot)
     elapsed_ms = (Time.instant - started).total_milliseconds.round(1)
     LSP::Log.info { "[snapshot-cache] restored #{final_kind} for #{project.root_path} in #{elapsed_ms}ms (#{restored.snapshot.index.types.size} types)" }
     final_kind
   rescue ex
-    LSP::Log.debug(exception: ex) { "[snapshot-cache] restore failed: #{ex.message}" }
+    SnapshotIssue.from(ex, "cache_load", "cache_io_error").log
     nil
   ensure
     @documents_mutex.synchronize { @startup_restores.delete(project) }.try(&.close)
-  end
-
-  private def schedule_snapshot_save(
-    project : Project,
-    config : Project::Configuration,
-    outcome : CompileOutcome,
-    snapshot : Lightweight::ProjectSnapshot,
-    data : Project::CompileFingerprintData,
-    snapshot_bytes : Bytes?,
-  ) : Nil
-    return unless Lightweight::SnapshotCache.enabled? && config.entry_point
-    return unless dir = Lightweight::SnapshotCache.store_dir
-    root = project.root_path
-    @snapshot_saves.add
-    Analysis.run_background do
-      next unless project.current_snapshot?(snapshot)
-      Lightweight::SnapshotCache.save(root, config, outcome, snapshot, data, snapshot_bytes: snapshot_bytes,
-        dir: dir, current: -> { project.current_snapshot?(snapshot) })
-    ensure
-      @snapshot_saves.done
-    end
   end
 
   # Run a top level semantic analysis to compute dependencies.
@@ -626,6 +572,7 @@ class Marmennill::Workspace
   end
 
   private def reusable_compile(project, target) : CompileSummary?
+    return if project.snapshot_status.last_failure
     key = target.to_s
     snapshot, inputs = @documents_mutex.synchronize do
       return if compile_invalidated?(key)
@@ -699,6 +646,19 @@ class Marmennill::Workspace
           outcome = result.outcome
           diagnostics = result.diagnostics
           snapshot = result.snapshot
+          if issue = result.issue
+            next "Cancelled." if cancel.closed? || progress.cancelled? || outcome.cancelled?
+            if project && !top_level
+              warning = @documents_mutex.synchronize do
+                next nil if compile_invalidated?(key, started) || @scheduler.superseded?(coalesce_key, generation.id) ||
+                            cancel.closed? || project.epoch != generation.project_epoch || project.read_configuration != config
+                project.analysis_failed(generation.id, issue)
+              end
+              next "Superseded." if warning.nil?
+              show_failure(server, project, issue) if warning
+            end
+            next issue.description
+          end
           next outcome.to_s unless diagnostics.completed? || (top_level && snapshot)
           if config && (data = result.fingerprint_data)
             inputs = Project::CompileFingerprint.from_data(outcome, config, data)
@@ -716,6 +676,9 @@ class Marmennill::Workspace
               end
             end
             project.compile_fingerprint = inputs if project
+            if project && !top_level && diagnostics.completed?
+              project.analysis_completed(generation.id, result)
+            end
             staged = @diagnostic_store.promote_provisional(generation.id)
             if diagnostics.completed? && !ignore_diagnostics
               publish_compiler_diagnostics_locked(server, diagnostics, true, generation, staged, coalesce_key, project)
@@ -727,7 +690,7 @@ class Marmennill::Workspace
           if project && snapshot
             snapshot_installed(server, project, snapshot)
             if !top_level && outcome.complete_semantic? && snapshot.generation.mode.full_semantic? && config && (data = result.fingerprint_data)
-              schedule_snapshot_save(project, config, outcome, snapshot, data, result.snapshot_bytes)
+              schedule_snapshot_save(project, config, outcome, snapshot, data, result.snapshot_bytes, result.body_seeds)
             end
           elsif project && diagnostics.completed?
             refresh_project_call_diagnostics(server, project, force_publish: true)
@@ -771,7 +734,7 @@ class Marmennill::Workspace
     operation = top_level ? WorkerOperation::TopLevel : WorkerOperation::FullProject
     WorkerProtocol::AnalyzeRequest.new(operation, project.try(&.root_path) || File.dirname(Utils.uri_to_path(target)),
       Utils.uri_to_path(target), config.try(&.lib_path), dispatch.flags, wants_doc, ignore_diagnostics, false, "",
-      dispatch, {} of String => String, [] of {String, String})
+      dispatch, {} of String => String, [] of {String, String}, **request_limits(config))
   end
 
   # Diagnostics for specs and secondary executables have their own
@@ -790,8 +753,9 @@ class Marmennill::Workspace
         next "Missing target." unless source = disk_source(target)
         request = WorkerProtocol::AnalyzeRequest.new(:standalone_overlay, project.try(&.root_path) || File.dirname(target),
           target, config.try(&.lib_path), generation.flags, false, ignore_diagnostics, false, "",
-          generation, {} of String => String, [{target, source}])
+          generation, {} of String => String, [{target, source}], **request_limits(config))
         result = client.run(request, cancel: cancel)
+        next result.error if result.issue
         next result.outcome.to_s unless result.diagnostics.completed?
         committed = @documents_mutex.synchronize do
           next false if cancel.closed? || progress.cancelled? || @scheduler.superseded?(owner, generation.id)
@@ -1014,7 +978,7 @@ class Marmennill::Workspace
         source = overrides[target]? || disk_source(target)
         next unless source
         request = WorkerProtocol::AnalyzeRequest.new(:standalone_overlay, project.try(&.root_path) || "", target, project.try(&.default_lib_path),
-          dispatch.flags, false, false, true, "", dispatch, overrides, [{target, source}])
+          dispatch.flags, false, false, true, "", dispatch, overrides, [{target, source}], **request_limits(project.try(&.configuration)))
         diagnostics = client.run(request, cancel: cancel).diagnostics
         @documents_mutex.synchronize do
           next if cancel.closed? || !diagnostics.completed? || @diagnostic_store.has_syntax?(key)

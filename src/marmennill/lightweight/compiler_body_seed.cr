@@ -6,21 +6,14 @@ module Marmennill::Lightweight
     param_bindings : Array(Tuple(String, String)), free_var_bindings : Array(Tuple(String, String)),
     return_type : String, field_index : UInt32? do
     MAX_VARIANTS = 12
-    MAX_BYTES    = 2 * 1024 * 1024
-
-    # Charge even repeated strings at full pool cost. No large, unique
-    # generic spelling can circumvent the row limit.
-    def max_bytes
-      30_i64 + self_type.bytesize + return_type.bytesize +
-        param_bindings.sum(0_i64) { |name, type| 16_i64 + name.bytesize + type.bytesize } +
-        free_var_bindings.sum(0_i64) { |name, type| 16_i64 + name.bytesize + type.bytesize }
-    end
   end
 
   class Summary
     alias SeedFamily = Array(CompilerBodySeed)
     alias SeedTable = Hash(MethodSite, SeedFamily)
     alias CachedSeeds = Hash(MethodSite, SnapshotCodec::Deferred(SeedFamily))
+    @capped = 0
+    @seeds_disabled = false
     @body_seeds = SeedTable.new
     @cached_seeds : CachedSeeds?
 
@@ -30,41 +23,38 @@ module Marmennill::Lightweight
     end
 
     def write_body_seeds(writer)
-      families = if writer.room_for_seeds?
-                   @cached_seeds.try(&.transform_values(&.get)) || @body_seeds
-                 else
-                   SeedTable.new
-                 end
-      writer.table("body_seeds", families.size) { writer.write(families, SeedTable) }
+      families = @cached_seeds.try(&.transform_values(&.get)) || @body_seeds
+      writer.seeds(families.reject { |_, family| family.empty? }, @capped, @seeds_disabled)
     end
 
     def read_body_seeds(reader)
       if reader.deferred?
         @cached_seeds = reader.read(CachedSeeds)
       else
+        @capped = 0
+        @seeds_disabled = false
         @body_seeds = reader.read(SeedTable)
       end
     end
 
-    private def capture_family(site, definition, variants, extraction, fields_by_type, budget)
+    private def capture_family(site, definition, variants, extraction, fields_by_type)
       # Distinct untyped definitions claiming the same token are ambiguous.
       if @body_seeds.has_key?(site)
         @body_seeds[site].clear
-        return 0
+        return
       end
-      return 0 if variants.empty? || definition.splat_index || definition.double_splat
-      cost = 28_i64 + site.filename.bytesize + site.name.bytesize
+      return if variants.empty? || definition.splat_index || definition.double_splat
       family = SeedFamily.new
       variants.each do |variant|
         instance, receiver = variant.instance, variant.receiver
-        result = instance.type? || instance.body.type? || return 0
+        result = instance.type? || instance.body.type? || return
         # Default wrappers can have fewer parameters, or a different order
         # for named arguments. Only a full formal vector is usable.
-        return 0 unless instance.args.size == definition.args.size
+        return unless instance.args.size == definition.args.size
         params = definition.args.map_with_index do |formal, i|
           actual = instance.args[i]
-          actual = instance.args.find(&.name.==(formal.name)) || return 0 unless actual.name == formal.name
-          type = actual.type? || return 0
+          actual = instance.args.find(&.name.==(formal.name)) || return unless actual.name == formal.name
+          type = actual.type? || return
           {formal.name, extraction.semantic(type)}
         end
         mapping = specialization_bindings(definition, variant.scope, variant.free_vars, extraction)
@@ -77,12 +67,9 @@ module Marmennill::Lightweight
                 end
         seed = CompilerBodySeed.new(receiver.metaclass?, name, params, mapping.to_a, extraction.semantic(result), index.try(&.to_u32))
         next if family.includes?(seed)
-        cost += seed.max_bytes
-        return 0 if cost > budget
         family << seed
       end
       @body_seeds[site] = family
-      cost.to_i
     end
   end
 

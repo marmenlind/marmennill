@@ -33,6 +33,7 @@ module Marmennill::Mcp
     def check_compiler_inputs
       return if @workspace.analysis_pending?
       @workspace.projects.each do |project|
+        next if project.snapshot_status.last_failure
         next unless (snapshot = project.snapshot) && project.compile_fingerprint.try(&.outcome.complete_semantic?)
         @workspace.reanalyze_disk(@lsp, project) unless project.current_snapshot?(snapshot)
       end

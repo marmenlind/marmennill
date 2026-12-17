@@ -1,3 +1,4 @@
+require "./snapshot_issue"
 require "digest/sha256"
 require "yaml"
 require "json"
@@ -277,14 +278,45 @@ class Marmennill::Project
   # The manifest and the derived settings must come from the same read.
   record Configuration, entry_point : URI?, kind : Symbol, flags : Array(String),
     lib_path : String, shard_yaml_sha256 : String?, shard_lock_sha256 : String?,
-    secondary_targets : Hash(String, String) = {} of String => String
+    secondary_targets : Hash(String, String) = {} of String => String,
+    limits : SnapshotLimits = SnapshotLimits.new do
+    def max_snapshot_mb
+      limits.mb
+    end
 
-  # Nil inherits the next layer. An explicit empty flag list clears it.
-  record Settings, flags : Array(String)? = nil, main : String? = nil, target : String? = nil do
-    def self.parse(value)
+    def limit_source
+      limits.source
+    end
+  end
+
+  # Invalid layers are resolved only once their inherited value is known.
+  record Settings, flags : Array(String)? = nil, main : String? = nil, target : String? = nil,
+    max_snapshot_mb : Int32? = nil, limit_source : String? = nil,
+    invalid_sources : Array(String) = [] of String do
+    def self.parse(value, source = "editor")
       return new unless map = value.try(&.as_h?)
       flags = map["flags"]?.try(&.as_a?).try(&.compact_map(&.as_s?))
-      new(flags, map["main"]?.try(&.as_s?), map["target"]?.try(&.as_s?))
+      settings = new(flags, map["main"]?.try(&.as_s?), map["target"]?.try(&.as_s?))
+      keys = source == "editor" ? %w(maxSnapshotMB max_snapshot_mb) : %w(max_snapshot_mb)
+      keys.each do |key|
+        next unless item = map[key]?
+        next if item.raw.nil? && source == "editor"
+        if mb = SnapshotLimits.parse(item.raw)
+          return settings.copy_with(max_snapshot_mb: mb, limit_source: source)
+        end
+        settings.invalid_sources << source
+      end
+      settings
+    end
+
+    def self.environment
+      raw = ENV["MARMENNILL_MAX_SNAPSHOT_MB"]?
+      return new unless raw && !raw.strip.empty?
+      if mb = SnapshotLimits.parse(raw)
+        new(max_snapshot_mb: mb, limit_source: "env")
+      else
+        new(invalid_sources: ["env"])
+      end
     end
 
     def self.from_lsp(value : JSON::Any?)
@@ -292,7 +324,21 @@ class Marmennill::Project
     end
 
     def over(other : Settings)
-      main || target ? Settings.new(flags || other.flags, main, target) : other.copy_with(flags: flags || other.flags)
+      chosen = main || target ? self : other
+      chosen.copy_with(flags: flags || other.flags,
+        max_snapshot_mb: max_snapshot_mb || other.max_snapshot_mb,
+        limit_source: limit_source || other.limit_source, invalid_sources: invalid_sources + other.invalid_sources)
+    end
+
+    def limits
+      policy = SnapshotLimits.new(max_snapshot_mb || SnapshotLimits::DEFAULT_MB, limit_source || "default")
+      invalid_sources.each do |layer|
+        layer = "env (MARMENNILL_MAX_SNAPSHOT_MB)" if layer == "env"
+        SnapshotIssue.new("invalid_setting", "configuration",
+          "Invalid max_snapshot_mb in #{layer} (expected 1..512). Using #{policy.mb} MiB from #{policy.source}.",
+          limit_source: policy.source).log
+      end
+      policy
     end
   end
 
@@ -476,6 +522,7 @@ class Marmennill::Project
       if !@snapshot && (entry = config.entry_point)
         @dependencies << Utils.uri_to_path(entry)
       end
+      reset_snapshot_policy(config)
       @configuration = config
     end
   end
@@ -498,8 +545,13 @@ class Marmennill::Project
 
   private def local_settings
     path = File.join(root_path, ".marmennill.yml")
-    File.file?(path) ? Settings.parse(YAML.parse(File.read(path))) : Settings.new
-  rescue YAML::Error | IO::Error
+    value = YAML.parse(File.read(path))
+    raise ArgumentError.new("Expected a mapping") unless value.as_h?
+    Settings.parse(value, ".marmennill.yml")
+  rescue File::NotFoundError
+    Settings.new
+  rescue ex : YAML::Error | IO::Error | ArgumentError
+    SnapshotIssue.new("invalid_configuration", "configuration", "Cannot read #{path}: #{ex.message}").log
     Settings.new
   end
 
@@ -513,8 +565,8 @@ class Marmennill::Project
         targets[name.to_s] = main
       end
     end
-    shard = Settings.parse(yaml["marmennill"]?).over(Settings.parse(yaml["crystalline"]?))
-    settings = @lock.synchronize { @settings }.over(local_settings).over(shard)
+    shard = Settings.parse(yaml["marmennill"]?, "shard.yml").over(Settings.parse(yaml["crystalline"]?, "crystalline"))
+    settings = @lock.synchronize { @settings }.over(Settings.environment).over(local_settings).over(shard)
     entry, kind = resolve_target(yaml["name"]?.try(&.as_s?), targets, settings)
     lock_digest = begin
       Digest::SHA256.hexdigest(File.read(Path[root_path, "shard.lock"]))
@@ -522,10 +574,11 @@ class Marmennill::Project
       nil
     end
     Configuration.new(entry, kind, settings.flags || [] of String, default_lib_path,
-      manifest.try { |bytes| Digest::SHA256.hexdigest(bytes) }, lock_digest, targets)
+      manifest.try { |bytes| Digest::SHA256.hexdigest(bytes) }, lock_digest, targets, settings.limits)
   rescue ex
-    LSP::Log.debug(exception: ex) { "Could not read configuration for #{root_uri}" }
-    Configuration.new(nil, :none, [] of String, default_lib_path, nil, nil)
+    SnapshotIssue.new("invalid_configuration", "configuration", "Could not read configuration for #{root_uri}: #{ex.message}").log
+    fallback = @lock.synchronize { @settings }.over(Settings.environment).over(local_settings)
+    Configuration.new(nil, :none, fallback.flags || [] of String, default_lib_path, nil, nil, limits: fallback.limits)
   end
 
   private def resolve_target(name, targets, settings)

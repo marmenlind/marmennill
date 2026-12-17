@@ -32,8 +32,8 @@ module Marmennill::Mcp
       @session.check_compiler_inputs if wait || diagnostics || name == "crystal_project_status"
       if wait
         timeout = args["timeout_ms"]?.try(&.as_i) || (diagnostics ? 45000 : 30000)
-        deadline = Time.instant + timeout.clamp(100, 60000).milliseconds
-        while workspace.analysis_pending?
+        deadline = Time.instant + timeout.clamp(100, 120000).milliseconds
+        while workspace.analysis_pending? || workspace.saves_pending?
           remaining = deadline - Time.instant
           break if remaining <= Time::Span.zero || yield
           sleep Math.min(remaining, 10.milliseconds)
@@ -48,12 +48,20 @@ module Marmennill::Mcp
              when "crystal_diagnostics"
                analysis = freshness(document)
                source = analysis == :up_to_date ? :compiled_snapshot : :lightweight_fallback
-               header(source, analysis) + diagnostic_text(document, analysis)
+               notices = workspace.projects.compact_map do |project|
+                 if issue = project.snapshot_status.last_failure
+                   "Diagnostics may be incomplete for #{project.root_path}. Full analysis failed: #{issue.description}\n"
+                 end
+               end
+               notices.join + header(source, analysis) + diagnostic_text(document, analysis)
              when "crystal_symbols"
                symbols(document, args["query"]?.try(&.as_s) || "", limit)
              else
                read(name, args, document.not_nil!, limit)
              end
+      if wait && workspace.saves_pending?
+        text += "\nCache save: pending (wait timed out)."
+      end
       result(text)
     rescue ex : ToolError | LSP::Exception | File::Error
       result(ex.message || "Unable to complete tool call.", true)
@@ -96,6 +104,7 @@ module Marmennill::Mcp
         project = doc.project? || Project.best_fit_for_file(projects, doc.uri, require_dependency: false)
         projects = [project] if project
       end
+      return :unavailable if projects.any?(&.snapshot_status.last_failure)
       return :warm_stale if read.try(&.stale?) || projects.any?(&.warm_stale?)
       return :refreshing if projects.any? { |project| workspace.refresh_pending?(project) }
       return :library if projects.any?(&.library_mode?)
@@ -146,7 +155,10 @@ module Marmennill::Mcp
       workspace.projects.each do |project|
         config = project.configuration
         snapshot = project.snapshot
-        state = if project.warm_stale?
+        status = project.snapshot_status
+        state = if status.last_failure
+                  "degraded"
+                elsif project.warm_stale?
                   "warm_stale"
                 elsif workspace.refresh_pending?(project)
                   "analyzing"
@@ -164,6 +176,7 @@ module Marmennill::Mcp
         rows << "Targets: #{targets.join(", ").presence || "none"} | Main: #{entry || "none"}"
         rows << "Flags: #{config.flags.map { |flag| "-D#{flag}" }.join(" ").presence || "none"}"
         rows << "Snapshot: #{snapshot.try(&.id) || "none"} | Epoch: #{project.epoch} | Indexed files: #{snapshot.try(&.dependencies.size) || 0}"
+        rows.concat(status.rows(config.limits))
       end
       rows << "Diagnostics: #{count_label(errors, "error")}, #{count_label(warnings, "warning")}"
       rows.join('\n')

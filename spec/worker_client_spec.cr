@@ -195,9 +195,9 @@ describe Marmennill::WorkerProtocol do
       expect_raises(ArgumentError) { Wire::Stream.new(io, 123_u64, true).read }
     end
     io = IO::Memory.new
-    worker_client_header(io, Wire::MAX_REQUEST_BYTES + 1, kind: Wire::MsgKind::AnalyzeRequest)
+    worker_client_header(io, Marmennill::SnapshotLimits.new.metadata_bytes.to_u32 + 1, kind: Wire::MsgKind::AnalyzeRequest)
     io.rewind
-    expect_raises(ArgumentError, /length/) { Wire::Stream.new(io, 123_u64, false).read }
+    expect_raises(ArgumentError, /request_too_large/) { Wire::Stream.new(io, 123_u64, false).read }
   end
 
   it "rejects replayed frames and truncated payloads" do
@@ -219,20 +219,56 @@ describe Marmennill::WorkerProtocol do
 
   it "limits the aggregate stream before reading the overflowing frame" do
     io = IO::Memory.new
-    rx = Wire::Stream.new(io, 123_u64, true)
-    payload = Bytes.new(Wire::MAX_CHUNK_BYTES)
-    count = (Wire::MAX_TOTAL_STREAM_BYTES // payload.size).to_u32
-    count.times do |i|
-      io.clear
-      worker_client_header(io, Wire::MAX_CHUNK_BYTES, i.to_u32)
-      io.write(payload)
-      io.rewind
-      rx.read
-    end
-    io.clear
-    worker_client_header(io, 1_u32, count)
+    rx = Wire::Stream.new(io, 123_u64, true, max_total_bytes: 2)
+    worker_client_header(io, 2_u32)
+    io << "ok"
+    worker_client_header(io, 1_u32, 1_u32)
     io.rewind
+    rx.read
     expect_raises(ArgumentError, /Stream too large/) { rx.read }
+  end
+
+  it "reserves one terminal frame even mid-message and keeps UTF-8 boundaries" do
+    io = IO::Memory.new
+    tx = Wire::Stream.new(io, 123_u64, true, max_total_bytes: 2)
+    expect_raises(ArgumentError, /Stream too large/) { tx.write(:snapshot_chunk, Bytes.new(3)) }
+    tx.write(:commit_snapshot, Bytes[0, 1])
+    issue = Marmennill::SnapshotIssue.new("worker_internal_error", "analysis", "☃" * 100_000)
+    error = Wire::WorkerError.new(:internal_failure, issue)
+    tx.write_error(error)
+    expect_raises(ArgumentError, /Trailing/) { tx.write(:worker_error, Bytes[1]) }
+    expect_raises(ArgumentError, /Trailing/) { tx.write(:snapshot_chunk, Bytes[1]) }
+    io.rewind
+    rx = Wire::Stream.new(io, 123_u64, true, max_total_bytes: 2)
+    ex = expect_raises(Wire::TerminalError) { rx.message(rx.read, Wire::CommitSnapshot) }
+    ex.error.message.valid_encoding?.should be_true
+    ex.error.message.should end_with("...[truncated]")
+    expect_raises(ArgumentError, /Trailing/) { rx.read }
+  end
+
+  it "accounts for exact frame overhead in both directions" do
+    limits = Marmennill::SnapshotLimits.new
+    s, m = limits.snapshot_bytes, limits.metadata_bytes
+    c = Wire::MAX_CHUNK_BYTES.to_i64
+    Wire::VERSION.should eq(3)
+    Wire::MsgKind::BeginSnapshot.value.should eq(8)
+    Wire.encode(Wire::WorkerReady.new(1_i64, 2_i64)).size.should eq(Wire::READY_BYTES)
+    Wire.encode(Wire::AckCredit.new(1_u32, 1_u32)).size.should eq(Wire::ACK_BYTES)
+    Wire.stream_budget(limits, true).should eq(25 + 8 + s + 2 * (m + (m + c - 2) // (c - 1)))
+    Wire.stream_budget(limits, false).should eq(m + s // c * 17)
+  end
+
+  it "reports exact limits and rolls back an oversized external snapshot" do
+    with_worker_client("puts 42") do |client, req|
+      result = client.run(req.copy_with(max_snapshot_mb: 1, limit_source: "editor"))
+      issue = result.issue.not_nil!
+      issue.code.should eq("snapshot_too_large")
+      issue.allowed_bytes.should eq(1_048_576)
+      issue.observed_bytes.not_nil!.should be > 1_048_576
+      issue.limit_source.should eq("editor")
+      issue.action.not_nil!.should contain("max_snapshot_mb")
+      result.snapshot.should be_nil
+    end
   end
 
   it "checks both commit digests and size independently" do
@@ -301,7 +337,7 @@ describe "worker credit barrier" do
     with_worker_client("puts 42") do |_, req|
       cache = File.join(req.project_root, "cache")
       Dir.mkdir(cache)
-      worker = Process.new(ENV["MARMENNILL_WORKER_BIN"], ["--analyze", "123"],
+      worker = Process.new(ENV["MARMENNILL_WORKER_BIN"], ["--analyze", "123", "--max-snapshot-mb", "256"],
         env: {"CRYSTAL_CACHE_DIR" => cache}, input: :pipe, output: :pipe)
       begin
         worker.output.read_timeout = 30.seconds
@@ -311,6 +347,10 @@ describe "worker credit barrier" do
         ready.pid.should eq(worker.pid)
         ready.pgid.should eq(ready.pid)
         tx.write(:analyze_request, Wire.encode(req.copy_with(cache_dir: cache, ignore_diagnostics: true)))
+        announcement = rx.read
+        announcement.kind.begin_snapshot?.should be_true
+        announcement.payload.size.should eq(8)
+        Wire::FORMAT.decode(UInt64, announcement.payload).should be > Wire::MAX_CHUNK_BYTES
         chunk = rx.read
         chunk.kind.snapshot_chunk?.should be_true
         chunk.payload.size.should eq(Wire::MAX_CHUNK_BYTES)
@@ -342,6 +382,100 @@ end
       end
       handle.reap.should be_nil
       Process.exists?(process.pid).should be_false
+    end
+  end
+{% end %}
+
+class Marmennill::WorkerProtocol::Stream
+  def last_sequence_for_spec
+    @seq = UInt32::MAX
+  end
+end
+
+describe Marmennill::WorkerProtocol do
+  it "reserves the final sequence number on send and receive" do
+    io = IO::Memory.new
+    tx = Wire::Stream.new(io, 123_u64, true)
+    tx.last_sequence_for_spec
+    expect_raises(ArgumentError, /sequence/) { tx.write(:snapshot_chunk, Bytes[1]) }
+    tx.write_error(Wire::WorkerError.new(:internal_failure, Marmennill::SnapshotIssue.new("worker_internal_error", "analysis", "Failed.")))
+    io.rewind
+    rx = Wire::Stream.new(io, 123_u64, true)
+    rx.last_sequence_for_spec
+    frame = rx.read
+    frame.seq.should eq(UInt32::MAX)
+    rx.message(frame, Wire::WorkerError).message.should eq("Failed.")
+    expect_raises(ArgumentError, /Trailing/) { rx.read }
+  end
+
+  it "rejects a request that disagrees with the worker launch policy" do
+    with_worker_client("") do |_, req|
+      worker = Process.new(ENV["MARMENNILL_WORKER_BIN"], ["--analyze", "123", "--max-snapshot-mb", "20"],
+        input: :pipe, output: :pipe)
+      begin
+        rx = Wire::Stream.new(worker.output, 123_u64, true)
+        rx.expect(:worker_ready, Wire::WorkerReady)
+        Wire::Stream.new(worker.input, 123_u64, false).write(:analyze_request, Wire.encode(req))
+        rx.expect(:worker_error, Wire::WorkerError).message.should contain("--max-snapshot-mb")
+      ensure
+        worker.close
+        worker.wait
+      end
+    end
+  end
+
+  it "fails before buffering a request over the metadata limit" do
+    with_worker_client("") do |client, req|
+      limits = Marmennill::SnapshotLimits.new(1)
+      req = req.copy_with(max_snapshot_mb: 1, file_overrides: {"f" => "x" * limits.metadata_bytes.to_i})
+      issue = client.run(req).issue.not_nil!
+      issue.code.should eq("request_too_large")
+      issue.allowed_bytes.should eq(limits.metadata_bytes)
+      issue.observed_bytes.not_nil!.should be > limits.metadata_bytes
+      client.pid.should be_nil
+    end
+  end
+
+  it "rejects impossible counts below the configured ceiling and scales larger counts" do
+    budget = Marmennill::SnapshotLimits.new.snapshot_bytes
+    Marmennill::SnapshotLimits.count_limit(budget).should eq(8_388_608)
+    bytes = Wire.encode(2_u32)
+    expect_raises(ArgumentError, /collection/) { Wire.decode(bytes, Array(UInt64)) }
+  end
+
+  it "identifies both versions and the selected executable override" do
+    io = IO::Memory.new
+    worker_client_header(io)
+    io.to_slice[4] = 2_u8
+    io.rewind
+    error = expect_raises(Marmennill::SnapshotError) { Wire::Stream.new(io, 123_u64, true).read }
+    error.issue.code.should eq("worker_protocol_mismatch")
+    error.issue.message.should contain("expected version 3, observed 2")
+    error.message.not_nil!.should contain("MARMENNILL_WORKER_BIN") if ENV.has_key?("MARMENNILL_WORKER_BIN")
+  end
+end
+
+{% unless flag?(:win32) %}
+  describe "worker error fallback" do
+    it "reports both failures on one bounded line when the error pipe breaks" do
+      with_worker_client("") do |_, req|
+        worker = Process.new(ENV["MARMENNILL_WORKER_BIN"], ["--analyze", "123", "--max-snapshot-mb", "1"],
+          input: :pipe, output: :pipe, error: :pipe)
+        begin
+          Wire::Stream.new(worker.output, 123_u64, true).expect(:worker_ready, Wire::WorkerReady)
+          worker.output.close
+          worker.input << "BAD!"
+          worker.input.close
+          stderr = worker.error.gets_to_end
+          stderr.lines.size.should eq(1)
+          stderr.bytesize.should be <= 4096
+          stderr.should contain("Bad magic")
+          stderr.should contain("Error transfer failed")
+          worker.wait.success?.should be_false
+        ensure
+          worker.close
+        end
+      end
     end
   end
 {% end %}

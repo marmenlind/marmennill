@@ -1,8 +1,45 @@
 import { isAbsolute, relative, sep } from "node:path";
 
+type LimitSource = "editor" | "env" | ".marmennill.yml" | "shard.yml" | "crystalline" | "default";
+
+interface ByteCounts {
+  observedBytes: number | null;
+  allowedBytes: number | null;
+}
+
+interface CacheStatus extends ByteCounts {
+  message: string;
+  path: string | null;
+}
+
 export interface ProjectStatus {
   root: string;
   seq: number;
+  lastFailure?: (ByteCounts & {
+    code: string;
+    stage: string;
+    message: string;
+    limitSource: LimitSource | null;
+    action: string | null;
+  }) | null;
+  snapshotBytes?: number | null;
+  limitBytes?: number;
+  limitSource?: LimitSource;
+  bodySeeds?: {
+    status: "included" | "capped" | "omitted_size_limit" | "disabled" | "empty";
+    eligible: number;
+    included: number;
+    capped: number;
+    skippedSize: number;
+    records: number;
+    bytes: number;
+  } | null;
+  cacheLoad?: (CacheStatus & {
+    status: "exact" | "warm_stale" | "miss" | "disabled" | "oversize" | "incompatible" | "corrupt" | "io_error";
+  }) | null;
+  cacheSave?: (CacheStatus & {
+    status: "pending" | "saved" | "disabled" | "skipped" | "superseded" | "oversize" | "io_error";
+  }) | null;
   activeCompiles: number;
   epoch: number;
   dirtyDocs: number;
@@ -55,6 +92,14 @@ export class ProjectStatuses {
     }
     if (!project) return views.starting;
     if (project.activeCompiles > 0) return views.analyzing;
+    if (project.lastFailure) {
+      const { message, action } = project.lastFailure;
+      return view("Crystal · Analysis failed", action ? message + " " + action : message, false, "Warning");
+    }
+    const save = project.cacheSave;
+    if (project.state === "ready" && (save?.status === "oversize" || save?.status === "io_error")) {
+      return view(views.ready.text, "Snapshot cache warning: " + save.message, false, "Warning");
+    }
     if (dirty || project.dirtyDocs > 0) return views.modified;
     return views[project.state];
   }

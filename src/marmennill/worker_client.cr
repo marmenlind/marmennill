@@ -8,8 +8,12 @@ class Marmennill::WorkerClient
 
   record Result, outcome : CompileOutcome, diagnostics : Diagnostics,
     snapshot : Lightweight::ProjectSnapshot? = nil, prelude_bytes : Bytes? = nil,
-    fingerprint_data : Project::CompileFingerprintData? = nil, error : String? = nil,
-    snapshot_bytes : Bytes? = nil
+    fingerprint_data : Project::CompileFingerprintData? = nil, issue : SnapshotIssue? = nil,
+    snapshot_bytes : Bytes? = nil, body_seeds : BodySeeds? = nil do
+    def error
+      issue.try(&.description)
+    end
+  end
 
   getter stderr_tail = Deque(String).new
   getter pid : Int64?
@@ -36,8 +40,8 @@ class Marmennill::WorkerClient
     File.expand_path(path)
   end
 
-  private def launch(binary, gen_id, cache)
-    args = [binary, "--analyze", gen_id.to_s]
+  private def launch(binary, gen_id, cache, limits)
+    args = [binary, "--analyze", gen_id.to_s, "--max-snapshot-mb", limits.mb.to_s]
     env = {"CRYSTAL_CACHE_DIR" => cache, "MARMENNILL_PARENT_PID" => Process.pid.to_s} of String => String?
     env["GC_PRINT_STATS"] = nil unless ENV["MARMENNILL_WORKER_GC_STATS"]? == "1"
     env["GC_MARKERS"] = "4" unless ENV.has_key?("GC_MARKERS")
@@ -48,16 +52,40 @@ class Marmennill::WorkerClient
     {% end %}
   end
 
-  private def failure(outcome : CompileOutcome, message : String)
+  private def failure(outcome : CompileOutcome, issue : SnapshotIssue)
     reports = Diagnostics.new
     reports.outcome = outcome
-    Result.new(outcome, reports, error: message)
+    Result.new(outcome, reports, issue: issue)
   end
 
   def run(request : AnalyzeRequest, gen_id : UInt64 = request.dispatch.id, *,
           cancel : Channel(Nil)? = nil, timeout : Time::Span = 2.minutes,
           on_provisional_diagnostics : Proc(Diagnostics, Nil)? = nil) : Result
-    return failure(:cancelled, "Worker cancelled") if cancel.try(&.closed?)
+    result = run_worker(request, gen_id, cancel, timeout, on_provisional_diagnostics)
+    if issue = result.issue
+      issue = issue.copy_with(limit_source: request.limit_source) if issue.allowed_bytes
+      if result.outcome.cancelled?
+        LSP::Log.info { issue.description }
+      else
+        LSP::Log.error { issue.description }
+      end
+      result = result.copy_with(issue: issue)
+    end
+    if (seeds = result.body_seeds) && seeds.status == "omitted_size_limit"
+      LSP::Log.warn { "Body seeds: #{seeds.description}. Snapshot limit: #{request.limits.description}." }
+    end
+    result
+  end
+
+  private def cancelled
+    failure(:cancelled, SnapshotIssue.new("worker_cancelled", "analysis", "Worker cancelled."))
+  end
+
+  private def run_worker(request, gen_id, cancel, timeout, on_provisional_diagnostics)
+    return cancelled if cancel.try(&.closed?)
+    stage = "worker_launch"
+    @stderr_tail.clear
+    limits = request.limits
     binary = executable if WorkerClient.external?
     dir = File.expand_path(File.join(@base, "marmennill-gen-#{Process.pid}-#{gen_id}-#{Random::Secure.hex(4)}"))
     Dir.mkdir(dir, 0o700)
@@ -66,18 +94,26 @@ class Marmennill::WorkerClient
       cache = File.join(dir, "cache")
       Dir.mkdir(cache, 0o700)
       unless binary
-        return run_in_process_for_specs(request.copy_with(cache_dir: cache), on_provisional_diagnostics)
+        stage = "analysis"
+        reply = run_in_process_for_specs(request.copy_with(cache_dir: cache), on_provisional_diagnostics)
+        return WorkerMain.encode_snapshot(reply, limits)
       end
       promote_macros = !request.operation.prelude? && !request.operation.standalone_overlay?
       seeded = promote_macros ? MacroCache.seed(cache) : {} of String => MacroCache::SnapshotEntry
-      handle = launch(binary, gen_id, cache)
+      stage = "worker_request"
+      request = request.copy_with(cache_dir: cache)
+      encoded = WorkerProtocol.encode(request, limits.metadata_bytes, "request_too_large", stage)
+      stage = "worker_launch"
+      handle = launch(binary, gen_id, cache, limits)
+      stage = "worker_transfer"
       @pid = handle.process.pid
-      res, snapshot_bytes = supervise(handle, request.copy_with(cache_dir: cache), gen_id, cancel, timeout, on_provisional_diagnostics)
+      res, snapshot_bytes = supervise(handle, request, encoded, gen_id, cancel, timeout, on_provisional_diagnostics)
       if snapshot_bytes
         if cancel.try(&.closed?)
-          return failure(:cancelled, "Worker cancelled")
+          return cancelled
         end
-        res = decode_snapshot_result(res, snapshot_bytes, request.dispatch.id, cancel)
+        stage = "worker_decode"
+        res = decode_snapshot_result(res, snapshot_bytes, request.dispatch.id, cancel, limits)
       end
       if promote_macros && !res.error && !res.outcome.internal_failure? && !res.outcome.cancelled? && !res.outcome.timed_out?
         MacroCache.promote(cache, seeded)
@@ -87,14 +123,18 @@ class Marmennill::WorkerClient
       FileUtils.rm_rf(dir)
     end
   rescue ex
-    failure(:internal_failure, ex.message || ex.class.name)
+    issue = SnapshotIssue.from(ex, stage || "worker_launch")
+    if ex.is_a?(IO::Error) && stage == "worker_transfer"
+      tail = SnapshotIssue.clean(@stderr_tail.last? || "")
+      issue = SnapshotIssue.new("worker_exited", "worker_transfer", "Worker connection closed unexpectedly. #{tail}".strip)
+    end
+    failure(:internal_failure, issue)
   end
 
-  private def supervise(handle, request, gen_id, cancel, duration, callback)
+  private def supervise(handle, request, encoded, gen_id, cancel, duration, callback)
     process = handle.process
     drained = Channel(Nil).new(1)
     finished = Channel({Result, Bytes?} | Exception).new(1)
-    @stderr_tail.clear
     spawn do
       begin
         while line = process.error.gets(4096, chomp: true)
@@ -109,7 +149,7 @@ class Marmennill::WorkerClient
     end
     spawn do
       begin
-        reply = exchange(handle, request, gen_id, callback)
+        reply = exchange(handle, request, encoded, gen_id, callback)
         raise "Trailing worker frames" if process.output.read_byte
         drained.receive?
         exit_deadline = Time.instant + 2.seconds
@@ -131,87 +171,101 @@ class Marmennill::WorkerClient
         complete = true
         reply
       when stop.receive?
-        {failure(:cancelled, "Worker cancelled"), nil}
+        {cancelled, nil}
       when timeout(duration)
-        {failure(:timed_out, "Worker timed out"), nil}
+        {failure(:timed_out, SnapshotIssue.new("worker_timeout", "analysis", "Worker timed out after #{duration.total_seconds} seconds.")), nil}
       end
     ensure
       begin
         handle.terminate_tree unless complete
       ensure
+        # Do not close stderr before the reader has consumed the worker's
+        # final fallback record. A descendant can inherit the descriptor.
+        select
+        when drained.receive?
+        when timeout(1.second)
+        end
         process.close
         finished.receive unless joined
         drained.receive?
         status = handle.reap
-        raise "Worker exited abnormally" if complete && status && !status.success? && !reply.as({Result, Bytes?})[0].error
+        if complete && status && !status.success? && !reply.as({Result, Bytes?})[0].error
+          raise SnapshotError.new(SnapshotIssue.new("worker_exited", "worker_transfer",
+            "Worker exited abnormally. #{SnapshotIssue.clean(@stderr_tail.last? || "")}".strip))
+        end
       end
     end
   end
 
-  private def decode_snapshot_result(res : Result, bytes : Bytes, expected_id : UInt64, cancel : Channel(Nil)?) : Result
-    snapshot = Lightweight::ProjectSnapshot.deserialize(IO::Memory.new(bytes), cancel: cancel)
+  private def decode_snapshot_result(res : Result, bytes : Bytes, expected_id : UInt64, cancel : Channel(Nil)?, limits) : Result
+    snapshot = Lightweight::ProjectSnapshot.deserialize(IO::Memory.new(bytes), cancel: cancel, budget: limits.snapshot_bytes)
     raise "Snapshot dispatch mismatch" unless snapshot.id == expected_id
     # Only the pending disk write needs the original wire buffer.
     keep_bytes = bytes if res.outcome.complete_semantic? && snapshot.generation.mode.full_semantic?
     res.copy_with(snapshot: snapshot, snapshot_bytes: keep_bytes)
   rescue Lightweight::SnapshotCodec::CancelledError
-    failure(:cancelled, "Worker cancelled")
+    cancelled
   end
 
-  private def exchange(handle, request, gen_id, callback)
+  private def exchange(handle, request, encoded, gen_id, callback)
     process = handle.process
-    rx = Stream.new(process.output, gen_id, true)
-    tx = Stream.new(process.input, gen_id, false)
+    limits = request.limits
+    rx = Stream.new(process.output, gen_id, true, limits)
+    tx = Stream.new(process.input, gen_id, false, limits)
     ready = rx.expect(:worker_ready, WorkerReady)
     raise "Wrong worker PID" unless ready.pid == process.pid
     handle.set_verified_pgid(ready.pgid)
-    tx.write(:analyze_request, WorkerProtocol.encode(request))
-
-    blob = if request.operation.full_project?
-             IO::Memory.new(32 * 1024 * 1024)
-           elsif request.operation.standalone_overlay?
-             IO::Memory.new
-           else
-             IO::Memory.new(4 * 1024 * 1024)
-           end
+    tx.write(:analyze_request, encoded)
+    blob : Bytes? = nil
+    offset = 0
     provisional = false
     loop do
       frame = rx.read
+      rx.check_terminal(frame)
       case frame.kind
       when .provisional_diagnostics_chunk?
-        raise "Unexpected diagnostics" if provisional || blob.size > 0 || request.ignore_diagnostics ||
+        raise "Unexpected diagnostics" if provisional || blob || request.ignore_diagnostics ||
                                           request.operation.prelude? || request.operation.standalone_overlay?
         diagnostics = rx.message(frame, Diagnostics)
         raise "Incomplete provisional diagnostics" unless diagnostics.completed?
         provisional = true
         callback.try &.call(diagnostics)
+      when .begin_snapshot?
+        raise "Duplicate BeginSnapshot" if blob
+        size = FORMAT.decode(UInt64, frame.payload)
+        raise "Unexpected overlay snapshot" if request.operation.standalone_overlay? && size != 0
+        raise "Empty prelude cache" if request.operation.prelude? && size == 0
+        if size > limits.snapshot_bytes || size > Int32::MAX
+          raise SnapshotError.new(SnapshotIssue.size("snapshot_too_large", "worker_transfer", size, limits.snapshot_bytes))
+        end
+        blob = Bytes.new(size.to_i)
       when .snapshot_chunk?
-        raise "Unexpected overlay snapshot" if request.operation.standalone_overlay?
-        blob.write(frame.payload)
+        raise "Missing BeginSnapshot" unless blob
+        raise "Snapshot exceeds declared length" if frame.payload.size > blob.size - offset
+        blob[offset, frame.payload.size].copy_from(frame.payload)
+        offset += frame.payload.size
         tx.write(:ack_credit, WorkerProtocol.encode(AckCredit.new(frame.seq, 1_u32)))
       when .commit_snapshot?
+        raise "Incomplete or missing snapshot" unless blob && offset == blob.size
         commit = rx.message(frame, CommitSnapshot)
-        commit.verify(blob.to_slice)
+        commit.verify(blob)
         snapshot_bytes : Bytes? = nil
         if request.operation.prelude?
           raise "Empty prelude cache" if blob.size == 0
-          prelude = blob.to_slice
+          prelude = blob
         elsif blob.size > 0
           raise "Missing fingerprint" unless commit.fingerprint_data
-          snapshot_bytes = blob.to_slice
+          snapshot_bytes = blob
         elsif request.operation.full_project? && commit.outcome.complete_semantic?
           raise "Missing project snapshot"
         end
-        return {Result.new(commit.outcome, commit.diagnostics, nil, prelude, commit.fingerprint_data), snapshot_bytes}
-      when .worker_error?
-        error = rx.message(frame, WorkerError)
-        if reports = error.diagnostics
-          return {Result.new(error.outcome, reports, error: error.message), nil}
-        end
-        return {failure(error.outcome, error.message), nil}
+        return {Result.new(commit.outcome, commit.diagnostics, nil, prelude, commit.fingerprint_data,
+          body_seeds: commit.body_seeds), snapshot_bytes}
       else
         raise "Unexpected #{frame.kind}"
       end
     end
+  rescue ex : TerminalError
+    {failure(ex.error.outcome, ex.error.issue), nil}
   end
 end

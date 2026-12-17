@@ -41,7 +41,11 @@ module Marmennill::Mcp
     def self.silent_lsp(log_file : IO? = nil, log_level : ::Log::Severity = :info) : LSP::Server
       lsp = LSP::Server.new(IO::Memory.new, SilentOutput.new)
       ::Log.setup do |config|
-        config.bind("*", log_level, ::Log::IOBackend.new(log_file, dispatcher: :sync)) if log_file
+        if log_file
+          config.bind("*", log_level, ::Log::IOBackend.new(log_file, dispatcher: :sync))
+        else
+          config.bind(LSP::Log.source, :warn, ::Log::IOBackend.new(STDERR, dispatcher: :sync))
+        end
       end
       EnvironmentConfig.run
       Marmennill.default_crystal_flags

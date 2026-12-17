@@ -482,18 +482,18 @@ describe Marmennill::Lightweight::SnapshotCache do
 
       File.write(File.expand_path("src/mods/b.cr", root), "module Mods; B = 2; end\n")
       cfg = project1.read_configuration
-      SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).not_nil!.kind
+      SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).restored.not_nil!.kind
         .should eq(SnapCache::RestoreKind::WarmStale)
       File.delete(File.expand_path("src/mods/b.cr", root))
-      SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).not_nil!.kind
+      SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).restored.not_nil!.kind
         .should eq(SnapCache::RestoreKind::ExactHit)
 
       File.write(File.join(root, "shard.lock"), "version: 2.0\nshards:\n  foo: {}\n")
-      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
+      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).restored.should be_nil
 
       File.write(File.join(root, "shard.lock"), "version: 2.0\nshards: {}\n")
       File.write(File.join(root, "shard.yml"), "name: sample\nversion: 0.1.0\n")
-      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
+      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).restored.should be_nil
       File.write(File.join(root, "shard.yml"), "name: sample\n")
 
       prev_cp = ENV["CRYSTAL_PATH"]?
@@ -502,11 +502,11 @@ describe Marmennill::Lightweight::SnapshotCache do
         ENV["CRYSTAL_PATH"] = Crystal::CrystalPath.normalized_path.split(Process::PATH_DELIMITER, remove_empty: true).map do |path|
           path == "lib" ? path : File.join(path, "..", File.basename(path))
         end.join(Process::PATH_DELIMITER)
-        SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).not_nil!.kind
+        SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).restored.not_nil!.kind
           .should eq(SnapCache::RestoreKind::ExactHit)
 
         ENV["CRYSTAL_PATH"] = "#{File.join(root, "nonexistent-crystal-path")}#{Process::PATH_DELIMITER}#{prev_cp || Crystal::CrystalPath.normalized_path}"
-        SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
+        SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).restored.should be_nil
       ensure
         if prev_cp
           ENV["CRYSTAL_PATH"] = prev_cp
@@ -516,12 +516,12 @@ describe Marmennill::Lightweight::SnapshotCache do
       end
 
       File.write(cache_path, Bytes.new(saved_bytes.size + 4) { |i| i < saved_bytes.size ? saved_bytes[i] : 0_u8 })
-      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
+      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).restored.should be_nil
       File.exists?(cache_path).should be_false
 
       File.write(cache_path, saved_bytes)
       ENV["MARMENNILL_SNAPSHOT_CACHE"] = "0"
-      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
+      SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).restored.should be_nil
     end
   end
 
@@ -542,6 +542,18 @@ describe Marmennill::Lightweight::SnapshotCache do
       blob = saved[SnapCache::HEADER_SIZE + meta_size..]
       load = -> { SnapCache.load(root, config, epoch: 0_u64) }
       snapshot = project.snapshot.not_nil!
+      low = config.copy_with(limits: Marmennill::SnapshotLimits.new(1, "env"))
+      SnapCache.cache_path(root, low).should eq(path)
+      limited = SnapCache.load(root, low, epoch: 0_u64)
+      limited.status.should eq("oversize")
+      limited.issue.not_nil!.observed_bytes.should eq(blob.size)
+      SnapCache.save(root, low, :complete_semantic, snapshot, meta.fingerprint_data, snapshot_bytes: blob).status.should eq("oversize")
+      File.read(path).to_slice.should eq(saved)
+      meta.body_seeds.should eq(project.snapshot_status.body_seeds)
+      load.call.status.should eq("exact")
+      seeds = meta.body_seeds.copy_with(status: "omitted_size_limit", bytes: 42_i64)
+      write_snap_entry(path, meta.copy_with(body_seeds: seeds), blob)
+      load.call.status.should eq("warm_stale")
 
       # A deferred decode must reproduce every field, including tables
       # which normal navigation may never touch.
@@ -561,7 +573,7 @@ describe Marmennill::Lightweight::SnapshotCache do
         damaged = blob.dup
         damaged[offset, 4].fill(0xff_u8)
         write_snap_entry(path, meta, damaged)
-        load.call.should be_nil
+        load.call.restored.should be_nil
         File.exists?(path).should be_false
       end
 
@@ -574,12 +586,12 @@ describe Marmennill::Lightweight::SnapshotCache do
         meta.copy_with(fingerprint_data: meta.fingerprint_data.copy_with(digests: {} of String => String)),
       }.each do |incompatible|
         write_snap_entry(path, incompatible, blob)
-        load.call.should be_nil
+        load.call.restored.should be_nil
       end
 
       probe = meta.fingerprint_data.copy_with(gc_version_probe: "other")
       write_snap_entry(path, meta.copy_with(fingerprint_data: probe), blob)
-      stale = load.call.not_nil!
+      stale = load.call.restored.not_nil!
       stale.kind.should eq(SnapCache::RestoreKind::WarmStale)
       stale.fingerprint.should be_nil
       reopened = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
@@ -590,7 +602,7 @@ describe Marmennill::Lightweight::SnapshotCache do
 
       # A valid envelope must still contain exactly one complete snapshot.
       write_snap_entry(path, meta, blob + Bytes[0])
-      load.call.should be_nil
+      load.call.restored.should be_nil
       File.exists?(path).should be_false
 
       # Magic, format, length, CRC, SHA-256, metadata and snapshot payload.
@@ -600,17 +612,17 @@ describe Marmennill::Lightweight::SnapshotCache do
           file.seek(offset)
           file.write_byte(saved[offset] ^ 1_u8)
         end
-        load.call.should be_nil
-        File.exists?(path).should be_false
+        load.call.status.should eq(offset == 4 ? "incompatible" : "corrupt")
+        File.exists?(path).should eq(offset == 4)
       end
       File.write(path, saved[0, SnapCache::HEADER_SIZE - 1])
-      load.call.should be_nil
+      load.call.restored.should be_nil
       File.exists?(path).should be_false
 
-      SnapCache.save(root, config, :recoverable_source_errors, snapshot, meta.fingerprint_data, snapshot_bytes: blob).should be_false
-      SnapCache.save(root, config, :complete_semantic, snapshot, meta.fingerprint_data, snapshot_bytes: blob, current: -> { false }).should be_false
+      SnapCache.save(root, config, :recoverable_source_errors, snapshot, meta.fingerprint_data, snapshot_bytes: blob).status.should eq("skipped")
+      SnapCache.save(root, config, :complete_semantic, snapshot, meta.fingerprint_data, snapshot_bytes: blob, current: -> { false }).status.should eq("superseded")
       ENV["MARMENNILL_SNAPSHOT_CACHE"] = "0"
-      SnapCache.save(root, config, :complete_semantic, snapshot, meta.fingerprint_data, snapshot_bytes: blob).should be_false
+      SnapCache.save(root, config, :complete_semantic, snapshot, meta.fingerprint_data, snapshot_bytes: blob).status.should eq("disabled")
       File.exists?(path).should be_false
     end
   end
@@ -676,7 +688,7 @@ describe Marmennill::Lightweight::SnapshotCache do
       begin
         ENV["USE_PCRE1"] = prev_pcre ? "#{prev_pcre}_changed" : "1"
         project.editor_snapshot?(snap) { true }.should be_false
-        stale = SnapCache.load(root, project.read_configuration, epoch: 0_u64, dir: cache_dir).not_nil!
+        stale = SnapCache.load(root, project.read_configuration, epoch: 0_u64, dir: cache_dir).restored.not_nil!
         stale.kind.should eq(SnapCache::RestoreKind::WarmStale)
         stale.macro_env.should be_nil
       ensure

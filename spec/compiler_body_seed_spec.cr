@@ -173,7 +173,7 @@ describe SeedAnalysis::CompilerBodySeed do
       snapshot = app.snapshot
       io = IO::Memory.new
       snapshot.serialize(io)
-      io.size.should be < Marmennill::WorkerProtocol::MAX_TOTAL_STREAM_BYTES
+      io.size.should be < Marmennill::SnapshotLimits.new.snapshot_bytes
       site = snapshot.summary.method_bodies.keys.find(&.name.==("pair")).not_nil!
       {false, true}.each do |deferred|
         copy = SeedAnalysis::ProjectSnapshot.deserialize(IO::Memory.new(io.to_slice), defer_tables: deferred)
@@ -270,5 +270,34 @@ describe SeedAnalysis::CompilerBodySeed do
       app.query.seed_alignment.should be_nil
       (1..6).each { |i| app.hover("# read #{i}", "@total").should contain("@total : Array(T)") }
     end
+  end
+end
+
+describe SeedAnalysis::SnapshotCodec::Writer do
+  it "measures incremental seed pool bytes and rolls back only above the inclusive limit" do
+    table = SeedAnalysis::Summary::SeedTable.new
+    site = SeedAnalysis::MethodSite.new("/only-in-seeds.cr", 3, 5, "test")
+    empty = [] of {String, String}
+    table[site] = [SeedAnalysis::CompilerBodySeed.new(false, "Unique", empty, empty, "Unique", nil)]
+    encode = ->(budget : Int64) {
+      writer = SeedAnalysis::SnapshotCodec::Writer.new(budget: budget)
+      writer.seeds(table, 1, false)
+      out_io = IO::Memory.new
+      stats = writer.finish(out_io)
+      {out_io.to_slice, stats.body_seeds.not_nil!}
+    }
+    full, coverage = encode.call(1024_i64)
+    coverage.status.should eq("capped")
+    coverage.bytes.should eq(full.size - 13)
+    encode.call(full.size.to_i64).first.should eq(full)
+    omitted, skipped = encode.call(full.size.to_i64 - 1)
+    omitted.size.should eq(13)
+    omitted[5..].should eq(Bytes.new(8))
+    skipped.status.should eq("omitted_size_limit")
+    skipped.skipped_size.should eq(1)
+    skipped.capped.should eq(1)
+    skipped.bytes.should eq(coverage.bytes)
+    ex = expect_raises(Marmennill::SnapshotError) { encode.call(12_i64) }
+    ex.issue.observed_bytes.should eq(13)
   end
 end

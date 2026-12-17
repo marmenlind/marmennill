@@ -1,3 +1,4 @@
+require "../snapshot_issue"
 require "./project_snapshot"
 
 module Marmennill::Lightweight::SnapshotCodec
@@ -8,50 +9,115 @@ module Marmennill::Lightweight::SnapshotCodec
   # and references into the shared UTF-8 pool are all UInt32. Derived lookup
   # caches are rebuilt, never serialized. Changes to field order or types
   # require a schema bump.
-  MAGIC  = "MPRJ\x05"
-  FORMAT = IO::ByteFormat::LittleEndian
+  VERSION        = 5_u8
+  MAGIC          = "MPRJ#{VERSION.chr}"
+  DEFAULT_BUDGET = SnapshotLimits::DEFAULT_MB.to_i64 * SnapshotLimits::MIB
+  FORMAT         = IO::ByteFormat::LittleEndian
   record Table, count : Int32, bytes : Int64
-  record Stats, tables : Hash(String, Table) do
+  record Stats, tables : Hash(String, Table), body_seeds : BodySeeds? do
     def total_bytes
       tables.values.sum(&.bytes)
     end
   end
 
   class Writer
-    @pool : IO::Memory
     @offsets : Hash(String, UInt32)
     @data : IO::Memory
     @tables = {} of String => Table
+    @pool_size = 0_i64
+    @data_size = 0_i64
+    @seed_info : BodySeeds?
+    @pool_count : Int32?
+    @count_limit : Int64
 
-    def initialize(pool_capacity : Int32 = 1024, data_capacity : Int32 = 4096, string_capacity : Int32 = 64)
-      @pool = IO::Memory.new(pool_capacity)
+    def initialize(data_capacity : Int32 = 4096, string_capacity : Int32 = 64, *,
+                   @budget : Int64 = DEFAULT_BUDGET, @code = "snapshot_too_large", @stage = "worker_encode")
       @offsets = Hash(String, UInt32).new(initial_capacity: string_capacity)
-      @data = IO::Memory.new(data_capacity)
+      @data = IO::Memory.new(Math.min(data_capacity, @budget).to_i)
+      @count_limit = SnapshotLimits.count_limit(@budget)
     end
 
     def table(name, count, &)
-      start = @data.pos
+      start = @data_size
       yield
-      @tables[name] = Table.new(count, @data.pos - start)
+      @tables[name] = Table.new(count, @data_size - start)
     end
 
-    # The optional seed table is last. Leave room for protocol overhead
-    # even if every spelling in it is new to the generation.
-    def room_for_seeds?
-      projected = @pool.size + CompilerBodySeed::MAX_BYTES
-      projected < Reader::MAX_STRING_POOL_BYTES && @data.size + projected < 60 * 1024 * 1024
+    def size
+      9_i64 + @pool_size + @data_size
+    end
+
+    private def check_size(bytes)
+      raise SnapshotError.new(SnapshotIssue.size(@code, @stage, bytes, @budget)) if bytes > @budget
+    end
+
+    # Continue counting past the budget without growing the output buffer.
+    # Pool strings are already owned by the index and emitted only at finish.
+    @[AlwaysInline]
+    private def reserve(n)
+      @data_size += n
+      size <= @budget
+    end
+
+    def write_count(n)
+      check_count(n)
+      write(n.to_u32, UInt32)
+    end
+
+    private def check_count(n)
+      if n > @count_limit
+        raise SnapshotError.new(SnapshotIssue.new("collection_too_large", @stage,
+          "Snapshot collection has #{n} items, limit #{@count_limit}."))
+      end
+    end
+
+    # Last table only. Roll back both the data cursor and the visible prefix
+    # of the ordered pool, so omitted spellings cost no space on the wire.
+    def seeds(families, capped, disabled)
+      base = size + 4
+      check_size(base)
+      pool_size, pool_count, start = @pool_size, @offsets.size, @data_size
+      n = families.size
+      table("body_seeds", n) { write(families, typeof(families)) }
+      extra = size - base
+      omitted = size > @budget
+      if omitted
+        @pool_size, @pool_count, @data_size = pool_size, pool_count, start
+        @data.pos = start
+        table("body_seeds", 0) { write_count(0) }
+      end
+      status = if disabled
+                 "disabled"
+               elsif omitted
+                 "omitted_size_limit"
+               elsif capped > 0
+                 "capped"
+               elsif n == 0
+                 "empty"
+               else
+                 "included"
+               end
+      @seed_info = BodySeeds.new(status, n, omitted ? 0 : n, capped, omitted ? n : 0,
+        omitted ? 0 : families.sum { |_, family| family.size }, extra)
     end
 
     def finish(io : IO?) : Stats
+      check_size(size)
+      count = @pool_count || @offsets.size
+      check_count(count)
       io.try do |output|
         output << MAGIC
-        output.write_bytes(@pool.size.to_u32, FORMAT)
-        output.write(@pool.to_slice)
-        output.write(@data.to_slice)
+        output.write_bytes(@pool_size.to_u32, FORMAT)
+        @offsets.each do |string, id|
+          break if id >= count
+          output.write_bytes(string.bytesize.to_u32, FORMAT)
+          output << string
+        end
+        output.write(@data.to_slice[0, @data_size.to_i])
       end
-      @tables["header"] = Table.new(1, MAGIC.bytesize.to_i64 + 4)
-      @tables["strings"] = Table.new(@offsets.size, @pool.size.to_i64)
-      Stats.new(@tables)
+      @tables["header"] = Table.new(1, 9_i64)
+      @tables["strings"] = Table.new(count, @pool_size)
+      Stats.new(@tables, @seed_info)
     end
 
     def write(value : T, type : T.class) : Nil forall T
@@ -60,19 +126,18 @@ module Marmennill::Lightweight::SnapshotCodec
         write(value.not_nil!, {{T.union_types.reject { |t| t == Nil }.first}}) unless value.nil?
       {% elsif T == Bytes %}
         raise ArgumentError.new("Expected SHA-256") unless value.size == 32
-        @data.write(value)
+        @data.write(value) if reserve(32)
       {% elsif T == Bool %}
-        @data.write_byte(value ? 1_u8 : 0_u8)
+        @data.write_byte(value ? 1_u8 : 0_u8) if reserve(1)
       {% elsif T == String %}
         idx = @offsets[value] ||= begin
           id = @offsets.size.to_u32
-          @pool.write_bytes(value.bytesize.to_u32, FORMAT)
-          @pool << value
+          @pool_size += 4_i64 + value.bytesize
           id
         end
         write(idx, UInt32)
       {% elsif T <= Int %}
-        @data.write_bytes(value, FORMAT)
+        @data.write_bytes(value, FORMAT) if reserve(sizeof(T))
       {% elsif T < Enum %}
         write(value.value.to_u8, UInt8)
       {% elsif T == Crystal::Location %}
@@ -80,10 +145,10 @@ module Marmennill::Lightweight::SnapshotCodec
         write(value.line_number, Int32)
         write(value.column_number, Int32)
       {% elsif T < Array || T < Set %}
-        write(value.size.to_u32, UInt32)
+        write_count(value.size)
         value.each { |item| write(item, {{T.type_vars[0]}}) }
       {% elsif T < Hash %}
-        write(value.size.to_u32, UInt32)
+        write_count(value.size)
         value.each do |key, item|
           write(key, {{T.type_vars[0]}})
           write(item, {{T.type_vars[1]}})
@@ -102,11 +167,11 @@ module Marmennill::Lightweight::SnapshotCodec
   # of that buffer for infrequently used tables. Never share a cursor or
   # carry the startup cancellation token into subsequent requests.
   private class TableSlice(T) < Deferred(T)
-    def initialize(@bytes : Bytes, @strings : Array(String), @version : UInt8)
+    def initialize(@bytes : Bytes, @strings : Array(String), @version : UInt8, @budget : Int64)
     end
 
     protected def decode : T
-      reader = Reader.new(@bytes, @strings, @version)
+      reader = Reader.new(@bytes, @strings, @version, @budget)
       value = reader.read(T)
       reader.finish("Trailing snapshot table data")
       value.prepare_method_lookup if value.responds_to?(:prepare_method_lookup)
@@ -115,13 +180,34 @@ module Marmennill::Lightweight::SnapshotCodec
   end
 
   class Reader
-    MAX_STRING_POOL_BYTES = 32_u32 * 1024 * 1024
-    MAX_STRING_COUNT      = 2_000_000_u32
-    MAX_COLLECTION_ITEMS  = 2_000_000_u32
+    def self.width(type : T.class) : Int32 forall T
+      {% if T.nilable? || T == Bool || T < Enum %}
+        1
+      {% elsif T == Bytes %}
+        32
+      {% elsif T <= Int %}
+        sizeof(T)
+      {% elsif T == String || T < Array || T < Hash || T < Set %}
+        4
+      {% elsif T == Crystal::Location %}
+        9
+      {% elsif T < Tuple %}
+        width_sum = 0
+        {% for member in T.type_vars %}
+          width_sum += width({{member}})
+        {% end %}
+        width_sum
+      {% else %}
+        T.snapshot_width
+      {% end %}
+    end
 
-    private def count
+    def count(min_width : Int32)
       n = read(UInt32)
-      raise ArgumentError.new("Snapshot collection too large") if n > MAX_COLLECTION_ITEMS
+      raise ArgumentError.new("Impossible collection count") if n > (@buffer.size - @pos) // min_width
+      if n > SnapshotLimits.count_limit(@budget)
+        raise SnapshotError.new(SnapshotIssue.new("collection_too_large", "worker_decode", "Snapshot collection too large (#{n} items)."))
+      end
       n.to_i
     end
 
@@ -139,32 +225,41 @@ module Marmennill::Lightweight::SnapshotCodec
     # All disk and worker snapshots are already buffered. Decode primitives
     # directly from the slice instead of making an IO call for every byte.
     @buffer = Bytes.empty
-    @stream : IO?
     @pos = 0
     @io : IO?
     getter? deferred = false
     getter version : UInt8
 
-    def initialize(@buffer : Bytes, @strings : Array(String), @version : UInt8)
+    def initialize(@buffer : Bytes, @strings : Array(String), @version : UInt8, @budget : Int64)
     end
 
-    def initialize(@io : IO, @cancel : Channel(Nil)? = nil, *, @deferred : Bool = false)
+    def initialize(@io : IO, @cancel : Channel(Nil)? = nil, *, @deferred : Bool = false, @budget : Int64 = DEFAULT_BUDGET, current : Bool = false)
       if memory = @io.as?(IO::Memory)
         @buffer = memory.peek
       else
         raise ArgumentError.new("Deferred tables require a memory buffer") if @deferred
-        @stream = @io
+        buffer = IO::Memory.new
+        IO.copy(@io.not_nil!, buffer, @budget + 1)
+        @buffer = buffer.to_slice
+        @io = nil
       end
+      raise ArgumentError.new("Snapshot exceeds enclosing budget") if @buffer.size > @budget
       header = read_string(MAGIC.bytesize)
       @version = header.byte_at(4)
-      unless header.starts_with?("MPRJ") && (1..MAGIC.byte_at(4)).includes?(@version)
+      unless header.starts_with?("MPRJ") && (current ? @version == VERSION : (1..VERSION).includes?(@version))
         raise ArgumentError.new("Invalid project snapshot header")
       end
       size = read(UInt32)
-      raise ArgumentError.new("Snapshot pool too large") if size > MAX_STRING_POOL_BYTES
+      if size > @budget - 9
+        raise SnapshotError.new(SnapshotIssue.size("pool_too_large", "worker_decode", size, @budget - 9))
+      end
+      raise ArgumentError.new("Truncated snapshot pool") if size > @buffer.size - @pos
       offset = 0_u32
       while offset < size
-        raise ArgumentError.new("Invalid snapshot pool") if @strings.size >= MAX_STRING_COUNT || size - offset < 4
+        raise ArgumentError.new("Invalid snapshot pool") if size - offset < 4
+        if @strings.size >= SnapshotLimits.count_limit(@budget)
+          raise SnapshotError.new(SnapshotIssue.new("collection_too_large", "worker_decode", "Too many snapshot pool strings."))
+        end
         length = read(UInt32)
         raise ArgumentError.new("Invalid string pool length") if length > size - offset - 4
         @strings << read_string(length.to_i)
@@ -182,14 +277,10 @@ module Marmennill::Lightweight::SnapshotCodec
     end
 
     private def read_string(size)
-      if stream = @stream
-        return stream.read_string(size)
-      end
       String.new(take(size), size)
     end
 
     def finish(message : String)
-      return if @stream
       raise ArgumentError.new(message) unless @pos == @buffer.size
       @io.try(&.skip(@pos))
     end
@@ -197,7 +288,7 @@ module Marmennill::Lightweight::SnapshotCodec
     def defer(type : T.class) : Deferred(T) forall T
       start = @pos
       validate(type)
-      TableSlice(T).new(@buffer[start, @pos - start], @strings, @version)
+      TableSlice(T).new(@buffer[start, @pos - start], @strings, @version, @budget)
     end
 
     # Traverse the same field schema as read, checking every flag, enum,
@@ -214,7 +305,7 @@ module Marmennill::Lightweight::SnapshotCodec
         validate(Int32)
         validate(Int32)
       {% elsif T < Array || T < Set || T < Hash %}
-        count.times do
+        count(Reader.width(Tuple({{T.type_vars.splat}}))).times do
           cooperative_tick
           {% for member in T.type_vars %}
             validate({{member}})
@@ -233,11 +324,7 @@ module Marmennill::Lightweight::SnapshotCodec
       {% if T.nilable? %}
         read({{T.union_types.reject { |t| t == Nil }.first}}) if read(Bool)
       {% elsif T == Bytes %}
-        if stream = @stream
-          Bytes.new(32).tap { |digest| stream.read_fully(digest) }
-        else
-          Bytes.new(take(32), 32).dup
-        end
+        Bytes.new(take(32), 32).dup
       {% elsif T == Bool %}
         case read(UInt8)
         when 0 then false
@@ -249,9 +336,6 @@ module Marmennill::Lightweight::SnapshotCodec
         raise ArgumentError.new("Invalid string index") if idx >= @strings.size
         @strings[idx]
       {% elsif T <= Int %}
-        if stream = @stream
-          return stream.read_bytes(T, FORMAT)
-        end
         # The format is packed. Copy into an aligned local before loading.
         value = uninitialized T
         Intrinsics.memcpy(pointerof(value).as(Void*), take(sizeof(T)).as(Void*), LibC::SizeT.new(sizeof(T)), false)
@@ -261,12 +345,15 @@ module Marmennill::Lightweight::SnapshotCodec
       {% elsif T == Crystal::Location %}
         Crystal::Location.new(read(String?), read(Int32), read(Int32))
       {% elsif T < Array %}
-        T.new(count) do
-          cooperative_tick
-          read({{T.type_vars[0]}})
+        n = count(Reader.width({{T.type_vars[0]}}))
+        T.new(Math.min(n, 65_536)).tap do |items|
+          n.times do
+            cooperative_tick
+            items << read({{T.type_vars[0]}})
+          end
         end
       {% elsif T < Set %}
-        n = count
+        n = count(Reader.width(Tuple({{T.type_vars.splat}})))
         T.new(initial_capacity: Math.min(n, 65_536)).tap do |set|
           n.times do
             cooperative_tick
@@ -274,7 +361,7 @@ module Marmennill::Lightweight::SnapshotCodec
           end
         end
       {% elsif T < Hash %}
-        n = count
+        n = count(Reader.width(Tuple({{T.type_vars.splat}})))
         T.new(initial_capacity: Math.min(n, 65_536)).tap do |map|
           n.times do
             cooperative_tick
@@ -301,6 +388,14 @@ module Marmennill::Lightweight::SnapshotCodec
 
     macro included
       {% verbatim do %}
+    def self.snapshot_width
+      width_sum = 0
+      {% for field in @type.instance_vars %}
+        width_sum += Marmennill::Lightweight::SnapshotCodec::Reader.width({{field.type}})
+      {% end %}
+      width_sum
+    end
+
     def self.validate_snapshot(reader)
       {% for field in @type.instance_vars %}
         {% if (@type.name.ends_with?("::MethodInfo") && ["visibility", "instantiated"].includes?(field.name.stringify)) || (@type.name.ends_with?("::ArgInfo") && field.name.stringify == "default_value") %}
@@ -355,6 +450,14 @@ module Marmennill::Lightweight::SnapshotCodec
       {% end %}
     end
 
+    def self.snapshot_width
+      width_sum = 0
+      {% for field in fields %}
+        width_sum += Marmennill::Lightweight::SnapshotCodec::Reader.width(typeof(allocate.@{{field.id}}))
+      {% end %}
+      width_sum
+    end
+
     def self.validate_snapshot(reader)
       {% for field in fields %}
         {% if field == since_v3 %}
@@ -374,7 +477,7 @@ module Marmennill::Lightweight::SnapshotCodec
 end
 
 module Marmennill::Lightweight
-  {% for name in [AnalysisGeneration, ArgInfo, TypeLocation, IvarInitializer, DetachedSymbolId,
+  {% for name in [Marmennill::SnapshotIssue, Marmennill::BodySeeds, AnalysisGeneration, ArgInfo, TypeLocation, IvarInitializer, DetachedSymbolId,
                   DetachedSpan, FileLexicalFacts, LexicalCandidate, ResolvedEdge, MethodSite, MethodContract, CompilerBodySeed,
                   CompiledSiteIndex::Span, CompiledSiteIndex::Site, CompiledSiteIndex::Variant,
                   CompiledSiteIndex::TypeFact, CompiledSiteIndex::Binding, CompiledSiteIndex::Scope,
@@ -443,19 +546,19 @@ module Marmennill::Lightweight
   end
 
   class ProjectSnapshot
-    def serialize(io : IO) : Nil
-      encode(io)
+    def serialize(io : IO, budget = SnapshotCodec::DEFAULT_BUDGET)
+      encode(io, budget)
     end
 
-    def serialized_stats : SnapshotCodec::Stats
-      encode(nil)
+    def serialized_stats(budget = SnapshotCodec::DEFAULT_BUDGET) : SnapshotCodec::Stats
+      encode(nil, budget)
     end
 
-    private def encode(io)
+    private def encode(io, budget)
       writer = if @generation.mode.full_semantic?
-                 SnapshotCodec::Writer.new(pool_capacity: 2 * 1024 * 1024, data_capacity: 12 * 1024 * 1024, string_capacity: 32_768)
+                 SnapshotCodec::Writer.new(budget: budget, data_capacity: 12 * 1024 * 1024, string_capacity: 32_768)
                else
-                 SnapshotCodec::Writer.new(pool_capacity: 512 * 1024, data_capacity: 2 * 1024 * 1024, string_capacity: 8_192)
+                 SnapshotCodec::Writer.new(budget: budget, data_capacity: 2 * 1024 * 1024, string_capacity: 8_192)
                end
       writer.table("generation", 1) do
         writer.write(@id, UInt64)
@@ -501,9 +604,9 @@ module Marmennill::Lightweight
       override_epoch : UInt64? = nil,
       clear_doc_versions : Bool = false,
       defer_tables : Bool = false,
+      budget : Int64 = SnapshotCodec::DEFAULT_BUDGET,
     ) : self
-      reader = SnapshotCodec::Reader.new(io, cancel, deferred: defer_tables)
-      raise ArgumentError.new("Invalid project snapshot header") unless reader.version == SnapshotCodec::MAGIC.byte_at(4)
+      reader = SnapshotCodec::Reader.new(io, cancel, deferred: defer_tables, budget: budget, current: true)
       stored_id = reader.read(UInt64)
       id = override_id || stored_id
       generation = reader.read(AnalysisGeneration)

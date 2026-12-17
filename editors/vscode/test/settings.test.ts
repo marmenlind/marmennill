@@ -15,3 +15,17 @@ test("inherit project defaults and allow an explicit empty flag list", () => {
   const settings = { flags: [], main: "src/app.cr", target: "app" };
   assert.deepEqual(initializationOptions(config(settings)).marmennill, { projectStatus: true, ...settings });
 });
+
+test("only explicit snapshot limits are sent, with folder settings first", () => {
+  function options(values: Record<string, number>) {
+    const config = {
+      get: () => undefined,
+      inspect: (name: string) => name === "maxSnapshotMB" ? values : undefined,
+    } as unknown as WorkspaceConfiguration;
+    return initializationOptions(config).marmennill;
+  }
+  assert.equal("maxSnapshotMB" in options({ defaultValue: 256 }), false);
+  assert.equal(options({ globalValue: 42 }).maxSnapshotMB, 42);
+  assert.equal(options({ globalValue: 42, workspaceValue: 60 }).maxSnapshotMB, 60);
+  assert.equal(options({ globalValue: 42, workspaceValue: 60, workspaceFolderValue: 1 }).maxSnapshotMB, 1);
+});

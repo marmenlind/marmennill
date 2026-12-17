@@ -74,7 +74,7 @@ module Marmennill::Mcp
     def self.wait_options(wait, timeout)
       {
         "wait_for_compile" => Field.new("boolean", "Wait for background analysis (default #{wait})."),
-        "timeout_ms"       => Field.new("integer", "Wait up to 100 to 60000 ms (default #{timeout})."),
+        "timeout_ms"       => Field.new("integer", "Wait up to 100 to 120000 ms (default #{timeout})."),
       }
     end
 

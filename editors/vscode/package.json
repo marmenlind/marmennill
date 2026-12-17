@@ -104,6 +104,13 @@
           "description": "Optional path for server logs. Leave empty to log to the Marmennill output channel.",
           "scope": "resource"
         },
+        "marmennill.maxSnapshotMB": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512,
+          "scope": "resource",
+          "description": "Maximum project snapshot size in MiB. Inherits environment and project settings when unset. Server default is 256 MiB."
+        },
         "marmennill.flags": {
           "type": "array",
           "items": {

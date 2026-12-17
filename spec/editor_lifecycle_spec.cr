@@ -505,3 +505,107 @@ end
     end
   end
 {% end %}
+
+describe Marmennill::SnapshotLimits do
+  it "merges policy independently from targets and explicitly empty flags" do
+    old = ENV["MARMENNILL_MAX_SNAPSHOT_MB"]?
+    ENV.delete("MARMENNILL_MAX_SNAPSHOT_MB")
+    lifecycle_project do |root, path|
+      project = Marmennill::Project.new(Marmennill::Utils.parse_file_uri(root))
+      config = -> { project.read_configuration }
+      config.call.max_snapshot_mb.should eq(256)
+      manifest = File.join(root, "shard.yml")
+      File.open(manifest, "a") { |io| io << "crystalline: {max_snapshot_mb: 12, flags: [old]}\n" }
+      config.call.limit_source.should eq("crystalline")
+      File.open(manifest, "a") { |io| io << "marmennill: {max_snapshot_mb: 42, flags: [other]}\n" }
+      config.call.max_snapshot_mb.should eq(42)
+      local = File.join(root, ".marmennill.yml")
+      File.write(local, "max_snapshot_mb: 128\n")
+      config.call.limit_source.should eq(".marmennill.yml")
+      ENV["MARMENNILL_MAX_SNAPSHOT_MB"] = "+512"
+      config.call.max_snapshot_mb.should eq(512)
+      config.call.limit_source.should eq("env")
+      project.settings = Marmennill::Project::Settings.from_lsp(JSON.parse(%({"maxSnapshotMB":8,"marmennill":{"max_snapshot_mb":1,"flags":[]}})))
+      config.call.max_snapshot_mb.should eq(1)
+      config.call.limit_source.should eq("editor")
+      config.call.flags.should be_empty
+      project.settings = Marmennill::Project::Settings.from_lsp(JSON.parse(%({"marmennill":{"maxSnapshotMB":null}})))
+      config.call.max_snapshot_mb.should eq(512)
+      {"0", "-1", "513", "1.5", "true", "1_2", " 12", " ", "99999999999999999999999"}.each do |raw|
+        ENV["MARMENNILL_MAX_SNAPSHOT_MB"] = raw
+        config.call.max_snapshot_mb.should eq(128)
+      end
+      File.write(File.join(root, "src", "other.cr"), "puts 5")
+      {"0", "-1", "513", "1.5", "true", "bad", "[]"}.each do |raw|
+        File.write(local, "target: other\nflags: []\nmax_snapshot_mb: #{raw}\n")
+        settings = config.call
+        settings.max_snapshot_mb.should eq(42)
+        settings.flags.should be_empty
+        settings.entry_point.to_s.should end_with("other.cr")
+      end
+      File.write(local, "bad: [")
+      config.call.entry_point.to_s.should eq(Marmennill::Utils.path_to_uri(path))
+    end
+  ensure
+    ENV["MARMENNILL_MAX_SNAPSHOT_MB"] = old
+  end
+
+  it "reports full worker failures once, retains them across edits and retries on configuration change" do
+    lifecycle_binary
+    lifecycle_project do |root, path|
+      controller, server, output = lifecycle_controller(root, JSON.parse(%({"projectStatus":true,"maxSnapshotMB":1})))
+      ws = controller.workspace
+      project = ws.projects.first
+      ws.startup_restored
+      uri = URI.parse(lifecycle_open(controller, path))
+      2.times { ws.compile(server, uri).should be_nil }
+      project.compile_fingerprint.should be_nil
+      warnings = lifecycle_frames(output).select { |msg| msg["method"]? == "window/showMessage" }
+      warnings.size.should eq(1)
+      warnings.first["params"]["type"].should eq(2)
+      tick = lifecycle_status(output).last
+      tick["lastFailure"]["code"].should eq("snapshot_too_large")
+      tick["lastFailure"]["allowedBytes"].should eq(1_048_576)
+      tick["limitSource"].should eq("editor")
+      lifecycle_notify(controller, "textDocument/didChange", {textDocument: {uri: uri.to_s, version: 5}, contentChanges: [{text: "puts 1"}]})
+      lifecycle_status(output).last["lastFailure"].should eq(tick["lastFailure"])
+      lifecycle_notify(controller, "textDocument/didClose", {textDocument: {uri: uri.to_s}})
+      lifecycle_notify(controller, "workspace/didChangeConfiguration", {settings: {marmennill: {maxSnapshotMB: 256}}})
+      deadline = Time.instant + 30.seconds
+      while ws.analysis_pending? || ws.saves_pending?
+        raise "Timed out waiting for recovery" if Time.instant > deadline
+        sleep 10.milliseconds
+      end
+      ready = lifecycle_status(output).last
+      ready["lastFailure"].raw.should be_nil
+      ready["state"].should eq("ready")
+      ready["snapshotBytes"].as_i64.should be > 1_048_576
+      ready["bodySeeds"]["records"].as_i.should be > 0
+      ready["cacheSave"]["status"].should eq("saved")
+    ensure
+      controller.try(&.on_shutdown)
+    end
+  end
+
+  it "returns degraded JSON and preserves read-only history until recovery" do
+    lifecycle_project do |root, _|
+      env = {"MARMENNILL_MAX_SNAPSHOT_MB" => "1", "XDG_CACHE_HOME" => root}
+      args = ["query", "status", "--workspace", root, "--wait", "--json"]
+      code, text, _ = lifecycle_cli(args, env: env)
+      code.should eq(0)
+      response = JSON.parse(text)
+      response["ok"].should eq(true)
+      response["output"].as_s.should contain("Last failure: snapshot_too_large")
+      doctor = lifecycle_cli(["--doctor", root], env: env)[1]
+      doctor.should contain("Last failure: snapshot_too_large")
+      doctor.should contain("1,048,576 bytes")
+      diagnostics = lifecycle_cli(["query", "diagnostics", "--workspace", root], env: env)[1]
+      diagnostics.should contain("Diagnostics may be incomplete")
+      env["MARMENNILL_MAX_SNAPSHOT_MB"] = "256"
+      lifecycle_cli(args, env: env)[1].should contain("Cache save: saved")
+      doctor = lifecycle_cli(["--doctor", root], env: env)[1]
+      doctor.should_not contain("Last failure:")
+      doctor.should contain("valid (exact)")
+    end
+  end
+end

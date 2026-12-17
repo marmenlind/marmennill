@@ -95,3 +95,36 @@ test("the native item follows unsaved documents even outside the active tab", ()
   assert.equal(item.busy, false);
   status.dispose();
 });
+
+test("failed analysis remains visible through edits until recovery", () => {
+  const statuses = new ProjectStatuses();
+  statuses.transition("running");
+  const lastFailure = {
+    code: "snapshot_too_large", stage: "worker_encode", message: "Snapshot exceeds limit.",
+    observedBytes: 123, allowedBytes: 100, limitSource: "editor" as const, action: "Raise the limit.",
+  };
+  statuses.update({ ...ready, lastFailure, dirtyDocs: 1, state: "modified" });
+  const result = statuses.describe(file, true);
+  assert.equal(result.busy, false);
+  assert.equal(result.severity, "Warning");
+  assert.match(result.detail, /Snapshot exceeds limit/);
+  assert.doesNotMatch(result.detail, /missing target/);
+  statuses.update({ ...ready, lastFailure, seq: 11, activeCompiles: 1 });
+  assert.equal(statuses.describe(file, true).busy, true);
+  statuses.update({ ...ready, seq: 12, lastFailure: null });
+  assert.equal(statuses.describe(file, false).severity, "Information");
+});
+
+test("save failures warn without downgrading compiler readiness", () => {
+  const statuses = new ProjectStatuses();
+  statuses.transition("running");
+  for (const status of ["oversize", "io_error"] as const) {
+    statuses.update({ ...ready, cacheSave: {
+      status, message: "Cannot save", path: null, allowedBytes: null, observedBytes: null,
+    } });
+    const result = statuses.describe(file, false);
+    assert.equal(result.text, "$(check) Crystal");
+    assert.equal(result.severity, "Warning");
+    assert.match(result.detail, /Cannot save/);
+  }
+});

@@ -107,12 +107,22 @@ module Marmennill
   end
 
   module WorkerProtocol
-    MAGIC                  = "MARW"
-    VERSION                = 2_u16
-    FORMAT                 = IO::ByteFormat::LittleEndian
-    MAX_CHUNK_BYTES        = 262_144_u32
-    MAX_REQUEST_BYTES      = 16_u32 * 1024 * 1024
-    MAX_TOTAL_STREAM_BYTES = 64_u64 * 1024 * 1024
+    MAGIC           = "MARW"
+    VERSION         = 3_u16
+    FORMAT          = IO::ByteFormat::LittleEndian
+    MAX_CHUNK_BYTES = 262_144_u32
+    READY_BYTES     =      25_i64 # MPRJ and two Int64s
+    BEGIN_BYTES     =       8_i64
+    ACK_BYTES       =      17_i64 # MPRJ and two UInt32s
+
+    def self.stream_budget(limits : SnapshotLimits, from_worker : Bool)
+      s, m, c = limits.snapshot_bytes, limits.metadata_bytes, MAX_CHUNK_BYTES.to_i64
+      if from_worker
+        READY_BYTES + BEGIN_BYTES + s + 2 * (m + (m + c - 2) // (c - 1))
+      else
+        m + ((s + c - 1) // c) * ACK_BYTES
+      end
+    end
 
     enum MsgKind : UInt16
       WorkerReady                 = 1
@@ -122,17 +132,34 @@ module Marmennill
       SnapshotChunk
       CommitSnapshot
       WorkerError
+      BeginSnapshot               = 8
     end
 
     record WorkerReady, pid : Int64, pgid : Int64
     record AnalyzeRequest, operation : WorkerOperation, project_root : String, target_path : String,
       lib_path : String?, flags : Array(String), wants_doc : Bool, ignore_diagnostics : Bool,
       fail_fast : Bool, cache_dir : String, dispatch : DiagnosticStore::DispatchSnapshot,
-      file_overrides : Hash(String, String), sources : Array({String, String})
+      file_overrides : Hash(String, String), sources : Array({String, String}),
+      max_snapshot_mb : Int32 = SnapshotLimits::DEFAULT_MB, limit_source : String = "default" do
+      def limits
+        SnapshotLimits.new(max_snapshot_mb, limit_source)
+      end
+    end
     record AckCredit, acked_seq : UInt32, credits : UInt32
-    record WorkerError, outcome : CompileOutcome, message : String, diagnostics : Diagnostics? = nil
+    record WorkerError, outcome : CompileOutcome, issue : SnapshotIssue do
+      delegate message, to: issue
+    end
+
+    class TerminalError < Exception
+      getter error : WorkerError
+
+      def initialize(@error)
+        super(@error.message)
+      end
+    end
+
     record CommitSnapshot, outcome : CompileOutcome, total_blob_bytes : UInt64, blob_sha256 : Bytes,
-      blob_crc32 : UInt32, fingerprint_data : Project::CompileFingerprintData?, diagnostics : Diagnostics do
+      blob_crc32 : UInt32, fingerprint_data : Project::CompileFingerprintData?, diagnostics : Diagnostics, body_seeds : BodySeeds? = nil do
       def verify(blob : Bytes)
         raise ArgumentError.new("Invalid blob size") unless total_blob_bytes == blob.size
         raise ArgumentError.new("Invalid CRC32") unless blob_crc32 == Digest::CRC32.checksum(blob)
@@ -147,17 +174,17 @@ module Marmennill
       end
     {% end %}
 
-    def self.encode(value : T) : Bytes forall T
-      writer = Lightweight::SnapshotCodec::Writer.new
+    def self.encode(value : T, budget = SnapshotLimits.new.metadata_bytes, code = "metadata_too_large", stage = "worker_encode") : Bytes forall T
+      writer = Lightweight::SnapshotCodec::Writer.new(budget: budget, code: code, stage: stage)
       writer.write(value, T)
       io = IO::Memory.new
       writer.finish(io)
       io.to_slice
     end
 
-    def self.decode(bytes : Bytes, type : T.class) : T forall T
+    def self.decode(bytes : Bytes, type : T.class, budget = SnapshotLimits.new.metadata_bytes) : T forall T
       io = IO::Memory.new(bytes)
-      reader = Lightweight::SnapshotCodec::Reader.new(io)
+      reader = Lightweight::SnapshotCodec::Reader.new(io, budget: budget, current: true)
       value = reader.read(T)
       reader.finish("Trailing worker data")
       value
@@ -171,19 +198,42 @@ module Marmennill
       @seq = 0_u32
       @total = 0_u64
 
-      def initialize(@io : IO, @gen_id : UInt64, @from_worker : Bool)
+      @terminal = false
+      @max_total_bytes : UInt64
+      @writing = false
+
+      def initialize(@io : IO, @gen_id : UInt64, @from_worker : Bool,
+                     @limits : SnapshotLimits = SnapshotLimits.new, *, max_total_bytes : Int? = nil)
+        @max_total_bytes = (max_total_bytes || WorkerProtocol.stream_budget(@limits, @from_worker)).to_u64
       end
 
       private def check(kind, size)
+        raise ArgumentError.new("Trailing worker frames") if @terminal
         request = kind.analyze_request? || kind.ack_credit?
         raise ArgumentError.new("Wrong frame direction") if request == @from_worker
-        limit = kind.analyze_request? ? MAX_REQUEST_BYTES : MAX_CHUNK_BYTES
+        limit = kind.analyze_request? ? @limits.metadata_bytes : MAX_CHUNK_BYTES
+        if kind.analyze_request? && size > limit
+          raise SnapshotError.new(SnapshotIssue.size("request_too_large", "worker_request", size, limit))
+        end
         raise ArgumentError.new("Invalid frame length") if size == 0 || size > limit
+        raise ArgumentError.new("Invalid BeginSnapshot length") if kind.begin_snapshot? && size != BEGIN_BYTES
+        if kind.worker_error?
+          @terminal = true
+          return
+        end
+        raise ArgumentError.new("Reserved terminal sequence") if @seq == UInt32::MAX
+        raise ArgumentError.new("Stream too large") if size > @max_total_bytes - @total
         @total += size
-        raise ArgumentError.new("Stream too large") if @total > MAX_TOTAL_STREAM_BYTES
+      end
+
+      private def advance
+        seq = @seq
+        @seq += 1 unless @terminal
+        seq
       end
 
       def write(kind : MsgKind, bytes : Bytes) : UInt32
+        raise IO::Error.new("Previous frame write failed") if @writing
         check(kind, bytes.size.to_u32)
         header = uninitialized UInt8[24]
         io = IO::Memory.new(header.to_slice)
@@ -193,16 +243,23 @@ module Marmennill
         io.write_bytes(@gen_id, FORMAT)
         io.write_bytes(@seq, FORMAT)
         io.write_bytes(bytes.size.to_u32, FORMAT)
+        @writing = true
         @io.write(header.to_slice)
         @io.write(bytes)
         @io.flush
-        @seq += 1
-        @seq - 1
+        @writing = false
+        advance
       end
 
       def read : Frame
+        raise ArgumentError.new("Trailing worker frames") if @terminal
         raise ArgumentError.new("Bad magic") unless @io.read_string(4) == MAGIC
-        raise ArgumentError.new("Bad version") unless @io.read_bytes(UInt16, FORMAT) == VERSION
+        version = @io.read_bytes(UInt16, FORMAT)
+        if version != VERSION
+          hint = ENV.has_key?("MARMENNILL_WORKER_BIN") ? "Check MARMENNILL_WORKER_BIN." : "Restart with a matching worker binary."
+          raise SnapshotError.new(SnapshotIssue.new("worker_protocol_mismatch", "worker_transfer",
+            "Worker protocol mismatch: expected version #{VERSION}, observed #{version}.", action: hint))
+        end
         kind = MsgKind.from_value(@io.read_bytes(UInt16, FORMAT))
         raise ArgumentError.new("Bad generation") unless @io.read_bytes(UInt64, FORMAT) == @gen_id
         raise ArgumentError.new("Bad sequence") unless @io.read_bytes(UInt32, FORMAT) == @seq
@@ -210,20 +267,49 @@ module Marmennill
         check(kind, size)
         bytes = Bytes.new(size.to_i)
         @io.read_fully(bytes)
-        @seq += 1
-        Frame.new(kind, @seq - 1, bytes)
+        Frame.new(kind, advance, bytes)
       end
 
       def expect(kind : MsgKind, type : T.class) : T forall T
         frame = read
+        check_terminal(frame) unless kind.worker_error?
         raise ArgumentError.new("Expected #{kind}") unless frame.kind == kind
-        WorkerProtocol.decode(frame.payload, T)
+        WorkerProtocol.decode(frame.payload, T, @limits.metadata_bytes)
+      end
+
+      def check_terminal(frame)
+        if frame.kind.worker_error?
+          raise TerminalError.new(WorkerProtocol.decode(frame.payload, WorkerError))
+        end
+      end
+
+      def begin_snapshot(size : UInt64)
+        bytes = Bytes.new(8)
+        FORMAT.encode(size, bytes)
+        write(:begin_snapshot, bytes)
+      end
+
+      def write_error(error : WorkerError)
+        bytes = begin
+          empty = error.copy_with(issue: error.issue.copy_with(message: ""))
+          overhead = WorkerProtocol.encode(empty).size
+          message = SnapshotIssue.clean(error.message, MAX_CHUNK_BYTES.to_i - overhead)
+          WorkerProtocol.encode(error.copy_with(issue: error.issue.copy_with(message: message)), MAX_CHUNK_BYTES.to_i64)
+        rescue
+          WorkerProtocol.encode(WorkerError.new(:internal_failure,
+            SnapshotIssue.new("worker_internal_error", "worker_transfer", "Could not encode worker error.")))
+        end
+        write(:worker_error, bytes)
       end
 
       # Metadata (including final diagnostics and fingerprints) can also
       # exceed the frame limit. Each fragment starts with a done byte.
       def write_message(kind : MsgKind, value)
-        bytes = WorkerProtocol.encode(value)
+        if value.is_a?(WorkerError)
+          raise ArgumentError.new("Expected WorkerError frame") unless kind.worker_error?
+          return write_error(value)
+        end
+        bytes = WorkerProtocol.encode(value, @limits.metadata_bytes)
         until bytes.empty?
           n = Math.min(bytes.size, MAX_CHUNK_BYTES.to_i - 1)
           part = Bytes.new(n + 1)
@@ -235,16 +321,25 @@ module Marmennill
       end
 
       def message(frame : Frame, type : T.class) : T forall T
+        {% if T == WorkerError %}
+          raise ArgumentError.new("Expected WorkerError") unless frame.kind.worker_error?
+          return WorkerProtocol.decode(frame.payload, WorkerError)
+        {% end %}
         kind = frame.kind
         io = IO::Memory.new
         loop do
+          check_terminal(frame)
           part = frame.payload
           raise ArgumentError.new("Bad continuation") unless frame.kind == kind && part.size > 1 && part[0] <= 1
+          if io.size + part.size - 1 > @limits.metadata_bytes
+            raise SnapshotError.new(SnapshotIssue.new("metadata_too_large", "worker_transfer",
+              "Worker metadata exceeds #{SnapshotLimits.size(@limits.metadata_bytes)}.", allowed_bytes: @limits.metadata_bytes))
+          end
           io.write(part[1..])
           break if part[0] == 1
           frame = read
         end
-        WorkerProtocol.decode(io.to_slice, T)
+        WorkerProtocol.decode(io.to_slice, T, @limits.metadata_bytes)
       end
     end
   end
