@@ -158,7 +158,9 @@ One Linux run with Crystal 1.22.3. Latencies below are cold-session medians afte
 | LavinMQ | 55/56 | 13.37 s | 164 ms | 16.39 ms | 34.33 ms | 370 MB / 1,407 MB |
 | crystal-db | 53/55 | 4.35 s | 89 ms | 8.90 ms | 12.38 ms | 222 MB / 369 MB |
 
-LavinMQ's cached state was provisional during a background refresh. The library reopened without a new compile. See the [eight-server comparison](./benchmarks/RESULTS.md), [reproduction steps](./benchmarks/README.md) and [architecture](./docs/ARCHITECTURE.md).
+In a separate [cross-language run](./benchmarks/CROSS_LANGUAGE.md), Marmennill, gopls, rust-analyzer, typescript-language-server and Pyright matched 30/30 probes each. ZLS matched 25/30. All five comparison servers had lower steady median latency on their respective projects. The report covers startup, unsaved edits, diagnostics and memory across the full process tree.
+
+In the Crystal-only run, LavinMQ's cached state was provisional during a background refresh. crystal-db reopened without a new compile. See the [eight-server comparison](./benchmarks/RESULTS.md), [reproduction steps](./benchmarks/README.md) and [architecture](./docs/ARCHITECTURE.md).
 
 ## Troubleshooting
 

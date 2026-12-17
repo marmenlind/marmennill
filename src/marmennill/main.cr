@@ -63,6 +63,26 @@ module Marmennill
   end
 
   module EnvironmentConfig
+    @@path_mutex = Mutex.new
+    @@discovered_path_checked = false
+    @@discovered_crystal_path : String? = nil
+
+    # Populate ENV["CRYSTAL_PATH"] from `crystal env` once whenever unset so
+    # portable Crystal distributions ($ORIGIN\src on Windows and relocatable
+    # tarballs) resolve stdlib relative to crystal(.exe) rather than
+    # marmennill(.exe) or a standalone spec runner binary.
+    def self.ensure_crystal_path! : Nil
+      return if ENV["CRYSTAL_PATH"]?.try { |v| !v.empty? }
+      path = @@path_mutex.synchronize do
+        unless @@discovered_path_checked
+          @@discovered_path_checked = true
+          @@discovered_crystal_path = initialize_from_crystal_env["CRYSTAL_PATH"]?.try { |v| v unless v.empty? }
+        end
+        @@discovered_crystal_path
+      end
+      ENV["CRYSTAL_PATH"] = path if path && !ENV["CRYSTAL_PATH"]?.try { |v| !v.empty? }
+    end
+
     # Add the `crystal env` environment variables to the current env.
     def self.run(*, preserve_cache_dir : Bool = false)
       initialize_from_crystal_env.each do |k, v|
@@ -111,8 +131,9 @@ module Marmennill
 
     private def self.crystal_env
       return "" unless binary = Process.find_executable("crystal")
+      override = {"CRYSTAL_CACHE_DIR" => Dir.tempdir} unless ENV["CRYSTAL_CACHE_DIR"]?.try { |dir| Dir.exists?(dir) }
       String.build do |io|
-        Process.run(binary, ["env"], output: io, error: Process::Redirect::Close)
+        Process.run(binary, ["env"], env: override, output: io, error: Process::Redirect::Close)
       end
     rescue IO::Error
       ""

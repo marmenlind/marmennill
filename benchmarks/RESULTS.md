@@ -2,6 +2,8 @@
 
 **17 December 2026** · [Run it yourself](./README.md) · [Raw timings, counts, misses and binary hashes](./results/0.21.0.json)
 
+See the [cross-language comparison](./CROSS_LANGUAGE.md) for a separate run against gopls, rust-analyzer, ZLS, typescript-language-server and Pyright. The probe mix, cache controls and memory sampling differ between the two runs.
+
 Marmennill answered 55 of 56 LavinMQ tasks and 53 of 55 crystal-db tasks exactly, with the same results on reopen. It matched all 16 unsaved edits. On LavinMQ, Crystalline completed cold analysis sooner (7.68 s versus 13.37 s). Marmennill used less parent memory at the end of the session (370 MB versus 2,252 MB) and had a lower steady p95 (34 ms versus 914 ms). Marmennill's separate compiler worker peaked at 1,407 MB.
 
 **Read the percentages per column.** Each suite has 10 definitions, 8 or 7 type definitions respectively, 10 hovers, 5 local reference sets, 7 completion checks, 8 dirty hovers, 4 local renames and 4 type hints. A dash in the accuracy table means the server did not advertise that provider or the session failed. A zero means it advertised the feature and none of these answers matched. No server gets credit for a fast but incorrect answer.
