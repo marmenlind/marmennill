@@ -42,4 +42,27 @@ describe Marmennill::EnvironmentConfig do
       result["CRYSTAL_PATH"].should eq("/usr/lib/crystal")
     end
   end
+
+  describe ".ensure_crystal_path!" do
+    it "populates CRYSTAL_PATH from crystal env when unset while respecting explicit overrides" do
+      previous = ENV["CRYSTAL_PATH"]?
+      begin
+        ENV.delete("CRYSTAL_PATH")
+        paths = Crystal::CrystalPath.expanded_paths(include_lib: false)
+        paths.should_not be_empty
+        ENV["CRYSTAL_PATH"]?.should_not be_nil
+
+        custom = "/custom-override-path"
+        ENV["CRYSTAL_PATH"] = custom
+        Marmennill::EnvironmentConfig.ensure_crystal_path!
+        ENV["CRYSTAL_PATH"].should eq(custom)
+      ensure
+        if previous
+          ENV["CRYSTAL_PATH"] = previous
+        else
+          ENV.delete("CRYSTAL_PATH")
+        end
+      end
+    end
+  end
 end

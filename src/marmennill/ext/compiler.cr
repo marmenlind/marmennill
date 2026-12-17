@@ -472,10 +472,16 @@ module Crystal
     # Keep the literal "lib" marker in the environment so each project
     # can substitute its own shards directory before resolving requires.
     def self.normalized_path : String
+      {% if ::Marmennill.has_constant?(:EnvironmentConfig) %}
+        ::Marmennill::EnvironmentConfig.ensure_crystal_path!
+      {% end %}
       default_paths.map { |path| path == DEFAULT_LIB_PATH ? path : File.expand_path(path) }.join(Process::PATH_DELIMITER)
     end
 
     def self.expanded_paths(*, include_lib = true) : Array(String)
+      {% if ::Marmennill.has_constant?(:EnvironmentConfig) %}
+        ::Marmennill::EnvironmentConfig.ensure_crystal_path!
+      {% end %}
       paths = default_paths
       paths.delete(DEFAULT_LIB_PATH) unless include_lib
       paths.map! { |path| File.expand_path(path) }
