@@ -62,9 +62,18 @@ jobs:
         run: bash scripts/spec-batches.sh
 
   windows:
-    name: Specs (windows-latest)
+    name: Specs (windows-latest, batch ${{ matrix.batch.id }})
     if: inputs.os == 'all' || inputs.os == 'windows'
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        batch:
+          - { id: 1, pattern: "spec/lightweight/*_spec.cr", parts: 2, index: 0 }
+          - { id: 2, pattern: "spec/lightweight/*_spec.cr", parts: 2, index: 1 }
+          - { id: 3, pattern: "spec/*_spec.cr", parts: 3, index: 0 }
+          - { id: 4, pattern: "spec/*_spec.cr", parts: 3, index: 1 }
+          - { id: 5, pattern: "spec/*_spec.cr", parts: 3, index: 2 }
     steps:
       - name: Download source
         uses: actions/checkout@v6.0.2
@@ -82,18 +91,12 @@ jobs:
         shell: pwsh
         run: |
           $env:MARMENNILL_WORKER_BIN = Join-Path $PWD "bin\marmennill.exe"
-          $script:SpecFailed = $false
-          function Invoke-SpecBatches($Pattern, $Parts) {
-            $files = @(Get-ChildItem -Path $Pattern -File | Sort-Object FullName)
-            for ($i = 0; $i -lt $Parts; $i++) {
-              $start = [int][Math]::Floor($i * $files.Count / $Parts)
-              $end = [int][Math]::Floor(($i + 1) * $files.Count / $Parts) - 1
-              $batch = $files[$start..$end].FullName
-              Write-Host "Testing $($batch[0]) through $($batch[-1])"
-              crystal spec --no-debug @batch
-              if ($LASTEXITCODE -ne 0) { $script:SpecFailed = $true }
-            }
-          }
-          Invoke-SpecBatches "spec/lightweight/*_spec.cr" 2
-          Invoke-SpecBatches "spec/*_spec.cr" 3
-          if ($script:SpecFailed) { exit 1 }
+          $files = @(Get-ChildItem -Path "${{ matrix.batch.pattern }}" -File | Sort-Object FullName)
+          $parts = ${{ matrix.batch.parts }}
+          $idx = ${{ matrix.batch.index }}
+          $start = [int][Math]::Floor($idx * $files.Count / $parts)
+          $end = [int][Math]::Floor(($idx + 1) * $files.Count / $parts) - 1
+          $batch = $files[$start..$end].FullName
+          Write-Host "Testing $($batch[0]) through $($batch[-1])"
+          crystal spec --no-debug @batch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

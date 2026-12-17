@@ -53,9 +53,23 @@ describe Marmennill::EnvironmentConfig do
         ENV["CRYSTAL_PATH"]?.should_not be_nil
 
         custom = "/custom-override-path"
-        ENV["CRYSTAL_PATH"] = custom
-        Marmennill::EnvironmentConfig.ensure_crystal_path!
-        ENV["CRYSTAL_PATH"].should eq(custom)
+        prev_lib = ENV["CRYSTAL_LIBRARY_PATH"]?
+        begin
+          ENV["CRYSTAL_PATH"] = custom
+          ENV.delete("CRYSTAL_LIBRARY_PATH")
+          Marmennill::EnvironmentConfig.ensure_crystal_path!
+          ENV["CRYSTAL_PATH"].should eq(custom)
+          expected_lib = Marmennill::EnvironmentConfig.parse_crystal_env_output(`crystal env`)["CRYSTAL_LIBRARY_PATH"]?
+          if expected_lib && !expected_lib.empty?
+            ENV["CRYSTAL_LIBRARY_PATH"]?.should eq(expected_lib)
+          end
+        ensure
+          if prev_lib
+            ENV["CRYSTAL_LIBRARY_PATH"] = prev_lib
+          else
+            ENV.delete("CRYSTAL_LIBRARY_PATH")
+          end
+        end
       ensure
         if previous
           ENV["CRYSTAL_PATH"] = previous
