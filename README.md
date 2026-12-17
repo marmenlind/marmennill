@@ -161,10 +161,10 @@ The [Crystal LSP comparison](./benchmarks/RESULTS.md) runs five Crystal language
 
 | Project | Lightweight `<200ms` | Compiled `<200ms` | Def / Hover (compiled) | Analysis s | Reopen ms | Steady p50 ms | Steady p95 ms | Parent MB | Peak tree MB |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `lavinmq` | 81.2% | 96.5% | 100% / 100% | 14.255 | 330.39 | 17.80 | 50.59 | 416.1 | 1,684.9 |
-| `marmennill` | 79.4% | 95.3% | 100% / 100% | 26.775 | 448.39 | 26.01 | 69.56 | 549.5 | 3,415.8 |
-| `kemal` *(library)* | 73.5% | 82.4% | 94.3% / 82.9% | 5.773 | 95.04 | 13.86 | 24.28 | 211.3 | 630.4 |
-| `crystal-db` *(library)* | 80.0% | 81.2% | 97.1% / 62.9% | 4.788 | 104.45 | 9.36 | 22.09 | 204.7 | 550.8 |
+| `lavinmq` | 81.2% | 96.5% | 100% / 100% | 22.026 | 339.51 | 17.31 | 46.60 | 417.6 | 1,979.4 |
+| `marmennill` | 80% | 95.3% | 100% / 100% | 25.993 | 432.66 | 25.22 | 69.36 | 556.4 | 3,429.2 |
+| `kemal` *(library)* | 73.5% | 82.4% | 94.3% / 82.9% | 5.364 | 88.13 | 13.04 | 22.94 | 211.5 | 618.1 |
+| `crystal-db` *(library)* | 80% | 81.2% | 97.1% / 62.9% | 4.415 | 90.85 | 8.87 | 18.65 | 206.7 | 541.6 |
 
 The [cross-language benchmark](./benchmarks/CROSS_LANGUAGE.md) measures startup, correct-response latency and whole-tree memory across seven 25k–44k LOC workloads in six languages (`marmennill` on LavinMQ and Marmennill, `gopls` on CoreDNS, `rust-analyzer` on rumqtt, `zls` on ZLS, `typescript-language-server` on Hono, and `pyright` on aiohttp).
 
