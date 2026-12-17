@@ -2,6 +2,8 @@
 
 Replay 111 editor tasks over stdio on two unmodified public projects. The [0.21.0 run](./RESULTS.md) matched **55/56** LavinMQ probes and **53/55** crystal-db probes with Marmennill. Cold analysis took 13.366 s and 4.347 s. A second process restored a usable snapshot in 163.57 ms and 89.27 ms respectively. The LavinMQ restore needed a background refresh.
 
+The [cross-language benchmark](./CROSS_LANGUAGE.md) uses a separate 30-probe workload for Crystal, Go, Rust, Zig, TypeScript and Python. It includes whole-process-tree memory, four unsaved edits per project and independent checks of diagnostics and code actions.
+
 ## Run locally
 
 Use Linux x86-64 for comparable results. Install Git, Python 3.9+, Crystal 1.22.3, Shards and matching LLVM development files. The runner uses the Python standard library. Run only trusted projects and binaries. Crystal macros can run code at compile time.
