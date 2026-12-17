@@ -11,14 +11,14 @@ The [response checks](#workload-response-verification) determine which replies e
 ## Source trees
 
 | Language | Project | Commit | Files | Nonblank LOC | Total LOC |
-| --- | --- | --- | --- | --- | --- |
-| Crystal | [cloudamqp/lavinmq](https://github.com/cloudamqp/lavinmq/tree/21a0b1169a38f01b23eabb3743a8984d217475b1) | `21a0b1169a38f01b23eabb3743a8984d217475b1` | 257 | 33363 | 37245 |
-| Crystal | [marmenlind/marmennill](https://github.com/marmenlind/marmennill/tree/44b539426cb5745591663a13b2b3f6b5cc8ceb93) | `44b539426cb5745591663a13b2b3f6b5cc8ceb93` | 99 | 32431 | 35744 |
-| Go | [coredns/coredns](https://github.com/coredns/coredns/tree/33e3c3a6dc9dfcd22d8f556e614c2f7afe271b7e) | `33e3c3a6dc9dfcd22d8f556e614c2f7afe271b7e` | 351 | 38461 | 44162 |
-| Rust | [bytebeamio/rumqtt](https://github.com/bytebeamio/rumqtt/tree/e886a788935d1b78a666b45124b9036cd6d14002) | `e886a788935d1b78a666b45124b9036cd6d14002` | 108 | 21602 | 25097 |
-| Zig | [zigtools/zls](https://github.com/zigtools/zls/tree/7485feeeda45d1ad09422ae83af73307ab9e6c9e) | `7485feeeda45d1ad09422ae83af73307ab9e6c9e` | 41 | 27469 | 31297 |
-| TypeScript | [honojs/hono](https://github.com/honojs/hono/tree/aa9467bcdbb4fc82e2b94c12d6d7cf2692c432d6) | `aa9467bcdbb4fc82e2b94c12d6d7cf2692c432d6` | 157 | 23360 | 25528 |
-| Python | [aio-libs/aiohttp](https://github.com/aio-libs/aiohttp/tree/9d1c5ca7d5c4d3b33cdaa044e655a92d7b598993) | `9d1c5ca7d5c4d3b33cdaa044e655a92d7b598993` | 51 | 22931 | 27214 |
+| :--- | :--- | :--- | ---: | ---: | ---: |
+| Crystal | [cloudamqp/lavinmq](https://github.com/cloudamqp/lavinmq/tree/21a0b1169a38f01b23eabb3743a8984d217475b1) | `21a0b1169a38f01b23eabb3743a8984d217475b1` | 257 | 33,363 | 37,245 |
+| Crystal | [marmenlind/marmennill](https://github.com/marmenlind/marmennill/tree/44b539426cb5745591663a13b2b3f6b5cc8ceb93) | `44b539426cb5745591663a13b2b3f6b5cc8ceb93` | 99 | 32,431 | 35,744 |
+| Go | [coredns/coredns](https://github.com/coredns/coredns/tree/33e3c3a6dc9dfcd22d8f556e614c2f7afe271b7e) | `33e3c3a6dc9dfcd22d8f556e614c2f7afe271b7e` | 351 | 38,461 | 44,162 |
+| Rust | [bytebeamio/rumqtt](https://github.com/bytebeamio/rumqtt/tree/e886a788935d1b78a666b45124b9036cd6d14002) | `e886a788935d1b78a666b45124b9036cd6d14002` | 108 | 21,602 | 25,097 |
+| Zig | [zigtools/zls](https://github.com/zigtools/zls/tree/7485feeeda45d1ad09422ae83af73307ab9e6c9e) | `7485feeeda45d1ad09422ae83af73307ab9e6c9e` | 41 | 27,469 | 31,297 |
+| TypeScript | [honojs/hono](https://github.com/honojs/hono/tree/aa9467bcdbb4fc82e2b94c12d6d7cf2692c432d6) | `aa9467bcdbb4fc82e2b94c12d6d7cf2692c432d6` | 157 | 23,360 | 25,528 |
+| Python | [aio-libs/aiohttp](https://github.com/aio-libs/aiohttp/tree/9d1c5ca7d5c4d3b33cdaa044e655a92d7b598993) | `9d1c5ca7d5c4d3b33cdaa044e655a92d7b598993` | 51 | 22,931 | 27,214 |
 
 CoreDNS was closer to LavinMQ in size than the other Go candidate. [NSQ at `85cf10c09c6c3c86160d6f0eb156f62d0efc1648`](https://github.com/nsqio/nsq/tree/85cf10c09c6c3c86160d6f0eb156f62d0efc1648) had 88 production files, 12,222 nonblank lines and 14,262 total. The Rust source count covers the MQTT client and broker. The editor opens the workspace root. ZLS itself is the Zig project and built successfully with the selected Zig release.
 
@@ -26,15 +26,23 @@ CoreDNS was closer to LavinMQ in size than the other Go candidate. [NSQ at `85cf
 
 ## Performance and memory
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/cross-language-scorecard-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/cross-language-scorecard-light.svg">
+  <img alt="Cross-language LSP benchmark scorecard and startup/memory bars" src="./assets/cross-language-scorecard-light.svg" width="100%">
+</picture>
+
+Bold values mark the best result in each numeric column.
+
 | Server | Project | Cold first nav ms | Cold analysis s | Warm first nav ms | Warm ready ms | Steady p50 / p95 ms | Dirty p50 / p95 ms | Steady parent MB | Peak tree MB |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| marmennill | lavinmq | 431.54 | 23.365 | 273.42 | 214.08 | 17.14 / 59.58 | 73.95 / 98.96 | 372.9 | 1960.9 |
-| marmennill | marmennill | 604.92 | 27.910 | 514.01 | 346.38 | 29.40 / 93.95 | 117.62 / 275.38 | 525.1 | 3436.1 |
-| gopls | coredns | 8101.25 | 11.602 | 889.05 | 970.22 | 0.36 / 3.05 | 12.62 / 14.58 | 3582.1 | 3613.6 |
-| rust-analyzer | rumqtt | 11685.99 | 36.917 | 3856.03 | 4288.08 | 11.11 / 173.17 | 90.64 / 227.28 | 1614.7 | 3734.4 |
-| zls | zls | 12474.94 | 12.413 | 146.12 | 53.57 | 0.36 / 3.79 | 11.11 / 19.94 | 25.6 | 926.6 |
-| typescript-language-server | hono | 1903.91 | 2.066 | 1900.61 | 2061.38 | 1.64 / 39.93 | 15.21 / 20.25 | 71.0 | 1094.1 |
-| pyright | aiohttp | 1461.04 | 2.891 | 1348.01 | 2567.09 | 0.51 / 32.05 | 60.51 / 70.78 | 337.1 | 337.1 |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| marmennill | lavinmq | **431.54** | 23.365 | 273.42 | 214.08 | 17.14 / 59.58 | 73.95 / 98.96 | 372.9 | 1,960.9 |
+| marmennill | marmennill | 604.92 | 27.910 | 514.01 | 346.38 | 29.40 / 93.95 | 117.62 / 275.38 | 525.1 | 3,436.1 |
+| gopls | coredns | 8,101.25 | 11.602 | 889.05 | 970.22 | **0.36 / 3.05** | 12.62 / 14.58 | 3,582.1 | 3,613.6 |
+| rust-analyzer | rumqtt | 11,685.99 | 36.917 | 3,856.03 | 4,288.08 | 11.11 / 173.17 | 90.64 / 227.28 | 1,614.7 | 3,734.4 |
+| zls | zls | 12,474.94 | 12.413 | **146.12** | **53.57** | **0.36 / 3.79** | **11.11 / 19.94** | **25.6** | 926.6 |
+| typescript-language-server | hono | 1,903.91 | **2.066** | 1,900.61 | 2,061.38 | 1.64 / 39.93 | 15.21 / 20.25 | 71.0 | 1,094.1 |
+| pyright | aiohttp | 1,461.04 | 2.891 | 1,348.01 | 2,567.09 | 0.51 / 32.05 | 60.51 / 70.78 | 337.1 | **337.1** |
 
 **First navigation** runs from process launch to the first correct cross-file definition. The client initializes, opens the five probe files and requests the first fixture's definition. It retries a miss or error after 100 ms until success or a final attempt after readiness. The measurement includes polling delay. The JSON retains all attempts. The scored definition is requested again after analysis.
 
@@ -51,14 +59,14 @@ CoreDNS was closer to LavinMQ in size than the other Go candidate. [NSQ at `85cf
 Percentiles use nearest rank over correct responses only. An empty, incorrect or error reply contributes no latency sample. A correct reply in a partly successful dirty pair contributes its own time. The pair counts as verified only if both replies pass. The JSON records the sample count for each percentile pair. With eight correct dirty replies, p95 is the maximum.
 
 | Server | Project | Steady tree MB | Peak parent MB | Peak single child MB | Peak children MB | Peak tree MB |
-| --- | --- | --- | --- | --- | --- | --- |
-| marmennill | lavinmq | 372.9 | 372.9 | 1708.7 | 1708.7 | 1960.9 |
-| marmennill | marmennill | 525.1 | 525.1 | 3101.0 | 3101.0 | 3436.1 |
-| gopls | coredns | 3613.6 | 3582.1 | 122.3 | 252.4 | 3613.6 |
-| rust-analyzer | rumqtt | 1743.2 | 2224.3 | 400.4 | 1555.4 | 3734.4 |
-| zls | zls | 236.7 | 25.8 | 540.3 | 901.4 | 926.6 |
-| typescript-language-server | hono | 1094.1 | 71.0 | 721.5 | 1023.1 | 1094.1 |
-| pyright | aiohttp | 337.1 | 337.1 | 10.2 | 10.2 | 337.1 |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| marmennill | lavinmq | 372.9 | 372.9 | 1,708.7 | 1,708.7 | 1,960.9 |
+| marmennill | marmennill | 525.1 | 525.1 | 3,101.0 | 3,101.0 | 3,436.1 |
+| gopls | coredns | 3,613.6 | 3,582.1 | 122.3 | 252.4 | 3,613.6 |
+| rust-analyzer | rumqtt | 1,743.2 | 2,224.3 | 400.4 | 1,555.4 | 3,734.4 |
+| zls | zls | **236.7** | **25.8** | 540.3 | 901.4 | 926.6 |
+| typescript-language-server | hono | 1,094.1 | 71.0 | 721.5 | 1,023.1 | 1,094.1 |
+| pyright | aiohttp | 337.1 | 337.1 | **10.2** | **10.2** | **337.1** |
 
 **Memory** is decimal MB. The sampler targets a 25 ms interval for reading Linux `/proc/<pid>/stat` from spawn through shutdown. It includes the process group, session and recursive descendants, even when a worker starts its own group. Steady is one simultaneous sample after the cold workload. Peak children is the maximum sum of all workers at one sample. Peak tree uses the parent and children at the same instant. Separate maxima can occur at different times. RSS can double count shared pages and miss short peaks. Each JSON trace row contains elapsed milliseconds, parent bytes, largest child bytes and summed child bytes.
 
@@ -69,14 +77,14 @@ The 30 hand-selected probes per project serve as a response-validity gate. A fas
 The totals describe these sites only. They cannot establish comparable language-wide accuracy ceilings. gopls uses Go's `go/types` and tsserver uses the TypeScript compiler behind `tsc`. Both use official frontends with explicit package or module boundaries. rust-analyzer has an independent inference engine whose rate of `{unknown}` types depends on procedural macros and trait resolution. ZLS can leave `comptime` expressions unevaluated. Pyright's available type information depends on annotation density. Crystal infers types across the program and expands macros, so the selected entry point affects which methods have concrete types. See the [760-probe compiler-sampled Crystal accuracy benchmark](./RESULTS.md) for a larger comparison using a common compiler and identical inputs.
 
 | Server | Project | Definition | Hover | Type definition | References | Completion | Rename | Dirty pairs | Total |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| marmennill | lavinmq | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | 30/30 |
-| marmennill | marmennill | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | 30/30 |
-| gopls | coredns | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | 30/30 |
-| rust-analyzer | rumqtt | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | 30/30 |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| marmennill | lavinmq | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | **30/30** |
+| marmennill | marmennill | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | **30/30** |
+| gopls | coredns | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | **30/30** |
+| rust-analyzer | rumqtt | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | **30/30** |
 | zls | zls | 6/6 | 6/6 | 3/4 | 0/4 | 4/4 | 2/2 | 4/4 | 25/30 |
-| typescript-language-server | hono | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | 30/30 |
-| pyright | aiohttp | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | 30/30 |
+| typescript-language-server | hono | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | **30/30** |
+| pyright | aiohttp | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | **30/30** |
 
 The [seven fixtures](./cross_language/probes/) use one-based source lines and identifier anchors converted to UTF-16 positions. The runner verifies anchors against the clean pinned checkout before launching each pair. The expectations were checked against source declarations, signatures and call sites. In the JSON fixtures, `@std/` resolves to the pinned toolchain library or bundled stubs. The `below` line is the original source line.
 
@@ -92,12 +100,12 @@ The first Marmennill self-workload passed 28/30 checks. It missed the method in 
 ## Diagnostics and editor features
 
 | Server | Project | Type error ms | Call hierarchy | Type hierarchy | Implementation | Import fix | Import completion | Extract function | Disk MB |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| :--- | :--- | ---: | :---: | :---: | :---: | :---: | :---: | :---: | ---: |
 | marmennill | lavinmq | — | — | — | — | — | — | — | 41.2 |
 | marmennill | marmennill | — | — | — | — | — | — | — | 41.2 |
-| gopls | coredns | 43.24 | yes | yes | yes | yes | yes | yes | 45.9 |
+| gopls | coredns | **43.24** | yes | yes | yes | yes | yes | yes | 45.9 |
 | rust-analyzer | rumqtt | 885.01 | yes | — | yes | yes | — | yes | 44.7 |
-| zls | zls | — | — | — | — | — | — | — | 17.4 |
+| zls | zls | — | — | — | — | — | — | — | **17.4** |
 | typescript-language-server | hono | 395.30 | yes | — | yes | yes | yes | yes | 26.8 + 124.7 Node |
 | pyright | aiohttp | 713.00 | yes | — | — | — | — | — | 19.5 + 124.7 Node |
 

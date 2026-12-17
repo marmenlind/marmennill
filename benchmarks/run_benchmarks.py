@@ -304,53 +304,132 @@ def percentage(n, total):
     return f"{n / total:.1%}".replace(".0%", "%") if total else None
 
 
+def best_values(values, higher=False):
+    valid = [v for v in values if v is not None and (not higher or v > 0)]
+    if not valid:
+        return set()
+    target = max(valid) if higher else min(valid)
+    return {i for i, v in enumerate(values) if v is not None and abs(v - target) <= 1e-9}
+
+
+def bold_if(text, win):
+    return f"**{text}**" if win and text is not None and text != "—" else text
+
+
 def markdown(report):
     lines = []
 
     def row(*values):
         lines.append("| " + " | ".join("—" if v is None else str(v) for v in values) + " |")
 
-    def header(*titles):
+    def header(titles, aligns):
         row(*titles)
-        lines.append("|" + "---|" * len(titles))
+        row(*aligns)
+
+    acc_align = [":---", *(["---:"] * len(FEATURES))]
+    perf_titles = (
+        "Server", "Analysis s", "Reopen ms", "Cold <200ms %", "Cold p50 / p95 ms",
+        "Steady <200ms %", "Steady p50 / p95 ms", "Dirty p50 / p95 ms",
+        "Parent / Peak MB", "Errors", "Timeouts", "Status",
+    )
+    perf_align = [":---", *(["---:"] * 10), ":---"]
 
     for project, results in report["projects"].items():
         lines.append(f"## {project}\n")
-        header("Server", "Definition", "Type definition", "Hover", "References",
-               "Completion", "Rename", "Inlay hints", "Dirty edits")
-        for r in results:
+        header(("Server", "Definition", "Type definition", "Hover", "References",
+                "Completion", "Rename", "Inlay hints", "Dirty edits"), acc_align)
+        acc_best = {
+            f: best_values(
+                [r["accuracy"][f]["hits"] / r["accuracy"][f]["total"]
+                 if f in r["accuracy"] and r["accuracy"][f]["total"] else None
+                 for r in results],
+                higher=True,
+            )
+            for f in FEATURES
+        }
+        for idx, r in enumerate(results):
             scores = r["accuracy"]
-            row(r["label"], *(percentage(scores[f]["hits"], scores[f]["total"])
-                              if f in scores else None for f in FEATURES))
+            row(
+                r["label"],
+                *(bold_if(percentage(scores[f]["hits"], scores[f]["total"]), idx in acc_best[f])
+                  if f in scores else None for f in FEATURES),
+            )
         lines.append("")
-        header("Server", "Analysis s", "Reopen ms", "Cold <200ms %", "Cold correct p50 / p95 ms",
-               "Steady <200ms %", "Steady correct p50 / p95 ms", "Dirty correct p50 / p95 ms",
-               "Steady parent / Peak tree MB", "Errors", "Timeouts", "Status")
-        for r in results:
+        header(perf_titles, perf_align)
+
+        def ok_val(r, val):
+            return None if r.get("failure") else val
+
+        win_analysis = best_values([ok_val(r, r.get("analysis_s")) for r in results])
+        win_reopen = best_values([ok_val(r, r.get("reopen_ms")) for r in results])
+        win_cold_rate = best_values(
+            [ok_val(r, r["latency_ms"]["cold"]["under_200"] / r["latency_ms"]["cold"]["total"])
+             if r["latency_ms"]["cold"]["total"] else None for r in results],
+            higher=True,
+        )
+        win_steady_rate = best_values(
+            [ok_val(r, r["latency_ms"]["steady"]["under_200"] / r["latency_ms"]["steady"]["total"])
+             if r["latency_ms"]["steady"]["total"] else None for r in results],
+            higher=True,
+        )
+        win_cold_p50 = best_values([ok_val(r, r["latency_ms"]["cold"]["p50"])
+                                    if r["latency_ms"]["cold"]["hits"] else None for r in results])
+        win_steady_p50 = best_values([ok_val(r, r["latency_ms"]["steady"]["p50"])
+                                      if r["latency_ms"]["steady"]["hits"] else None for r in results])
+        win_dirty_p50 = best_values([ok_val(r, r["latency_ms"]["dirty"]["p50"])
+                                     if r["latency_ms"]["dirty"]["hits"] else None for r in results])
+        win_mem = best_values([ok_val(r, r.get("parent_mb")) for r in results])
+
+        for idx, r in enumerate(results):
             def latency(phase):
                 q = r["latency_ms"][phase]
-                return f'{q["p50"]:.2f} / {q["p95"]:.2f}' if q["hits"] else None
+                return f'{q["p50"]:,.2f} / {q["p95"]:,.2f}' if q["hits"] else None
 
             def rate(phase):
                 q = r["latency_ms"][phase]
                 return percentage(q["under_200"], q["total"])
 
-            memory = " / ".join(str(r.get(key) or "—") for key in ("parent_mb", "peak_tree_mb"))
+            parent_s = f'{r["parent_mb"]:,.1f}' if r.get("parent_mb") else "—"
+            memory = f'{parent_s} / {r["peak_tree_mb"]:,.1f}'
             status = r.get("failure", "complete")
             if r.get("shutdown_timeout"):
                 status += ", shutdown timeout"
-            row(r["label"], r.get("analysis_s"), r.get("reopen_ms"),
-                rate("cold"), latency("cold"), rate("steady"), latency("steady"), latency("dirty"),
-                memory, r["errors"], r["timeouts"], status)
+            analysis_s = f'{r["analysis_s"]:,.3f}' if r.get("analysis_s") is not None else None
+            reopen_ms = f'{r["reopen_ms"]:,.2f}' if r.get("reopen_ms") is not None else None
+            row(
+                r["label"],
+                bold_if(analysis_s, idx in win_analysis),
+                bold_if(reopen_ms, idx in win_reopen),
+                bold_if(rate("cold"), idx in win_cold_rate),
+                bold_if(latency("cold"), idx in win_cold_p50),
+                bold_if(rate("steady"), idx in win_steady_rate),
+                bold_if(latency("steady"), idx in win_steady_p50),
+                bold_if(latency("dirty"), idx in win_dirty_p50),
+                bold_if(memory, idx in win_mem),
+                r["errors"],
+                r["timeouts"],
+                status,
+            )
         lines.append("")
     if report["cli"]:
         lines.append("## One-shot CLI\n")
-        header("Project", "Cursor", "Snapshot", "`marmennill query hover` ms",
-               "`crystal tool context` ms", "Context / hover")
+        header(("Project", "Cursor", "Snapshot", "`marmennill query hover` ms",
+                "`crystal tool context` ms", "Context / hover"),
+               (":---", ":---", ":---", "---:", "---:", "---:"))
         for project, cli in report["cli"].items():
             hover, context_ms = cli.get("hover_ms"), cli.get("context_ms")
-            ratio = f"{context_ms / hover:.2f}×" if hover and context_ms else None
-            row(project, f'`{cli["cursor"]}`', cli["cache"] or "unavailable", hover, context_ms, ratio)
+            ratio = f"{context_ms / hover:,.2f}×" if hover and context_ms else None
+            hover_s = f"{hover:,.2f}" if hover is not None else None
+            context_s = f"{context_ms:,.2f}" if context_ms is not None else None
+            both = hover is not None and context_ms is not None
+            row(
+                project,
+                f'`{cli["cursor"]}`',
+                cli["cache"] or "unavailable",
+                bold_if(hover_s, both and hover <= context_ms),
+                bold_if(context_s, both and context_ms <= hover),
+                ratio,
+            )
         lines.append("")
     return "\n".join(lines)
 

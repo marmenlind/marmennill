@@ -151,12 +151,18 @@ Queries discover the root from the file or current directory. Use `--workspace D
 
 ## Benchmarks
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./benchmarks/assets/readme-overview-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./benchmarks/assets/readme-overview-light.svg">
+  <img alt="Marmennill 0.21.0 benchmark overview across Crystal LSPs and 6 languages" src="./benchmarks/assets/readme-overview-light.svg" width="100%">
+</picture>
+
 The [Crystal LSP comparison](./benchmarks/RESULTS.md) runs five Crystal language servers on four projects using 760 compiler-sampled `v1` probes (`190` per project, seed `20261217`). Latency percentiles include correct responses only; `Steady <200ms %` divides correct replies below 200 ms by all 170 steady requests across all eight tested features. Kemal and crystal-db were opened standalone without an external caller driver.
 
-| Project | Def / Hover | Steady <200ms % | Analysis s | Reopen ms | Steady correct p50 ms | Dirty correct p50 ms | Steady parent / Peak tree MB |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `lavinmq` | 100% / 100% | 96.5% | 14.255 | 330.39 | 17.80 | 39.87 | 416.1 / 1684.9 |
-| `marmennill` | 100% / 100% | 95.3% | 26.775 | 448.39 | 26.01 | 80.39 | 549.5 / 3415.8 |
+| Project | Def / Hover | Steady <200ms % | Analysis s | Reopen ms | Steady p50 ms | Dirty p50 ms | Parent / Peak MB |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lavinmq` | 100% / 100% | 96.5% | 14.255 | 330.39 | 17.80 | 39.87 | 416.1 / 1,684.9 |
+| `marmennill` | 100% / 100% | 95.3% | 26.775 | 448.39 | 26.01 | 80.39 | 549.5 / 3,415.8 |
 | `kemal` *(library)* | 94.3% / 82.9% | 82.4% | 5.773 | 95.04 | 13.86 | 24.43 | 211.3 / 630.4 |
 | `crystal-db` *(library)* | 97.1% / 62.9% | 81.2% | 4.788 | 104.45 | 9.36 | 19.79 | 204.7 / 550.8 |
 

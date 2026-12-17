@@ -14,94 +14,102 @@ Across fresh sessions, Marmennill matched 604/680 steady requests and 74/80 edit
 
 Three tools are outside this comparison. The lint-only companion runs alongside Marmennill and advertises no navigation providers. Larimar is an early Tree-sitter framework prototype. Liger is the unmaintained upstream of Lattice. Lattice fixes Liger's `include_declaration` JSON deserialization error.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/crystal-scorecard-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/crystal-scorecard-light.svg">
+  <img alt="Crystal LSP comparison scorecard and memory scale chart" src="./assets/crystal-scorecard-light.svg" width="100%">
+</picture>
+
+Bold values mark the best result in each column (among completed sessions in the performance tables).
+
 ## lavinmq
 
 | Server | Definition | Type definition | Hover | References | Completion | Rename | Inlay hints | Dirty edits |
-|---|---|---|---|---|---|---|---|---|
-| marmennill | 100% | 100% | 100% | 90% | 100% | 73.3% | 100% | 100% |
-| marmennill (reopen) | 100% | 100% | 100% | 90% | 100% | 73.3% | 100% | 100% |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| marmennill | **100%** | **100%** | **100%** | **90%** | **100%** | **73.3%** | **100%** | **100%** |
+| marmennill (reopen) | **100%** | **100%** | **100%** | **90%** | **100%** | **73.3%** | **100%** | **100%** |
 | crystalline | 91.4% | — | 74.3% | — | 96% | — | — | 65% |
 | crystalino | 31.4% | — | 22.9% | — | 12% | 13.3% | — | 0% |
 | lattice | 45.7% | 0% | 17.1% | 20% | 28% | 26.7% | 0% | 0% |
 | cr-analyzer | 0% | 0% | 0% | 0% | 0% | 0% | — | 0% |
 
-| Server | Analysis s | Reopen ms | Cold <200ms % | Cold correct p50 / p95 ms | Steady <200ms % | Steady correct p50 / p95 ms | Dirty correct p50 / p95 ms | Steady parent / Peak tree MB | Errors | Timeouts | Status |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| marmennill | 14.255 | — | 0% | 845.09 / 1184.94 | 96.5% | 17.80 / 50.59 | 39.87 / 104.00 | 416.1 / 1684.9 | 1 | 0 | complete |
-| marmennill (reopen) | 10.002 | 330.39 | 30% | 247.99 / 397.24 | 96.5% | 17.70 / 48.06 | 38.83 / 100.06 | 425.7 / 1671.4 | 1 | 0 | complete |
-| crystalline | 7.401 | — | 40% | 134.38 / 179.44 | 31.8% | 99.61 / 1044.48 | 291.22 / 1491.55 | 2290.1 / 2290.1 | 0 | 0 | complete |
-| crystalino | 6.994 | — | 35% | 162.75 / 206.54 | 8.2% | 97.54 / 1413.44 | — | — / 2047.5 | 0 | 1 | SIGSEGV at 32/170 steady |
-| lattice | — | — | 0% | 1358.88 / 11373.22 | 19.4% | 2.75 / 509.50 | — | 63.7 / 1117.9 | 1 | 0 | complete |
+| Server | Analysis s | Reopen ms | Cold <200ms % | Cold p50 / p95 ms | Steady <200ms % | Steady p50 / p95 ms | Dirty p50 / p95 ms | Parent / Peak MB | Errors | Timeouts | Status |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| marmennill | 14.255 | — | 0% | 845.09 / 1,184.94 | **96.5%** | 17.80 / 50.59 | 39.87 / 104.00 | 416.1 / 1,684.9 | 1 | 0 | complete |
+| marmennill (reopen) | 10.002 | **330.39** | 30% | 247.99 / 397.24 | **96.5%** | 17.70 / 48.06 | **38.83 / 100.06** | 425.7 / 1,671.4 | 1 | 0 | complete |
+| crystalline | **7.401** | — | **40%** | **134.38 / 179.44** | 31.8% | 99.61 / 1,044.48 | 291.22 / 1,491.55 | 2,290.1 / 2,290.1 | 0 | 0 | complete |
+| crystalino | 6.994 | — | 35% | 162.75 / 206.54 | 8.2% | 97.54 / 1,413.44 | — | — / 2,047.5 | 0 | 1 | SIGSEGV at 32/170 steady |
+| lattice | — | — | 0% | 1,358.88 / 11,373.22 | 19.4% | **2.75 / 509.50** | — | **63.7 / 1,117.9** | 1 | 0 | complete |
 | cr-analyzer | — | — | 0% | — | 0% | — | — | — / 761.8 | 0 | 0 | exit 11 during open |
 
 ## marmennill
 
 | Server | Definition | Type definition | Hover | References | Completion | Rename | Inlay hints | Dirty edits |
-|---|---|---|---|---|---|---|---|---|
-| marmennill | 100% | 100% | 100% | 70% | 100% | 86.7% | 100% | 85% |
-| marmennill (reopen) | 100% | 100% | 100% | 70% | 100% | 86.7% | 100% | 85% |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| marmennill | **100%** | **100%** | **100%** | **70%** | **100%** | **86.7%** | **100%** | **85%** |
+| marmennill (reopen) | **100%** | **100%** | **100%** | **70%** | **100%** | **86.7%** | **100%** | **85%** |
 | crystalline | 97.1% | — | 85.7% | — | 96% | — | — | 80% |
 | crystalino | 60% | — | 62.9% | — | 64% | 40% | — | 0% |
 | lattice | 0% | 0% | 0% | 0% | 0% | 0% | 0% | 0% |
 | cr-analyzer | 0% | 0% | 0% | 0% | 0% | 0% | — | 0% |
 
-| Server | Analysis s | Reopen ms | Cold <200ms % | Cold correct p50 / p95 ms | Steady <200ms % | Steady correct p50 / p95 ms | Dirty correct p50 / p95 ms | Steady parent / Peak tree MB | Errors | Timeouts | Status |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| marmennill | 26.775 | — | 0% | 932.43 / 1353.76 | 95.3% | 26.01 / 69.56 | 80.39 / 249.12 | 549.5 / 3415.8 | 0 | 0 | complete |
-| marmennill (reopen) | 23.206 | 448.39 | 5% | 468.58 / 686.48 | 95.3% | 27.70 / 67.27 | 71.69 / 426.17 | 620.5 / 3526.3 | 0 | 0 | complete |
-| crystalline | 15.523 | — | 5% | 395.54 / 406.67 | 29.4% | 141.95 / 1947.05 | 136.06 / 1217.40 | 4333.2 / 4333.3 | 0 | 0 | complete |
-| crystalino | 16.433 | — | 10% | 382.74 / 391.35 | 24.1% | 110.83 / 1982.64 | — | — / 4615.8 | 0 | 3 | timeout at 74/170 steady, shutdown timeout |
-| lattice | — | — | 0% | 14360.88 / 27388.02 | 0% | — | — | — / 2460.2 | 0 | 8 | timeout at 12/20 cold, shutdown timeout |
+| Server | Analysis s | Reopen ms | Cold <200ms % | Cold p50 / p95 ms | Steady <200ms % | Steady p50 / p95 ms | Dirty p50 / p95 ms | Parent / Peak MB | Errors | Timeouts | Status |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| marmennill | 26.775 | — | 0% | 932.43 / 1,353.76 | **95.3%** | **26.01 / 69.56** | 80.39 / 249.12 | **549.5 / 3,415.8** | 0 | 0 | complete |
+| marmennill (reopen) | 23.206 | **448.39** | **5%** | 468.58 / 686.48 | **95.3%** | 27.70 / 67.27 | **71.69 / 426.17** | 620.5 / 3,526.3 | 0 | 0 | complete |
+| crystalline | **15.523** | — | **5%** | **395.54 / 406.67** | 29.4% | 141.95 / 1,947.05 | 136.06 / 1,217.40 | 4,333.2 / 4,333.3 | 0 | 0 | complete |
+| crystalino | 16.433 | — | 10% | 382.74 / 391.35 | 24.1% | 110.83 / 1,982.64 | — | — / 4,615.8 | 0 | 3 | timeout at 74/170 steady, shutdown timeout |
+| lattice | — | — | 0% | 14,360.88 / 27,388.02 | 0% | — | — | — / 2,460.2 | 0 | 8 | timeout at 12/20 cold, shutdown timeout |
 | cr-analyzer | — | — | 0% | — | 0% | — | — | — / 662.4 | 0 | 0 | SIGSEGV during open |
 
 ## kemal
 
 | Server | Definition | Type definition | Hover | References | Completion | Rename | Inlay hints | Dirty edits |
-|---|---|---|---|---|---|---|---|---|
-| marmennill | 94.3% | 80% | 82.9% | 75% | 84% | 73.3% | 73.3% | 100% |
-| marmennill (reopen) | 94.3% | 80% | 82.9% | 75% | 84% | 73.3% | 73.3% | 100% |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| marmennill | **94.3%** | **80%** | **82.9%** | **75%** | **84%** | **73.3%** | **73.3%** | **100%** |
+| marmennill (reopen) | **94.3%** | **80%** | **82.9%** | **75%** | **84%** | **73.3%** | **73.3%** | **100%** |
 | crystalline | 42.9% | — | 28.6% | — | 24% | — | — | 65% |
 | crystalino | 0% | — | 0% | — | 0% | 0% | — | 0% |
 | lattice | 54.3% | 20% | 22.9% | 35% | 28% | 40% | 6.7% | 15% |
 | cr-analyzer | 51.4% | 36% | 5.7% | 55% | 32% | 46.7% | — | 0% |
 
-| Server | Analysis s | Reopen ms | Cold <200ms % | Cold correct p50 / p95 ms | Steady <200ms % | Steady correct p50 / p95 ms | Dirty correct p50 / p95 ms | Steady parent / Peak tree MB | Errors | Timeouts | Status |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| marmennill | 5.773 | — | 0% | 373.01 / 386.13 | 82.4% | 13.86 / 24.28 | 24.43 / 34.06 | 211.3 / 630.4 | 0 | 0 | complete |
-| marmennill (reopen) | 2.672 | 95.04 | 25% | 270.82 / 386.32 | 82.4% | 14.70 / 25.46 | 23.59 / 38.10 | 205.0 / 621.9 | 0 | 0 | complete |
-| crystalline | — | — | 35% | 15.80 / 24.63 | 18.2% | 0.43 / 8.84 | 52.06 / 202.08 | 299.9 / 300.7 | 0 | 0 | complete |
+| Server | Analysis s | Reopen ms | Cold <200ms % | Cold p50 / p95 ms | Steady <200ms % | Steady p50 / p95 ms | Dirty p50 / p95 ms | Parent / Peak MB | Errors | Timeouts | Status |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| marmennill | 5.773 | — | 0% | 373.01 / 386.13 | **82.4%** | 13.86 / 24.28 | 24.43 / 34.06 | 211.3 / 630.4 | 0 | 0 | complete |
+| marmennill (reopen) | **2.672** | **95.04** | 25% | 270.82 / 386.32 | **82.4%** | 14.70 / 25.46 | 23.59 / 38.10 | 205.0 / 621.9 | 0 | 0 | complete |
+| crystalline | — | — | **35%** | **15.80 / 24.63** | 18.2% | 0.43 / 8.84 | 52.06 / 202.08 | 299.9 / 300.7 | 0 | 0 | complete |
 | crystalino | — | — | 10% | 12.64 / 15.26 | 0% | — | — | — / 132.1 | 0 | 0 | exit 11 at 3/20 cold |
-| lattice | — | — | 5% | 309.87 / 2700.84 | 30% | 0.37 / 35.50 | 17.99 / 21.57 | 22.6 / 335.9 | 0 | 0 | complete |
-| cr-analyzer | — | — | 0% | 483.32 / 485.37 | 28.8% | 0.30 / 320.49 | — | 457.7 / 516.4 | 0 | 0 | complete, shutdown timeout |
+| lattice | — | — | 5% | 309.87 / 2,700.84 | 30% | 0.37 / 35.50 | **17.99 / 21.57** | **22.6 / 335.9** | 0 | 0 | complete |
+| cr-analyzer | — | — | 0% | 483.32 / 485.37 | 28.8% | **0.30 / 320.49** | — | 457.7 / 516.4 | 0 | 0 | complete, shutdown timeout |
 
 ## crystal-db
 
 | Server | Definition | Type definition | Hover | References | Completion | Rename | Inlay hints | Dirty edits |
-|---|---|---|---|---|---|---|---|---|
-| marmennill | 97.1% | 96% | 62.9% | 80% | 100% | 66.7% | 46.7% | 85% |
-| marmennill (reopen) | 97.1% | 96% | 62.9% | 80% | 100% | 66.7% | 46.7% | 85% |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| marmennill | **97.1%** | **96%** | **62.9%** | **80%** | **100%** | **66.7%** | **46.7%** | **85%** |
+| marmennill (reopen) | **97.1%** | **96%** | **62.9%** | **80%** | **100%** | **66.7%** | **46.7%** | **85%** |
 | crystalline | 25.7% | — | 20% | — | 48% | — | — | 35% |
 | crystalino | 28.6% | — | 20% | — | 48% | 46.7% | — | 35% |
 | lattice | 31.4% | 0% | 8.6% | 15% | 56% | 20% | 6.7% | 5% |
 | cr-analyzer | 0% | 0% | 0% | 0% | 0% | 0% | — | 0% |
 
-| Server | Analysis s | Reopen ms | Cold <200ms % | Cold correct p50 / p95 ms | Steady <200ms % | Steady correct p50 / p95 ms | Dirty correct p50 / p95 ms | Steady parent / Peak tree MB | Errors | Timeouts | Status |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| marmennill | 4.788 | — | 0% | 287.89 / 304.45 | 81.2% | 9.36 / 22.09 | 19.79 / 41.84 | 204.7 / 550.8 | 0 | 0 | complete |
-| marmennill (reopen) | — | 104.45 | 45% | 178.27 / 288.71 | 81.2% | 10.22 / 20.82 | 15.09 / 45.67 | 170.7 / 206.4 | 0 | 0 | complete |
-| crystalline | — | — | 20% | 18.20 / 31.24 | 16.5% | 0.48 / 0.90 | 5.08 / 201.97 | 309.7 / 316.9 | 0 | 0 | complete |
-| crystalino | — | — | 20% | 16.54 / 30.25 | 21.2% | 0.51 / 1.15 | 5.42 / 200.85 | 308.2 / 308.9 | 0 | 0 | complete |
-| lattice | — | — | 5% | 331.74 / 428.93 | 17.6% | 0.78 / 375.32 | 24.84 / 24.84 | 27.7 / 258.7 | 0 | 0 | complete |
+| Server | Analysis s | Reopen ms | Cold <200ms % | Cold p50 / p95 ms | Steady <200ms % | Steady p50 / p95 ms | Dirty p50 / p95 ms | Parent / Peak MB | Errors | Timeouts | Status |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| marmennill | **4.788** | — | 0% | 287.89 / 304.45 | **81.2%** | 9.36 / 22.09 | 19.79 / 41.84 | 204.7 / 550.8 | 0 | 0 | complete |
+| marmennill (reopen) | — | **104.45** | **45%** | 178.27 / 288.71 | **81.2%** | 10.22 / 20.82 | 15.09 / 45.67 | 170.7 / 206.4 | 0 | 0 | complete |
+| crystalline | — | — | 20% | 18.20 / 31.24 | 16.5% | **0.48 / 0.90** | **5.08 / 201.97** | 309.7 / 316.9 | 0 | 0 | complete |
+| crystalino | — | — | 20% | **16.54 / 30.25** | 21.2% | 0.51 / 1.15 | 5.42 / 200.85 | 308.2 / 308.9 | 0 | 0 | complete |
+| lattice | — | — | 5% | 331.74 / 428.93 | 17.6% | 0.78 / 375.32 | 24.84 / 24.84 | **27.7 / 258.7** | 0 | 0 | complete |
 | cr-analyzer | — | — | 0% | — | 0% | — | — | — / 434.3 | 0 | 0 | SIGSEGV at 0/20 cold |
 
 ## One-shot CLI
 
 | Project | Cursor | Snapshot | `marmennill query hover` ms | `crystal tool context` ms | Context / hover |
-|---|---|---|---|---|---|
-| lavinmq | `src/lavinmq/amqp/exchange/topic.cr:130:38` | WarmStale | 335.58 | 4706.34 | 14.02× |
-| marmennill | `src/marmennill/lightweight/summary.cr:310:10` | WarmStale | 427.78 | 11598.83 | 27.11× |
-| kemal | `src/kemal/param_parser.cr:27:22` | WarmStale | 132.0 | 1175.36 | 8.90× |
-| crystal-db | `src/db/pool.cr:22:64` | ExactHit | 130.75 | 976.32 | 7.47× |
+| :--- | :--- | :--- | ---: | ---: | ---: |
+| lavinmq | `src/lavinmq/amqp/exchange/topic.cr:130:38` | WarmStale | **335.58** | 4,706.34 | 14.02× |
+| marmennill | `src/marmennill/lightweight/summary.cr:310:10` | WarmStale | **427.78** | 11,598.83 | 27.11× |
+| kemal | `src/kemal/param_parser.cr:27:22` | WarmStale | **132.00** | 1,175.36 | 8.90× |
+| crystal-db | `src/db/pool.cr:22:64` | ExactHit | **130.75** | 976.32 | 7.47× |
 
 Each pair uses the same parameter position in separate processes. Cache preparation and validation are outside the timed interval. The ratio divides context wall time by hover wall time. Context lists variables in scope and hover describes one token.
 

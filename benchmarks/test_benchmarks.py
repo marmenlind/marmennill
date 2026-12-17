@@ -331,17 +331,19 @@ class ReportTest(unittest.TestCase):
         self.assertIn("compiled_snapshot", cli["hover_source"])
 
     def test_all_published_cells_in_order(self):
-        published = (HERE / "RESULTS.md").read_text()
+        published = (HERE / "RESULTS.md").read_text(encoding="utf-8")
         generated = markdown(self.report)
         self.assertIn(generated.strip(), published)
         rows = [line.strip("|").split(" | ") for line in published.splitlines() if line.startswith("|")]
-        rows = [[cell.strip() for cell in row] for row in rows]
+        rows = [[cell.strip().removeprefix("**").removesuffix("**") for cell in row] for row in rows]
         self.assertEqual(len(rows), 4 * 2 * (6 + 2) + 6)
 
         def percent(n, total):
             return f"{100 * n / total:.1f}".removesuffix(".0") + "%"
 
         for i, sessions in enumerate(self.report["projects"].values()):
+            self.assertEqual(rows[16*i + 1], [":---", *(["---:"] * len(FEATURES))])
+            self.assertEqual(rows[16*i + 9], [":---", *(["---:"] * 10), ":---"])
             for j, r in enumerate(sessions):
                 accuracy = r["accuracy"]
                 cells = [r["label"]]
@@ -352,19 +354,23 @@ class ReportTest(unittest.TestCase):
                         cells.append("—")
                 self.assertEqual(rows[16*i + 2 + j], cells)
 
-                cells = [r["label"], str(r.get("analysis_s", "—")), str(r.get("reopen_ms", "—"))]
+                ana = f'{r["analysis_s"]:,.3f}' if r.get("analysis_s") is not None else "—"
+                reopen = f'{r["reopen_ms"]:,.2f}' if r.get("reopen_ms") is not None else "—"
+                cells = [r["label"], ana, reopen]
                 for phase in ("cold", "steady", "dirty"):
                     q = r["latency_ms"][phase]
                     if phase != "dirty":
                         cells.append(percent(q["under_200"], q["total"]))
-                    cells.append("—" if q["p50"] is None else f'{q["p50"]:.2f} / {q["p95"]:.2f}')
-                cells.append(f'{r.get("parent_mb") or "—"} / {r["peak_tree_mb"]}')
+                    cells.append("—" if q["p50"] is None else f'{q["p50"]:,.2f} / {q["p95"]:,.2f}')
+                parent_s = f'{r["parent_mb"]:,.1f}' if r.get("parent_mb") else "—"
+                cells.append(f'{parent_s} / {r["peak_tree_mb"]:,.1f}')
                 cells.extend([str(r["errors"]), str(r["timeouts"])])
                 status = r.get("failure", "complete")
                 cells.append(status + (", shutdown timeout" if r.get("shutdown_timeout") else ""))
                 self.assertEqual(rows[16*i + 10 + j], cells)
 
         self.assertEqual(tuple(self.report["cli"]), PROJECTS)
+        self.assertEqual(rows[-5], [":---", ":---", ":---", "---:", "---:", "---:"])
         for project, cells in zip(PROJECTS, rows[-4:]):
             cli = self.report["cli"][project]
             self.assertTrue(cli["has_hover"])
@@ -372,5 +378,20 @@ class ReportTest(unittest.TestCase):
             self.assertGreater(cli["hover_ms"], 0)
             self.assertGreater(cli["context_ms"], 0)
             self.assertEqual(cells, [project, f'`{cli["cursor"]}`', cli["cache"] or "unavailable",
-                                     str(cli["hover_ms"]), str(cli["context_ms"]),
-                                     f'{cli["context_ms"] / cli["hover_ms"]:.2f}×'])
+                                     f'{cli["hover_ms"]:,.2f}', f'{cli["context_ms"]:,.2f}',
+                                     f'{cli["context_ms"] / cli["hover_ms"]:,.2f}×'])
+
+    def test_svg_charts(self):
+        import xml.etree.ElementTree as ET
+        import charts
+
+        generated = charts.build_all(self.report)
+        self.assertEqual(len(generated), 6)
+        for name, content in generated.items():
+            path = HERE / "assets" / name
+            self.assertTrue(path.is_file(), f"Missing SVG asset: {path}")
+            self.assertEqual(path.read_text(encoding="utf-8"), content)
+            for forbidden in ("<style", "<foreignObject", "<script"):
+                self.assertNotIn(forbidden, content)
+            root = ET.fromstring(content)
+            self.assertTrue(root.tag.endswith("svg"))

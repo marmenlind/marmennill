@@ -16,6 +16,7 @@ benchmarks/setup_corpora.sh
 python3 benchmarks/sample_probes.py --check
 python3 benchmarks/verify_probes.py
 python3 benchmarks/run_benchmarks.py --context
+python3 benchmarks/charts.py
 python3 -m unittest discover -s benchmarks
 ```
 
