@@ -1,11 +1,15 @@
-"""Small protocol fixtures. No project downloads or server binaries needed."""
+"""Offline checks for the protocol, frozen workload and published comparison."""
+import hashlib
 import json
+import math
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest.mock import Mock, patch
 
-from probe import HERE, edited, matches, position
-from run_benchmarks import markdown, percentile
+from probe import HERE, coordinate, edited, matches, params, position
+from run_benchmarks import FEATURES, SERVERS, markdown, measure, percentile, response, schedule, score, summarize
+from sample_probes import PROJECTS, fixture
 
 
 class ProbeTest(unittest.TestCase):
@@ -17,68 +21,265 @@ class ProbeTest(unittest.TestCase):
         source = '  "🦦" + lock + lock\n'
         with self.assertRaises(ValueError):
             position(source, 1, "lock")
-        self.assertEqual(position(source, 1, "lock", 1), {"line": 0, "character": 9})
-        self.assertEqual(position(source, 1, "lock", 2), {"line": 0, "character": 16})
+        for i, col in enumerate((9, 16), 1):
+            pos = {"line": 0, "character": col}
+            self.assertEqual(position(source, 1, "lock", i), pos)
+            self.assertEqual(coordinate(source, 1, col, "lock"), pos)
         self.assertEqual(edited(source, {"before": 1, "text": "a = 1\nb = a"}), "  a = 1\n  b = a\n" + source)
 
-    def test_target_link(self):
-        probe = {"method": "definition", "expect": "some file.cr:4"}
+    def test_target_link_and_portable_targets(self):
+        probe = {"method": "definition", "expect": ["lib/x.cr:5", "@crystal/some file.cr:4"]}
         link = {"targetUri": self.uri, "targetSelectionRange": {"start": {"line": 3}}}
-        self.assertTrue(matches(self.root, probe, [link]))
-        link["targetUri"] = (self.root / "other.cr").as_uri()
-        self.assertFalse(matches(self.root, probe, [link]))
+        with patch("probe.stdlib", return_value=self.root):
+            self.assertTrue(matches(self.root, probe, [link]))
+            link["targetUri"] = (self.root / "lib/x.cr").as_uri()
+            self.assertFalse(matches(self.root, probe, [link]))
+            link["targetSelectionRange"]["start"]["line"] = 4
+            self.assertTrue(matches(self.root, probe, [link]))
 
     def test_exact_type_and_completion(self):
         probe = {"method": "hover", "symbol": "conn", "expect": "DB::Connection"}
         for label, ok in [("conn : DB::Connection+", True), ("DB::Connection", True),
+                          ("DB::Session#conn() : DB::Connection", True), ("other : DB::Connection", False),
                           ("conn : DB::Connection | Nil", False), ("conn : DB::ConnectionBuilder", False)]:
             reply = {"contents": {"kind": "markdown", "value": f"```crystal\n{label}\n```"}}
-            self.assertEqual(matches(self.root, probe, reply), ok)
+            self.assertEqual(matches(self.root, probe, reply), ok, label)
         probe = {"method": "completion", "symbol": "run"}
         self.assertTrue(matches(self.root, probe, {"items": [{"label": "run(x)"}]}))
         self.assertFalse(matches(self.root, probe, [{"label": "runner"}]))
+        for result in (None, []):
+            self.assertEqual(response(self.root, probe, {"result": result}), "empty")
+        self.assertEqual(response(self.root, probe, {"error": {"code": -1}}), "error")
 
-    def test_rename_checks_all_ranges_and_new_text(self):
-        sites = [{"line": n, "character": 4} for n in (1, 2)]
-        probe = {"method": "rename", "file": "some file.cr", "symbol": "db", "sites": sites}
-        edits = [{"range": {"start": s, "end": dict(s, character=6)}, "newText": "renamed_db"} for s in sites]
-        reply = {"documentChanges": [{"textDocument": {"uri": self.uri}, "edits": edits}]}
+    def test_inlay_label_and_position(self):
+        probe = dict(method="inlayHint", symbol="db", pos=dict(line=1, character=3), expect="(DB | Nil)")
+        hint = dict(position=dict(line=1, character=5), label=[{"value": ": "}, {"value": "DB?"}])
+        self.assertTrue(matches(self.root, probe, [hint]))
+        hint["position"]["character"] -= 1
+        self.assertFalse(matches(self.root, probe, [hint]))
+
+    def test_exact_project_ranges(self):
+        a, b = self.root / "src/a.cr", self.root / "src/b.cr"
+        span = {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 6}}
+        probe = dict(method="references", file="src/a.cr", symbol="Db", column=5, pos=span["start"],
+                     sites=[(a, 1, 4), (b, 1, 4)])
+        refs = [{"uri": f.as_uri(), "range": span} for f in (b, a, self.root / "spec/x.cr")]
+        self.assertTrue(matches(self.root, probe, refs))
+        self.assertFalse(matches(self.root, probe, refs[:1]))
+        self.assertFalse(matches(self.root, probe, refs + refs[:1]))
+        probe["method"] = "rename"
+        self.assertEqual(params(self.root, probe)["newName"], "RenamedDb")
+        edit = {"range": span, "newText": "RenamedDb"}
+        reply = {"changes": {a.as_uri(): [edit]},
+                 "documentChanges": [{"textDocument": {"uri": b.as_uri()}, "edits": [edit.copy()]}]}
         self.assertTrue(matches(self.root, probe, reply))
-        edits[0]["newText"] = "other"
+        edit["newText"] = "other"
         self.assertFalse(matches(self.root, probe, reply))
-        edits.pop(0)
+        edit["newText"] = "RenamedDb"
+        reply["documentChanges"].clear()
         self.assertFalse(matches(self.root, probe, reply))
+
+    def test_correct_only_and_strict_threshold(self):
+        rows = [dict(status="hit", ms=v) for v in [199.999, 200, 8000]]
+        rows += [dict(status=s, ms=.001) for s in ("wrong", "error", "empty")]
+        rows += [dict(status=s) for s in ("unattempted", "timeout", "unsupported")]
+        self.assertEqual(summarize(rows), dict(total=9, hits=3, under_200=1, p50=200, p95=8000))
+        self.assertIsNone(summarize(rows[3:])["p50"])
+        self.assertEqual(percentile(range(1, 21), .95), 19)
+
+    def test_pipelined_opening_and_timeout_limit(self):
+        probes = [dict(method="hover", pos={"line": i, "character": 0}, file="src/a.cr",
+                       symbol="db", expect="DB") for i in range(4)]
+        reply = {"result": {"contents": "DB"}}
+        client = Mock(started=0, end=1)
+        client.initialize.return_value = {"hoverProvider": True}
+        client.submit.side_effect = [(i, 1) for i in range(4)]
+        client.receive.side_effect = [(1.1, dict(reply, id=i)) for i in (3, 1, 2)] + [(9, dict(reply, id=0))]
+        client.request.side_effect = TimeoutError
+        stats = dict(samples=schedule(probes), server="test", timeouts=0)
+        args = Mock(startup_timeout=30, timeout=15, verbose=False)
+        with self.assertRaises(TimeoutError):
+            measure(client, self.root, probes, {"src/a.cr": "db"}, stats, args)
+        self.assertEqual([r["ms"] for r in stats["samples"]["cold"]], [8000, 100, 100, 100])
+        self.assertEqual([r["status"] for r in stats["samples"]["steady"]],
+                         ["timeout", "timeout", "timeout", "unattempted"])
+        self.assertEqual(stats["timeouts"], 3)
+        score(stats, probes)
+        self.assertEqual(stats["latency_ms"]["cold"]["under_200"], 3)
+        self.assertIsNone(stats["latency_ms"]["steady"]["p95"])
+
+    def test_dirty_change_and_revert(self):
+        p = dict(method="hover", pos={"line": 0, "character": 0}, file="src/a.cr",
+                 symbol="db", expect="DB", edit={"before": 1, "text": "db = conn"})
+        client = Mock(end=1)
+        client.proc.poll.return_value = None
+        client.initialize.return_value = {"hoverProvider": True}
+        client.request.return_value = ({"result": {"contents": "DB"}}, 10.5, 1.5)
+        stats = dict(samples=schedule([p]), server="test", timeouts=0)
+        with patch("run_benchmarks.clock", return_value=10):
+            measure(client, self.root, [p], {"src/a.cr": "db"}, stats, Mock(startup_timeout=30, timeout=15))
+        self.assertEqual(stats["samples"]["dirty"], [dict(id=1, ms=500, status="hit")])
+        changes = [c.kwargs["params"] for c in client.send.call_args_list
+                   if c.kwargs["method"] == "textDocument/didChange"]
+        self.assertEqual([x["contentChanges"][0]["text"] for x in changes], ["db = conn\ndb", "db"])
+        self.assertEqual([x["textDocument"]["version"] for x in changes], [2, 3])
+
+    def test_partial_session_denominator(self):
+        probes = [{"method": "hover"}] * 35
+        samples = schedule(probes, cold=False)
+        self.assertEqual(samples["cold"], [])
+        samples["steady"][0].update(status="hit", ms=5)
+        samples["steady"][1].update(status="interrupted")
+        stats = {"samples": samples}
+        score(stats, probes)
+        self.assertEqual(stats["accuracy"]["hover"], dict(hits=1, total=35))
+        self.assertEqual(stats["latency_ms"]["steady"]["under_200"], 1)
 
 
 class ReportTest(unittest.TestCase):
-    def setUp(self):
-        self.reports = [json.loads((HERE / "results" / name).read_text())
-                        for name in ("0.21.0.json", "crystalino-lavinmq.json")]
+    @classmethod
+    def setUpClass(cls):
+        cls.report = json.loads((HERE / "results/0.21.0.json").read_text())
 
-    def test_scored_probes(self):
-        for project, sessions in self.reports[0]["projects"].items():
-            fixture = HERE / "probes" / (project.replace("-", "_") + ".json")
-            probes = json.loads(fixture.read_text())
-            features = ["dirty" if "edit" in p else p["method"] for p in probes]
-            for session in sessions + self.reports[1]["projects"].get(project, []):
-                if session.get("failure"):
-                    continue
-                totals = Counter(f for f, p in zip(features, probes) if p["method"] in session["providers"])
-                misses = Counter(features[i - 1] for i in session["misses"])
-                self.assertEqual(session["accuracy"], {
-                    f: {"total": n, "hits": n - misses[f]} for f, n in totals.items()
-                })
+    def test_inputs(self):
+        r = self.report
+        self.assertEqual(r["seed"], 20261217)
+        self.assertEqual(tuple(r["projects"]), ("lavinmq", "marmennill", "kemal", "crystal-db"))
+        self.assertEqual(tuple(r["sha256"]), ("marmennill", "crystalline", "crystalino", "lattice", "cr-analyzer"))
+        self.assertEqual(tuple(r["sha256"]), SERVERS)
+        self.assertEqual(set(r["fixture_sha256"]), {"db_example.cr", "kemal_example.cr", "kemal.lock"})
+        for file, sha in r["fixture_sha256"].items():
+            self.assertEqual(hashlib.sha256((HERE / file).read_bytes()).hexdigest(), sha)
+        for project in PROJECTS:
+            data = fixture(project).read_bytes()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), r["probe_sha256"][project])
+            self.assertRegex(r["src_sha256"][project], r"^[0-9a-f]{64}$")
+            probes = json.loads(data)
+            self.assertEqual(len(probes), 190)
+            self.assertEqual(Counter("dirty" if "edit" in p else p["method"] for p in probes),
+                             dict(definition=35, typeDefinition=25, hover=35, references=20,
+                                  completion=25, rename=15, inlayHint=15, dirty=20))
+            for method, groups in {
+                    "definition": dict(cross=10, path=8, external=7, dispatch=5, shorthand=5),
+                    "references": dict(project=10, local=10), "rename": dict(project=8, local=7),
+                    "dirty": dict(insert=14, shift=6)}.items():
+                self.assertEqual(Counter(p["group"] for p in probes if
+                                         ("dirty" if "edit" in p else p["method"]) == method), groups)
+            for p in probes:
+                self.assertRegex(p["file"], r"^src/.+\.cr$")
+                if p["method"] in ("references", "rename"):
+                    sites = p["expect"]
+                    self.assertIn([p["file"], p["line"], p["column"]], sites)
+                    self.assertGreaterEqual(len(sites), 2)
+                    self.assertEqual(len({s[0] for s in sites}) > 1, p["group"] == "project")
+                    self.assertEqual(len(sites), len(set(map(tuple, sites))))
+                if p["method"] in ("definition", "typeDefinition"):
+                    for target in p["expect"]:
+                        if target.startswith("spec/"):
+                            self.assertEqual((project, p["method"], p["group"]), ("crystal-db", "definition", "dispatch"))
+                            self.assertRegex(target, r"^spec/dummy_driver\.cr:\d+$")
+                            self.assertTrue(any(x.startswith("src/") for x in p["expect"]))
+                        elif p["method"] == "typeDefinition":
+                            self.assertRegex(target, r"^(src|lib)/.+:\d+$")
+                        else:
+                            self.assertRegex(target, r"^(src|lib|@crystal)/.+:\d+$")
 
-    def test_published_results(self):
+    def test_every_session(self):
+        for project, sessions in self.report["projects"].items():
+            probes = json.loads(fixture(project).read_text())
+            self.assertEqual([r["label"] for r in sessions], [SERVERS[0], "marmennill (reopen)", *SERVERS[1:]])
+            steady = [i for i, p in enumerate(probes, 1) if "edit" not in p]
+            dirty = [i for i, p in enumerate(probes, 1) if "edit" in p]
+            cold = [i for m in ("definition", "hover") for i in [j for j in steady if probes[j-1]["method"] == m][:10]]
+            for r in sessions:
+                with self.subTest(project=project, server=r["label"]):
+                    self.assertGreater(r["rss_samples"], 0)
+                    self.assertGreaterEqual(r["peak_tree_mb"], r.get("parent_mb") or 0)
+                    if r["exit_code"] == -11:
+                        self.assertIn("SIGSEGV", r["failure"])
+                    samples = r["samples"]
+                    errors = 0
+                    for phase, ids in dict(cold=cold, steady=steady, dirty=dirty).items():
+                        rows = samples[phase]
+                        self.assertEqual([row["id"] for row in rows], ids)
+                        errors += sum(row["status"] == "error" for row in rows)
+                        correct = sorted(row["ms"] for row in rows if row["status"] == "hit")
+                        def quantile(q):
+                            return round(correct[math.ceil(q * len(correct)) - 1], 2) if correct else None
+                        self.assertEqual(r["latency_ms"][phase], dict(
+                            total=len(ids), hits=len(correct), under_200=sum(t < 200 for t in correct),
+                            p50=quantile(.5), p95=quantile(.95)))
+                        for row in rows:
+                            self.assertEqual(row["status"] == "unsupported",
+                                             probes[row["id"]-1]["method"] not in r["providers"])
+                            if row["status"] in ("unattempted", "interrupted"):
+                                self.assertIn("failure", r)
+                    self.assertEqual(errors, r["errors"])
+                    accuracy = {}
+                    for feature in FEATURES:
+                        rows = [row for row in samples["steady"] if probes[row["id"]-1]["method"] == feature]
+                        if feature == "dirty":
+                            rows = samples["dirty"]
+                        if any(row["status"] != "unsupported" for row in rows):
+                            accuracy[feature] = dict(total=len(rows), hits=sum(r["status"] == "hit" for r in rows))
+                    self.assertEqual(r["accuracy"], accuracy)
+
+    def test_separate_retry(self):
+        retry = json.loads((HERE / "results/crystalino-kemal.json").read_text())
+        self.assertFalse(retry["cold"])
+        for key in ("probe_sha256", "src_sha256"):
+            self.assertEqual(retry[key], {"kemal": self.report[key]["kemal"]})
+        self.assertEqual(retry["fixture_sha256"], self.report["fixture_sha256"])
+        self.assertEqual(retry["sha256"], {"crystalino": self.report["sha256"]["crystalino"]})
+        session, = retry["projects"]["kemal"]
+        self.assertEqual(session["exit_code"], -11)
+        self.assertEqual(session["samples"]["cold"], [])
+        self.assertEqual(len(session["samples"]["steady"]), 170)
+        self.assertEqual(sum("ms" in row for row in session["samples"]["steady"]), 5)
+        for phase, rows in session["samples"].items():
+            self.assertEqual(summarize(rows), session["latency_ms"][phase])
+
+    def test_all_published_cells_in_order(self):
         published = (HERE / "RESULTS.md").read_text()
-        for report in self.reports:
-            for row in markdown(report).splitlines():
-                if row.startswith("|"):
-                    self.assertIn(row, published)
-            for sessions in report["projects"].values():
-                for session in sessions:
-                    for phase, samples in session["samples"].items():
-                        summary = session["latency_ms"][phase]
-                        self.assertEqual(summary["n"], len(samples))
-                        self.assertEqual(summary["p50"], percentile(samples, .50))
-                        self.assertEqual(summary["p95"], percentile(samples, .95))
+        generated = markdown(self.report)
+        self.assertIn(generated.strip(), published)
+        rows = [line.strip("|").split(" | ") for line in published.splitlines() if line.startswith("|")]
+        rows = [[cell.strip() for cell in row] for row in rows]
+        self.assertEqual(len(rows), 4 * 2 * (6 + 2) + 6)
+
+        def percent(n, total):
+            return f"{100 * n / total:.1f}".removesuffix(".0") + "%"
+
+        for i, sessions in enumerate(self.report["projects"].values()):
+            for j, r in enumerate(sessions):
+                accuracy = r["accuracy"]
+                cells = [r["label"]]
+                for feature in FEATURES:
+                    if feature in accuracy:
+                        cells.append(percent(accuracy[feature]["hits"], accuracy[feature]["total"]))
+                    else:
+                        cells.append("—")
+                self.assertEqual(rows[16*i + 2 + j], cells)
+
+                cells = [r["label"], str(r.get("analysis_s", "—")), str(r.get("reopen_ms", "—"))]
+                for phase in ("cold", "steady", "dirty"):
+                    q = r["latency_ms"][phase]
+                    if phase != "dirty":
+                        cells.append(percent(q["under_200"], q["total"]))
+                    cells.append("—" if q["p50"] is None else f'{q["p50"]:.2f} / {q["p95"]:.2f}')
+                cells.append(f'{r.get("parent_mb") or "—"} / {r["peak_tree_mb"]}')
+                cells.extend([str(r["errors"]), str(r["timeouts"])])
+                status = r.get("failure", "complete")
+                cells.append(status + (", shutdown timeout" if r.get("shutdown_timeout") else ""))
+                self.assertEqual(rows[16*i + 10 + j], cells)
+
+        self.assertEqual(tuple(self.report["cli"]), PROJECTS)
+        for project, cells in zip(PROJECTS, rows[-4:]):
+            cli = self.report["cli"][project]
+            self.assertTrue(cli["has_hover"])
+            self.assertTrue(cli["hover_source"].startswith("[source: "))
+            self.assertGreater(cli["hover_ms"], 0)
+            self.assertGreater(cli["context_ms"], 0)
+            self.assertEqual(cells, [project, f'`{cli["cursor"]}`', cli["cache"] or "unavailable",
+                                     str(cli["hover_ms"]), str(cli["context_ms"]),
+                                     f'{cli["context_ms"] / cli["hover_ms"]:.2f}×'])

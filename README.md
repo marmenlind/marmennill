@@ -4,7 +4,7 @@
 
 **Crystal compiler navigation for your editor, terminal and coding agent.** Jump from a call to its implementation, inspect inferred types, find references and preview renames. The same binary speaks LSP and MCP.
 
-Marmennill runs the compiler in a disposable `--analyze` process. The editor keeps a compact snapshot when that process exits. During edits it reuses verified sites, infers new locals from compiler-provided method inputs and tolerates incomplete syntax. On the [LavinMQ benchmark](./benchmarks/RESULTS.md), a new server restored its disk snapshot in **164 ms** while full checks continued in the background.
+Marmennill runs the compiler in a disposable `--analyze` process. The editor keeps a compact snapshot when that process exits. During edits it reuses verified sites, infers new locals from compiler-provided method inputs and tolerates incomplete syntax. The [Crystal LSP benchmark](./benchmarks/RESULTS.md) measures snapshot restore time and navigation during startup.
 
 ## 1-minute install
 
@@ -133,7 +133,7 @@ Read the source and freshness headers where present. They distinguish compiler r
 
 ### One-shot queries for shells and CI
 
-From the [benchmarked LavinMQ checkout](./benchmarks/README.md), try these commands. The first warms the cache. A subsequent one-shot hover took 259 ms on LavinMQ and 116 ms on crystal-db in the published run.
+From the [benchmarked LavinMQ checkout](./benchmarks/README.md), try these commands. The first warms the cache. See [one-shot timings](./benchmarks/RESULTS.md#one-shot-cli) for cached hover and Crystal tool context.
 
 ```sh
 marmennill query status --wait --timeout-ms 60000
@@ -151,16 +151,11 @@ Queries discover the root from the file or current directory. Use `--workspace D
 
 ## Benchmarks
 
-One Linux run with Crystal 1.22.3. Latencies below are cold-session medians after analysis. Dirty edits include sending the unsaved change and receiving the hover.
+The [Crystal LSP comparison](./benchmarks/RESULTS.md) runs five servers on LavinMQ, Marmennill, Kemal and crystal-db. It uses 190 compiler-verified tasks per project, including cross-file references, rename previews and 20 unsaved edits. Each session repeats 20 navigation requests at startup. Latency percentiles cover correct answers only. The report also shows the fraction of all scheduled requests answered correctly in under 200 ms and peak RSS across the process tree.
 
-| Project | Exact matches | Cold analysis | Reopen readiness | Steady p50 | Dirty p50 | Parent / Worker peak RAM |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| LavinMQ | 55/56 | 13.37 s | 164 ms | 16.39 ms | 34.33 ms | 370 MB / 1,407 MB |
-| crystal-db | 53/55 | 4.35 s | 89 ms | 8.90 ms | 12.38 ms | 222 MB / 369 MB |
+See the [sampling and reproduction guide](./benchmarks/README.md) and [snapshot architecture](./docs/ARCHITECTURE.md).
 
 In a separate [cross-language run](./benchmarks/CROSS_LANGUAGE.md), Marmennill, gopls, rust-analyzer, typescript-language-server and Pyright matched 30/30 probes each. ZLS matched 25/30. All five comparison servers had lower steady median latency on their respective projects. The report covers startup, unsaved edits, diagnostics and memory across the full process tree.
-
-In the Crystal-only run, LavinMQ's cached state was provisional during a background refresh. crystal-db reopened without a new compile. See the [eight-server comparison](./benchmarks/RESULTS.md), [reproduction steps](./benchmarks/README.md) and [architecture](./docs/ARCHITECTURE.md).
 
 ## Troubleshooting
 

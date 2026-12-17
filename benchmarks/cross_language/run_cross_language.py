@@ -19,7 +19,7 @@ from pathlib import Path
 
 from workload import CORPORA, FEATURES, HERE, NODE, PROJECTS, STEADY, TOOLS, correct, inventory, load
 from report import markdown
-from lsp import clock
+from lsp import clock, members, processes
 from run_benchmarks import percentile
 
 COMMANDS = {
@@ -79,35 +79,6 @@ def environment(cache):
                MARMENNILL_SNAPSHOT_CACHE="1", MARMENNILL_SNAPSHOT_CACHE_DIR=str(cache / "snapshot"),
                CRYSTAL_CACHE_DIR=str(cache / "crystal"), npm_config_offline="true")
     return env
-
-
-def members(pid, processes):
-    """Include process-group and session members plus descendants that changed groups."""
-    found = {pid}
-    found.update(p for p, (_, group, session, *_) in processes.items() if pid in (group, session))
-    while True:
-        new = {p for p, (parent, *_) in processes.items() if parent in found}
-        if new <= found:
-            return found & processes.keys()
-        found.update(new)
-
-
-def processes():
-    table = {}
-    for entry in os.scandir("/proc"):
-        if not entry.name.isdigit():
-            continue
-        try:
-            with open(entry.path + "/stat", "rb") as f:
-                comm, data = f.read().rsplit(b")", 1)
-            fields = data.split()
-            # ppid, process group, session, resident pages and process name
-            table[int(entry.name)] = (*map(int, fields[1:4]), int(fields[21]),
-                                      comm.split(b"(", 1)[1].decode(errors="replace"),
-                                      int(fields[11]) + int(fields[12]))
-        except OSError:
-            continue
-    return table
 
 
 def memory(samples):

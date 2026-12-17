@@ -1,69 +1,91 @@
 #!/usr/bin/env python3
-"""Check the source fixtures using the stock compiler, without running a server."""
+"""Replay the draw and check each answer against the stock Crystal compiler.
+
+References and renames require the exact set of typed src/ occurrences, including
+the declaration. Repeated instantiations of one token count as one occurrence.
+"""
+import argparse
 import json
-import shutil
-import subprocess
 import tempfile
-from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from probe import HERE, edited, load
+from probe import edited
+from sample_probes import (CORPORA, PROJECTS, Facts, anchors, compiler, entrypoint,
+                           extract, fixture, sample, workspace)
 
 
-def verify(binary, root, main, probes):
-    cmd = [binary, main, *sorted({p["file"] for p in probes})]
-    result = subprocess.run(cmd, check=True, cwd=root, stdout=subprocess.PIPE, text=True)
-    facts = defaultdict(list)
-    local_sites = defaultdict(set)
-    for line in result.stdout.splitlines():
-        fact = json.loads(line)
-        key = (Path(fact["file"]).relative_to(root).as_posix(), fact["line"], fact["column"])
-        facts[key].append(fact)
-        if fact["variable"] and fact["method"] and fact["type"]:
-            local_sites[key[0], fact["method"], fact["variable"]].add(key[1:])
-    for p in probes:
-        # All anchors have ASCII prefixes in these two revisions.
-        key = p["file"], p["line"], p["pos"]["character"] + 1
-        rows = facts[key]
-        method = p["method"]
-        if method in ("typeDefinition", "definition"):
-            field = "declarations" if method == "typeDefinition" else "definitions"
-            targets = {f"{file}:{line}" for row in rows for file, line in row[field] or []}
-            ok = str(root / p["expect"]) in targets
-        elif method == "completion":
-            ok = any(row["definitions"] for row in rows)
-        elif method in ("references", "rename"):
-            # The selected locals have unique names within their method.
-            expected = {(pos["line"] + 1, pos["character"] + 1) for pos in p["sites"]}
-            ok = any(row["variable"] == p["symbol"] and
-                     local_sites[p["file"], row["method"], p["symbol"]] == expected for row in rows)
-        else:
-            ok = any(row["type"] == p["expect"] for row in rows)
-        if not ok:
-            raise ValueError(f"Compiler disagrees at {key}: {p}, got {rows}")
+def verify(facts, p):
+    at = p["file"], p["line"], p["column"]
+    kind, name, scope = facts.tokens[at]
+    method = p["method"]
+    if name != p["symbol"]:
+        raise ValueError(f"Different token at {at}: {name}")
+    if method == "definition":
+        expected = anchors(facts.defs[at])
+    elif method == "typeDefinition":
+        expected = anchors(facts.decls[at])
+    elif method == "completion":
+        if kind != "call" or not facts.defs[at] or not facts.line(at)[:at[2]-1].endswith("."):
+            raise ValueError(f"Unresolved dot call at {at}")
+        expected = name
+    elif method in ("references", "rename"):
+        expected = list(map(list, sorted(facts.local[scope, name])))
+    else:
+        if method == "inlayHint" and not (at in facts.assignments and facts.binding(at, name)):
+            raise ValueError(f"Missing call assignment at {at}")
+        expected = facts.concrete(at)
+    if not expected or expected != p["expect"]:
+        raise ValueError(f"Compiler disagrees at {at}: {p}, got {expected}")
+
+
+def verify_project(binary, project, jobs):
+    probes = json.loads(fixture(project).read_text())
+    with tempfile.TemporaryDirectory() as temp:
+        root = workspace(CORPORA / project, Path(temp) / project)
+        main = entrypoint(root, project)
+        facts = Facts(root, extract(binary, root, main))
+        if sample(facts) != probes:
+            raise ValueError(f"{project}: fixtures differ from seeded compiler sample")
+        for p in probes:
+            if "edit" in p:
+                continue
+            if p["group"] == "project":
+                at = p["file"], p["line"], p["column"]
+                sites = facts.project[at, p["symbol"]]
+                if sorted(sites) != list(map(tuple, p["expect"])) or len({s[0] for s in sites}) < 2:
+                    raise ValueError(f"Incomplete project set at {at}")
+            else:
+                verify(facts, p)
+        del facts
+
+        def check_edit(p):
+            with tempfile.TemporaryDirectory() as where:
+                copy = workspace(root, Path(where) / project)
+                file = copy / p["file"]
+                file.write_text(edited(file.read_text(), p["edit"]))
+                # Compile the entire edited program. Retain only the queried line.
+                rows = (r for r in extract(binary, copy, main)
+                        if r["at"] and r["at"][:2] == [p["file"], p["line"]])
+                verify(Facts(copy, rows), p)
+
+        edits = [p for p in probes if "edit" in p]
+        print(f"{project}: saved probes verified, compiling {len(edits)} edits", flush=True)
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            list(pool.map(check_edit, edits))
+        print(f"{project}: {len(probes)} probes verified", flush=True)
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jobs", type=int, default=1, help="independent compiler processes")
+    parser.add_argument("--project", choices=PROJECTS)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        binary = Path(temp) / "facts"
-        subprocess.run(["crystal", "build", HERE / "compiler_facts.cr", "--no-debug", "-o", binary], check=True)
-        for project in ("crystal-db", "lavinmq"):
-            root = Path(temp) / project
-            shutil.copytree(HERE / "corpora" / project, root, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-            probes, files = load(root, project)
-            entry = "src/lavinmq.cr"
-            if project == "crystal-db":
-                entry = "db_example.cr"
-                shutil.copy(HERE / entry, root)
-            verify(binary, root, entry, [p for p in probes if "edit" not in p])
-            for p in probes:
-                if "edit" in p:
-                    file = root / p["file"]
-                    source = files[p["file"]]
-                    file.write_text(edited(source, p["edit"]))
-                    verify(binary, root, entry, [p])
-                    file.write_text(source)
-            print(f"{project}: {len(probes)} probes verified", flush=True)
+        binary = compiler(Path(temp))
+        for project in PROJECTS:
+            if not args.project or args.project == project:
+                verify_project(binary, project, args.jobs)
 
 
 if __name__ == "__main__":

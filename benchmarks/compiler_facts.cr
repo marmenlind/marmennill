@@ -1,5 +1,4 @@
-# Use Crystal's own semantic pass, independent of the language server.
-# The shared require list imports the stock compiler without its command-line driver.
+# Stock semantic analysis, with the same compiler imports as the application.
 require "../src/marmennill/requires"
 require "compiler/crystal/tools/typed_def_processor"
 require "json"
@@ -7,7 +6,12 @@ require "json"
 class Crystal::BenchmarkVisitor < Crystal::Visitor
   include Crystal::TypedDefProcessor
 
-  def initialize(@target_location : Location, @files : Set(String))
+  @visited = Set(Def).new.compare_by_identity
+  @methods = [] of Def
+  @root = Dir.current + "/"
+  @stdlib = File.expand_path(Crystal::CrystalPath.default_paths.find { |p| File.exists?(File.join(p, "prelude.cr")) }.not_nil!) + "/"
+
+  def initialize(@target_location : Location)
   end
 
   def process(result : Compiler::Result)
@@ -15,11 +19,8 @@ class Crystal::BenchmarkVisitor < Crystal::Visitor
     result.node.accept(self)
   end
 
-  @visited = Set(Def).new.compare_by_identity
-  @methods = [] of Int32?
-
   def visit(node : Def)
-    @methods << node.location.try(&.line_number)
+    @methods << node
     @visited.add?(node)
   end
 
@@ -27,30 +28,68 @@ class Crystal::BenchmarkVisitor < Crystal::Visitor
     @methods.pop
   end
 
+  private def site(loc : Location?)
+    return unless loc && (file = loc.filename).is_a?(String)
+    if file.starts_with?(@root)
+      file = file.lchop(@root)
+    elsif file.starts_with?(@stdlib)
+      file = "@crystal/" + file.lchop(@stdlib)
+    else
+      return
+    end
+    {file, loc.line_number, loc.column_number}
+  end
+
+  private def nominal(type : Type)
+    type = type.devirtualize
+    type = type.generic_type if type.is_a?(GenericInstanceType)
+    type.locations.try(&.compact_map { |loc| site(loc) }) || [] of Tuple(String, Int32, Int32)
+  end
+
   def visit(node : ASTNode)
     if node.is_a?(Call)
       node.target_defs.try &.each { |definition| definition.accept(self) }
     end
-    return true unless node.is_a?(Var | Call | Path)
+    return true unless node.is_a?(Var | Arg | InstanceVar | Call | Path | Assign)
     loc = node.is_a?(Call) ? node.name_location : node.location
-    return true unless loc && @files.includes?(loc.filename)
+    return true unless loc && (file = loc.filename).is_a?(String) && file.starts_with?(@root + "src/")
+    here = site(loc).not_nil!
+    scope = @methods.last?
+    owner = site(scope.try(&.location))
+    case node
+    when Assign
+      if (target = node.target).is_a?(Var) && (rhs = node.value).is_a?(Call) && rhs.type?
+        puts({at: site(target.location), kind: "assign", name: target.name, rhs: rhs.name, scope: owner}.to_json)
+      end
+      return true
+    when Call
+      name = node.name
+      kind = "call"
+      definitions = node.target_defs.try &.compact_map { |d| site(d.name_location || d.location) }
+    when Path
+      name = node.names.last
+      kind = "path"
+      definitions = (node.target_const || node.target_type).try &.locations.try &.compact_map { |l| site(l) }
+      here = {here[0], here[1], here[2] + node.name_size - name.size}
+    when InstanceVar
+      name = node.name
+      kind = "ivar"
+    when Arg, Var
+      name = node.name
+      kind = node.is_a?(Arg) || scope.try(&.args.any? { |a| a.name == name }) ? "parameter" : "local"
+    else
+      return true
+    end
     type = node.type?
-    type = type.base_type if type.is_a?(VirtualType)
-    definitions = case node
-                  when Call
-                    node.target_defs.try &.compact_map(&.location)
-                  when Path
-                    node.target_type.try &.locations
-                  end
-    puts({file: loc.filename.to_s, line: loc.line_number, column: loc.column_number,
-          method: @methods.last?, variable: node.is_a?(Var) ? node.name : nil,
-          type: type.to_s, declarations: targets(type.try(&.locations)),
-          definitions: targets(definitions)}.to_json)
+    return true unless type || definitions
+    declarations = if type.is_a?(UnionType)
+                     type.union_types.reject(&.nil_type?).flat_map { |t| nominal(t) }
+                   elsif type && !type.nil_type?
+                     nominal(type)
+                   end
+    puts({at: here, kind: kind, name: name, scope: owner, type: type.try(&.to_s),
+          declarations: declarations, definitions: definitions}.to_json)
     true
-  end
-
-  private def targets(locations)
-    locations.try &.map { |loc| {loc.filename.to_s, loc.line_number} }
   end
 end
 
@@ -59,4 +98,4 @@ compiler = Crystal::Compiler.new
 compiler.no_codegen = true
 compiler.no_cleanup = true
 result = compiler.compile(Crystal::Compiler::Source.new(main, File.read(main)), "")
-Crystal::BenchmarkVisitor.new(Crystal::Location.new(main, 1, 1), ARGV.map { |f| File.expand_path(f) }.to_set).process(result)
+Crystal::BenchmarkVisitor.new(Crystal::Location.new(main, 1, 1)).process(result)

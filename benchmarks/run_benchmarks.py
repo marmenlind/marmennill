@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-"""Compare stdio language servers on real Crystal projects. Only Python's standard library is needed."""
+"""Replay compiler-sampled Crystal editor tasks over stdio on Linux."""
 import argparse
 import hashlib
 import json
 import math
 import os
 import platform
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
-from lsp import Client, clock, rss
-from probe import HERE, edited, load, matches, params
+from lsp import Client, clock
+from probe import HERE, edited, load, matches, params, stdlib
+from sample_probes import CORPORA, PROJECTS, SEED, entrypoint, fixture, workspace
 
-SERVERS = ("marmennill", "crystalline", "crystalino", "lattice", "liger", "cr-analyzer", "larimar", "ameba-ls")
-FEATURES = ("definition", "typeDefinition", "hover", "references", "completion", "dirty", "rename", "inlayHint")
+SERVERS = ("marmennill", "crystalline", "crystalino", "lattice", "cr-analyzer")
+FEATURES = ("definition", "typeDefinition", "hover", "references", "completion", "rename", "inlayHint", "dirty")
 
 
 def percentile(samples, fraction):
@@ -25,11 +29,59 @@ def percentile(samples, fraction):
         return round(sorted(samples)[math.ceil(len(samples) * fraction) - 1], 2)
 
 
+def summarize(rows):
+    correct = [row["ms"] for row in rows if row["status"] == "hit"]
+    return dict(total=len(rows), hits=len(correct), under_200=sum(ms < 200 for ms in correct),
+                p50=percentile(correct, .5), p95=percentile(correct, .95))
+
+
+def schedule(probes, cold=True):
+    steady = [i for i, p in enumerate(probes, 1) if "edit" not in p]
+    dirty = [i for i, p in enumerate(probes, 1) if "edit" in p]
+    opening = []
+    if cold:
+        for method in ("definition", "hover"):
+            opening.extend([i for i in steady if probes[i-1]["method"] == method][:10])
+    return {phase: [dict(id=i, status="unattempted") for i in ids]
+            for phase, ids in (("cold", opening), ("steady", steady), ("dirty", dirty))}
+
+
+def score(stats, probes):
+    stats["latency_ms"] = {phase: summarize(rows) for phase, rows in stats["samples"].items()}
+    stats["accuracy"] = {}
+    for feature in FEATURES:
+        dirty = feature == "dirty"
+        rows = [r for r in stats["samples"]["dirty" if dirty else "steady"]
+                if dirty or probes[r["id"]-1]["method"] == feature]
+        if any(r["status"] != "unsupported" for r in rows):
+            stats["accuracy"][feature] = dict(total=len(rows), hits=sum(r["status"] == "hit" for r in rows))
+    stats["errors"] = sum(row["status"] == "error" for rows in stats["samples"].values() for row in rows)
+
+
+def response(root, p, msg):
+    if "error" in msg:
+        return "error"
+    if not msg.get("result"):
+        return "empty"
+    try:
+        if matches(root, p, msg["result"]):
+            return "hit"
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        pass
+    return "wrong"
+
+
 def measure(client, root, probes, files, stats, args):
-    timeout = args.timeout
-    caps = client.initialize(root, timeout)
+    caps = client.initialize(root, args.startup_timeout)
     supported = {m for m in FEATURES if caps.get(m + "Provider") not in (False, None)}
     stats["providers"] = sorted(supported)
+    samples = stats["samples"]
+    for rows in samples.values():
+        for row in rows:
+            if probes[row["id"]-1]["method"] not in supported:
+                row["status"] = "unsupported"
+
+    stats["phase"] = "open"
     versions = {file: 1 for file in files}
     for file, text in files.items():
         client.send(method="textDocument/didOpen", params={"textDocument": {
@@ -41,237 +93,328 @@ def measure(client, root, probes, files, stats, args):
             "textDocument": {"uri": (root / file).as_uri(), "version": versions[file]},
             "contentChanges": [{"text": text}]})
 
-    def query(p, phase):
-        method = p["method"]
-        request_params = params(root, p)
-        if "edit" in p:
-            body = edited(files[p["file"]], p["edit"])
-            start = clock()
-            change(p["file"], body)
-        msg, now, ms = client.request("textDocument/" + method, request_params, timeout)
-        if "edit" in p:
-            ms = (now - start) * 1000
-            change(p["file"], files[p["file"]])
-        error = msg.get("error")
+    def record(row, msg, ms):
+        p = probes[row["id"]-1]
+        status = response(root, p, msg)
+        row.update(status=status, ms=round(ms, 6))
+        if args.verbose and status != "hit":
+            print(stats["phase"], row["id"], status, str(msg)[:450], file=sys.stderr)
+
+    # Pipeline the full opening slice. Use arrival times recorded by the reader
+    # so out-of-order replies and time spent behind analysis are both visible.
+    stats["phase"] = "cold"
+    pending = {}
+    for row in samples["cold"]:
+        if row["status"] != "unsupported":
+            p = probes[row["id"]-1]
+            serial, start = client.submit("textDocument/" + p["method"], params(root, p))
+            row.update(status="pending", sent_ms=round((start - client.started) * 1000, 3))
+            pending[serial] = row, start
+    while pending:
+        deadline = min(start for _, start in pending.values()) + args.startup_timeout
         try:
-            ok = not error and matches(root, p, msg.get("result"))
-        except (KeyError, TypeError, AttributeError, ValueError):
-            ok = False
-        if args.verbose and not ok:
-            print(phase, p, str(msg)[:450], file=sys.stderr)
-        if method == "definition" and ok and "first_ms" not in stats:
-            stats["first_phase"] = phase
-            stats["first_ms"] = round((now - client.started) * 1000, 2)
-        if error:
-            stats["errors"] += 1
-        elif phase != "initial":
-            stats["samples"][phase].append(round(ms, 3))
-        return bool(ok)
+            now, msg = client.receive(deadline)
+        except TimeoutError:
+            for row, _ in pending.values():
+                row.update(status="timeout")
+            stats["timeouts"] += len(pending)
+            raise
+        if msg.get("id") in pending:
+            row, start = pending.pop(msg["id"])
+            record(row, msg, (now - start) * 1000)
 
-    # First lookup is unscored. During a reported compile, issue up to 12
-    # more requests. A blocked request counts even if its reply arrives late.
-    if "definition" in supported:
-        query(probes[0], "initial")
-    wait = timeout if stats["server"] == "marmennill" else 3
-    deadline = clock() + wait
-    while not (client.begin or client.restore) and clock() < deadline:
-        time.sleep(0.01)
-    if client.restore:
-        stats["reopen_ms"] = round((client.restore - client.started) * 1000, 2)
-        stats["restore"] = client.state
-        # A provisional restore can be followed by a full refresh.
-        if client.state == "warm_stale":
-            while not client.begin and clock() < deadline:
-                time.sleep(0.01)
-    if client.begin:
-        concurrent = [] if args.no_mid_compile else probes[:12]
-        for p in concurrent:
-            if client.end:
-                break
-            if p["method"] in supported:
-                query(p, "compiling")
-        while not client.end:
-            if clock() - client.begin > timeout:
-                raise TimeoutError("compile")
-            time.sleep(0.01)
-        stats["analysis_s"] = round(client.end - client.started, 3)
-    elif stats["server"] == "marmennill" and not client.restore:
-        raise TimeoutError("startup")
+    stats["phase"] = "analysis"
+    deadline = clock() + (args.startup_timeout if stats["server"] == "marmennill" else 3)
+    while not client.end and client.state != "ready":
+        if client.proc.poll() is not None:
+            raise ConnectionError("Server exited")
+        if not client.begin and clock() >= deadline:
+            break
+        time.sleep(.01)
 
-    for i, p in enumerate(probes):
-        feature = "dirty" if "edit" in p else p["method"]
-        if p["method"] not in supported:
-            continue
-        row = stats["accuracy"].setdefault(feature, {"hits": 0, "total": 0})
-        row["total"] += 1
-        hit = query(p, "dirty" if "edit" in p else "steady")
-        row["hits"] += int(hit)
-        if not hit:
-            stats["misses"].append(i + 1)
-    stats["parent_mb"] = rss(client.proc.pid)
-    if client.proc.poll() is not None:
-        raise ConnectionError("Server exited during the session")
+    consecutive = 0
+    for phase in ("steady", "dirty"):
+        stats["phase"] = phase
+        for row in samples[phase]:
+            if row["status"] == "unsupported":
+                continue
+            p = probes[row["id"]-1]
+            request_params = params(root, p)
+            file = p["file"]
+            row.update(status="pending")
+            if phase == "dirty":
+                body = edited(files[file], p["edit"])
+                start = clock()
+                change(file, body)
+            try:
+                msg, now, ms = client.request("textDocument/" + p["method"], request_params, args.timeout)
+                record(row, msg, (now - start) * 1000 if phase == "dirty" else ms)
+                consecutive = 0
+            except TimeoutError:
+                row.update(status="timeout")
+                stats["timeouts"] += 1
+                consecutive += 1
+                if consecutive >= 3:
+                    raise
+            finally:
+                if phase == "dirty" and client.proc.poll() is None:
+                    change(file, files[file])
+        if phase == "steady":
+            stats["parent_mb"] = client.monitor.snapshot()
+    stats["phase"] = "shutdown"
 
 
 def run(name, binary, root, project, env, warm, args):
-    print(f"{project} / {name}{' reopen' if warm else ''}", file=sys.stderr, flush=True)
-    stats = dict(project=project, server=name, warm=warm, crashes=0, timeouts=0, errors=0,
-                 accuracy={}, misses=[], samples={"steady": [], "compiling": [], "dirty": []})
+    label = name + (" (reopen)" if warm else "")
+    print(f"{project} / {label}", file=sys.stderr, flush=True)
     probes, files = load(root, project)
+    stats = dict(server=name, label=label, warm=warm, phase="initialize", timeouts=0, crashes=0,
+                 samples=schedule(probes, not args.no_mid_compile))
     with tempfile.TemporaryFile() as log:
         client = Client(binary, root, env, log)
+
+        def expire():
+            stats["wall_cap"] = True
+            client.monitor.kill_tree()
+
+        # Also bound blocked pipe writes, progress waits and unresponsive shutdowns.
+        watchdog = threading.Timer(args.session_timeout, expire)
+        watchdog.start()
         try:
             measure(client, root, probes, files, stats, args)
-        except TimeoutError as exc:
-            stats["timeouts"] += 1
-            stats["failure"] = f"timeout during {exc}"
+        except TimeoutError:
+            stats["request_timeout"] = True
+            if not stats["timeouts"]:
+                stats["timeouts"] = 1
         except OSError as exc:
-            stats["crashes"] += 1
-            stats["failure"] = str(exc)
+            stats["connection_error"] = str(exc)
         finally:
             client.close(stats)
-            if stats["exit_code"] and not stats["timeouts"]:
-                stats["crashes"] = 1
-            if args.verbose or stats["exit_code"]:
-                log.seek(max(0, log.tell() - 1500))
-                print(log.read().decode(errors="replace"), file=sys.stderr)
-    stats["latency_ms"] = {k: {"p50": percentile(v, .5), "p95": percentile(v, .95), "n": len(v)}
-                           for k, v in stats["samples"].items()}
+            watchdog.cancel()
+            watchdog.join()
+        if client.begin:
+            stats["compile_begin_ms"] = round((client.begin - client.started) * 1000, 3)
+        if client.end:
+            stats["analysis_s"] = round(client.end - client.started, 3)
+        if client.restore:
+            stats.update(restore=client.state, reopen_ms=round((client.restore - client.started) * 1000, 2))
+        if args.verbose or stats["exit_code"]:
+            log.seek(max(0, log.tell() - 1500))
+            print(log.read().decode(errors="replace"), file=sys.stderr)
+
+    code = stats["exit_code"]
+    phase = stats.pop("phase")
+    if stats.get("wall_cap"):
+        failure = "timeout"
+        stats["timeouts"] += 1
+    elif stats.get("request_timeout") and code != -signal.SIGSEGV:
+        failure = "timeout"
+    elif code or stats.get("connection_error"):
+        failure = signal.Signals(-code).name if code < 0 else f"exit {code}"
+        stats["crashes"] = 1
+    else:
+        failure = None
+    if failure:
+        rows = stats["samples"].get(phase, [])
+        # k counts replies received in this phase, before the interruption.
+        k = sum("ms" in r for r in rows)
+        stats["failure"] = f"{failure} at {k}/{len(rows)} {phase}" if rows else f"{failure} during {phase}"
+    for rows in stats["samples"].values():
+        for row in rows:
+            if row["status"] == "pending":
+                row["status"] = "interrupted"
+    stats["wall_s"] = round(clock() - client.started, 3)
+    score(stats, probes)
+    print(f"  {stats['wall_s']}s {stats.get('failure', '')}", file=sys.stderr, flush=True)
     return stats
 
 
 def time_command(command, root, env):
     start = clock()
-    try:
-        result = subprocess.run(command, cwd=root, env=env, capture_output=True, timeout=120, check=True)
-        ms = round((clock() - start) * 1000, 2)
-        data = json.loads(result.stdout)
-        if isinstance(data, dict) and (data.get("status") == "ok" or data.get("ok")):
-            return ms
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        print(f"Skipping optional timing for {command[0]}: {exc}", file=sys.stderr)
-        return None
-    print(f"Failed: {command}", file=sys.stderr)
+    result = subprocess.run(command, cwd=root, env=env, capture_output=True, timeout=120, check=True)
+    elapsed = round((clock() - start) * 1000, 2)
+    data = json.loads(result.stdout)
+    if not (data.get("status") == "ok" or data.get("ok")):
+        raise ValueError(f"Unsuccessful command: {command}")
+    return elapsed, data
+
+
+def cursor(source, project):
+    probes, files = load(source, project)
+    for p in probes:
+        if p["group"] == "parameter" and p["method"] == "hover":
+            line = files[p["file"]].splitlines()[p["line"]-1]
+            if "def " not in line and "#{" not in line:
+                return f'{p["file"]}:{p["line"]}:{p["column"]}'
+    raise ValueError(f"No parameter use for CLI comparison on {project}")
+
+
+def environment(temp):
+    env = dict(os.environ, XDG_CACHE_HOME=temp, MARMENNILL_SNAPSHOT_CACHE="1",
+               MARMENNILL_SNAPSHOT_CACHE_DIR=str(Path(temp) / "snapshots"))
+    env.pop("MARMENNILL_WORKER_BIN", None)
+    return env
 
 
 def compare(name, binary, project, source, args):
-    # Some servers create project-local caches and scratch sources.
     with tempfile.TemporaryDirectory() as temp:
-        root = Path(temp).resolve() / project
-        shutil.copytree(source, root, symlinks=True)
-        env = dict(os.environ, XDG_CACHE_HOME=temp, MARMENNILL_SNAPSHOT_CACHE="1",
-                   MARMENNILL_SNAPSHOT_CACHE_DIR=str(root.parent / "snapshots"))
-        env.pop("MARMENNILL_WORKER_BIN", None)
+        root = workspace(source, Path(temp) / project)
+        env = environment(temp)
         cold = run(name, binary, root, project, env, False, args)
         yield cold
         if name == "marmennill" and not cold.get("failure"):
-            warm = run(name, binary, root, project, env, True, args)
-            if warm.get("restore"):
-                target = ("src/lavinmq/launcher.cr:119:7" if project == "lavinmq" else "src/db.cr:132:7")
-                warm["cli_ms"] = time_command([binary, "query", "hover", target, "--json"], root, env)
-            yield warm
+            yield run(name, binary, root, project, env, True, args)
 
 
-def context(project, source):
+def cli_comparison(binary, project, source):
+    """Warm and validate the on-disk cache independently of the timed LSP sessions."""
+    target = cursor(source, project)
+    cli = {"cursor": target}
+    print(f"{project} / CLI", file=sys.stderr, flush=True)
     with tempfile.TemporaryDirectory() as temp:
-        root = Path(temp) / project
-        shutil.copytree(source, root, symlinks=True)
-        if project == "lavinmq":
-            cursor, main = "src/lavinmq/launcher.cr:119:7", "src/lavinmq.cr"
-        else:
-            cursor, main = "src/db.cr:132:7", "db_example.cr"
-            shutil.copy(HERE / main, root)
-        return time_command(["crystal", "tool", "context", "-f", "json", "-c", cursor, main], root, os.environ)
+        root = workspace(source, Path(temp) / project)
+        env = environment(temp)
+        time_command([binary, "query", "status", "--wait", "--timeout-ms", "120000", "--json"], root, env)
+        doctor = subprocess.check_output([binary, "--doctor", "."], cwd=root, env=env, timeout=30, text=True)
+        cached = re.search(r"^Cached snapshot +valid \((\w+)\)", doctor, re.M)
+        cli["cache"] = cached[1] if cached else None
+        elapsed, data = time_command([binary, "query", "hover", target, "--json"], root, env)
+        cli["hover_ms"] = elapsed
+        cli["hover_source"] = data["output"].splitlines()[0]
+        cli["has_hover"] = "No hover information" not in data["output"]
+    with tempfile.TemporaryDirectory() as temp:
+        root = workspace(source, Path(temp) / project)
+        main = entrypoint(root, project)
+        command = ["crystal", "tool", "context", "-f", "json", "-c", target, main]
+        cli["context_ms"], _ = time_command(command, root, os.environ)
+    return cli
+
+
+def digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def sources(root):
+    sha = hashlib.sha256()
+    for path in sorted((root / "src").rglob("*.cr")):
+        sha.update(f"{path.relative_to(root)}\0{digest(path)}\n".encode())
+    return sha.hexdigest()
+
+
+def percentage(n, total):
+    return f"{n / total:.1%}".replace(".0%", "%") if total else None
 
 
 def markdown(report):
-    lines = ["Latency columns show p50 / p95. A dash means unavailable. A miss means the initial definition did not match.\n"]
+    lines = []
 
-    def table(headers):
-        lines.extend(["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)])
+    def row(*values):
+        lines.append("| " + " | ".join("—" if v is None else str(v) for v in values) + " |")
+
+    def header(*titles):
+        row(*titles)
+        lines.append("|" + "---|" * len(titles))
 
     for project, results in report["projects"].items():
         lines.append(f"## {project}\n")
-        table(["Server", "Definition", "Type definition", "Hover type", "References",
-               "Completion", "Dirty edits", "Rename", "Inlay hints"])
+        header("Server", "Definition", "Type definition", "Hover", "References",
+               "Completion", "Rename", "Inlay hints", "Dirty edits")
         for r in results:
-            scores = []
-            for feature in FEATURES:
-                entry = r["accuracy"].get(feature)
-                scores.append(f'{entry["hits"] / entry["total"]:.1%}'.replace(".0%", "%") if entry and not r.get("failure") else "—")
-            lines.append("| " + r["label"] + " | " + " | ".join(scores) + " |")
+            scores = r["accuracy"]
+            row(r["label"], *(percentage(scores[f]["hits"], scores[f]["total"])
+                              if f in scores else None for f in FEATURES))
         lines.append("")
-        table(["Server", "Analysis s", "Reopen ms", "First nav ms", "Steady ms", "Compiling ms", "Dirty ms",
-               "Parent MB", "Worker MB", "Crashes", "Timeouts", "Orphans", "Errors"])
+        header("Server", "Analysis s", "Reopen ms", "Cold <200ms %", "Cold correct p50 / p95 ms",
+               "Steady <200ms %", "Steady correct p50 / p95 ms", "Dirty correct p50 / p95 ms",
+               "Steady parent / Peak tree MB", "Errors", "Timeouts", "Status")
         for r in results:
             def latency(phase):
                 q = r["latency_ms"][phase]
-                return f'{q["p50"]:.2f} / {q["p95"]:.2f}' if q["n"] else None
-            first = r.get("first_ms") if r.get("first_phase") == "initial" else None
-            if first is None and "definition" in r.get("providers", []):
-                first = "miss"
-            row = [r["label"], r.get("analysis_s"), r.get("reopen_ms"), first,
-                   *map(latency, ("steady", "compiling", "dirty")),
-                   r.get("parent_mb"), r.get("worker_mb"), r["crashes"], r["timeouts"], r["orphans"], r["errors"]]
-            lines.append("| " + " | ".join("—" if v is None else str(v) for v in row) + " |")
+                return f'{q["p50"]:.2f} / {q["p95"]:.2f}' if q["hits"] else None
+
+            def rate(phase):
+                q = r["latency_ms"][phase]
+                return percentage(q["under_200"], q["total"])
+
+            memory = " / ".join(str(r.get(key) or "—") for key in ("parent_mb", "peak_tree_mb"))
+            status = r.get("failure", "complete")
+            if r.get("shutdown_timeout"):
+                status += ", shutdown timeout"
+            row(r["label"], r.get("analysis_s"), r.get("reopen_ms"),
+                rate("cold"), latency("cold"), rate("steady"), latency("steady"), latency("dirty"),
+                memory, r["errors"], r["timeouts"], status)
         lines.append("")
-        for r in results:
-            if r.get("failure"):
-                lines.append(f'{r["label"]} failed ({r["failure"]}).\n')
-            if r.get("cli_ms"):
-                lines.append(f'One-shot cached hover took {r["cli_ms"]} ms. Restore state was `{r["restore"]}`.\n')
-        if report["context_ms"].get(project) is not None:
-            lines.append(f'Crystal tool context took {report["context_ms"][project]} ms.\n')
+    if report["cli"]:
+        lines.append("## One-shot CLI\n")
+        header("Project", "Cursor", "Snapshot", "`marmennill query hover` ms",
+               "`crystal tool context` ms", "Context / hover")
+        for project, cli in report["cli"].items():
+            hover, context_ms = cli.get("hover_ms"), cli.get("context_ms")
+            ratio = f"{context_ms / hover:.2f}×" if hover and context_ms else None
+            row(project, f'`{cli["cursor"]}`', cli["cache"] or "unavailable", hover, context_ms, ratio)
+        lines.append("")
     return "\n".join(lines)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", action="append", metavar="NAME=PATH", help="repeat to select servers")
-    parser.add_argument("--lavinmq-dir", type=Path, default=HERE / "corpora/lavinmq")
-    parser.add_argument("--crystal-db-dir", type=Path, default=HERE / "corpora/crystal-db")
-    parser.add_argument("--project", choices=("lavinmq", "crystal-db"))
-    parser.add_argument("--context", action="store_true", help="also time crystal tool context")
-    parser.add_argument("--timeout", type=float, default=60, help="seconds per request and analysis")
+    for project in PROJECTS:
+        parser.add_argument("--" + project + "-dir", type=Path, default=CORPORA / project)
+    parser.add_argument("--project", choices=PROJECTS)
+    parser.add_argument("--context", action="store_true", help="time one-shot hover and crystal tool context")
+    parser.add_argument("--cli-only", action="store_true", help="run only the independent CLI comparison")
+    parser.add_argument("--timeout", type=float, default=15)
+    parser.add_argument("--startup-timeout", type=float, default=30)
+    parser.add_argument("--session-timeout", type=float, default=180)
     parser.add_argument("--output", type=Path, default=HERE / "results/latest.json")
-    parser.add_argument("--no-mid-compile", action="store_true", help="omit requests during compile progress")
+    parser.add_argument("--no-mid-compile", action="store_true", help="skip the cold slice")
     parser.add_argument("--verbose", action="store_true", help="print missed probes and stderr tails")
     args = parser.parse_args()
-    if args.timeout <= 0 or args.output.suffix != ".json":
-        parser.error("Use a positive timeout and a .json output filename")
+    if min(args.timeout, args.startup_timeout, args.session_timeout) <= 0 or args.output.suffix != ".json":
+        parser.error("Use positive timeouts and a .json output filename")
     defaults = [f"{s}={s}" for s in SERVERS]
     local = HERE.parent / "bin/marmennill"
     if local.is_file():
         defaults[0] = f"marmennill={local}"
+    if args.cli_only:
+        defaults = defaults[:1]
     servers = {}
     for arg in args.server or defaults:
         name, sep, path = arg.partition("=")
         if not name or not sep or name in servers:
             parser.error("--server needs a unique NAME=PATH")
         binary = shutil.which(path)
-        if binary:
-            servers[name] = str(Path(binary).absolute())
-        else:
-            print(f"Skipping {name}: executable unavailable", file=sys.stderr)
-    report = {"python": platform.python_version(), "system": platform.system(),
-              "sha256": {n: hashlib.sha256(Path(b).read_bytes()).hexdigest() for n, b in servers.items()},
-              "projects": {}, "context_ms": {}}
-    for project, source in [("lavinmq", args.lavinmq_dir), ("crystal-db", args.crystal_db_dir)]:
-        if not servers and not args.context:
-            break
+        if not binary:
+            parser.error(f"{name} unavailable, use --server to select installed binaries")
+        servers[name] = str(Path(binary).absolute())
+    if (args.context or args.cli_only) and "marmennill" not in servers:
+        parser.error("The CLI comparison requires marmennill")
+    stdlib()
+    report = dict(python=platform.python_version(), system=platform.platform(), seed=SEED,
+                  crystal=subprocess.check_output(["crystal", "--version"], text=True).splitlines()[0],
+                  timeout_s=args.timeout, startup_timeout_s=args.startup_timeout, session_timeout_s=args.session_timeout,
+                  cold=not args.no_mid_compile, sha256={n: digest(b) for n, b in servers.items()},
+                  fixture_sha256={f: digest(HERE / f) for f in ("db_example.cr", "kemal_example.cr", "kemal.lock")},
+                  probe_sha256={}, src_sha256={}, projects={}, cli={})
+    args.output.parent.mkdir(exist_ok=True, parents=True)
+    for project in PROJECTS:
         if args.project and args.project != project:
             continue
+        source = getattr(args, project.replace("-", "_") + "_dir").resolve()
         if not (source / "shard.yml").is_file():
             parser.error(f"Missing {project}. Run benchmarks/setup_corpora.sh or pass --{project}-dir.")
-        results = report["projects"][project] = []
-        for name, binary in servers.items():
-            for run_data in compare(name, binary, project, source.resolve(), args):
-                run_data["label"] = name + (" (reopen)" if run_data["warm"] else "")
-                results.append(run_data)
-        if args.context and shutil.which("crystal"):
-            report["context_ms"][project] = context(project, source)
-    args.output.parent.mkdir(exist_ok=True, parents=True)
-    args.output.write_text(json.dumps(report, indent=2) + "\n")
+        report["probe_sha256"][project] = digest(fixture(project))
+        report["src_sha256"][project] = sources(source)
+        if not args.cli_only:
+            results = report["projects"][project] = []
+            for name, binary in servers.items():
+                for session in compare(name, binary, project, source, args):
+                    results.append(session)
+                    args.output.write_text(json.dumps(report, indent=2) + "\n")
+        if args.context or args.cli_only:
+            report["cli"][project] = cli_comparison(servers["marmennill"], project, source)
+        args.output.write_text(json.dumps(report, indent=2) + "\n")
     tables = markdown(report)
     args.output.with_suffix(".md").write_text(tables)
     print(tables)

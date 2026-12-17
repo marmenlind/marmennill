@@ -1,5 +1,8 @@
 """One-based source anchors in the fixture, UTF-16 positions on the wire."""
+import functools
 import json
+import os
+import subprocess
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -27,17 +30,38 @@ def position(source, line, symbol, occurrence=None):
     return {"line": line - 1, "character": len(prefix.encode("utf-16-le")) // 2}
 
 
+def coordinate(source, line, column, symbol):
+    body = source.splitlines()[line - 1]
+    if column < 1 or not body.startswith(symbol, column - 1):
+        raise ValueError(f"Stale token {symbol!r} at {line}:{column}")
+    return {"line": line - 1, "character": len(body[:column-1].encode("utf-16-le")) // 2}
+
+
 def load(root, project):
     probes = json.loads((HERE / "probes" / (project.replace("-", "_") + ".json")).read_text())
-    files = {f: (root / f).read_text(encoding="utf-8") for f in dict.fromkeys(p["file"] for p in probes)}
+    files = {f: (root / f).read_text() for f in sorted({p["file"] for p in probes})}
     for p in probes:
         source = files[p["file"]]
         if "edit" in p:
             source = edited(source, p["edit"])
-        p["pos"] = position(source, p["line"], p["symbol"], p.get("occurrence"))
+        p["pos"] = coordinate(source, p["line"], p["column"], p["symbol"])
         if p["method"] in ("references", "rename"):
-            p["sites"] = [position(source, n, p["symbol"]) for n in p["expect"]]
+            p["sites"] = []
+            for f, line, column in p["expect"]:
+                text = files[f] if f in files else (root / f).read_text()
+                pos = coordinate(text, line, column, p["symbol"])
+                p["sites"].append((root / f, pos["line"], pos["character"]))
     return probes, files
+
+
+def replacement(name):
+    return ("Renamed" if name[0].isupper() else "renamed_") + name
+
+
+@functools.lru_cache(maxsize=1)
+def stdlib():
+    paths = subprocess.check_output(["crystal", "env", "CRYSTAL_PATH"], text=True).strip()
+    return next(Path(p).resolve() for p in paths.split(os.pathsep) if (Path(p) / "prelude.cr").is_file())
 
 
 def params(root, p):
@@ -53,7 +77,7 @@ def params(root, p):
     if p["method"] == "references":
         args["context"] = {"includeDeclaration": True}
     if p["method"] == "rename":
-        args["newName"] = "renamed_" + p["symbol"]
+        args["newName"] = replacement(p["symbol"])
     return args
 
 
@@ -69,17 +93,31 @@ def label(item):
     return value if isinstance(value, str) else "".join(part["value"] for part in value)
 
 
+def type_key(text):
+    # Ignore virtual dispatch markers and normalize a top-level nilable.
+    text = re.sub(r"(?<=[\w)])\+", "", text)
+    if text.startswith("(") and text.endswith(")") and " | " in text:
+        text = text[1:-1]
+    if text.endswith("?"):
+        text = text[:-1] + " | Nil"
+    return text
+
+
 def matches(root, p, result):
     if not result:
         return False
     method = p["method"]
     expected = p.get("expect")
     if method in ("definition", "typeDefinition"):
-        file, line = expected.rsplit(":", 1)
+        targets = set()
+        for item in expected if isinstance(expected, list) else [expected]:
+            file, line = item.rsplit(":", 1)
+            file = stdlib() / file[9:] if file.startswith("@crystal/") else root / file
+            targets.add((file, int(line) - 1))
         for loc in result if isinstance(result, list) else [result]:
             dest = loc.get("targetUri") or loc["uri"]
             span = loc.get("targetSelectionRange") or loc["range"]
-            if path(dest) == root / file and span["start"]["line"] == int(line) - 1:
+            if (path(dest), span["start"]["line"]) in targets:
                 return True
         return False
     if method == "completion":
@@ -91,32 +129,36 @@ def matches(root, p, result):
             value = block["value"] if isinstance(block, dict) else block
             for line in value.splitlines():
                 line = line.strip(" \t`*")
-                # Crystal's "+" marks virtual dispatch on the same nominal type.
-                line = line.removesuffix("+")
-                if line == expected or re.fullmatch(
-                    r"(?:\(variable\) )?" + re.escape(p["symbol"]) + r"\s*:\s*" + re.escape(expected), line
-                ):
+                signature = re.fullmatch(
+                    r"(?:\(variable\) |def )?(?:[\w:(), +]+[#.])?" + re.escape(p["symbol"]) +
+                    r"(?:\(.*\))?\s*:\s*(.+)", line)
+                if type_key(signature[1] if signature else line) == type_key(expected):
                     return True
         return False
     symbol = p["symbol"]
     if method == "inlayHint":
         end = dict(p["pos"], character=p["pos"]["character"] + len(symbol))
-        return any(h["position"] == end and label(h).strip() == ": " + expected for h in result)
+        return any(h["position"] == end and label(h).strip().startswith(": ") and
+                   type_key(label(h).strip()[2:]) == type_key(expected) for h in result)
     if method == "references":
         edits = [(item["uri"], item) for item in result]
     elif method == "rename":
         edits = [(uri, e) for uri, group in result.get("changes", {}).items() for e in group]
         for group in result.get("documentChanges", []):
             edits.extend((group["textDocument"]["uri"], e) for e in group["edits"])
-        if any(e["newText"] != "renamed_" + symbol for _, e in edits):
+        if any(e["newText"] != replacement(symbol) for _, e in edits):
             return False
     else:
         raise ValueError(method)
-    # Accept only the complete set of local identifier ranges, including the binding.
     sites = []
     for uri, e in edits:
+        dest = path(uri)
+        if "column" in p and not dest.is_relative_to(root / "src"):
+            continue
         start = e["range"]["start"]
-        if path(uri) != root / p["file"] or e["range"]["end"] != dict(start, character=start["character"] + len(symbol)):
+        if e["range"]["end"] != dict(start, character=start["character"] + len(symbol)):
             return False
-        sites.append(start)
-    return sorted(sites, key=lambda s: s["line"]) == p["sites"]
+        sites.append((dest, start["line"], start["character"]))
+    expected_sites = [(root / p["file"], s["line"], s["character"]) if isinstance(s, dict) else s
+                      for s in p["sites"]]
+    return sorted(sites) == sorted(expected_sites)

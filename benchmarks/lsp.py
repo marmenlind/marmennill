@@ -1,4 +1,4 @@
-"""Small synchronous stdio client. Keep reading progress while a request is pending."""
+"""Stdio client with timestamped responses and Linux process-tree sampling. Keep reading progress while a request is pending."""
 import json
 import os
 import queue
@@ -12,57 +12,80 @@ clock = time.perf_counter
 PROC = Path("/proc")
 
 
-def rss(pid):
-    try:
-        for line in (PROC / str(pid) / "status").read_text().splitlines():
-            if line.startswith("VmRSS:"):
-                return round(int(line.split()[1]) * 1024 / 1e6, 1)
-    except OSError:
-        pass
-    return None
+def members(pid, processes):
+    """Include process-group and session members plus descendants that changed groups."""
+    found = {pid}
+    found.update(p for p, (_, group, session, *_) in processes.items() if pid in (group, session))
+    while True:
+        new = {p for p, (parent, *_) in processes.items() if parent in found}
+        if new <= found:
+            return found & processes.keys()
+        found.update(new)
 
 
-def worker(pid):
-    try:
-        return b"--analyze" in (PROC / str(pid) / "cmdline").read_bytes().split(b"\0")
-    except OSError:
-        return False
+def processes():
+    table = {}
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        try:
+            with open(entry.path + "/stat", "rb") as f:
+                comm, data = f.read().rsplit(b")", 1)
+            fields = data.split()
+            # ppid, process group, session, resident pages and process name
+            table[int(entry.name)] = (*map(int, fields[1:4]), int(fields[21]),
+                                      comm.split(b"(", 1)[1].decode(errors="replace"),
+                                      int(fields[11]) + int(fields[12]))
+        except OSError:
+            continue
+    return table
 
 
 class Monitor:
     def __init__(self, pid):
         self.pid = pid
-        self.workers = set()
-        self.peak = None
+        self.children = set()
+        self.peak = 0
+        self.count = 0
+        self.lock = threading.Lock()
         self.done = threading.Event()
         self.thread = threading.Thread(target=self.sample, daemon=True)
         self.thread.start()
 
     def sample(self):
-        while not self.done.wait(0.02):
-            # A worker may have its own process group and be launched by any thread.
-            for children in (PROC / str(self.pid) / "task").glob("*/children"):
-                try:
-                    pids = children.read_text().split()
-                except OSError:
-                    continue
-                for pid in map(int, pids):
-                    if worker(pid):
-                        self.workers.add(pid)
-                        size = rss(pid)
-                        if size:
-                            self.peak = max(self.peak or 0, size)
+        tick = clock()
+        while not self.done.is_set():
+            self.snapshot()
+            tick += .025
+            self.done.wait(max(0, tick - clock()))
 
-    def finish(self):
-        self.done.set()
-        self.thread.join()
-        survivors = [pid for pid in self.workers if worker(pid)]
-        for pid in survivors:
+    def snapshot(self):
+        if not PROC.is_dir():
+            return None
+        table = processes()
+        group = members(self.pid, table)
+        page = os.sysconf("SC_PAGE_SIZE")
+        with self.lock:
+            self.children.update(table[p][4] for p in group if p != self.pid)
+            self.peak = max(self.peak, sum(table[p][3] for p in group) * page)
+            self.count += 1
+        if self.pid in group:
+            return round(table[self.pid][3] * page / 1e6, 1)
+
+    def kill_tree(self):
+        targets = members(self.pid, processes()) if PROC.is_dir() else {self.pid}
+        for pid in targets:
             try:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        return len(survivors) if (PROC / "self/task").is_dir() else None
+        return len(targets)
+
+    def finish(self, stats):
+        self.done.set()
+        self.thread.join()
+        stats.update(orphans=self.kill_tree(), peak_tree_mb=round(self.peak / 1e6, 1) if self.peak else None,
+                     rss_samples=self.count, children=sorted(self.children))
 
 
 class Client:
@@ -126,19 +149,29 @@ class Client:
         finally:
             self.inbox.put(ConnectionError("Server closed stdout"))
 
-    def request(self, method, params, timeout):
+    def submit(self, method, params):
         self.serial += 1
         start = clock()
         self.send(id=self.serial, method=method, params=params)
+        return self.serial, start
+
+    def receive(self, deadline):
+        try:
+            reply = self.inbox.get(timeout=max(0, deadline - clock()))
+        except queue.Empty:
+            raise TimeoutError("response") from None
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def request(self, method, params, timeout):
+        serial, start = self.submit(method, params)
         while True:
             try:
-                reply = self.inbox.get(timeout=max(0, start + timeout - clock()))
-            except queue.Empty:
+                now, message = self.receive(start + timeout)
+            except TimeoutError:
                 raise TimeoutError(method) from None
-            if isinstance(reply, Exception):
-                raise reply
-            now, message = reply
-            if message.get("id") == self.serial:
+            if message.get("id") == serial:
                 return message, now, (now - start) * 1000
 
     def initialize(self, root, timeout):
@@ -167,27 +200,28 @@ class Client:
                 try:
                     self.request("shutdown", None, 5)
                 except TimeoutError:
-                    stats["timeouts"] += 1
                     stats["shutdown_timeout"] = True
                 self.send(method="exit")
                 self.proc.stdin.close()
                 self.proc.wait(timeout=5)
-        except (TimeoutError, subprocess.TimeoutExpired):
-            stats["timeouts"] += 1
+        except subprocess.TimeoutExpired:
+            stats["shutdown_timeout"] = True
         except OSError:
-            pass
+            # stdout can close just before the exit status becomes available.
+            try:
+                self.proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
         finally:
             if self.proc.poll() is None:
-                self.proc.kill()
+                self.monitor.kill_tree()
+                stats["forced_exit"] = True
             self.proc.wait()
+            self.monitor.finish(stats)
             self.reader.join(timeout=1)
             stats["exit_code"] = self.proc.returncode
-            stats["orphans"] = self.monitor.finish()
-            stats["worker_mb"] = self.monitor.peak
-            if os.name == "posix":
-                try:
-                    os.killpg(self.proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            self.proc.stdin.close()
+            try:
+                self.proc.stdin.close()
+            except BrokenPipeError:
+                pass
             self.proc.stdout.close()
