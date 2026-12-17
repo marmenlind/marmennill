@@ -81,10 +81,10 @@ private class SeedProject
     manifest = "name: handler\n"
     manifest += "targets:\n  handler:\n    main: src/main.cr\n" unless library
     File.write(File.join(root, "shard.yml"), manifest)
-    @path = File.join(root, "src/handler.cr")
+    @path = File.expand_path("src/handler.cr", root)
     @uri = Marmennill::Utils.parse_file_uri(@path)
     File.write(@path, @source)
-    main = File.join(root, "src/main.cr")
+    main = File.expand_path("src/main.cr", root)
     File.write(main, calls) unless library
     @server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
     @workspace = Marmennill::Workspace.new(@server, Marmennill::Utils.path_to_uri(root))
