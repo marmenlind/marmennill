@@ -14,6 +14,7 @@ CORPORA = Path("/tmp/xlang-corpora")
 NODE = TOOLS / "node/node_modules"
 PROJECTS = {
     "crystal": ("lavinmq", "cr", ["src"], "marmennill"),
+    "crystal_marmennill": ("marmennill", "cr", ["src"], "marmennill"),
     "go": ("coredns", "go", ["."], "gopls"),
     "rust": ("rumqtt", "rs", ["rumqttc/src", "rumqttd/src"], "rust-analyzer"),
     "zig": ("zls", "zig", ["src"], "zls"),
@@ -30,6 +31,10 @@ STANDARD = {
 STEADY = ("definition", "hover", "typeDefinition", "references", "completion")
 FEATURES = (*STEADY, "rename", "dirty")
 EXCLUDE = re.compile(r"(^|[/._])(tests?|specs?|testdata|dnstest|fuzz|examples?|benches|benchmarks?|vendor|fixtures?)([/._]|$)")
+
+
+def language_id(workload):
+    return workload.split("_", 1)[0]
 
 
 def production(file, ext, roots):

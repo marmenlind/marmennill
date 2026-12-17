@@ -2,6 +2,7 @@
   "python": "3.14.4",
   "system": "Linux-6.6.114.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
   "seed": 20261217,
+  "suite_version": "v1",
   "crystal": "Crystal 1.22.3 [3462c0774] (2026-11-13)",
   "timeout_s": 15,
   "startup_timeout_s": 30,
@@ -16,7 +17,7 @@
     "kemal.lock": "f2ee3e97adce141c9c78ef4610ff744c31128b165dd357858d1b37704583cae9"
   },
   "probe_sha256": {
-    "kemal": "1b5d2b6b1c11dc8bcd94edfde6afc497bb8453b222c47cd9d4f02516c118d7da"
+    "kemal": "e80b31b6c8778e05c5e1c32e062e0990129cc009a7beddab6bb251a8b7e52cd5"
   },
   "src_sha256": {
     "kemal": "7e0b75f25728dd7df4090eb26db2f12803054f0a9d78a1f06df47476e1644de8"

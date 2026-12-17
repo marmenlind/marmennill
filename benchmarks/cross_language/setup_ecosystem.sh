@@ -2,6 +2,8 @@
 # Linux x86-64. Run from a trusted checkout. All installs precede timing.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+repo_root=$PWD
+export GIT_TERMINAL_PROMPT=0
 ./bin/marmennill --version
 crystal --version
 shards --version
@@ -67,7 +69,12 @@ download "$wheel" "https://files.pythonhosted.org/packages/81/58/267b69da183283d
 cd "$C"
 checkout() {
     local dir=${1##*/}
-    if [[ ! -e $dir ]]; then
+    if [[ $dir == marmennill && ! -e $dir ]] && git -C "$repo_root" cat-file -e "$2^{commit}" 2>/dev/null; then
+        git -C "$repo_root" worktree add --detach "$PWD/$dir" "$2"
+        if [[ -d $repo_root/lib ]] && cmp -s "$repo_root/shard.lock" "$dir/shard.lock"; then
+            cp -R "$repo_root/lib" "$dir/lib"
+        fi
+    elif [[ ! -e $dir ]]; then
         git init -q "$dir"
         git -C "$dir" remote add origin "https://github.com/$1.git"
         git -C "$dir" fetch --depth 1 origin "$2"
@@ -79,6 +86,10 @@ checkout() {
     }
 }
 checkout cloudamqp/lavinmq 21a0b1169a38f01b23eabb3743a8984d217475b1
+checkout marmenlind/marmennill 44b539426cb5745591663a13b2b3f6b5cc8ceb93
+if [[ ! -f marmennill/lib/.shards.info ]] || ! (cd marmennill && shards check --production --frozen); then
+    (cd marmennill && shards install --production --frozen)
+fi
 checkout nsqio/nsq 85cf10c09c6c3c86160d6f0eb156f62d0efc1648
 checkout coredns/coredns 33e3c3a6dc9dfcd22d8f556e614c2f7afe271b7e
 checkout bytebeamio/rumqtt e886a788935d1b78a666b45124b9036cd6d14002

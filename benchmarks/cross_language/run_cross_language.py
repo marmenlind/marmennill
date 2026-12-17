@@ -17,10 +17,9 @@ import threading
 import time
 from pathlib import Path
 
-from workload import CORPORA, FEATURES, HERE, NODE, PROJECTS, STEADY, TOOLS, correct, inventory, load
-from report import markdown
+from workload import CORPORA, FEATURES, HERE, NODE, PROJECTS, TOOLS, correct, inventory, language_id, load
+from report import latency_ms, markdown
 from lsp import clock, members, processes
-from run_benchmarks import percentile
 
 COMMANDS = {
     "crystal": [HERE.parents[1] / "bin/marmennill", "--stdio"],
@@ -32,6 +31,7 @@ COMMANDS = {
 }
 ACTIONS = {
     "crystal": ("src/lavinmq/launcher.cr", 76, 'CSV.parse("a,b")', "CSV"),
+    "crystal_marmennill": ("src/marmennill/cli.cr", 143, 'CSV.parse("a,b")', "CSV"),
     "go": ("plugin/forward/forward.go", 138, 'fmt.Println(state)', "fmt"),
     "rust": ("rumqttd/src/main.rs", 89, "let _ = Duration::from_secs(5);", "Duration"),
     "zig": ("src/main.zig", 344, "_ = DocumentStore;", "DocumentStore"),
@@ -130,7 +130,7 @@ class Sampler:
 class Startup:
     """Track paired progress tokens. Never substitute a sleep for a missing event."""
     def __init__(self, language, uris):
-        self.language, self.uris = language, set(uris)
+        self.language, self.uris = language_id(language), set(uris)
         self.active, self.events = {}, []
         self.ready = self.restore = self.last = self.quiescent = None
         self.finished = set()
@@ -204,7 +204,7 @@ class Session:
         self.folders = [{"uri": root.as_uri(), "name": root.name}]
         self.startup = Startup(language, [(root / f).as_uri() for f in files])
         self.start = clock()
-        self.proc = subprocess.Popen(COMMANDS[language], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.proc = subprocess.Popen(COMMANDS[language_id(language)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      cwd=root, env=env, stderr=log, start_new_session=True)
         self.monitor = Sampler(self.proc.pid, self.start)
         self.reader = threading.Thread(target=self.read, daemon=True)
@@ -303,7 +303,7 @@ class Session:
         }
         ms, msg = self.requests([("initialize", dict(processId=os.getpid(), rootUri=self.root.as_uri(),
             rootPath=str(self.root), workspaceFolders=self.folders, capabilities=caps,
-            initializationOptions=options.get(self.language, {})))])[0]
+            initializationOptions=options.get(language_id(self.language), {})))])[0]
         if "error" in msg:
             raise RuntimeError(msg["error"])
         caps = msg["result"]["capabilities"]
@@ -314,7 +314,7 @@ class Session:
         self.send(method="initialized", params={})
         for f, text in self.files.items():
             self.send(method="textDocument/didOpen", params={"textDocument": {
-                "languageId": self.language, "version": 1, "uri": (self.root / f).as_uri(), "text": text}})
+                "languageId": language_id(self.language), "version": 1, "uri": (self.root / f).as_uri(), "text": text}})
 
     def change(self, file, text):
         self.versions[file] += 1
@@ -333,7 +333,7 @@ class Session:
             self.change(probe["file"], self.files[probe["file"]])
         rows = []
         for p, (ms, msg) in zip(queries, replies):
-            hit = correct(self.root, self.language, p, msg.get("result"))
+            hit = "error" not in msg and correct(self.root, self.language, p, msg.get("result"))
             row = dict(method=p["method"], hit=hit, ms=round(ms - start, 3))
             if "error" in msg:
                 row["error"] = msg["error"]
@@ -479,16 +479,10 @@ class Session:
 
 def summarize(rows, probes):
     accuracy = {k: 0 for k in FEATURES}
-    samples = {"steady": [], "dirty": []}
     for p, row in zip(probes, rows):
         m = p["method"]
         accuracy[m] += int(row["hit"])
-        if m in STEADY or m == "dirty":
-            samples["dirty" if m == "dirty" else "steady"].extend(
-                r["ms"] for r in row["replies"] if "error" not in r)
-    return dict(hits=sum(accuracy.values()), accuracy=accuracy,
-                latency_ms={k: dict(n=len(v), p50=percentile(v, .5), p95=percentile(v, .95))
-                            for k, v in samples.items()})
+    return dict(hits=sum(accuracy.values()), accuracy=accuracy, latency_ms=latency_ms(rows))
 
 
 def run(language, root, env, probes, files, warm, args):
@@ -552,8 +546,10 @@ def metadata(languages):
         hashes = {}
         sizes = {}
         for lang in languages:
-            binary = COMMANDS[lang][0]
+            binary = COMMANDS[language_id(lang)][0]
             name = PROJECTS[lang][3]
+            if name in hashes:
+                continue
             versions[name] = version("pyright" if lang == "python" else binary,
                                      "version" if lang == "go" else "--version")
             hashes[name] = digest(binary)

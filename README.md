@@ -4,7 +4,7 @@
 
 **Crystal compiler navigation for your editor, terminal and coding agent.** Jump from a call to its implementation, inspect inferred types, find references and preview renames. The same binary speaks LSP and MCP.
 
-Marmennill runs the compiler in a disposable `--analyze` process. The editor keeps a compact snapshot when that process exits. During edits it reuses verified sites, infers new locals from compiler-provided method inputs and tolerates incomplete syntax. The [Crystal LSP benchmark](./benchmarks/RESULTS.md) measures snapshot restore time and navigation during startup.
+Marmennill runs the compiler in a disposable `--analyze` process. The editor keeps a compact snapshot when that process exits. During edits it reuses verified sites, infers new locals from compiler-provided method inputs and tolerates incomplete syntax. In the [Crystal LSP benchmark](./benchmarks/RESULTS.md), Marmennill restored a provisional snapshot of its own codebase in 448 ms.
 
 ## 1-minute install
 
@@ -151,11 +151,18 @@ Queries discover the root from the file or current directory. Use `--workspace D
 
 ## Benchmarks
 
-The [Crystal LSP comparison](./benchmarks/RESULTS.md) runs five servers on LavinMQ, Marmennill, Kemal and crystal-db. It uses 190 compiler-verified tasks per project, including cross-file references, rename previews and 20 unsaved edits. Each session repeats 20 navigation requests at startup. Latency percentiles cover correct answers only. The report also shows the fraction of all scheduled requests answered correctly in under 200 ms and peak RSS across the process tree.
+The [Crystal LSP comparison](./benchmarks/RESULTS.md) runs five Crystal language servers on four projects using 760 compiler-sampled `v1` probes (`190` per project, seed `20261217`). Latency percentiles include correct responses only; `Steady <200ms %` divides correct replies below 200 ms by all 170 steady requests across all eight tested features. Kemal and crystal-db were opened standalone without an external caller driver.
 
-See the [sampling and reproduction guide](./benchmarks/README.md) and [snapshot architecture](./docs/ARCHITECTURE.md).
+| Project | Def / Hover | Steady <200ms % | Analysis s | Reopen ms | Steady correct p50 ms | Dirty correct p50 ms | Steady parent / Peak tree MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lavinmq` | 100% / 100% | 96.5% | 14.255 | 330.39 | 17.80 | 39.87 | 416.1 / 1684.9 |
+| `marmennill` | 100% / 100% | 95.3% | 26.775 | 448.39 | 26.01 | 80.39 | 549.5 / 3415.8 |
+| `kemal` *(library)* | 94.3% / 82.9% | 82.4% | 5.773 | 95.04 | 13.86 | 24.43 | 211.3 / 630.4 |
+| `crystal-db` *(library)* | 97.1% / 62.9% | 81.2% | 4.788 | 104.45 | 9.36 | 19.79 | 204.7 / 550.8 |
 
-In a separate [cross-language run](./benchmarks/CROSS_LANGUAGE.md), Marmennill, gopls, rust-analyzer, typescript-language-server and Pyright matched 30/30 probes each. ZLS matched 25/30. All five comparison servers had lower steady median latency on their respective projects. The report covers startup, unsaved edits, diagnostics and memory across the full process tree.
+The [cross-language benchmark](./benchmarks/CROSS_LANGUAGE.md) measures startup, correct-response latency and whole-tree memory across seven 25k–44k LOC workloads in six languages (`marmennill` on LavinMQ and Marmennill, `gopls` on CoreDNS, `rust-analyzer` on rumqtt, `zls` on ZLS, `typescript-language-server` on Hono, and `pyright` on aiohttp).
+
+[Full 5-server Crystal tables](./benchmarks/RESULTS.md) · [Cross-language report](./benchmarks/CROSS_LANGUAGE.md) · [Benchmark your own Crystal project](./benchmarks/README.md#benchmark-your-own-crystal-project) · [Snapshot architecture](./docs/ARCHITECTURE.md)
 
 ## Troubleshooting
 

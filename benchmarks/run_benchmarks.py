@@ -17,8 +17,8 @@ import time
 from pathlib import Path
 
 from lsp import Client, clock
-from probe import HERE, edited, load, matches, params, stdlib
-from sample_probes import CORPORA, PROJECTS, SEED, entrypoint, fixture, workspace
+from probe import HERE, edited, load, matches, params, read_suite, stdlib
+from projects import CORPORA, PROJECTS, SEED, project_arguments, projects
 
 SERVERS = ("marmennill", "crystalline", "crystalino", "lattice", "cr-analyzer")
 FEATURES = ("definition", "typeDefinition", "hover", "references", "completion", "rename", "inlayHint", "dirty")
@@ -166,8 +166,8 @@ def measure(client, root, probes, files, stats, args):
 
 def run(name, binary, root, project, env, warm, args):
     label = name + (" (reopen)" if warm else "")
-    print(f"{project} / {label}", file=sys.stderr, flush=True)
-    probes, files = load(root, project)
+    print(f"{project.name} / {label}", file=sys.stderr, flush=True)
+    probes, files = load(root, project.name, project.probes)
     stats = dict(server=name, label=label, warm=warm, phase="initialize", timeouts=0, crashes=0,
                  samples=schedule(probes, not args.no_mid_compile))
     with tempfile.TemporaryFile() as log:
@@ -239,14 +239,14 @@ def time_command(command, root, env):
     return elapsed, data
 
 
-def cursor(source, project):
-    probes, files = load(source, project)
+def cursor(project):
+    probes, files = load(project.source, project.name, project.probes)
     for p in probes:
         if p["group"] == "parameter" and p["method"] == "hover":
             line = files[p["file"]].splitlines()[p["line"]-1]
             if "def " not in line and "#{" not in line:
                 return f'{p["file"]}:{p["line"]}:{p["column"]}'
-    raise ValueError(f"No parameter use for CLI comparison on {project}")
+    raise ValueError(f"No parameter use for CLI comparison on {project.name}")
 
 
 def environment(temp):
@@ -256,9 +256,9 @@ def environment(temp):
     return env
 
 
-def compare(name, binary, project, source, args):
+def compare(name, binary, project, args):
     with tempfile.TemporaryDirectory() as temp:
-        root = workspace(source, Path(temp) / project)
+        root = project.server_workspace(Path(temp) / project.source.name)
         env = environment(temp)
         cold = run(name, binary, root, project, env, False, args)
         yield cold
@@ -266,13 +266,13 @@ def compare(name, binary, project, source, args):
             yield run(name, binary, root, project, env, True, args)
 
 
-def cli_comparison(binary, project, source):
+def cli_comparison(binary, project):
     """Warm and validate the on-disk cache independently of the timed LSP sessions."""
-    target = cursor(source, project)
+    target = cursor(project)
     cli = {"cursor": target}
-    print(f"{project} / CLI", file=sys.stderr, flush=True)
+    print(f"{project.name} / CLI", file=sys.stderr, flush=True)
     with tempfile.TemporaryDirectory() as temp:
-        root = workspace(source, Path(temp) / project)
+        root = project.server_workspace(Path(temp) / project.source.name)
         env = environment(temp)
         time_command([binary, "query", "status", "--wait", "--timeout-ms", "120000", "--json"], root, env)
         doctor = subprocess.check_output([binary, "--doctor", "."], cwd=root, env=env, timeout=30, text=True)
@@ -283,9 +283,8 @@ def cli_comparison(binary, project, source):
         cli["hover_source"] = data["output"].splitlines()[0]
         cli["has_hover"] = "No hover information" not in data["output"]
     with tempfile.TemporaryDirectory() as temp:
-        root = workspace(source, Path(temp) / project)
-        main = entrypoint(root, project)
-        command = ["crystal", "tool", "context", "-f", "json", "-c", target, main]
+        root = project.compiler_workspace(Path(temp) / project.source.name)
+        command = ["crystal", "tool", "context", "-f", "json", "-c", target, project.main]
         cli["context_ms"], _ = time_command(command, root, os.environ)
     return cli
 
@@ -361,7 +360,7 @@ def main():
     parser.add_argument("--server", action="append", metavar="NAME=PATH", help="repeat to select servers")
     for project in PROJECTS:
         parser.add_argument("--" + project + "-dir", type=Path, default=CORPORA / project)
-    parser.add_argument("--project", choices=PROJECTS)
+    project_arguments(parser)
     parser.add_argument("--context", action="store_true", help="time one-shot hover and crystal tool context")
     parser.add_argument("--cli-only", action="store_true", help="run only the independent CLI comparison")
     parser.add_argument("--timeout", type=float, default=15)
@@ -373,11 +372,12 @@ def main():
     args = parser.parse_args()
     if min(args.timeout, args.startup_timeout, args.session_timeout) <= 0 or args.output.suffix != ".json":
         parser.error("Use positive timeouts and a .json output filename")
+    selected = list(projects(parser, args))
     defaults = [f"{s}={s}" for s in SERVERS]
     local = HERE.parent / "bin/marmennill"
     if local.is_file():
         defaults[0] = f"marmennill={local}"
-    if args.cli_only:
+    if args.cli_only or args.repo:
         defaults = defaults[:1]
     servers = {}
     for arg in args.server or defaults:
@@ -391,29 +391,32 @@ def main():
     if (args.context or args.cli_only) and "marmennill" not in servers:
         parser.error("The CLI comparison requires marmennill")
     stdlib()
-    report = dict(python=platform.python_version(), system=platform.platform(), seed=SEED,
+    suite = read_suite(selected[0].probes)
+    report = dict(python=platform.python_version(), system=platform.platform(), seed=suite.get("seed", SEED),
+                  suite_version=suite.get("suite_version"),
                   crystal=subprocess.check_output(["crystal", "--version"], text=True).splitlines()[0],
                   timeout_s=args.timeout, startup_timeout_s=args.startup_timeout, session_timeout_s=args.session_timeout,
                   cold=not args.no_mid_compile, sha256={n: digest(b) for n, b in servers.items()},
-                  fixture_sha256={f: digest(HERE / f) for f in ("db_example.cr", "kemal_example.cr", "kemal.lock")},
+                  fixture_sha256={f: digest(HERE / f) for f in ("db_example.cr", "kemal_example.cr", "kemal.lock")}
+                  if not args.repo else {},
                   probe_sha256={}, src_sha256={}, projects={}, cli={})
     args.output.parent.mkdir(exist_ok=True, parents=True)
-    for project in PROJECTS:
-        if args.project and args.project != project:
-            continue
-        source = getattr(args, project.replace("-", "_") + "_dir").resolve()
-        if not (source / "shard.yml").is_file():
-            parser.error(f"Missing {project}. Run benchmarks/setup_corpora.sh or pass --{project}-dir.")
-        report["probe_sha256"][project] = digest(fixture(project))
-        report["src_sha256"][project] = sources(source)
+    for project in selected:
+        suite = read_suite(project.probes)
+        if suite.get("seed", SEED) != report["seed"] or suite.get("suite_version") != report["suite_version"]:
+            parser.error("Use fixtures from the same probe suite and seed")
+        if suite.get("repo_commit", project.commit) != project.commit:
+            parser.error(f"{project.probes} was sampled at a different revision")
+        report["probe_sha256"][project.name] = digest(project.probes)
+        report["src_sha256"][project.name] = sources(project.source)
         if not args.cli_only:
-            results = report["projects"][project] = []
+            results = report["projects"][project.name] = []
             for name, binary in servers.items():
-                for session in compare(name, binary, project, source, args):
+                for session in compare(name, binary, project, args):
                     results.append(session)
                     args.output.write_text(json.dumps(report, indent=2) + "\n")
         if args.context or args.cli_only:
-            report["cli"][project] = cli_comparison(servers["marmennill"], project, source)
+            report["cli"][project.name] = cli_comparison(servers["marmennill"], project)
         args.output.write_text(json.dumps(report, indent=2) + "\n")
     tables = markdown(report)
     args.output.with_suffix(".md").write_text(tables)

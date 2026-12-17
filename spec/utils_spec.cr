@@ -1,7 +1,13 @@
 require "spec"
+require "../src/marmennill/requires"
 require "../src/marmennill/utils"
 
 describe Marmennill::Utils do
+  it "skips an enclosing class the top-level visitor has not resolved" do
+    nodes = [Crystal::ClassDef.new(Crystal::Path.new("Unvisited")), Crystal::Path.new("Foo")] of Crystal::ASTNode
+    Marmennill::Utils.resolve_path(Crystal::Path.new("Foo"), nodes).should be_nil
+  end
+
   it "keeps Windows drive letters in the URI path and escapes individual segments" do
     path = "C:\\a b\\foo.cr"
     uri = Marmennill::Utils.parse_file_uri(path)

@@ -9,7 +9,7 @@ from unittest.mock import Mock
 SUITE = Path(__file__).resolve().parent / "cross_language"
 sys.path.insert(0, str(SUITE))
 from run_cross_language import Session, Startup, digest, markdown, members, memory, summarize
-from workload import PROJECTS, correct, edited, position, production, production_lines, typed
+from workload import PROJECTS, STEADY, correct, edited, language_id, position, production, production_lines, typed
 
 
 class ProtocolTest(unittest.TestCase):
@@ -76,8 +76,19 @@ class ProtocolTest(unittest.TestCase):
         self.assertFalse(row["hit"])
         self.assertEqual([r["ms"] for r in row["replies"]], [7, 5])
         self.assertEqual([r["hit"] for r in row["replies"]], [True, False])
+        stats = summarize([row], [{"method": "dirty"}])
+        self.assertEqual(stats["hits"], 0)
+        self.assertEqual(stats["latency_ms"]["dirty"], dict(n=1, p50=7, p95=7))
         self.assertEqual([c.args for c in client.change.call_args_list],
                          [("f.py", "changed"), ("f.py", "original")])
+
+    def test_only_verified_replies_contribute_latency(self):
+        probes = [{"method": m} for m in ("hover", "definition", "references", "completion", "rename")]
+        rows = [dict(hit=hit, replies=[dict(method=p["method"], ms=ms, hit=hit)])
+                for p, hit, ms in zip(probes, [True, False, False, True, True], [23, .01, 500, 35, .02])]
+        stats = summarize(rows, probes)
+        self.assertEqual(stats["latency_ms"]["steady"], dict(n=2, p50=23, p95=35))
+        self.assertEqual(stats["latency_ms"]["dirty"], dict(n=0, p50=None, p95=None))
 
     def test_readiness_requires_progress(self):
         s = Startup("rust", [])
@@ -91,7 +102,7 @@ class ProtocolTest(unittest.TestCase):
         s.observe("$/progress", {"token": 1, "value": {"kind": "end"}}, 100)
         self.assertIsNone(s.settled(849))
         self.assertEqual(s.settled(850), 100)
-        s = Startup("crystal", [])
+        s = Startup("crystal_marmennill", [])
         s.observe("marmennill/projectStatus", {"state": "warm_stale"}, 100)
         self.assertIsNone(s.settled(1000))
         s.observe("marmennill/projectStatus", {"state": "ready"}, 1100)
@@ -115,6 +126,10 @@ class PublicationTest(unittest.TestCase):
 
     def test_matched_probes(self):
         self.assertEqual(self.report["projects"].keys(), PROJECTS.keys())
+        self.assertEqual(len(PROJECTS), 7)
+        self.assertEqual(len(set(map(language_id, PROJECTS))), 6)
+        crystal = json.loads((SUITE.parent / "results/0.21.0.json").read_text())
+        self.assertEqual(self.report["sha256"]["marmennill"], crystal["sha256"]["marmennill"])
         setup = (SUITE / "setup_ecosystem.sh").read_text()
         for lang, data in self.report["projects"].items():
             with self.subTest(language=lang):
@@ -123,6 +138,9 @@ class PublicationTest(unittest.TestCase):
                 self.assertEqual(data["probe_sha256"], digest(path))
                 probes = json.loads(path.read_text())
                 self.assertEqual(len({p["file"] for p in probes}), 5)
+                self.assertEqual(sum("diagnostic" in p for p in probes), 1)
+                self.assertIn("actions", data["warm"])
+                self.assertIn("diagnostic", data["warm"])
                 self.assertEqual(Counter(p["method"] for p in probes), dict(
                     definition=6, hover=6, typeDefinition=4, references=4, completion=4, rename=2, dirty=4))
                 cold = data["cold"]
@@ -140,8 +158,10 @@ class PublicationTest(unittest.TestCase):
                     self.assertEqual(row["hit"], all(r["hit"] for r in row["replies"]))
                 for key, value in summarize(cold["probes"], probes).items():
                     self.assertEqual(cold[key], value)
-                self.assertEqual(cold["latency_ms"]["steady"]["n"], 24)
-                self.assertEqual(cold["latency_ms"]["dirty"]["n"], 8)
+                for phase, methods in (("steady", STEADY), ("dirty", ("dirty",))):
+                    correct = [r for p, row in zip(probes, cold["probes"]) if p["method"] in methods
+                               for r in row["replies"] if r["hit"]]
+                    self.assertEqual(cold["latency_ms"][phase]["n"], len(correct))
 
     def test_lifecycle_and_memory(self):
         for name, data in self.report["projects"].items():

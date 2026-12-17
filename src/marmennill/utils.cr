@@ -90,8 +90,8 @@ module Marmennill::Utils
 
   def self.resolve_path(path : Crystal::Path, ast_nodes : Array(Crystal::ASTNode), program : Crystal::Program? = nil)
     resolved_path = path.type? || path.target_const || path.target_type || ast_nodes[..-2]?.try &.reverse_each.reduce(nil) do |_, elt|
-      if elt.responds_to? :resolved_type
-        typ = elt.resolved_type
+      if elt.responds_to?(:resolved_type?)
+        typ = elt.resolved_type?
       end
 
       typ ||= elt.type?

@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 HERE = Path(__file__).resolve().parent
+SUITE_VERSION = "v1"
 
 
 def edited(source, edit):
@@ -37,8 +38,33 @@ def coordinate(source, line, column, symbol):
     return {"line": line - 1, "character": len(body[:column-1].encode("utf-16-le")) // 2}
 
 
-def load(root, project):
-    probes = json.loads((HERE / "probes" / (project.replace("-", "_") + ".json")).read_text())
+def fixture(project):
+    return HERE / "probes" / (project.replace("-", "_") + ".json")
+
+
+def read_suite(path):
+    data = json.loads(path.read_text())
+    if isinstance(data, list):
+        return {"probes": data}
+    if not isinstance(data, dict) or data.get("suite_version") != SUITE_VERSION:
+        raise ValueError(f"{path}: expected suite_version {SUITE_VERSION}")
+    probes = data.get("probes")
+    if not isinstance(probes, list) or data.get("probe_count") != len(probes):
+        raise ValueError(f"{path}: probe_count must match the probes array")
+    if type(data.get("seed")) is not int:
+        raise ValueError(f"{path}: expected an integer seed")
+    for key in ("project", "repo", "repo_commit", "crystal_version", "crystal_commit"):
+        if not isinstance(data.get(key), str) or not data[key]:
+            raise ValueError(f"{path}: missing {key}")
+    return data
+
+
+def load(root, project, fixture_path=None):
+    path = fixture_path or fixture(project)
+    data = read_suite(path)
+    if data.get("project", project) != project:
+        raise ValueError(f"{path}: expected project {project}")
+    probes = data["probes"]
     files = {f: (root / f).read_text() for f in sorted({p["file"] for p in probes})}
     for p in probes:
         source = files[p["file"]]

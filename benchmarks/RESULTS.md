@@ -2,9 +2,9 @@
 
 17 December 2026 · [Reproduction and scoring](./README.md) · [Raw samples and hashes](./results/0.21.0.json) · [Separate cross-language run](./CROSS_LANGUAGE.md)
 
-One sequential run on four pinned projects. The stock Crystal compiler supplied the candidates and answer keys. Each project has 190 probes drawn with seed `20261217`. All 760 probes passed compiler verification, including 80 independently compiled edits. The sample covers code instantiated by the selected entry points. Other callers, compilers and seeds can change the results.
+The comparison covers four pinned projects. The Marmennill sessions and CLI timings were rerun after fixing snapshot construction. The four comparison servers retain their original sessions on the same inputs. The stock Crystal compiler supplied the candidates and answer keys. Each project has 190 `v1` probes drawn with seed `20261217`. All 760 probes passed compiler verification, including 80 independently compiled edits. The sample covers code instantiated by the selected entry points. Other callers, compilers and seeds can change the results.
 
-Across fresh sessions, Marmennill matched 591/680 steady requests and 72/80 edits. It answered 590 steady requests correctly in under 200 ms. In the opening batches it matched 67/80, with none under 200 ms. Local references matched 39/40 and cross-file references 23/40. Local renames matched 28/28 and cross-file renames 16/32.
+Across fresh sessions, Marmennill matched 604/680 steady requests and 74/80 edits. All 604 correct steady replies arrived in under 200 ms. In the opening batches it matched 67/80, with none under 200 ms. Local references matched 39/40 and cross-file references 24/40. Local renames matched 28/28 and cross-file renames 17/32.
 
 **Accuracy** uses 35 definitions, 25 type definitions, 35 hovers, 20 reference sets, 25 completions, 15 rename previews, 15 inlay hints and 20 unsaved edits per project. Ten reference sets and eight renames span source files. These require exact identifier ranges, including the declaration. Extra source locations fail even if another entry point would resolve them. A dash means an unadvertised provider. Misses, errors and unattempted probes remain in the denominator for each advertised feature.
 
@@ -27,8 +27,8 @@ Three tools are outside this comparison. The lint-only companion runs alongside 
 
 | Server | Analysis s | Reopen ms | Cold <200ms % | Cold correct p50 / p95 ms | Steady <200ms % | Steady correct p50 / p95 ms | Dirty correct p50 / p95 ms | Steady parent / Peak tree MB | Errors | Timeouts | Status |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| marmennill | 13.204 | — | 0% | 881.21 / 1198.77 | 96.5% | 18.16 / 55.00 | 38.93 / 99.16 | 427.5 / 1687.0 | 1 | 0 | complete |
-| marmennill (reopen) | 9.893 | 337.12 | 30% | 238.71 / 400.33 | 96.5% | 17.69 / 48.75 | 37.62 / 100.25 | 414.1 / 1675.9 | 1 | 0 | complete |
+| marmennill | 14.255 | — | 0% | 845.09 / 1184.94 | 96.5% | 17.80 / 50.59 | 39.87 / 104.00 | 416.1 / 1684.9 | 1 | 0 | complete |
+| marmennill (reopen) | 10.002 | 330.39 | 30% | 247.99 / 397.24 | 96.5% | 17.70 / 48.06 | 38.83 / 100.06 | 425.7 / 1671.4 | 1 | 0 | complete |
 | crystalline | 7.401 | — | 40% | 134.38 / 179.44 | 31.8% | 99.61 / 1044.48 | 291.22 / 1491.55 | 2290.1 / 2290.1 | 0 | 0 | complete |
 | crystalino | 6.994 | — | 35% | 162.75 / 206.54 | 8.2% | 97.54 / 1413.44 | — | — / 2047.5 | 0 | 1 | SIGSEGV at 32/170 steady |
 | lattice | — | — | 0% | 1358.88 / 11373.22 | 19.4% | 2.75 / 509.50 | — | 63.7 / 1117.9 | 1 | 0 | complete |
@@ -38,8 +38,8 @@ Three tools are outside this comparison. The lint-only companion runs alongside 
 
 | Server | Definition | Type definition | Hover | References | Completion | Rename | Inlay hints | Dirty edits |
 |---|---|---|---|---|---|---|---|---|
-| marmennill | 91.4% | 92% | 91.4% | 65% | 92% | 80% | 93.3% | 75% |
-| marmennill (reopen) | 91.4% | 92% | 91.4% | 65% | 92% | 80% | 93.3% | 75% |
+| marmennill | 100% | 100% | 100% | 70% | 100% | 86.7% | 100% | 85% |
+| marmennill (reopen) | 100% | 100% | 100% | 70% | 100% | 86.7% | 100% | 85% |
 | crystalline | 97.1% | — | 85.7% | — | 96% | — | — | 80% |
 | crystalino | 60% | — | 62.9% | — | 64% | 40% | — | 0% |
 | lattice | 0% | 0% | 0% | 0% | 0% | 0% | 0% | 0% |
@@ -47,8 +47,8 @@ Three tools are outside this comparison. The lint-only companion runs alongside 
 
 | Server | Analysis s | Reopen ms | Cold <200ms % | Cold correct p50 / p95 ms | Steady <200ms % | Steady correct p50 / p95 ms | Dirty correct p50 / p95 ms | Steady parent / Peak tree MB | Errors | Timeouts | Status |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| marmennill | 22.662 | — | 0% | 965.75 / 1395.26 | 87.1% | 9.73 / 73.11 | 49.43 / 168.84 | 427.1 / 2954.7 | 0 | 0 | complete |
-| marmennill (reopen) | 21.848 | — | 0% | 1006.32 / 1421.60 | 87.1% | 11.08 / 77.75 | 37.83 / 169.11 | 418.7 / 2964.1 | 0 | 0 | complete |
+| marmennill | 26.775 | — | 0% | 932.43 / 1353.76 | 95.3% | 26.01 / 69.56 | 80.39 / 249.12 | 549.5 / 3415.8 | 0 | 0 | complete |
+| marmennill (reopen) | 23.206 | 448.39 | 5% | 468.58 / 686.48 | 95.3% | 27.70 / 67.27 | 71.69 / 426.17 | 620.5 / 3526.3 | 0 | 0 | complete |
 | crystalline | 15.523 | — | 5% | 395.54 / 406.67 | 29.4% | 141.95 / 1947.05 | 136.06 / 1217.40 | 4333.2 / 4333.3 | 0 | 0 | complete |
 | crystalino | 16.433 | — | 10% | 382.74 / 391.35 | 24.1% | 110.83 / 1982.64 | — | — / 4615.8 | 0 | 3 | timeout at 74/170 steady, shutdown timeout |
 | lattice | — | — | 0% | 14360.88 / 27388.02 | 0% | — | — | — / 2460.2 | 0 | 8 | timeout at 12/20 cold, shutdown timeout |
@@ -67,8 +67,8 @@ Three tools are outside this comparison. The lint-only companion runs alongside 
 
 | Server | Analysis s | Reopen ms | Cold <200ms % | Cold correct p50 / p95 ms | Steady <200ms % | Steady correct p50 / p95 ms | Dirty correct p50 / p95 ms | Steady parent / Peak tree MB | Errors | Timeouts | Status |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| marmennill | 5.653 | — | 0% | 340.32 / 359.33 | 82.4% | 13.47 / 24.17 | 22.28 / 37.90 | 215.2 / 626.9 | 0 | 0 | complete |
-| marmennill (reopen) | 2.571 | 87.37 | 30% | 266.52 / 381.34 | 82.4% | 13.51 / 22.25 | 21.91 / 37.35 | 209.0 / 618.9 | 0 | 0 | complete |
+| marmennill | 5.773 | — | 0% | 373.01 / 386.13 | 82.4% | 13.86 / 24.28 | 24.43 / 34.06 | 211.3 / 630.4 | 0 | 0 | complete |
+| marmennill (reopen) | 2.672 | 95.04 | 25% | 270.82 / 386.32 | 82.4% | 14.70 / 25.46 | 23.59 / 38.10 | 205.0 / 621.9 | 0 | 0 | complete |
 | crystalline | — | — | 35% | 15.80 / 24.63 | 18.2% | 0.43 / 8.84 | 52.06 / 202.08 | 299.9 / 300.7 | 0 | 0 | complete |
 | crystalino | — | — | 10% | 12.64 / 15.26 | 0% | — | — | — / 132.1 | 0 | 0 | exit 11 at 3/20 cold |
 | lattice | — | — | 5% | 309.87 / 2700.84 | 30% | 0.37 / 35.50 | 17.99 / 21.57 | 22.6 / 335.9 | 0 | 0 | complete |
@@ -87,8 +87,8 @@ Three tools are outside this comparison. The lint-only companion runs alongside 
 
 | Server | Analysis s | Reopen ms | Cold <200ms % | Cold correct p50 / p95 ms | Steady <200ms % | Steady correct p50 / p95 ms | Dirty correct p50 / p95 ms | Steady parent / Peak tree MB | Errors | Timeouts | Status |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| marmennill | 4.562 | — | 0% | 266.14 / 280.20 | 81.2% | 9.35 / 18.78 | 13.37 / 41.81 | 207.9 / 558.9 | 0 | 0 | complete |
-| marmennill (reopen) | — | 93.28 | 50% | 171.11 / 273.61 | 81.2% | 9.27 / 18.40 | 13.52 / 43.01 | 169.6 / 205.5 | 0 | 0 | complete |
+| marmennill | 4.788 | — | 0% | 287.89 / 304.45 | 81.2% | 9.36 / 22.09 | 19.79 / 41.84 | 204.7 / 550.8 | 0 | 0 | complete |
+| marmennill (reopen) | — | 104.45 | 45% | 178.27 / 288.71 | 81.2% | 10.22 / 20.82 | 15.09 / 45.67 | 170.7 / 206.4 | 0 | 0 | complete |
 | crystalline | — | — | 20% | 18.20 / 31.24 | 16.5% | 0.48 / 0.90 | 5.08 / 201.97 | 309.7 / 316.9 | 0 | 0 | complete |
 | crystalino | — | — | 20% | 16.54 / 30.25 | 21.2% | 0.51 / 1.15 | 5.42 / 200.85 | 308.2 / 308.9 | 0 | 0 | complete |
 | lattice | — | — | 5% | 331.74 / 428.93 | 17.6% | 0.78 / 375.32 | 24.84 / 24.84 | 27.7 / 258.7 | 0 | 0 | complete |
@@ -98,20 +98,20 @@ Three tools are outside this comparison. The lint-only companion runs alongside 
 
 | Project | Cursor | Snapshot | `marmennill query hover` ms | `crystal tool context` ms | Context / hover |
 |---|---|---|---|---|---|
-| lavinmq | `src/lavinmq/amqp/exchange/topic.cr:130:38` | WarmStale | 281.12 | 4586.27 | 16.31× |
-| marmennill | `src/marmennill/lightweight/summary.cr:310:10` | unavailable | 364.4 | 11452.55 | 31.43× |
-| kemal | `src/kemal/param_parser.cr:27:22` | WarmStale | 132.64 | 1072.83 | 8.09× |
-| crystal-db | `src/db/pool.cr:22:64` | ExactHit | 132.24 | 982.69 | 7.43× |
+| lavinmq | `src/lavinmq/amqp/exchange/topic.cr:130:38` | WarmStale | 335.58 | 4706.34 | 14.02× |
+| marmennill | `src/marmennill/lightweight/summary.cr:310:10` | WarmStale | 427.78 | 11598.83 | 27.11× |
+| kemal | `src/kemal/param_parser.cr:27:22` | WarmStale | 132.0 | 1175.36 | 8.90× |
+| crystal-db | `src/db/pool.cr:22:64` | ExactHit | 130.75 | 976.32 | 7.47× |
 
 Each pair uses the same parameter position in separate processes. Cache preparation and validation are outside the timed interval. The ratio divides context wall time by hover wall time. Context lists variables in scope and hover describes one token.
 
-**Cache state matters.** The snapshot column reports the result of `marmennill --doctor .` after an untimed `query status --wait`. WarmStale indicates a provisional snapshot. ExactHit indicates a validated match. The LavinMQ hover reported a compiled snapshot. The library hovers used lightweight inference with a cache present.
+**Cache state matters.** The snapshot column reports the result of `marmennill --doctor .` after an untimed `query status --wait`. WarmStale indicates a provisional snapshot. ExactHit indicates a validated match. The LavinMQ and Marmennill hovers used compiled snapshots. The library hovers used lightweight inference with a cache present.
 
-The Marmennill self-query used lightweight fallback without a valid disk snapshot. The worker returned `Crystal::ClassDef#resolved_type cannot be nil` during a separate diagnostic run. The same project had no reported LSP restore. Its CLI ratio measures fallback, so only three rows measure a warm cache.
+On the Marmennill checkout, the LSP restored a provisional snapshot in 448.39 ms and completed its background refresh at 23.206 s. The separate CLI process reported `compiled_snapshot` and returned the hover in 427.78 ms.
 
 ## Session outcomes
 
-- Crystalline completed all four projects. On the Marmennill checkout it matched 34/35 definitions and 16/20 edits. Marmennill matched 32/35 and 15/20 respectively.
+- Crystalline completed all four projects. On the Marmennill checkout it matched 34/35 definitions and 16/20 edits. Marmennill matched 35/35 and 17/20 respectively.
 - Crystalino received SIGSEGV on LavinMQ, reached three consecutive request timeouts on Marmennill, exited with code 11 on Kemal and completed crystal-db. A [separate Kemal retry](./results/crystalino-kemal.json) with `--no-mid-compile` received SIGSEGV after five steady replies. The retry is excluded from all tables. These observations do not establish a cause.
 - Lattice completed three projects. On LavinMQ its parent used 63.7 MB after steady requests and its tree peaked at 1,117.9 MB. On Marmennill, eight opening requests were still pending at the deadline.
 - cr-analyzer exited with code 11 while opening LavinMQ and received SIGSEGV while opening Marmennill and during the crystal-db opening batch. It finished the Kemal workload and exceeded the shutdown deadline. Positive exit code 11 and termination by signal 11 are recorded separately.
@@ -122,6 +122,6 @@ Ubuntu 26.04.1 x86-64 on Linux 6.6.114.1 (WSL2), AMD Ryzen 5 5600X, six-CPU cont
 
 The [pinned projects](./README.md#inputs) were LavinMQ `21a0b11`, Marmennill `44b5394`, Kemal `75d5ef1` and crystal-db `358bd4a`. The two libraries were opened as shipped in every LSP session. The compiler and context command used standalone drivers to instantiate library code. The resulting answer keys may include specializations unavailable to an editor opening the library alone. Marmennill is also one of the measured projects.
 
-Executable SHA-256 digests are in the [raw report](./results/0.21.0.json). The supplied [Marmennill](https://github.com/marmenlind/marmennill) binary reported `0.21.0+1ad0b4a` and was built with `-O2 --no-debug`. Its source tree under `src/` matches the benchmark checkout at `44b5394`. The comparison binaries were prebuilt. Their accompanying checkouts were [Crystalline 0.20.0](https://github.com/elbywan/crystalline/tree/a5f6f1bb9d55decf507138da7b2c47628ee15328), [Crystalino 0.20.0](https://github.com/renich/crystalino/tree/53e3692b52d77bb56fea84c1a2e739d448fd46eb), [Lattice 0.9.3](https://codeberg.org/DaZhi-the-Revelator/lattice/src/commit/f252ec15048bf2951218f2182674e6a363cd17f0) and [cr-analyzer 0.1.0](https://github.com/mikeoz32/cr-analyzer/tree/f6b5dc1e480ca87f8de29cd74d1bc327927946ce).
+Executable SHA-256 digests are in the [raw report](./results/0.21.0.json). The [Marmennill](https://github.com/marmenlind/marmennill) binary reported `0.21.0+9ef62b5`. It was built with `-O2 --no-debug` from that revision with the nil-safe `resolved_type?` lookup in `Utils.resolve_path`. The measured project stayed at `44b5394`. The comparison binaries were prebuilt. Their accompanying checkouts were [Crystalline 0.20.0](https://github.com/elbywan/crystalline/tree/a5f6f1bb9d55decf507138da7b2c47628ee15328), [Crystalino 0.20.0](https://github.com/renich/crystalino/tree/53e3692b52d77bb56fea84c1a2e739d448fd46eb), [Lattice 0.9.3](https://codeberg.org/DaZhi-the-Revelator/lattice/src/commit/f252ec15048bf2951218f2182674e6a363cd17f0) and [cr-analyzer 0.1.0](https://github.com/mikeoz32/cr-analyzer/tree/f6b5dc1e480ca87f8de29cd74d1bc327927946ce).
 
 Servers ran over stdio with default flags. The run used a 30-second startup deadline, 15 seconds per serial request, a limit of three consecutive request timeouts and a 180-second session cap. See the [commands and measurement rules](./README.md#reproduce). Pull requests with reproducible server flags, newer commits or corrections are welcome.

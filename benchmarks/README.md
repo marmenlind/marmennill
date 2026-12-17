@@ -13,18 +13,18 @@ shards install
 mkdir -p bin
 crystal build src/marmennill.cr -o bin/marmennill -O2 --no-debug
 benchmarks/setup_corpora.sh
-python3 benchmarks/sample_probes.py
+python3 benchmarks/sample_probes.py --check
 python3 benchmarks/verify_probes.py
 python3 benchmarks/run_benchmarks.py --context
 python3 -m unittest discover -s benchmarks
 ```
 
-Sampling regenerates the checked-in JSON. Skip that step to replay the existing probes. The verifier rebuilds the draw and separately compiles each edit. To reuse a compiled visitor across these steps, build it once with the following commands. The measured verification used this build and `--jobs 2`. Each job needs enough RAM for a separate compiler.
+Each `v1` fixture records the seed, Crystal version and commit, repository and revision, count and ordered probes. `--check` regenerates the entire fixture in memory and fails on any difference. Add `--project kemal` to check one project. Omit `--check` to write the regenerated fixtures. The verifier also compiles each edit separately. To reuse a compiled visitor across these steps, build it once with the following commands. Each job needs enough RAM for a separate compiler.
 
 ```sh
 export BENCHMARK_FACTS="$(mktemp -d)/facts"
 crystal build benchmarks/compiler_facts.cr -O2 --no-debug -o "$BENCHMARK_FACTS"
-python3 benchmarks/sample_probes.py
+python3 benchmarks/sample_probes.py --check
 python3 benchmarks/verify_probes.py --jobs 2
 ```
 
@@ -35,6 +35,20 @@ The runner writes `benchmarks/results/latest.json` and `latest.md`, prints table
 - `--output /tmp/run.json` changes both filenames. `--verbose` logs missed responses and server stderr excerpts locally.
 - `--no-mid-compile` skips the opening batch for a separate retry. A server without progress events may still be busy. Keep retries separate from the primary comparison.
 - `--context` adds the independent CLI comparison. Use `--cli-only` for that table alone. Use the first sampled method parameter hover whose line contains neither a method declaration nor string interpolation. The context command returned no context for a crystal-db parameter inside an interpolated string. In a separate copy, warm the snapshot with `marmennill query status --wait --timeout-ms 120000 --json` and check its on-disk state with `marmennill --doctor .`. Time a new `marmennill query hover FILE:LINE:COLUMN --json` process, then `crystal tool context -f json -c FILE:LINE:COLUMN MAIN` in another copy. Each timing requires successful JSON status. The raw CLI record includes the hover source and whether hover information was present. Context reports variables in scope and hover reports a single token. The ratio is context time divided by hover time.
+
+## Benchmark your own Crystal project
+
+Install the project's dependencies and build Marmennill as above. Run these commands from this checkout.
+
+```sh
+python3 benchmarks/sample_probes.py --repo /path/to/my_app --output /tmp/my_probes.json
+python3 benchmarks/verify_probes.py --repo /path/to/my_app --probes /tmp/my_probes.json
+python3 benchmarks/run_benchmarks.py --repo /path/to/my_app --probes /tmp/my_probes.json
+```
+
+The scripts read `shard.yml` and try the shard's namesake target, the first remaining target with an existing main, then `src/<shard_name>.cr`. Pass the same `--main relative/path.cr` to all three commands to select a driver, for example to exercise library code. The scripts work in temporary copies. In this mode the runner defaults to Marmennill alone. Repeat `--server NAME=PATH` to select other servers.
+
+The sampler uses seed `20261217` unless given `--seed INT`. It compiles the chosen entry point and each edit, and records the Git revision or `uncommitted`. The verifier replays the recorded seed. Projects with fewer eligible sites get fewer than 190 probes. Only typed sites under `src/` can be sampled.
 
 ## Inputs
 

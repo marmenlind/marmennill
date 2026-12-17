@@ -5,14 +5,12 @@ References and renames require the exact set of typed src/ occurrences, includin
 the declaration. Repeated instantiations of one token count as one occurrence.
 """
 import argparse
-import json
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from probe import edited
-from sample_probes import (CORPORA, PROJECTS, Facts, anchors, compiler, entrypoint,
-                           extract, fixture, sample, workspace)
+from probe import read_suite
+from projects import SEED, project_arguments, projects
+from sample_probes import Facts, anchors, compiler, compile_edits, draw_suite, extract
 
 
 def verify(facts, p):
@@ -40,13 +38,14 @@ def verify(facts, p):
 
 
 def verify_project(binary, project, jobs):
-    probes = json.loads(fixture(project).read_text())
+    data = read_suite(project.probes)
+    probes = data["probes"]
     with tempfile.TemporaryDirectory() as temp:
-        root = workspace(CORPORA / project, Path(temp) / project)
-        main = entrypoint(root, project)
-        facts = Facts(root, extract(binary, root, main))
-        if sample(facts) != probes:
-            raise ValueError(f"{project}: fixtures differ from seeded compiler sample")
+        root = project.compiler_workspace(Path(temp) / project.source.name)
+        facts = Facts(root, extract(binary, root, project.main))
+        generated = draw_suite(binary, project, root, facts, data.get("seed", SEED), jobs)
+        if generated["probes"] != probes or ("suite_version" in data and generated != data):
+            raise ValueError(f"{project.name}: fixture differs from seeded compiler sample or provenance")
         for p in probes:
             if "edit" in p:
                 continue
@@ -59,33 +58,24 @@ def verify_project(binary, project, jobs):
                 verify(facts, p)
         del facts
 
-        def check_edit(p):
-            with tempfile.TemporaryDirectory() as where:
-                copy = workspace(root, Path(where) / project)
-                file = copy / p["file"]
-                file.write_text(edited(file.read_text(), p["edit"]))
-                # Compile the entire edited program. Retain only the queried line.
-                rows = (r for r in extract(binary, copy, main)
-                        if r["at"] and r["at"][:2] == [p["file"], p["line"]])
-                verify(Facts(copy, rows), p)
-
-        edits = [p for p in probes if "edit" in p]
-        print(f"{project}: saved probes verified, compiling {len(edits)} edits", flush=True)
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
-            list(pool.map(check_edit, edits))
-        print(f"{project}: {len(probes)} probes verified", flush=True)
+        if project.pinned:
+            edits = [p for p in probes if "edit" in p]
+            print(f"{project.name}: saved probes verified, compiling {len(edits)} edits", flush=True)
+            if compile_edits(binary, root, project.main, edits, jobs) != edits:
+                raise ValueError(f"{project.name}: compiler disagrees with edited probes")
+        print(f"{project.name}: {len(probes)} probes verified", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=1, help="independent compiler processes")
-    parser.add_argument("--project", choices=PROJECTS)
+    project_arguments(parser)
     args = parser.parse_args()
+    selected = list(projects(parser, args))
     with tempfile.TemporaryDirectory() as temp:
         binary = compiler(Path(temp))
-        for project in PROJECTS:
-            if not args.project or args.project == project:
-                verify_project(binary, project, args.jobs)
+        for project in selected:
+            verify_project(binary, project, args.jobs)
 
 
 if __name__ == "__main__":

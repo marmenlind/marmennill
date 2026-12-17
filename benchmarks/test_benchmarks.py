@@ -2,14 +2,91 @@
 import hashlib
 import json
 import math
+import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from probe import HERE, coordinate, edited, matches, params, position
+from probe import HERE, coordinate, edited, fixture, load, matches, params, position, read_suite
+from projects import PINS, PROJECTS, discover_main
 from run_benchmarks import FEATURES, SERVERS, markdown, measure, percentile, response, schedule, score, summarize
-from sample_probes import PROJECTS, fixture
+from sample_probes import sample, write_suite
+
+
+class FixtureTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "src").mkdir()
+        (self.root / "shard.yml").write_text("""
+name: 'sample' # primary shard
+targets:
+  missing:
+    main: src/missing.cr
+  other:
+    main: "src/other.cr"
+  sample:
+    main: src/app.cr  # preferred
+dependencies:
+  lib:
+    main: src/driver.cr
+""")
+        for file in ("sample", "app", "other", "driver"):
+            (self.root / f"src/{file}.cr").write_text("value = 1\n")
+
+    def test_discovery_and_override(self):
+        self.assertEqual(discover_main(self.root, "src/driver.cr"), "src/driver.cr")
+        self.assertEqual(discover_main(self.root), "src/app.cr")
+        (self.root / "src/app.cr").unlink()
+        self.assertEqual(discover_main(self.root), "src/other.cr")
+        (self.root / "src/other.cr").unlink()
+        self.assertEqual(discover_main(self.root), "src/sample.cr")
+        with self.assertRaises(ValueError):
+            discover_main(self.root, "src/missing.cr")
+        (self.root / "src/sample.cr").unlink()
+        with self.assertRaises(ValueError):
+            discover_main(self.root)
+
+    def test_targetless_library(self):
+        (self.root / "shard.yml").write_text("name: sample\n")
+        self.assertEqual(discover_main(self.root), "src/sample.cr")
+        self.assertEqual(discover_main(self.root, "src/driver.cr"), "src/driver.cr")
+
+    def test_inline_target(self):
+        (self.root / "shard.yml").write_text("name: sample\ntargets:\n  sample: {main: 'src/app.cr'}\n")
+        self.assertEqual(discover_main(self.root), "src/app.cr")
+
+    def test_envelope_and_legacy_load(self):
+        path = self.root / "suite.json"
+        probes = [dict(method="hover", file="src/app.cr", symbol="value", line=1, column=1,
+                       group="local", expect="Int32")]
+        data = dict(suite_version="v1", seed=7, crystal_version="1.22.3", crystal_commit="3462c0774",
+                    repo_commit="uncommitted", project="sample", repo="sample", probe_count=1, probes=probes)
+        write_suite(path, data)
+        self.assertEqual(read_suite(path), data)
+        loaded = load(self.root, "sample", path)
+        with self.assertRaises(ValueError):
+            load(self.root, "different", path)
+        for change in (dict(suite_version="v2"), dict(probe_count=0), dict(probes={}), dict(seed="7"),
+                       dict(repo_commit=None)):
+            path.write_text(json.dumps(dict(data, **change)))
+            with self.assertRaises(ValueError, msg=change):
+                load(self.root, "sample", path)
+        path.write_text(json.dumps(probes))
+        self.assertEqual(loaded, load(self.root, "sample", path))
+
+    def test_small_repository_and_seed(self):
+        facts = Mock()
+        facts.candidates.return_value = [dict(method="hover", file="src/app.cr", line=i, column=1,
+                                              symbol="value", group="local") for i in range(10)]
+        draw = sample(facts, 13, strict=False)
+        self.assertEqual(len(draw), 10)
+        self.assertEqual(draw, sample(facts, 13, strict=False))
+        self.assertNotEqual(draw, sample(facts, 42, strict=False))
+        with self.assertRaises(ValueError):
+            sample(facts)
 
 
 class ProbeTest(unittest.TestCase):
@@ -143,6 +220,7 @@ class ReportTest(unittest.TestCase):
 
     def test_inputs(self):
         r = self.report
+        self.assertEqual(r["suite_version"], "v1")
         self.assertEqual(r["seed"], 20261217)
         self.assertEqual(tuple(r["projects"]), ("lavinmq", "marmennill", "kemal", "crystal-db"))
         self.assertEqual(tuple(r["sha256"]), ("marmennill", "crystalline", "crystalino", "lattice", "cr-analyzer"))
@@ -154,7 +232,12 @@ class ReportTest(unittest.TestCase):
             data = fixture(project).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), r["probe_sha256"][project])
             self.assertRegex(r["src_sha256"][project], r"^[0-9a-f]{64}$")
-            probes = json.loads(data)
+            suite = read_suite(fixture(project))
+            probes = suite.pop("probes")
+            repo, sha = PINS[project]
+            self.assertEqual(suite, dict(suite_version="v1", seed=r["seed"], crystal_version="1.22.3",
+                                         crystal_commit="3462c0774", project=project, repo=repo,
+                                         repo_commit=sha, probe_count=190))
             self.assertEqual(len(probes), 190)
             self.assertEqual(Counter("dirty" if "edit" in p else p["method"] for p in probes),
                              dict(definition=35, typeDefinition=25, hover=35, references=20,
@@ -186,7 +269,7 @@ class ReportTest(unittest.TestCase):
 
     def test_every_session(self):
         for project, sessions in self.report["projects"].items():
-            probes = json.loads(fixture(project).read_text())
+            probes = read_suite(fixture(project))["probes"]
             self.assertEqual([r["label"] for r in sessions], [SERVERS[0], "marmennill (reopen)", *SERVERS[1:]])
             steady = [i for i, p in enumerate(probes, 1) if "edit" not in p]
             dirty = [i for i, p in enumerate(probes, 1) if "edit" in p]
@@ -238,6 +321,14 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(sum("ms" in row for row in session["samples"]["steady"]), 5)
         for phase, rows in session["samples"].items():
             self.assertEqual(summarize(rows), session["latency_ms"][phase])
+
+    def test_self_snapshot(self):
+        fresh, reopened = self.report["projects"]["marmennill"][:2]
+        self.assertGreater(fresh["analysis_s"], 0)
+        self.assertGreater(reopened["reopen_ms"], 0)
+        cli = self.report["cli"]["marmennill"]
+        self.assertIn(cli["cache"], ("ExactHit", "WarmStale"))
+        self.assertIn("compiled_snapshot", cli["hover_source"])
 
     def test_all_published_cells_in_order(self):
         published = (HERE / "RESULTS.md").read_text()

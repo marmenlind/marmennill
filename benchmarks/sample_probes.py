@@ -5,22 +5,14 @@ import json
 import os
 import random
 import re
-import shutil
 import subprocess
 import tempfile
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from probe import HERE
-
-SEED = 20261217
-PROJECTS = ("lavinmq", "marmennill", "kemal", "crystal-db")
-DRIVERS = {"kemal": "kemal_example.cr", "crystal-db": "db_example.cr"}
-CORPORA = Path(os.environ.get("BENCHMARK_CORPORA", HERE / "corpora"))
-
-
-def fixture(project):
-    return HERE / "probes" / (project.replace("-", "_") + ".json")
+from probe import HERE, edited, read_suite
+from projects import SEED, project_arguments, projects, workspace
 
 
 def compiler(temp):
@@ -29,17 +21,6 @@ def compiler(temp):
     binary = temp / "facts"
     subprocess.run(["crystal", "build", HERE / "compiler_facts.cr", "--no-debug", "-o", binary], check=True)
     return binary
-
-
-def workspace(source, dest):
-    return shutil.copytree(source, dest, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-
-
-def entrypoint(root, project):
-    if project in DRIVERS:
-        shutil.copy(HERE / DRIVERS[project], root)
-        return DRIVERS[project]
-    return f"src/{project}.cr"
 
 
 def extract(binary, root, main):
@@ -191,8 +172,8 @@ def ranges(at, name, group, sites):
         yield probe(method, at, name, group, list(map(list, sorted(sites))))
 
 
-def sample(facts):
-    rng = random.Random(SEED)
+def sample(facts, seed=SEED, *, strict=True):
+    rng = random.Random(seed)
     pools = defaultdict(list)
     for p in facts.candidates():
         pools["dirty" if "edit" in p else p["method"]].append(p)
@@ -209,7 +190,7 @@ def sample(facts):
                 left.append(p)
         missing = sum(quotas.values())
         if missing:
-            if feature in ("references", "rename", "dirty") or len(left) < missing:
+            if strict and (feature in ("references", "rename", "dirty") or len(left) < missing):
                 raise ValueError(f"{feature} insufficient candidates: {quotas} ({len(pool)} available)")
             chosen.extend(left[:missing])
         return chosen
@@ -227,20 +208,68 @@ def sample(facts):
     return steady + draw("dirty", insert=14, shift=6)
 
 
+def compile_edits(binary, root, main, probes, jobs=1):
+    """Check inserted types and shifted targets in separately compiled copies."""
+    def check(p):
+        with tempfile.TemporaryDirectory() as where:
+            copy = workspace(root, Path(where) / "project")
+            file = copy / p["file"]
+            body = edited(file.read_text(), p["edit"])
+            file.unlink()
+            file.write_text(body)
+            at = p["file"], p["line"], p["column"]
+            rows = (r for r in extract(binary, copy, main) if tuple(r["at"] or ()) == at)
+            facts = Facts(copy, rows)
+            if at not in facts.tokens or facts.tokens[at][1] != p["symbol"]:
+                raise ValueError(f"Missing edited token at {at}")
+            expected = anchors(facts.defs[at]) if p["method"] == "definition" else facts.concrete(at)
+            if not expected:
+                raise ValueError(f"No compiler answer at {at}")
+            return dict(p, expect=expected)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(check, (p for p in probes if "edit" in p)))
+
+
+def draw_suite(binary, project, root, facts, seed, jobs=1):
+    probes = sample(facts, seed, strict=project.pinned)
+    if not probes:
+        raise ValueError(f"{project.name}: no typed src/ candidates. Try --main with a driver.")
+    if not project.pinned:
+        # Edits can move declarations in the same file. Use the edited compiler answer.
+        edits = compile_edits(binary, root, project.main, probes, jobs)
+        probes = [p for p in probes if "edit" not in p] + edits
+    return project.envelope(seed, probes)
+
+
+def write_suite(path, data):
+    # Keep one probe per line so changes to the draw are easy to review.
+    meta = {k: v for k, v in data.items() if k != "probes"}
+    lines = ",\n    ".join(map(json.dumps, data["probes"]))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(meta, indent=2)[:-2] + ',\n  "probes": [\n    ' + lines + '\n  ]\n}\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project", choices=PROJECTS)
+    project_arguments(parser, sampling=True)
+    parser.add_argument("--check", action="store_true", help="compare regenerated suites without writing")
+    parser.add_argument("--seed", type=int, default=SEED)
     args = parser.parse_args()
+    selected = list(projects(parser, args, sampling=True))
     with tempfile.TemporaryDirectory() as temp:
         binary = compiler(Path(temp))
-        for project in PROJECTS:
-            if args.project and project != args.project:
-                continue
-            root = workspace(CORPORA / project, Path(temp) / project)
-            facts = Facts(root, extract(binary, root, entrypoint(root, project)))
-            probes = sample(facts)
-            fixture(project).write_text("[\n  " + ",\n  ".join(map(json.dumps, probes)) + "\n]\n")
-            print(f"{project}: {len(probes)} probes", flush=True)
+        for project in selected:
+            root = project.compiler_workspace(Path(temp) / project.source.name)
+            facts = Facts(root, extract(binary, root, project.main))
+            data = draw_suite(binary, project, root, facts, args.seed)
+            if args.check:
+                if read_suite(project.probes) != data:
+                    parser.error(f"{project.probes} differs from the seeded compiler sample or provenance")
+            else:
+                write_suite(project.probes, data)
+            print(f"{project.name}: {data['probe_count']} probes {'matched' if args.check else 'written'}",
+                  flush=True)
 
 
 if __name__ == "__main__":
