@@ -1,5 +1,7 @@
 /docs/*
 !/docs/ARCHITECTURE.md
+!/docs/CONFIGURATION.md
+!/docs/MCP.md
 /lib/
 /bin/
 /.shards/
