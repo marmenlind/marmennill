@@ -44,8 +44,7 @@ def production(file, ext, roots):
 
 
 def production_lines(lines, ext):
-    # Audited block layout in these two revisions. Match the closing brace
-    # at the opener's indentation. Do not truncate files at the first test.
+    # Match the closing brace at the opener's indentation.
     end = None
     for line in lines:
         if end is not None:

@@ -6,7 +6,7 @@
 
 This run measures startup, request latency and resident memory on seven workloads across six languages. Each row covers one server, one toolchain and one project. Marmennill runs on both LavinMQ and Marmennill. The other servers each run on one project. The source trees contain 25,097–44,162 lines of production code.
 
-The [response checks](#workload-response-verification) determine which replies enter the timing distributions. Readiness signals and the scope of background work vary by server. The first correct definition can arrive before a full check finishes. These single runs cannot establish a language-wide ranking.
+The [response checks](#workload-response-verification) filter which replies enter the timing distributions. Readiness signals and background work vary by server, and the first correct definition can arrive before full analysis finishes. Single run per server and project.
 
 ## Source trees
 
@@ -74,7 +74,7 @@ Percentiles use nearest rank over correct responses only. An empty, incorrect or
 
 The 30 hand-selected probes per project serve as a response-validity gate. A fast empty result fails. Timed navigation must resolve a real cross-file target, hover must identify a concrete type and reference sets must include uses in other files. The checks also cover completions, local rename previews and edits to unsaved buffers.
 
-The totals describe these sites only. They cannot establish comparable language-wide accuracy ceilings. gopls uses Go's `go/types` and tsserver uses the TypeScript compiler behind `tsc`. Both use official frontends with explicit package or module boundaries. rust-analyzer has an independent inference engine whose rate of `{unknown}` types depends on procedural macros and trait resolution. ZLS can leave `comptime` expressions unevaluated. Pyright's available type information depends on annotation density. Crystal infers types across the program and expands macros, so the selected entry point affects which methods have concrete types. See the [760-probe compiler-sampled Crystal accuracy benchmark](./RESULTS.md) for a larger comparison using a common compiler and identical inputs.
+The totals cover only these 30 sites and are not cross-language accuracy ceilings. gopls uses Go's `go/types` and tsserver uses the TypeScript compiler behind `tsc`, both with explicit package or module boundaries. rust-analyzer runs an independent inference engine whose `{unknown}` rate depends on procedural macros and trait resolution. ZLS leaves some `comptime` expressions unevaluated, and Pyright depends on annotation density. Crystal infers types across the whole program and expands macros, so the chosen entry point affects which methods get concrete types. See the [760-probe Crystal comparison](./RESULTS.md) for a shared-compiler accuracy benchmark.
 
 | Server | Project | Definition | Hover | Type definition | References | Completion | Rename | Dirty pairs | Total |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -111,9 +111,9 @@ Six workloads passed all 30 checks. On ZLS, probe 13 returned no type definition
 
 The diagnostics and action requests run separately from the 30 probes. Marmennill refreshes full project type diagnostics on save. While typing it checks syntax and some argument counts.
 
-Hierarchy and implementation columns record advertised LSP providers. A dash here means no advertised provider. For the other three features the client selects a statement for extraction, then inserts an unimported name and checks quick fixes and the matching completion's additional text edits. No action is applied. A dash means the example produced no matching offer. Another selection, import or editor integration may behave differently. The warm session's `actions` object records the exact input and returned titles.
+Hierarchy and implementation columns record advertised LSP providers. For the other three columns, the client selects a statement for extraction, inserts an unimported name, and checks quick fixes and the matching completion's additional text edits without applying them. A dash means no matching offer. The warm session's `actions` object records the exact input and returned titles.
 
-**Disk MB** counts the native server executable, or the installed npm package files including TypeScript for the adapter, plus Node shown separately. It excludes compilers, system libraries, project dependencies and caches. These sizes describe the files on disk.
+**Disk MB** counts the native server executable, or the installed npm package files (including TypeScript) plus Node shown separately. It excludes compilers, system libraries, project dependencies, and caches.
 
 ## Environment and reproduction
 
@@ -141,6 +141,6 @@ python3 -m unittest discover -s benchmarks
 
 [Setup](./cross_language/setup_ecosystem.sh) uses `/tmp/xlang-tools` and `/tmp/xlang-corpora`. Start with those paths unused. Setup uses a detached local worktree for Marmennill when the pinned commit is available and can reuse the checkout's locked shards. It checks out the pinned commits and runs frozen production Shards installation, `go mod download`, locked Cargo fetches for the workspace and rust-src, Zig fetch and build, Hono's frozen pnpm install and aiohttp's locked runtime requirements. The runner blocks IPv4 and IPv6 socket creation for itself and its descendants and requests offline package resolution. No dependency download is timed.
 
-The runner launches a cold and a warm process for each workload. Each pair gets a fresh home, XDG caches, Crystal and snapshot caches, Go build cache, Cargo target directory and Zig build caches. Only Zig's downloaded packages are linked into its new global cache. Installed dependencies, toolchains and OS page cache remain available. Warm means a new process immediately after shutdown on the same workspace and caches. Timing varies with machine load and cache state. The [Crystal-only run](./RESULTS.md) uses different cache controls and a different workload.
+The runner launches a cold and a warm process for each workload. Each pair gets a fresh home, XDG caches, Crystal and snapshot caches, Go build cache, Cargo target directory and Zig build caches. Only Zig's downloaded packages are linked into its new global cache. Installed dependencies, toolchains and OS page cache remain available. Warm means a new process immediately after shutdown on the same workspace and caches. The [Crystal-only run](./RESULTS.md) uses separate cache controls and a different workload.
 
 The runner prints the tables and writes raw JSON. Use `--language crystal` for LavinMQ, `--language crystal_marmennill` for Marmennill or `--verbose` to inspect startup events and missed replies. The tests compare the published tables, fixture hashes, counts, latency summaries and sampled peaks with the checked-in JSON. They run without the projects or language servers.

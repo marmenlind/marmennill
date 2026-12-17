@@ -66,6 +66,6 @@ Syntax errors take precedence. After a repair, a matching overlay or still-valid
 
 ## MCP and one-shot queries
 
-`marmennill --mcp` runs a [stdio server](../src/marmennill/mcp/server.cr) with a [session](../src/marmennill/mcp/session.cr) backed by the same workspace. Before tool calls it compares disk content digests, reopens changed files and schedules refreshes. It has no access to another editor process's unsaved buffers. MCP uses one-based positions or symbol names. `marmennill query` runs one tool in a new session and can reuse the same disk cache.
+`marmennill --mcp` runs a [stdio server](../src/marmennill/mcp/server.cr) with a [session](../src/marmennill/mcp/session.cr) backed by the same workspace. Before tool calls it compares disk content digests, updates changed files and schedules refreshes. It has no access to another editor process's unsaved buffers. MCP uses one-based positions or symbol names. `marmennill query` runs one tool in a new session and can reuse the same disk cache.
 
 Where available, the source header distinguishes `compiled_snapshot`, `dirty_snapshot_reused`, `compiler_seeded_body` and `lightweight_fallback`. Use `wait_for_compile` when freshness matters. The [tool schema](../src/marmennill/mcp/schema.cr) defines the eight tools, argument types and limits.

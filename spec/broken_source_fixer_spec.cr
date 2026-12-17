@@ -6,10 +6,9 @@ require "../src/marmennill/broken_source_fixer"
 # root but resolve relative to this file to stay robust.
 SPEC_SRC_ROOT = File.expand_path("..", __DIR__)
 
-# The wave-15 sweep cuts a real source line at its last dot (the
-# in-progress-typing state) and requires the fixer to restore a parseable
-# program. Duplicated patterns use occurrence order (the sweep hit both
-# `LSP::CompletionItem.new(` sites).
+# Cuts a real source line at its last dot (in-progress typing) and requires
+# the fixer to restore a parseable program. Duplicated patterns use occurrence
+# order (both `LSP::CompletionItem.new(` sites are covered).
 SITES = [
   {"src/marmennill/lightweight/completion.cr", "LSP::CompletionItem.new(", 1, "CompletionItem cut"},
   {"src/marmennill/lightweight/completion.cr", "text_edit: LSP::TextEdit.new(", 1, "nested TextEdit cut"},
@@ -662,12 +661,10 @@ describe Marmennill::BrokenSourceFixer do
     fixed.should_not contain("ids << key unless key == 0\n          end")
   end
 
-  # The wave-15 sweep cuts a real source line at its last dot (the
-  # in-progress-typing state) and requires the fixer to restore a parseable
-  # program. Sites are located by content so line shifts fail loudly instead
-  # of silently testing the wrong line; duplicated patterns use occurrence
-  # order (the sweep hit both `LSP::CompletionItem.new(` sites).
-  describe "real cut sites from the lightweight sweep" do
+  # Cuts a real source line at its last dot (in-progress typing) and requires
+  # the fixer to restore a parseable program. Sites are located by content so
+  # line shifts fail loudly; duplicated patterns use occurrence order.
+  describe "real cut sites" do
     SITES.each do |(rel, pattern, occurrence, label)|
       it "repairs the #{label} (#{rel})" do
         lines = File.read_lines(File.join(SPEC_SRC_ROOT, rel))

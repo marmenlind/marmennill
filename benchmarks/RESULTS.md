@@ -2,17 +2,17 @@
 
 17 December 2026 · [Reproduction and scoring](./README.md) · [Raw samples and hashes](./results/0.21.0.json) · [Separate cross-language run](./CROSS_LANGUAGE.md)
 
-The comparison covers four pinned projects. The stock Crystal compiler supplied the candidates and answer keys. Each project has 190 `v1` probes randomly sampled (stratified across features) with seed `20261217`. All 760 probes passed compiler verification, including 80 independently compiled edits. The sample covers code instantiated by the selected entry points. Other callers, compilers and seeds can change the results.
+The comparison covers four pinned projects. The stock Crystal compiler supplied the candidates and reference answers. Each project has 190 `v1` probes randomly sampled across features with seed `20261217`. All 760 probes passed compiler verification, including 80 independently compiled edits. The sample covers code instantiated by the selected entry points.
 
 Marmennill is measured in three modes: `marmennill (lightweight)` queries the pre-compile AST engine immediately without running `--analyze`, `marmennill (cold compile)` starts with an empty cache and completes a full background compile, and `marmennill (disk cache)` reopens with the compiled snapshot already cached on disk. Across `cold compile` sessions, Marmennill matched 604/680 steady requests and 74/80 edits (`537/680` steady and `62/80` edits in `lightweight` without compiling). All 604 correct steady replies arrived in under 200 ms. In the opening batches it matched 67/80, with none under 200 ms. Local references matched 39/40 and cross-file references 24/40. Local renames matched 28/28 and cross-file renames 17/32.
 
-**Accuracy** uses 35 definitions, 25 type definitions, 35 hovers, 20 reference sets, 25 completions, 15 rename previews, 15 inlay hints and 20 unsaved edits per project. Ten reference sets and eight renames span source files. These require exact identifier ranges, including the declaration. Extra source locations fail even if another entry point would resolve them. A dash means an unadvertised provider. Misses, errors and unattempted probes remain in the denominator for each advertised feature.
+**Accuracy** uses 35 definitions, 25 type definitions, 35 hovers, 20 reference sets, 25 completions, 15 rename previews, 15 inlay hints and 20 unsaved edits per project. Ten reference sets and eight renames span source files. Both require exact identifier ranges under `src/`, including the declaration (edits and uses outside `src/` are ignored; extra `src/` locations fail even if another entry point would resolve them). A dash means an unadvertised provider. Misses, errors and unattempted probes remain in the denominator for each advertised feature.
 
-**Latency** uses correct replies only. A dash means no sample or event. The opening batch pipelines ten definitions and ten hovers immediately after opening the queried files. Its latency includes queueing and can extend beyond compilation. The two under-200-ms columns count correct replies below 200 ms divided by all 20 opening or 170 steady requests, including unsupported requests. Steady requests are serial. Dirty time starts with the unsaved change. Small samples and different sets of hits limit comparisons between percentiles.
+**Latency** uses correct replies only; a dash means no sample or event. The opening batch pipelines ten definitions and ten hovers immediately after opening the queried files, so latency includes queueing and can extend past compilation. The under-200-ms columns divide correct replies below 200 ms by all 20 opening or 170 steady requests, including unsupported requests. Steady requests are serial. Dirty time starts with the unsaved change.
 
-**Process measurements** use launch to the end of reported compiler progress for analysis and launch to the first usable cached state for reopen. A provisional restore can also report a refresh. RSS shows the parent after the steady pass and the largest simultaneous sum for the process tree sampled every 25 ms, in decimal MB. Shared pages can be counted more than once. Status fractions count replies received in the interrupted phase over all scheduled cases there. Shutdown timeouts are separate from request and session timeouts.
+**Process measurements** run from launch to the end of reported compiler progress for analysis, and from launch to the first usable cached state for reopen (a provisional restore can also trigger a refresh). RSS shows the parent after the steady pass and the largest simultaneous sum for the process tree sampled every 25 ms, in decimal MB. Shared pages can count more than once. Status fractions count replies received in the interrupted phase over all scheduled cases there. Shutdown timeouts are separate from request and session timeouts.
 
-Three tools are outside this comparison. The lint-only companion runs alongside Marmennill and advertises no navigation providers. Larimar is an early Tree-sitter framework prototype. Liger is the unmaintained upstream of Lattice. Lattice fixes Liger's `include_declaration` JSON deserialization error.
+Three tools are excluded: `ameba-ls` (lint-only, no navigation providers), Larimar (early Tree-sitter prototype), and Liger (unmaintained upstream of Lattice, which fixes Liger's `include_declaration` JSON deserialization error).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/crystal-lavinmq-scorecard-dark.svg">
@@ -131,7 +131,7 @@ Bold values mark the best result in each column (among completed sessions in the
 
 Each pair uses the same parameter position in separate processes. Cache preparation and validation are outside the timed interval. The ratio divides context wall time by hover wall time. Context lists variables in scope and hover describes one token.
 
-**Cache state matters.** The snapshot column reports the result of `marmennill --doctor .` after an untimed `query status --wait`. WarmStale indicates a provisional snapshot. ExactHit indicates a validated match. The LavinMQ and Marmennill hovers used compiled snapshots. The library hovers used lightweight inference with a cache present.
+The snapshot column reports `marmennill --doctor .` after an untimed `query status --wait`. `WarmStale` is a provisional snapshot and `ExactHit` is a validated match. The LavinMQ and Marmennill hovers used compiled snapshots; the two library hovers used lightweight inference with a cache present.
 
 On the Marmennill checkout, the LSP restored a provisional snapshot in 432.66 ms and completed its background refresh at 22.772 s. The separate CLI process reported `compiled_snapshot` and returned the hover in 412.99 ms.
 
@@ -144,7 +144,7 @@ On the Marmennill checkout, the LSP restored a provisional snapshot in 432.66 ms
 
 ## Run conditions
 
-Ubuntu 26.04.1 x86-64 on Linux 6.6.114.1 (WSL2), AMD Ryzen 5 5600X, six-CPU container quota and 8 GiB memory limit. Python 3.14.4, Crystal 1.22.3 (`3462c0774`), LLVM 22.1.3 and Shards 0.20.0. Each fresh process used a separate project copy and XDG cache. The reopen process reused the preceding Marmennill cache. The OS page cache and installed compiler cache persisted. These are single observations without repeated trials or confidence intervals.
+Ubuntu 26.04.1 x86-64 on Linux 6.6.114.1 (WSL2), AMD Ryzen 5 5600X, six-CPU container quota and 8 GiB memory limit. Python 3.14.4, Crystal 1.22.3 (`3462c0774`), LLVM 22.1.3 and Shards 0.20.0. Each fresh process used a separate project copy and XDG cache; the reopen process reused the preceding Marmennill cache. The OS page cache and installed compiler cache persisted. Single run per configuration.
 
 The [pinned projects](./README.md#inputs) were LavinMQ `21a0b11`, Marmennill `44b5394`, Kemal `75d5ef1` and crystal-db `358bd4a`. The two libraries were opened as shipped in every LSP session. The compiler and context command used standalone drivers to instantiate library code. The resulting answer keys may include specializations unavailable to an editor opening the library alone. Marmennill is also one of the measured projects.
 

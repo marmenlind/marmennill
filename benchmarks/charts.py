@@ -367,7 +367,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
                      fill=t["warn"] if fail else (t["text"] if is_m else t["muted"]),
                      weight="700" if key == "marmennill (cold compile)" else ("600" if is_lw else "400"), mono=True)
 
-    # Editorial Scorecard Table — 3 explicit Marmennill columns + 4 peer columns = 7 columns
+    # Scorecard table: 3 Marmennill modes + 4 peers
     col_labels = [
         ("marmennill (lightweight)", "marmennill", "lightweight", "AST · no compile"),
         ("marmennill (cold compile)", "marmennill", "cold compile", "1st full build"),
@@ -459,7 +459,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
                 subs.append(fail)
         rows_spec.append((None, None, "Steady p50 latency", "median (correct only)", vals, False, texts, subs, False))
 
-        # Steady p95 ms (own dedicated row)
+        # Steady p95 ms
         vals, texts, subs = [], [], []
         for r in ordered:
             q = r["latency_ms"]["steady"]
@@ -474,7 +474,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
                 subs.append(fail)
         rows_spec.append((None, None, "Steady p95 latency", "95th pct (correct only)", vals, False, texts, subs, False))
 
-        # Place LavinMQ lifecycle rows immediately under LavinMQ so they appear in context!
+        # Insert LavinMQ lifecycle rows directly beneath the LavinMQ block
         if proj == "lavinmq":
             rows_spec.extend(lavinmq_lifecycle_rows(crystal_report, col_labels))
 

@@ -29,7 +29,7 @@ download go.tar.gz https://go.dev/dl/go1.27.5.linux-amd64.tar.gz \
 tar -xzf go.tar.gz
 export XDG_CONFIG_HOME=$T/config
 go telemetry off
-# @latest at collection, pinned for replay.
+# Pinned gopls release.
 go install golang.org/x/tools/gopls@v0.25.0
 gopls version
 

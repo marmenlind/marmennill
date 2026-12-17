@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetch the same source trees as the published run. Never reset a user's checkout.
+# Fetch the pinned source trees without resetting existing checkouts.
 set -eu
 cd "$(dirname "$0")"
 here=$PWD
