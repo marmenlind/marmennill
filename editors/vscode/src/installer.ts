@@ -43,16 +43,34 @@ async function download(storage: string, version: string, log: (line: string) =>
     const file = join(temp, archive);
     await pipeline(response.body, createWriteStream(file));
 
-    // Windows ships bsdtar with ZIP support. Extract only the expected member.
+    // Windows ships bsdtar with ZIP support and bundles companion runtime DLLs beside marmennill.exe.
     const windows = process.platform === "win32";
     const tar = windows ? join(process.env.SystemRoot!, "System32", "tar.exe") : "tar";
-    await run(tar, [windows ? "-xf" : "-xzf", file, binary], { cwd: temp });
-    const path = join(temp, binary);
+    const stage = join(temp, "stage");
+    await mkdir(stage);
+    let members = [binary];
+    if (windows) {
+      const { stdout: listing } = await run(tar, ["-tf", file], { cwd: temp });
+      const entries = listing.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      for (const entry of entries) {
+        if (entry !== binary && !/^[A-Za-z0-9._-]+\.dll$/i.test(entry)) {
+          throw new Error(`Unexpected archive entry ${entry}`);
+        }
+      }
+      if (!entries.includes(binary)) throw new Error(`Missing ${binary} in archive`);
+      members = entries;
+    }
+    await run(tar, [windows ? "-xf" : "-xzf", file, ...members], { cwd: stage });
+    const path = join(stage, binary);
     if (!(await lstat(path)).isFile()) throw new Error("Expected a regular executable");
     if (!windows) await chmod(path, 0o755);
-    const { stdout } = await run(path, ["--version"], { timeout: 10_000 });
+    const checkEnv = windows ? { ...process.env, PATH: join(process.env.SystemRoot!, "System32") } : process.env;
+    const { stdout } = await run(path, ["--version"], { timeout: 10_000, env: checkEnv });
     if (stdout.trim().split(/[+\s]/)[0] !== version) {
       throw new Error(`Expected Marmennill ${version}, got ${stdout.trim()}`);
+    }
+    for (const member of members) {
+      if (member !== binary) await rename(join(stage, member), join(dir, member));
     }
     await rename(path, destination);
     return destination;

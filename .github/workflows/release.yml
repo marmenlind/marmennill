@@ -88,7 +88,8 @@ jobs:
           crystal build src/marmennill.cr -o bin\marmennill.exe --release --no-debug
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package server
-        run: Compress-Archive -Path bin/marmennill.exe -DestinationPath marmennill-x86_64-pc-windows-msvc.zip
+        shell: pwsh
+        run: Compress-Archive -Path bin\marmennill.exe, bin\*.dll -DestinationPath marmennill-x86_64-pc-windows-msvc.zip
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7.0.1
         with:
