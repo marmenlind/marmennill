@@ -499,13 +499,13 @@ describe Marmennill::Lightweight::SnapshotCache do
       prev_cp = ENV["CRYSTAL_PATH"]?
       begin
         # A compiler install may express the same stdlib path via bin/../src.
-        ENV["CRYSTAL_PATH"] = Crystal::CrystalPath.default_paths.map do |path|
+        ENV["CRYSTAL_PATH"] = Crystal::CrystalPath.normalized_path.split(Process::PATH_DELIMITER, remove_empty: true).map do |path|
           path == "lib" ? path : File.join(path, "..", File.basename(path))
         end.join(Process::PATH_DELIMITER)
         SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).not_nil!.kind
           .should eq(SnapCache::RestoreKind::ExactHit)
 
-        ENV["CRYSTAL_PATH"] = "/nonexistent-crystal-path#{Process::PATH_DELIMITER}#{prev_cp || Crystal::CrystalPath.default_path}"
+        ENV["CRYSTAL_PATH"] = "#{File.join(root, "nonexistent-crystal-path")}#{Process::PATH_DELIMITER}#{prev_cp || Crystal::CrystalPath.normalized_path}"
         SnapCache.load(root, project1.read_configuration, epoch: 0_u64, dir: cache_dir).should be_nil
       ensure
         if prev_cp

@@ -689,7 +689,7 @@ class Marmennill::Project
     roots = [] of String
     if patterns
       patterns.each do |pattern|
-        Dir.glob(File.expand_path(pattern, dir: root)).sort.each do |dir|
+        Dir.glob(Path[File.expand_path(pattern, dir: root)]).sort.each do |dir|
           next if Path[dir].relative_to(root).parts.first? == "lib"
           roots << dir if File.file?(File.join(dir, "shard.yml"))
         end

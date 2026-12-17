@@ -150,7 +150,7 @@ describe Marmennill::WorkerClient do
         grandchild = File.read(marker).strip.to_i64
         Process.exists?(grandchild).should be_false
         Process.exists?(client.pid.not_nil!).should be_false
-        Dir.glob(File.join(req.project_root, "marmennill-gen-*")).should be_empty
+        Dir.glob(Path[req.project_root, "marmennill-gen-*"]).should be_empty
       end
     end
   end

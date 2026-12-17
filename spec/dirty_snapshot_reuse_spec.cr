@@ -458,7 +458,7 @@ describe "read views" do
 
     # Backtick version probes in live compiled sessions must not disable comment/shift reuse on files with getters.
     backtick_extra = <<-SRC
-      BACKTICK_VER = {{ `printf "1.0"`.stringify }}
+      BACKTICK_VER = {{ `echo 1.0`.stringify }}
       class Store
         getter extra_tag : Int32 = 7
       end

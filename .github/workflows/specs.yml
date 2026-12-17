@@ -82,6 +82,7 @@ jobs:
         shell: pwsh
         run: |
           $env:MARMENNILL_WORKER_BIN = Join-Path $PWD "bin\marmennill.exe"
+          $script:SpecFailed = $false
           function Invoke-SpecBatches($Pattern, $Parts) {
             $files = @(Get-ChildItem -Path $Pattern -File | Sort-Object FullName)
             for ($i = 0; $i -lt $Parts; $i++) {
@@ -90,8 +91,9 @@ jobs:
               $batch = $files[$start..$end].FullName
               Write-Host "Testing $($batch[0]) through $($batch[-1])"
               crystal spec --no-debug @batch
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              if ($LASTEXITCODE -ne 0) { $script:SpecFailed = $true }
             }
           }
           Invoke-SpecBatches "spec/lightweight/*_spec.cr" 2
           Invoke-SpecBatches "spec/*_spec.cr" 3
+          if ($script:SpecFailed) { exit 1 }

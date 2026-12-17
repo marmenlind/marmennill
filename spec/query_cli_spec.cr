@@ -68,7 +68,7 @@ describe "marmennill query" do
       status = project.run("status", "--wait", "--timeout-ms", "40000", monitor: true)
       status.should contain("ready"), status
       status.should contain(project.root)
-      Dir.glob(File.join(project.cache, "snap-*.bin")).size.should eq(1)
+      Dir.glob(Path[project.cache, "snap-*.bin"]).size.should eq(1)
       warm = project.run("hover", "main.cr:9", "--symbol", "result", monitor: true)
       warm.should start_with("[source: compiled_snapshot · analysis: up_to_date]"), warm
       warm.should contain("result : Int32 | Nil")

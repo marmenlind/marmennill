@@ -26,7 +26,7 @@ private def rename_project(files, &)
 end
 
 private def open_rename(workspace, path, text)
-  uri = Marmennill::Utils.parse_file_uri(path)
+  uri = Marmennill::Utils.parse_file_uri(File.expand_path(path))
   workspace.open_document(LSP::DidOpenTextDocumentParams.new(
     text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: text)))
   uri
@@ -457,10 +457,10 @@ describe "authored rename sites" do
 
   it "rejects a stale declaration even if the old text is now part of a longer name" do
     rename_project({"src/main.cr" => "Item.new.greet", "src/item.cr" => "class Item; def greet; end; end"}) do |workspace, dir, _|
-      uri = open_rename(workspace, File.join(dir, "src/main.cr"), "Item.new.greet")
+      uri = open_rename(workspace, File.expand_path("src/main.cr", dir), "Item.new.greet")
       pos = rename_position(0, 10)
       workspace.rename(uri, pos).should be_a(LSP::PrepareRenameResult)
-      File.write(File.join(dir, "src/item.cr"), "class Item; def greeting; end; end")
+      File.write(File.expand_path("src/item.cr", dir), "class Item; def greeting; end; end")
       workspace.rename(uri, pos).should be_nil
       expect_raises(LSP::Exception) { workspace.rename(uri, pos, "wave") }
     end
@@ -471,7 +471,7 @@ describe "authored rename sites" do
     # its text to the top-level definition.
     source = "def greet; end\ngreet\nclass Caller\n  {{ greet }}\nend\nother\n"
     rename_project({"src/main.cr" => source}) do |workspace, dir, _|
-      path = File.join(dir, "src/main.cr")
+      path = File.expand_path("src/main.cr", dir)
       uri = open_rename(workspace, path, source)
       project = workspace.projects.first
       query = Marmennill::Lightweight::Query.new(project.source_index.not_nil!)
