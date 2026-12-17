@@ -600,6 +600,17 @@ describe Marmennill::Lightweight::SnapshotCache do
       reopened.projects.first.editor_snapshot?(restored) { true }.should be_false
       reopened.shutdown
 
+      old = blob.dup
+      old[4] = 5_u8
+      write_snap_entry(path, meta, old)
+      load.call.status.should eq("incompatible")
+      File.exists?(path).should be_true
+      {true, false}.each do |deferred|
+        expect_raises(ArgumentError, /header/) do
+          Marmennill::Lightweight::ProjectSnapshot.deserialize(IO::Memory.new(old), defer_tables: deferred)
+        end
+      end
+
       # A valid envelope must still contain exactly one complete snapshot.
       write_snap_entry(path, meta, blob + Bytes[0])
       load.call.restored.should be_nil

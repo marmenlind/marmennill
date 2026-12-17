@@ -357,3 +357,62 @@ describe Marmennill::Lightweight::ProjectSnapshot do
     end
   end
 end
+
+private alias SiteTable = Marmennill::Lightweight::CompiledSiteIndex
+private alias SiteCodec = Marmennill::Lightweight::SnapshotCodec
+
+private def site_decode(bytes, deferred)
+  reader = SiteCodec::Reader.new(IO::Memory.new(bytes), deferred: deferred)
+  table = deferred ? reader.defer(SiteTable).get : reader.read(SiteTable)
+  reader.finish("Trailing site data")
+  table
+end
+
+describe SiteTable do
+  it "interns ordered definition lists and isolates mutable lookup results" do
+    a = SiteTable::Span.new(1_u32, 0_u32, 0_u32, 0_u32, 1_u32)
+    b = a.copy_with(start_line: 2_u32, end_line: 2_u32)
+    variant = SiteTable::Variant.new(:path, 0_u32, 0_u32, 0_u32, false, 0_u32, 0_u32, 0_u32,
+      0_u32, false, nil, 0_u32, 0_u32, nil)
+    variants = [variant, variant.copy_with(definitions: [] of SiteTable::Span),
+                variant.copy_with(definitions: [a, b]), variant.copy_with(definitions: [b, a])]
+    100.times { variants << variant.copy_with(definitions: [a, b]) }
+    table = SiteTable.new(strings: {1_u32 => "/file.cr"}, files: {"/file.cr" => 1_u32},
+      sites: {1_u32 => [SiteTable::Site.new(a, 0_u32, variants.size.to_u32)]}, variants: variants)
+    bytes = Marmennill::WorkerProtocol.encode(table)
+    reader = SiteCodec::Reader.new(IO::Memory.new(bytes))
+    reader.read(Hash(UInt32, String))
+    reader.read(Hash(String, UInt32))
+    reader.read(Array(SiteTable::TypeFact))
+    reader.read(Hash(UInt32, Array(SiteTable::Site)))
+    reader.read(Array(Array(SiteTable::Span))).should eq([[] of SiteTable::Span, [a, b], [b, a]])
+    {true, false}.each do |deferred|
+      loaded = site_decode(bytes, deferred)
+      match = loaded.lookup("/file.cr", 0, 0).not_nil!
+      match.variants.should eq(variants)
+      match.variants.last.definitions.not_nil!.clear
+      loaded.lookup("/file.cr", 0, 0).not_nil!.variants.should eq(variants)
+    end
+  end
+
+  it "rejects impossible dictionary lengths and invalid IDs before publishing deferred tables" do
+    span = SiteTable::Span.new(1_u32, 0_u32, 0_u32, 0_u32, 1_u32)
+    variant = SiteTable::Variant.new(:path, 0_u32, 0_u32, 0_u32, false, 0_u32, 0_u32, 0_u32,
+      0_u32, false, nil, 0_u32, 0_u32, [span])
+    bytes = Marmennill::WorkerProtocol.encode(SiteTable.new(variants: [variant]))
+    # Four empty leading tables, then the dictionary and its first list.
+    dict = 9 + 4 * 4
+    # The last variant's ID precedes the final empty scopes table.
+    { {dict, 256_u32}, {dict, UInt32::MAX}, {dict + 4, 256_u32}, {bytes.size - 8, 1_u32},
+     {bytes.size - 8, UInt32::MAX} }.each do |offset, n|
+      broken = bytes.dup
+      SiteCodec::FORMAT.encode(n, broken[offset, 4])
+      {false, true}.each do |deferred|
+        reader = SiteCodec::Reader.new(IO::Memory.new(broken), deferred: deferred)
+        expect_raises(ArgumentError) do
+          deferred ? reader.defer(SiteTable) : reader.read(SiteTable)
+        end
+      end
+    end
+  end
+end

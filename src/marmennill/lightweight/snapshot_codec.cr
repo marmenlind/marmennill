@@ -9,7 +9,7 @@ module Marmennill::Lightweight::SnapshotCodec
   # and references into the shared UTF-8 pool are all UInt32. Derived lookup
   # caches are rebuilt, never serialized. Changes to field order or types
   # require a schema bump.
-  VERSION        = 5_u8
+  VERSION        = 6_u8
   MAGIC          = "MPRJ#{VERSION.chr}"
   DEFAULT_BUDGET = SnapshotLimits::DEFAULT_MB.to_i64 * SnapshotLimits::MIB
   FORMAT         = IO::ByteFormat::LittleEndian
@@ -211,6 +211,15 @@ module Marmennill::Lightweight::SnapshotCodec
       n.to_i
     end
 
+    def each_item(type : T.class, &) : Int32 forall T
+      n = count(Reader.width(T))
+      n.times do
+        cooperative_tick
+        yield
+      end
+      n
+    end
+
     @strings = [] of String
     @yield_countdown = 1024_i32
 
@@ -305,8 +314,7 @@ module Marmennill::Lightweight::SnapshotCodec
         validate(Int32)
         validate(Int32)
       {% elsif T < Array || T < Set || T < Hash %}
-        count(Reader.width(Tuple({{T.type_vars.splat}}))).times do
-          cooperative_tick
+        each_item(Tuple({{T.type_vars.splat}})) do
           {% for member in T.type_vars %}
             validate({{member}})
           {% end %}
@@ -479,7 +487,7 @@ end
 module Marmennill::Lightweight
   {% for name in [Marmennill::SnapshotIssue, Marmennill::BodySeeds, AnalysisGeneration, ArgInfo, TypeLocation, IvarInitializer, DetachedSymbolId,
                   DetachedSpan, FileLexicalFacts, LexicalCandidate, ResolvedEdge, MethodSite, MethodContract, CompilerBodySeed,
-                  CompiledSiteIndex::Span, CompiledSiteIndex::Site, CompiledSiteIndex::Variant,
+                  CompiledSiteIndex::Span, CompiledSiteIndex::Site,
                   CompiledSiteIndex::TypeFact, CompiledSiteIndex::Binding, CompiledSiteIndex::Scope,
                   Marmennill::DiagnosticStore::DocumentVersion] %}
     struct ::{{name}}
@@ -539,10 +547,6 @@ module Marmennill::Lightweight
     def self.read_snapshot(reader)
       new(reader)
     end
-  end
-
-  class CompiledSiteIndex
-    SnapshotCodec.fields(strings, files, types, sites, variants, scopes)
   end
 
   class ProjectSnapshot
@@ -665,3 +669,5 @@ class Marmennill::ProjectCallDiagnostics
   Marmennill::Lightweight::SnapshotCodec.fields(methods, global_defs, inherited_defs, private_defs,
     macros, private_types, no_number_autocast, top_level_hooks)
 end
+
+require "./compiled_site_codec"

@@ -33,11 +33,12 @@ module Marmennill::Lightweight
     # Zero is the absent string/type. An empty array of targets, in
     # contrast to nil, is an authoritative negative answer.
     record TypeFact, spelling : UInt32, doc : UInt32, declarations : Array(Span), written_alias : Bool
-    record Variant, role : Role, name : UInt32, type_id : UInt32,
+    record VariantData(T), role : Role, name : UInt32, type_id : UInt32,
       owner : UInt32, class_method : Bool, signature : UInt32, parameters : UInt32,
       substitution : UInt32, receiver : UInt32, receiver_exact : Bool,
       macro_origin : Span?, expanded : UInt32, doc : UInt32,
-      definitions : Array(Span)?
+      definitions : T?
+    alias Variant = VariantData(Array(Span))
     record Site, span : Span, offset : UInt32, count : UInt32
     record Binding, name : UInt32, type_id : UInt32, declaration : Span
     record Scope, span : Span, owner : UInt32, class_method : Bool, bindings : Array(Binding)
