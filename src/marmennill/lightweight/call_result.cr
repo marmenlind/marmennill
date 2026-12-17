@@ -2,8 +2,9 @@ require "./inference"
 
 module Marmennill::Lightweight
   private class CallResultLookup
-    MAX_STEPS = 384
-    MAX_FILES =   5
+    MAX_STEPS            = 384
+    MIN_GUARANTEED_STEPS =  16
+    MAX_FILES            =   5
 
     @steps = 0
     @sources = {} of String => Crystal::ASTNode?
@@ -16,7 +17,7 @@ module Marmennill::Lightweight
     end
 
     def available? : Bool
-      @steps < MAX_STEPS && Time.instant < @deadline
+      @steps < MAX_STEPS && (@steps <= MIN_GUARANTEED_STEPS || Time.instant < @deadline)
     end
 
     def step? : Bool
