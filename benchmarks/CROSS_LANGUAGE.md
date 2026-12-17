@@ -36,13 +36,13 @@ Bold values mark the best result in each numeric column.
 
 | Server | Project | Cold first nav ms | Cold analysis s | Warm first nav ms | Warm ready ms | Steady p50 ms | Steady p95 ms | Dirty p50 ms | Dirty p95 ms | Steady parent MB | Peak tree MB |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| marmennill | lavinmq | **419.56** | 21.208 | 226.54 | 167.73 | 15.16 | 47.25 | 62.95 | 91.59 | 372.4 | 1,959.6 |
-| marmennill | marmennill | 597.81 | 25.397 | 393.65 | 256.58 | 23.59 | 75.12 | 91.24 | 353.63 | 541.3 | 3,411.4 |
-| gopls | coredns | 7,984.44 | 11.556 | 743.05 | 801.67 | 0.41 | 4.58 | 15.02 | 19.14 | 3,674.9 | 3,805.4 |
-| rust-analyzer | rumqtt | 10,820.44 | 34.948 | 3,737.35 | 4,148.39 | 11.15 | 157.38 | 86.24 | 211.33 | 1,646.8 | 3,504.5 |
-| zls | zls | 12,148.85 | 12.097 | **145.59** | **48.77** | **0.37** | **3.89** | **10.94** | 19.44 | **25.5** | 924.9 |
-| typescript-language-server | hono | 1,774.02 | **1.933** | 1,800.80 | 1,995.88 | 1.60 | 36.62 | 13.90 | **17.92** | 69.1 | 1,091.8 |
-| pyright | aiohttp | 1,203.19 | 2.251 | 1,120.33 | 2,147.90 | 0.50 | 28.88 | 54.58 | 65.31 | 338.3 | **338.3** |
+| marmennill | lavinmq | **391.48** | 21.325 | 232.19 | 169.50 | 15.31 | 48.80 | 65.90 | 91.56 | 373.5 | 1,960.7 |
+| marmennill | marmennill | 594.97 | 25.705 | 379.43 | 246.46 | 24.86 | 74.65 | 92.13 | 346.41 | 539.9 | 3,416.7 |
+| gopls | coredns | 7,300.41 | 11.290 | 746.51 | 829.75 | 0.38 | **3.25** | **12.37** | **14.42** | 3,647.1 | 3,777.5 |
+| rust-analyzer | rumqtt | 10,678.42 | 34.492 | 3,701.40 | 4,103.25 | 10.36 | 151.32 | 88.54 | 177.48 | 1,615.9 | 3,552.2 |
+| zls | zls | 12,268.65 | 12.217 | **146.31** | **49.37** | **0.37** | 3.98 | 12.92 | 22.16 | **25.3** | 926.3 |
+| typescript-language-server | hono | 1,821.36 | **1.985** | 1,806.37 | 1,966.07 | 1.53 | 31.82 | 14.65 | 20.20 | 69.3 | 1,079.4 |
+| pyright | aiohttp | 1,164.70 | 2.246 | 1,177.34 | 2,239.16 | 0.59 | 31.39 | 53.38 | 61.96 | 337.7 | **337.7** |
 
 **First navigation** runs from process launch to the first correct cross-file definition. The client initializes, opens the five probe files and requests the first fixture's definition. It retries a miss or error after 100 ms until success or a final attempt after readiness. The measurement includes polling delay. The JSON retains all attempts. The scored definition is requested again after analysis.
 
@@ -60,13 +60,13 @@ Percentiles use nearest rank over correct responses only. An empty, incorrect or
 
 | Server | Project | Steady tree MB | Peak parent MB | Peak single child MB | Peak children MB | Peak tree MB |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| marmennill | lavinmq | 372.4 | 372.4 | 1,708.5 | 1,708.5 | 1,959.6 |
-| marmennill | marmennill | 541.3 | 541.3 | 3,082.7 | 3,082.7 | 3,411.4 |
-| gopls | coredns | 3,805.4 | 3,674.9 | 130.5 | 364.2 | 3,805.4 |
-| rust-analyzer | rumqtt | 1,772.1 | 2,279.0 | 397.0 | 1,550.9 | 3,504.5 |
-| zls | zls | **234.7** | **25.6** | 544.3 | 899.8 | 924.9 |
-| typescript-language-server | hono | 1,091.8 | 69.1 | 721.1 | 1,022.8 | 1,091.8 |
-| pyright | aiohttp | 338.3 | 338.3 | **11.1** | **11.1** | **338.3** |
+| marmennill | lavinmq | 373.5 | 373.6 | 1,708.7 | 1,708.7 | 1,960.7 |
+| marmennill | marmennill | 539.9 | 539.9 | 3,082.4 | 3,082.4 | 3,416.7 |
+| gopls | coredns | 3,777.5 | 3,647.1 | 130.4 | 347.6 | 3,777.5 |
+| rust-analyzer | rumqtt | 1,744.0 | 2,286.8 | 399.1 | 1,533.5 | 3,552.2 |
+| zls | zls | **231.8** | **25.4** | 542.7 | 901.4 | 926.3 |
+| typescript-language-server | hono | 1,079.4 | 69.3 | 712.5 | 1,010.1 | 1,079.4 |
+| pyright | aiohttp | 337.7 | 337.7 | **10.1** | **10.1** | **337.7** |
 
 **Memory** is decimal MB. The sampler targets a 25 ms interval for reading Linux `/proc/<pid>/stat` from spawn through shutdown. It includes the process group, session and recursive descendants, even when a worker starts its own group. Steady is one simultaneous sample after the cold workload. Peak children is the maximum sum of all workers at one sample. Peak tree uses the parent and children at the same instant. Separate maxima can occur at different times. RSS can double count shared pages and miss short peaks. Each JSON trace row contains elapsed milliseconds, parent bytes, largest child bytes and summed child bytes.
 
@@ -101,11 +101,11 @@ Six workloads passed all 30 checks. On ZLS, probe 13 returned no type definition
 | :--- | :--- | ---: | :---: | :---: | :---: | :---: | :---: | :---: | ---: |
 | marmennill | lavinmq | — | — | — | — | — | — | — | 41.2 |
 | marmennill | marmennill | — | — | — | — | — | — | — | 41.2 |
-| gopls | coredns | **44.52** | yes | yes | yes | yes | yes | yes | 45.9 |
-| rust-analyzer | rumqtt | 880.70 | yes | — | yes | yes | — | yes | 44.7 |
+| gopls | coredns | **51.98** | yes | yes | yes | yes | yes | yes | 45.9 |
+| rust-analyzer | rumqtt | 840.09 | yes | — | yes | yes | — | yes | 44.7 |
 | zls | zls | — | — | — | — | — | — | — | **17.4** |
-| typescript-language-server | hono | 388.85 | yes | — | yes | yes | yes | yes | 26.8 + 124.7 Node |
-| pyright | aiohttp | 658.64 | yes | — | — | — | — | — | 19.5 + 124.7 Node |
+| typescript-language-server | hono | 391.58 | yes | — | yes | yes | yes | yes | 26.8 + 124.7 Node |
+| pyright | aiohttp | 714.56 | yes | — | — | — | — | — | 19.5 + 124.7 Node |
 
 **Type error** is a separate observation after warm analysis. The client changes an argument to an incompatible type at a call declared in another file, keeps the arity unchanged and waits up to three seconds for a published error on that line. The JSON includes the error message. A dash means no matching error before the deadline. The initial diagnostics are recorded separately. Pyright reported existing type issues in aiohttp. TypeScript reported suggestions in Hono.
 
@@ -119,7 +119,7 @@ Hierarchy and implementation columns record advertised LSP providers. For the ot
 
 Ubuntu 26.04.1 LTS x86-64, Linux 6.6.114.1 under WSL2, AMD Ryzen 5 5600X, container quota of six CPUs and 8 GiB of RAM. The JSON records the versions and SHA-256 hashes of the server entry points.
 
-- Marmennill `0.21.0+5964906`, Crystal 1.22.3 (`3462c0774`), LLVM 22.1.3, Shards 0.20.0 (`b2b98ca`), built cleanly with `-O2 --no-debug` from commit `5964906` (`d088ce328cbdfdf3f7d1292d3cbe36a93af1ee663e76c61ac772f455a5948f0b`).
+- Marmennill `0.21.0+ec27825`, Crystal 1.22.3 (`3462c0774`), LLVM 22.1.3, Shards 0.20.0 (`b2b98ca`), built cleanly with `-O2 --no-debug` from commit `ec27825` (`a53c3657149453aea64001db3f758814bbc2325f41fc3eef2fa55f4d97643772`).
 - Go 1.27.5 and gopls v0.25.0.
 - rustup 1.29.3, rustc 1.100.1 (`20ddd0171`), Cargo 1.100.1 (`3acc79c0c`), matching rust-src and rust-analyzer 0.3.3154-standalone from 2026-12-14.
 - Zig 0.14.0 and ZLS 0.14.0. Initialization sets both the Zig executable and library paths.

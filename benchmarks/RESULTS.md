@@ -46,13 +46,13 @@ Bold values mark the best result in each column (among completed sessions in the
 
 | Server | Analysis s | Reopen ms | Open <200ms % | Open p50 ms | Open p95 ms | Steady <200ms % | Steady p50 ms | Steady p95 ms | Dirty p50 ms | Dirty p95 ms | Parent MB | Peak tree MB | Errors | Timeouts | Status |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| marmennill (lightweight) | — | — | 5% | 661.20 | 974.85 | 81.2% | 6.03 | 92.11 | 51.96 | **84.78** | 425.8 | **464.5** | 1 | 0 | complete |
-| marmennill (cold compile) | 22.026 | — | 0% | 861.78 | 1,234.31 | **96.5%** | 17.31 | 46.60 | **37.42** | 97.96 | 417.6 | 1,979.4 | 1 | 0 | complete |
-| marmennill (disk cache) | 10.234 | **339.51** | 30% | 249.35 | 395.02 | **96.5%** | 17.15 | **45.56** | 38.58 | 99.57 | 407.4 | 1,682.2 | 1 | 0 | complete |
-| crystalline | **5.347** | — | **40%** | **127.93** | **168.56** | 27.1% | 76.77 | 476.40 | 290.06 | 917.16 | 1,652.6 | 1,669.5 | 0 | 0 | complete |
-| crystalino | 5.233 | — | 40% | 121.29 | 164.04 | 8.8% | 54.04 | 835.51 | — | — | — | 1,685.5 | 0 | 0 | exit 11 at 32/170 steady |
-| lattice | — | — | 0% | 1,287.76 | 19,724.79 | 19.4% | **2.55** | 487.92 | — | — | **67.0** | 1,290.3 | 1 | 0 | complete |
-| cr-analyzer | — | — | 0% | — | — | 0% | — | — | — | — | — | 749.6 | 0 | 0 | SIGSEGV during open |
+| marmennill (lightweight) | — | — | 5% | 646.76 | 959.11 | 81.2% | 6.46 | 88.63 | 52.21 | **85.21** | 428.6 | **466.4** | 1 | 0 | complete |
+| marmennill (cold compile) | 21.555 | — | 0% | 809.15 | 1,133.47 | **96.5%** | 17.09 | 54.68 | 38.20 | 99.11 | 417.3 | 1,978.2 | 1 | 0 | complete |
+| marmennill (disk cache) | 9.984 | **324.00** | 25% | 287.67 | 389.66 | **96.5%** | 16.79 | **50.78** | **37.09** | 97.06 | 422.8 | 1,668.5 | 1 | 0 | complete |
+| crystalline | **5.480** | — | **40%** | **126.42** | **168.62** | 27.6% | 70.44 | 506.17 | 363.25 | 932.54 | 1,860.6 | 1,869.0 | 0 | 0 | complete |
+| crystalino | 5.636 | — | 30% | 177.31 | 220.59 | 9.4% | 57.46 | 878.91 | — | — | — | 1,810.3 | 0 | 0 | exit 11 at 32/170 steady |
+| lattice | — | — | 0% | 1,340.03 | 19,590.13 | 19.4% | **2.48** | 424.04 | — | — | **61.0** | 1,282.2 | 1 | 0 | complete |
+| cr-analyzer | — | — | 0% | — | — | 0% | — | — | — | — | — | 747.6 | 0 | 0 | exit 11 during open |
 
 ## marmennill
 
@@ -68,13 +68,13 @@ Bold values mark the best result in each column (among completed sessions in the
 
 | Server | Analysis s | Reopen ms | Open <200ms % | Open p50 ms | Open p95 ms | Steady <200ms % | Steady p50 ms | Steady p95 ms | Dirty p50 ms | Dirty p95 ms | Parent MB | Peak tree MB | Errors | Timeouts | Status |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| marmennill (lightweight) | — | — | **10%** | 419.66 | 770.20 | 80% | **10.41** | 139.38 | 96.68 | **167.85** | **413.1** | **413.1** | 0 | 0 | complete |
-| marmennill (cold compile) | 25.993 | — | 0% | 895.89 | 1,315.56 | **95.3%** | 25.22 | 69.36 | 65.35 | 226.07 | 556.4 | 3,429.2 | 0 | 0 | complete |
-| marmennill (disk cache) | 22.772 | **432.66** | 0% | 442.57 | 664.74 | **95.3%** | 26.20 | **61.99** | **64.50** | 408.98 | 555.5 | 3,509.4 | 0 | 0 | complete |
-| crystalline | **16.105** | — | **10%** | **364.66** | **376.56** | 30.6% | 135.47 | 1,606.57 | 126.06 | 1,385.47 | 4,623.9 | 4,628.9 | 0 | 0 | complete |
-| crystalino | 13.737 | — | 10% | 345.42 | 355.17 | 22.9% | 107.97 | 2,156.38 | — | — | — | 4,299.7 | 0 | 3 | timeout at 74/170 steady, shutdown timeout |
-| lattice | — | — | 0% | 11,999.75 | 22,924.91 | 0% | — | — | — | — | — | 2,456.3 | 0 | 8 | timeout at 12/20 cold, shutdown timeout |
-| cr-analyzer | — | — | 0% | — | — | 0% | — | — | — | — | — | 662.9 | 0 | 0 | SIGSEGV during open |
+| marmennill (lightweight) | — | — | **10%** | 456.82 | 808.12 | 80.6% | **10.53** | 125.59 | 80.05 | **161.19** | **431.4** | **431.4** | 0 | 0 | complete |
+| marmennill (cold compile) | 25.626 | — | 0% | 851.56 | 1,270.47 | **95.3%** | 26.12 | 68.58 | 67.27 | 228.33 | 548.6 | 3,427.9 | 0 | 0 | complete |
+| marmennill (disk cache) | 22.503 | **439.24** | 5% | 458.76 | 682.51 | **95.3%** | 25.31 | **58.34** | **64.85** | 416.55 | 550.3 | 3,529.4 | 0 | 0 | complete |
+| crystalline | **14.922** | — | **10%** | **367.52** | **378.88** | 30.6% | 132.67 | 1,738.37 | 90.40 | 1,331.88 | 4,297.4 | 4,297.6 | 0 | 0 | complete |
+| crystalino | 13.983 | — | 10% | 358.85 | 373.17 | 24.1% | 103.76 | 2,214.87 | — | — | — | 4,304.7 | 0 | 3 | timeout at 74/170 steady, shutdown timeout |
+| lattice | — | — | 0% | 12,136.49 | 23,277.38 | 0% | — | — | — | — | — | 2,467.4 | 0 | 8 | timeout at 12/20 cold, shutdown timeout |
+| cr-analyzer | — | — | 0% | — | — | 0% | — | — | — | — | — | 664.4 | 0 | 0 | SIGSEGV during open |
 
 ## kemal
 
@@ -90,13 +90,13 @@ Bold values mark the best result in each column (among completed sessions in the
 
 | Server | Analysis s | Reopen ms | Open <200ms % | Open p50 ms | Open p95 ms | Steady <200ms % | Steady p50 ms | Steady p95 ms | Dirty p50 ms | Dirty p95 ms | Parent MB | Peak tree MB | Errors | Timeouts | Status |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| marmennill (lightweight) | — | — | 0% | 330.97 | 342.84 | 73.5% | 1.07 | **5.27** | **7.32** | **16.22** | 113.0 | **122.8** | 0 | 0 | complete |
-| marmennill (cold compile) | 5.364 | — | 0% | 360.23 | 376.19 | **82.4%** | 13.04 | 22.94 | 23.25 | 33.79 | 211.5 | 618.1 | 0 | 0 | complete |
-| marmennill (disk cache) | **2.499** | **88.13** | 30% | 261.98 | 370.40 | **82.4%** | 12.90 | 21.70 | 22.46 | 37.34 | 204.3 | 607.9 | 0 | 0 | complete |
-| crystalline | — | — | **35%** | **16.23** | **25.84** | 18.2% | 0.58 | 7.91 | 50.36 | 192.04 | 301.3 | 301.9 | 0 | 0 | complete |
-| crystalino | — | — | 10% | 12.12 | 14.60 | 0% | — | — | — | — | — | 134.2 | 0 | 0 | exit 11 at 3/20 cold |
-| lattice | — | — | 5% | 302.28 | 2,194.00 | 30% | 0.34 | 34.88 | 16.80 | 17.51 | **23.3** | 355.7 | 0 | 0 | complete |
-| cr-analyzer | — | — | 0% | 459.20 | 461.33 | 28.8% | **0.30** | 302.51 | — | — | 459.6 | 518.4 | 0 | 0 | complete, shutdown timeout |
+| marmennill (lightweight) | — | — | 0% | 318.11 | 328.72 | 73.5% | 1.04 | **5.01** | **7.24** | **16.72** | 113.5 | **123.3** | 0 | 0 | complete |
+| marmennill (cold compile) | 5.353 | — | 0% | 349.70 | 358.46 | **82.4%** | 13.16 | 22.82 | 22.72 | 32.68 | 210.5 | 624.4 | 0 | 0 | complete |
+| marmennill (disk cache) | **2.511** | **89.58** | 30% | 248.77 | 375.71 | **82.4%** | 13.55 | 22.72 | 20.59 | 37.58 | 205.3 | 624.0 | 0 | 0 | complete |
+| crystalline | — | — | **35%** | **16.24** | **25.26** | 18.2% | 0.48 | 7.62 | 49.81 | 193.27 | 300.7 | 301.2 | 0 | 0 | complete |
+| crystalino | — | — | 10% | 12.82 | 15.40 | 0% | — | — | — | — | — | 133.7 | 0 | 0 | exit 11 at 3/20 cold |
+| lattice | — | — | 5% | 324.33 | 2,276.77 | 30% | 0.35 | 36.52 | 16.57 | 17.14 | **24.9** | 339.2 | 0 | 0 | complete |
+| cr-analyzer | — | — | 0% | 445.46 | 447.50 | 28.8% | **0.31** | 308.90 | — | — | 459.3 | 518.8 | 0 | 0 | complete, shutdown timeout |
 
 ## crystal-db
 
@@ -112,35 +112,35 @@ Bold values mark the best result in each column (among completed sessions in the
 
 | Server | Analysis s | Reopen ms | Open <200ms % | Open p50 ms | Open p95 ms | Steady <200ms % | Steady p50 ms | Steady p95 ms | Dirty p50 ms | Dirty p95 ms | Parent MB | Peak tree MB | Errors | Timeouts | Status |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| marmennill (lightweight) | — | — | 0% | 249.02 | 264.50 | 80% | 1.16 | 4.84 | **5.10** | 25.30 | 124.3 | **125.0** | 0 | 0 | complete |
-| marmennill (cold compile) | **4.415** | — | 0% | 281.20 | 299.26 | **81.2%** | 8.87 | 18.65 | 13.44 | 40.72 | 206.7 | 541.6 | 0 | 0 | complete |
-| marmennill (disk cache) | — | **90.85** | **50%** | 164.61 | 272.66 | **81.2%** | 9.05 | 17.27 | 13.40 | 41.57 | 172.1 | 207.5 | 0 | 0 | complete |
-| crystalline | — | — | 20% | 16.48 | 30.28 | 16.5% | **0.47** | **0.79** | 5.17 | 185.78 | 308.0 | 317.7 | 0 | 0 | complete |
-| crystalino | — | — | 20% | **15.49** | **28.34** | 21.2% | 0.49 | 0.93 | 5.18 | 199.29 | 303.6 | 310.0 | 0 | 0 | complete |
-| lattice | — | — | 5% | 327.43 | 421.04 | 17.6% | 0.55 | 326.40 | 22.92 | **22.92** | **30.2** | 258.7 | 0 | 0 | complete |
-| cr-analyzer | — | — | 0% | — | — | 0% | — | — | — | — | — | 434.6 | 0 | 0 | SIGSEGV at 0/20 cold |
+| marmennill (lightweight) | — | — | 0% | 251.24 | 269.71 | 80% | 1.22 | 4.89 | 5.65 | 25.18 | 123.9 | **124.6** | 0 | 0 | complete |
+| marmennill (cold compile) | **4.285** | — | 0% | 254.26 | 270.05 | **81.2%** | 8.84 | 19.11 | 13.65 | 40.25 | 205.1 | 539.5 | 0 | 0 | complete |
+| marmennill (disk cache) | — | **92.66** | **60%** | 163.26 | 264.83 | **81.2%** | 8.77 | 16.64 | 13.12 | 41.65 | 172.4 | 208.0 | 0 | 0 | complete |
+| crystalline | — | — | 20% | **16.15** | 30.66 | 16.5% | **0.47** | **0.84** | 5.35 | 230.94 | 291.8 | 300.0 | 0 | 0 | complete |
+| crystalino | — | — | 20% | 16.89 | **29.84** | 21.2% | 0.48 | 1.16 | **4.85** | 199.10 | 291.9 | 292.6 | 0 | 0 | complete |
+| lattice | — | — | 5% | 331.38 | 423.99 | 17.6% | 0.52 | 324.60 | 23.44 | **23.44** | **28.3** | 259.6 | 0 | 0 | complete |
+| cr-analyzer | — | — | 0% | — | — | 0% | — | — | — | — | — | 424.9 | 0 | 0 | SIGSEGV at 0/20 cold |
 
 ## One-shot CLI
 
 | Project | Cursor | Snapshot | `marmennill query hover` ms | `crystal tool context` ms | Context / hover |
 | :--- | :--- | :--- | ---: | ---: | ---: |
-| lavinmq | `src/lavinmq/amqp/exchange/topic.cr:130:38` | WarmStale | **278.45** | 4,567.07 | 16.40× |
-| marmennill | `src/marmennill/lightweight/summary.cr:310:10` | WarmStale | **412.99** | 10,661.23 | 25.81× |
-| kemal | `src/kemal/param_parser.cr:27:22` | WarmStale | **126.78** | 1,041.37 | 8.21× |
-| crystal-db | `src/db/connection.cr:156:49` | ExactHit | 131.61 | — | — |
+| lavinmq | `src/lavinmq/amqp/exchange/topic.cr:130:38` | WarmStale | **275.62** | 4,421.07 | 16.04× |
+| marmennill | `src/marmennill/lightweight/summary.cr:310:10` | WarmStale | **419.91** | 11,156.60 | 26.57× |
+| kemal | `src/kemal/param_parser.cr:27:22` | WarmStale | **125.40** | 1,042.72 | 8.32× |
+| crystal-db | `src/db/connection.cr:156:49` | ExactHit | 133.29 | — | — |
 
 Each pair uses the same parameter position in separate processes. Cache preparation and validation are outside the timed interval. The ratio divides context wall time by hover wall time. Context lists variables in scope and hover describes one token.
 
 The snapshot column reports `marmennill --doctor .` after an untimed `query status --wait`. `WarmStale` is a provisional snapshot and `ExactHit` is a validated match. The LavinMQ and Marmennill hovers used compiled snapshots; the two library hovers used lightweight inference with a cache present.
 
-On the Marmennill checkout, the LSP restored a provisional snapshot in 432.66 ms and completed its background refresh at 22.772 s. The separate CLI process reported `compiled_snapshot` and returned the hover in 412.99 ms.
+On the Marmennill checkout, the LSP restored a provisional snapshot in 439.24 ms and completed its background refresh at 22.503 s. The separate CLI process reported `compiled_snapshot` and returned the hover in 419.91 ms.
 
 ## Session outcomes
 
 - Crystalline completed all four projects. On the Marmennill checkout it matched 34/35 definitions and 16/20 edits. Marmennill matched 35/35 and 17/20 respectively.
 - Crystalino exited with code 11 during LavinMQ steady requests, reached three consecutive request timeouts on Marmennill, exited with code 11 on Kemal and completed crystal-db.
-- Lattice completed three projects. On LavinMQ its parent used 67.0 MB after steady requests and its tree peaked at 1,290.3 MB. On Marmennill, eight opening requests were still pending at the deadline.
-- cr-analyzer received SIGSEGV while opening LavinMQ and Marmennill and during the crystal-db opening batch. It finished the Kemal workload and exceeded the shutdown deadline.
+- Lattice completed three projects. On LavinMQ its parent used 61.0 MB after steady requests and its tree peaked at 1,282.2 MB. On Marmennill, eight opening requests were still pending at the deadline.
+- cr-analyzer exited with code 11 while opening LavinMQ and received SIGSEGV while opening Marmennill and during the crystal-db opening batch. It finished the Kemal workload and exceeded the shutdown deadline.
 
 ## Run conditions
 
@@ -148,6 +148,6 @@ Ubuntu 26.04.1 x86-64 on Linux 6.6.114.1 (WSL2), AMD Ryzen 5 5600X, six-CPU cont
 
 The [pinned projects](./README.md#inputs) were LavinMQ `21a0b11`, Marmennill `44b5394`, Kemal `75d5ef1` and crystal-db `358bd4a`. The two libraries were opened as shipped in every LSP session. The compiler and context command used standalone drivers to instantiate library code. The resulting answer keys may include specializations unavailable to an editor opening the library alone. Marmennill is also one of the measured projects.
 
-Executable SHA-256 digests are in the [raw report](./results/0.21.0.json). The [Marmennill](https://github.com/marmenlind/marmennill) binary reported `0.21.0+5964906`, built cleanly with `-O2 --no-debug` from commit `5964906` (`d088ce328cbdfdf3f7d1292d3cbe36a93af1ee663e76c61ac772f455a5948f0b`). The measured project stayed at `44b5394`. The comparison binaries were prebuilt. Their accompanying checkouts were [Crystalline 0.20.0](https://github.com/elbywan/crystalline/tree/a5f6f1bb9d55decf507138da7b2c47628ee15328), [Crystalino 0.20.0](https://github.com/renich/crystalino/tree/53e3692b52d77bb56fea84c1a2e739d448fd46eb), [Lattice 0.9.3](https://codeberg.org/DaZhi-the-Revelator/lattice/src/commit/f252ec15048bf2951218f2182674e6a363cd17f0) and [cr-analyzer 0.1.0](https://github.com/mikeoz32/cr-analyzer/tree/f6b5dc1e480ca87f8de29cd74d1bc327927946ce).
+Executable SHA-256 digests are in the [raw report](./results/0.21.0.json). The [Marmennill](https://github.com/marmenlind/marmennill) binary reported `0.21.0+ec27825`, built cleanly with `-O2 --no-debug` from commit `ec27825` (`a53c3657149453aea64001db3f758814bbc2325f41fc3eef2fa55f4d97643772`). The measured project stayed at `44b5394`. The comparison binaries were prebuilt. Their accompanying checkouts were [Crystalline 0.20.0](https://github.com/elbywan/crystalline/tree/a5f6f1bb9d55decf507138da7b2c47628ee15328), [Crystalino 0.20.0](https://github.com/renich/crystalino/tree/53e3692b52d77bb56fea84c1a2e739d448fd46eb), [Lattice 0.9.3](https://codeberg.org/DaZhi-the-Revelator/lattice/src/commit/f252ec15048bf2951218f2182674e6a363cd17f0) and [cr-analyzer 0.1.0](https://github.com/mikeoz32/cr-analyzer/tree/f6b5dc1e480ca87f8de29cd74d1bc327927946ce).
 
 Servers ran over stdio with default flags. The run used a 30-second startup deadline, 15 seconds per serial request, a limit of three consecutive request timeouts and a 180-second session cap. See the [commands and measurement rules](./README.md#reproduce). Pull requests with reproducible server flags, newer commits or corrections are welcome.
