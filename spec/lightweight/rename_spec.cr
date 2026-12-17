@@ -302,7 +302,7 @@ describe "rename safety" do
     check_refusal("def run; «foo = 1")
     rename_project({} of String => String) do |workspace, dir, _|
       pos = rename_position(0, 0)
-      [open_rename(workspace, File.join(dir, "note.txt"), "a = 1"), URI.parse("file://#{dir}/closed.cr")].each do |uri|
+      [open_rename(workspace, File.join(dir, "note.txt"), "a = 1"), Marmennill::Utils.parse_file_uri(File.join(dir, "closed.cr"))].each do |uri|
         workspace.rename(uri, pos).should be_nil
         expect_raises(LSP::Exception) { workspace.rename(uri, pos, "new_var") }
       end
@@ -427,7 +427,7 @@ describe "authored rename sites" do
   it "maps compiled default-argument expansions back to the authored method and label" do
     source = "def store(frame, dirty = false, sync = true)\n  p dirty\nend\nstore(1, dirty: true)\nstore(2)\n"
     rename_project({"src/main.cr" => source}) do |workspace, dir, _|
-      path = File.join(dir, "src/main.cr")
+      path = File.expand_path("src/main.cr", dir)
       uri = open_rename(workspace, path, source)
       project = workspace.projects.first
       query = Marmennill::Lightweight::Query.new(project.source_index.not_nil!)

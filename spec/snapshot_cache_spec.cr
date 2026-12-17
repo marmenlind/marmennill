@@ -119,7 +119,7 @@ describe Marmennill::Lightweight::SnapshotCache do
       CRYSTAL
     with_cached_target({"src/sample.cr" => source}) do |root, server, ws, project, _|
       ws.restore_cached_snapshot(server, project).should eq(SnapCache::RestoreKind::ExactHit)
-      uri = open_snap_doc(ws, File.join(root, "src/sample.cr"))
+      uri = open_snap_doc(ws, File.expand_path("src/sample.cr", root))
       position = LSP::Position.new(line: 2, character: source.lines[2].index!("items"))
       targets = -> { ws.type_definitions(server, uri, position).map { |loc| File.basename(loc.uri) } }
       targets.call.should eq(["tuple.cr"])
@@ -164,7 +164,7 @@ describe Marmennill::Lightweight::SnapshotCache do
       ws1 = Marmennill::Workspace.new(server1, Marmennill::Utils.path_to_uri(root))
       project1 = ws1.projects.first
       project1.epoch = 7_u64
-      uri = open_snap_doc(ws1, File.join(root, "src/sample.cr"), version: 42)
+      uri = open_snap_doc(ws1, File.expand_path("src/sample.cr", root), version: 42)
       summary1 = ws1.compile(server1, uri, wants_doc: true)
       summary1.should_not be_nil
       summary1.not_nil!.outcome.should eq(Marmennill::CompileOutcome::CompleteSemantic)
@@ -197,7 +197,7 @@ describe Marmennill::Lightweight::SnapshotCache do
       summary2.not_nil!.committed.should be_false
       summary2.not_nil!.snapshot_id.should eq(restored.id)
 
-      open_snap_doc(ws2, File.join(root, "src/sample.cr"))
+      open_snap_doc(ws2, File.expand_path("src/sample.cr", root))
       hover = ws2.hover(server2, uri, LSP::Position.new(line: 3, character: 4))
       hover.should_not be_nil
       hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("Int32")
@@ -209,8 +209,8 @@ describe Marmennill::Lightweight::SnapshotCache do
       item = comp.items.find(&.insert_text.==("value")).not_nil!
       item.label.should eq("value() : Int32")
 
-      open_snap_doc(ws2, File.join(root, "src/helper.cr"))
-      helper_uri = Marmennill::Utils.parse_file_uri(File.join(root, "src/helper.cr"))
+      open_snap_doc(ws2, File.expand_path("src/helper.cr", root))
+      helper_uri = Marmennill::Utils.parse_file_uri(File.expand_path("src/helper.cr", root))
       refs = ws2.references(server2, helper_uri, LSP::Position.new(line: 2, character: 8), include_declaration: true)
       refs.any? { |loc| loc.uri.ends_with?("src/sample.cr") && loc.range.start.line == 3 }.should be_true
     end
@@ -265,13 +265,13 @@ describe Marmennill::Lightweight::SnapshotCache do
     with_snap_project({"src/sample.cr" => sample_cr, "src/helper.cr" => helper_v1}, shard_yml: manifest) do |root, _cache_dir|
       server1 = snap_test_server
       ws1 = Marmennill::Workspace.new(server1, Marmennill::Utils.path_to_uri(root))
-      sample_path = File.join(root, "src/sample.cr")
+      sample_path = File.expand_path("src/sample.cr", root)
       sample_uri = Marmennill::Utils.parse_file_uri(sample_path)
       ws1.compile(server1, sample_uri, wants_doc: true).try(&.outcome).should eq(Marmennill::CompileOutcome::CompleteSemantic)
       cache_path = SnapCache.cache_path(root, ws1.projects.first.configuration).not_nil!
       wait_for_file(cache_path).should be_true
 
-      File.write(File.join(root, "src/helper.cr"), helper_v2)
+      File.write(File.expand_path("src/helper.cr", root), helper_v2)
 
       server2 = snap_test_server
       ws2 = Marmennill::Workspace.new(server2, Marmennill::Utils.path_to_uri(root))
@@ -302,7 +302,7 @@ describe Marmennill::Lightweight::SnapshotCache do
     with_snap_project({"src/sample.cr" => opaque_cr}) do |root, _cache_dir|
       server1 = snap_test_server
       ws1 = Marmennill::Workspace.new(server1, Marmennill::Utils.path_to_uri(root))
-      uri = Marmennill::Utils.parse_file_uri(File.join(root, "src/sample.cr"))
+      uri = Marmennill::Utils.parse_file_uri(File.expand_path("src/sample.cr", root))
       ws1.compile(server1, uri, wants_doc: true)
       cache_path = SnapCache.cache_path(root, ws1.projects.first.configuration).not_nil!
       wait_for_file(cache_path).should be_true
@@ -343,11 +343,11 @@ describe Marmennill::Lightweight::SnapshotCache do
       snap = project.snapshot.not_nil!
       project.current_snapshot?(snap).should be_false
       project.compile_fingerprint.should be_nil
-      uri = open_snap_doc(ws, File.join(root, "src/sample.cr"))
+      uri = open_snap_doc(ws, File.expand_path("src/sample.cr", root))
       ws.restored_sites(uri).should be(snap.compiled_sites)
       call = LSP::Position.new(line: 2, character: 17)
       ws.hover(server, uri, call).not_nil!.contents.as(LSP::MarkupContent).value.should contain("Int32")
-      helper_path = File.join(root, "src/helper.cr")
+      helper_path = File.expand_path("src/helper.cr", root)
       helper_uri = Marmennill::Utils.parse_file_uri(helper_path)
       ws.definitions(server, uri, call).as(Array(LSP::Location)).map(&.uri).should eq([helper_uri.to_s])
       declaration = LSP::Position.new(line: 1, character: 12)
@@ -360,7 +360,7 @@ describe Marmennill::Lightweight::SnapshotCache do
       snap.compiled_edges.not_nil!.edges.any? { |edge| ids.includes?(edge.target) }.should be_true
       refs.call.map { |loc| {loc.uri, loc.range.start.line} }.should eq([{uri.to_s, 2}, {uri.to_s, 5}])
 
-      fact = File.join(root, "src/fact.txt")
+      fact = File.expand_path("src/fact.txt", root)
       snap.includes?(fact).should be_false
       File.write(fact, "two")
       ws.restored_sites(uri).should be_nil
@@ -406,7 +406,7 @@ describe Marmennill::Lightweight::SnapshotCache do
       restored = Channel(SnapCache::RestoreKind?).new
       spawn { restored.send(ws.restore_cached_snapshot(server, project)) }
       output.clear
-      uri = open_snap_doc(ws, File.join(root, "src/sample.cr"), invalid, version: 7, server: server)
+      uri = open_snap_doc(ws, File.expand_path("src/sample.cr", root), invalid, version: 7, server: server)
       restored.receive.should eq(SnapCache::RestoreKind::WarmStale)
       output.to_s.scan("textDocument/publishDiagnostics").size.should eq(1)
       project.compile_fingerprint.should be_nil
@@ -415,7 +415,7 @@ describe Marmennill::Lightweight::SnapshotCache do
       last_snap_report(output, uri, 8).should be_empty
       ws.restored_sites(uri).should_not be_nil
 
-      provider = File.join(root, "src/mods/a.cr")
+      provider = File.expand_path("src/mods/a.cr", root)
       mtime = File.info(provider).modification_time
       File.write(provider, helper.sub("123", "456"))
       File.touch(provider, mtime)
@@ -438,7 +438,7 @@ describe Marmennill::Lightweight::SnapshotCache do
       File.write(provider, helper)
       edit_snap_doc(ws, server, uri, source, 14)
 
-      extra = File.join(root, "src/mods/b.cr")
+      extra = File.expand_path("src/mods/b.cr", root)
       File.write(extra, "MORE = 1\n")
       ws.restored_sites(uri).should be_nil
       File.delete(extra)
@@ -473,18 +473,18 @@ describe Marmennill::Lightweight::SnapshotCache do
     ) do |root, cache_dir|
       server1 = snap_test_server
       ws1 = Marmennill::Workspace.new(server1, Marmennill::Utils.path_to_uri(root))
-      uri = Marmennill::Utils.parse_file_uri(File.join(root, "src/sample.cr"))
+      uri = Marmennill::Utils.parse_file_uri(File.expand_path("src/sample.cr", root))
       ws1.compile(server1, uri, wants_doc: true)
       project1 = ws1.projects.first
       cache_path = SnapCache.cache_path(root, project1.configuration, dir: cache_dir).not_nil!
       wait_for_file(cache_path).should be_true
       saved_bytes = File.read(cache_path).to_slice
 
-      File.write(File.join(root, "src/mods/b.cr"), "module Mods; B = 2; end\n")
+      File.write(File.expand_path("src/mods/b.cr", root), "module Mods; B = 2; end\n")
       cfg = project1.read_configuration
       SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).not_nil!.kind
         .should eq(SnapCache::RestoreKind::WarmStale)
-      File.delete(File.join(root, "src/mods/b.cr"))
+      File.delete(File.expand_path("src/mods/b.cr", root))
       SnapCache.load(root, cfg, epoch: 0_u64, dir: cache_dir).not_nil!.kind
         .should eq(SnapCache::RestoreKind::ExactHit)
 
@@ -620,7 +620,7 @@ describe Marmennill::Lightweight::SnapshotCache do
     with_snap_project({"src/sample.cr" => sample_cr}) do |root, _cache_dir|
       server1 = snap_test_server
       ws1 = Marmennill::Workspace.new(server1, Marmennill::Utils.path_to_uri(root))
-      uri = Marmennill::Utils.parse_file_uri(File.join(root, "src/sample.cr"))
+      uri = Marmennill::Utils.parse_file_uri(File.expand_path("src/sample.cr", root))
       ws1.compile(server1, uri, wants_doc: true)
       cache_path = SnapCache.cache_path(root, ws1.projects.first.configuration).not_nil!
       wait_for_file(cache_path).should be_true
@@ -658,7 +658,7 @@ describe Marmennill::Lightweight::SnapshotCache do
 
       server = snap_test_server
       ws = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
-      uri = Marmennill::Utils.parse_file_uri(File.join(root, "src/sample.cr"))
+      uri = Marmennill::Utils.parse_file_uri(File.expand_path("src/sample.cr", root))
       ws.compile(server, uri, wants_doc: true)
       cache_path = SnapCache.cache_path(root, ws.projects.first.configuration, dir: cache_dir).not_nil!
       wait_for_file(cache_path).should be_true
@@ -812,8 +812,8 @@ describe "Restored library calls" do
 
       ws = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
       ws.restore_cached_snapshot(server, ws.projects.first).should eq(SnapCache::RestoreKind::ExactHit)
-      uri = open_snap_doc(ws, File.join(root, "src/sample.cr"))
-      dep = open_snap_doc(ws, File.join(root, "src/helper.cr"))
+      uri = open_snap_doc(ws, File.expand_path("src/sample.cr", root))
+      dep = open_snap_doc(ws, File.expand_path("src/helper.cr", root))
       probe = ->(row : Int32, token : String) {
         pos = LSP::Position.new(line: row, character: source.lines[row].rindex(token).not_nil!)
         signature = ws.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
