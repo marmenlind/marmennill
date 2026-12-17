@@ -1,0 +1,12 @@
+id = "marmennill"
+name = "Marmennill"
+version = "0.21.0"
+schema_version = 1
+authors = ["Olle Marmenlind"]
+description = "Use the Marmennill language server with Crystal."
+repository = "https://github.com/marmenlind/marmennill"
+
+[language_servers.marmennill]
+name = "Marmennill"
+languages = ["Crystal"]
+language_ids = { Crystal = "crystal" }

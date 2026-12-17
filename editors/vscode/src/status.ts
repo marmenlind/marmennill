@@ -1,0 +1,87 @@
+import { isAbsolute, relative, sep } from "node:path";
+
+export interface ProjectStatus {
+  root: string;
+  seq: number;
+  activeCompiles: number;
+  epoch: number;
+  dirtyDocs: number;
+  state: "starting" | "analyzing" | "modified" | "warm_stale" | "ready" | "limited";
+}
+
+type Lifecycle = "starting" | "running" | "stopped" | "crashed";
+
+function view(text: string, detail: string, busy = false, severity: "Information" | "Warning" | "Error" = "Information") {
+  return { text, detail, busy, severity };
+}
+
+const views = {
+  starting: view("Crystal · Starting", "Live diagnostics active · Restoring project analysis", true),
+  warm_stale: view("Crystal · Starting", "Live diagnostics active · Refreshing macro inputs", true),
+  analyzing: view("Crystal · Analyzing", "Live diagnostics active · Full compiler checks running", true),
+  modified: view("Crystal · Modified", "Live diagnostics active · Full compiler checks pending save"),
+  ready: view("$(check) Crystal", "Language server running · Full compiler checks up to date"),
+  limited: view("Crystal · Limited", "Live syntax & navigation active · Full compiler checks unavailable (library or missing target)", false, "Warning"),
+  stopped: view("Crystal · Stopped", "Language server stopped · Restart to resume diagnostics", false, "Warning"),
+  crashed: view("Crystal · Crashed", "Language server unavailable · Check the server logs and restart", false, "Error"),
+};
+
+export class ProjectStatuses {
+  private lifecycle: Lifecycle = "starting";
+  private projects = new Map<string, ProjectStatus>();
+
+  transition(state: Lifecycle) {
+    this.lifecycle = state;
+    if (state !== "running") this.projects.clear();
+  }
+
+  update(status: ProjectStatus) {
+    if (this.lifecycle === "stopped" || this.lifecycle === "crashed") return;
+    const previous = this.projects.get(status.root);
+    if (previous && status.seq < previous.seq) return;
+    this.projects.set(status.root, status);
+  }
+
+  describe(file: string, dirty: boolean) {
+    if (this.lifecycle !== "running") return views[this.lifecycle];
+
+    // A single workspace can report several nested shards. Use the closest root.
+    let project: ProjectStatus | undefined;
+    for (const candidate of this.projects.values()) {
+      if (project && candidate.root.length <= project.root.length) continue;
+      const path = relative(candidate.root, file);
+      if (candidate.root && (path === ".." || path.startsWith(".." + sep) || isAbsolute(path))) continue;
+      project = candidate;
+    }
+    if (!project) return views.starting;
+    if (project.activeCompiles > 0) return views.analyzing;
+    if (dirty || project.dirtyDocs > 0) return views.modified;
+    return views[project.state];
+  }
+}
+
+export function createStatusItem(vscode: typeof import("vscode"), current: () => ProjectStatuses | undefined) {
+  const item = vscode.languages.createLanguageStatusItem("marmennill.status", { language: "crystal" });
+  item.name = "Marmennill";
+  item.command = { command: "marmennill.showMenu", title: "Marmennill actions" };
+
+  function render() {
+    const file = vscode.window.activeTextEditor?.document.fileName ?? "";
+    const dirty = vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.fileName.endsWith(".cr"));
+    const status = current()?.describe(file, dirty) ?? views.stopped;
+    item.text = status.text;
+    item.detail = status.detail;
+    item.busy = status.busy;
+    item.severity = vscode.LanguageStatusSeverity[status.severity];
+  }
+
+  const events = vscode.Disposable.from(
+    item,
+    vscode.window.onDidChangeActiveTextEditor(render),
+    vscode.workspace.onDidOpenTextDocument(render),
+    vscode.workspace.onDidChangeTextDocument(render),
+    vscode.workspace.onDidSaveTextDocument(render),
+    vscode.workspace.onDidCloseTextDocument(render),
+  );
+  return { render, dispose: () => events.dispose() };
+}

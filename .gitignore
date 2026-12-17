@@ -16,3 +16,10 @@
 Thumbs.db
 
 .marmennill.yml
+
+editors/vscode/node_modules/
+editors/vscode/*.vsix
+editors/vscode/dist/
+editors/vscode/.test/
+editors/zed/target/
+editors/zed/extension.wasm
