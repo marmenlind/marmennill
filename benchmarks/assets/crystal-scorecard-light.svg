@@ -138,17 +138,17 @@
   <text x="122.00" y="379.00" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.3" font-weight="500">Opening &lt; 200 ms</text>
   <text x="122.00" y="392.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">20 startup queries</text>
   <text x="303.50" y="379.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">5%</text>
-  <text x="303.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">1/20 &lt;200ms · 17 hits</text>
+  <text x="303.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">1/20 &lt;200ms</text>
   <text x="394.50" y="379.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
-  <text x="394.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">17/20 hits</text>
+  <text x="394.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">0/20 &lt;200ms</text>
   <text x="485.50" y="379.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">30%</text>
-  <text x="485.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">6/20 &lt;200ms · 20 hits</text>
+  <text x="485.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">6/20 &lt;200ms</text>
   <text x="576.50" y="379.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="700" text-anchor="middle">40%</text>
-  <text x="576.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">8/20 &lt;200ms · 8 hits</text>
+  <text x="576.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">8/20 &lt;200ms</text>
   <text x="667.50" y="379.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">35%</text>
-  <text x="667.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">7/20 &lt;200ms · 8 hits</text>
+  <text x="667.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">7/20 &lt;200ms</text>
   <text x="758.50" y="379.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
-  <text x="758.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">6/20 hits</text>
+  <text x="758.50" y="392.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">0/20 &lt;200ms</text>
   <text x="849.50" y="379.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
   <text x="849.50" y="392.00" fill="#CF222E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">exit 11</text>
   <line x1="120.00" y1="398.00" x2="895.00" y2="398.00" stroke="#E6EAEF"/>
@@ -249,17 +249,17 @@
   <text x="122.00" y="583.00" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.3" font-weight="500">Steady p50 latency</text>
   <text x="122.00" y="596.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">median (correct only)</text>
   <text x="303.50" y="583.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">6.76 ms</text>
-  <text x="303.50" y="596.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=139/170 hits</text>
+  <text x="303.50" y="596.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">139/170 hits</text>
   <text x="394.50" y="583.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">17.80 ms</text>
-  <text x="394.50" y="596.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=164/170 hits</text>
+  <text x="394.50" y="596.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">164/170 hits</text>
   <text x="485.50" y="583.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">17.70 ms</text>
-  <text x="485.50" y="596.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=164/170 hits</text>
+  <text x="485.50" y="596.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">164/170 hits</text>
   <text x="576.50" y="583.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">99.61 ms</text>
-  <text x="576.50" y="596.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=82/170 hits</text>
+  <text x="576.50" y="596.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">82/170 hits</text>
   <text x="667.50" y="583.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">97.54 ms</text>
-  <text x="667.50" y="596.00" fill="#CF222E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">SIGSEGV · n=24</text>
+  <text x="667.50" y="596.00" fill="#CF222E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">SIGSEGV · 24 hits</text>
   <text x="758.50" y="583.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="700" text-anchor="middle">2.75 ms</text>
-  <text x="758.50" y="596.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=37/170 hits</text>
+  <text x="758.50" y="596.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">37/170 hits</text>
   <text x="849.50" y="583.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle">—</text>
   <text x="849.50" y="596.00" fill="#CF222E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">exit 11</text>
   <line x1="120.00" y1="602.00" x2="895.00" y2="602.00" stroke="#E6EAEF"/>
@@ -282,17 +282,17 @@
   <text x="122.00" y="651.00" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.3" font-weight="500">Opening &lt; 200 ms</text>
   <text x="122.00" y="664.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">20 startup queries</text>
   <text x="303.50" y="651.00" fill="#0A3069" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="700" text-anchor="middle">10%</text>
-  <text x="303.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">2/20 &lt;200ms · 19 hits</text>
+  <text x="303.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">2/20 &lt;200ms</text>
   <text x="394.50" y="651.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
-  <text x="394.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">19/20 hits</text>
+  <text x="394.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">0/20 &lt;200ms</text>
   <text x="485.50" y="651.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">5%</text>
-  <text x="485.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">1/20 &lt;200ms · 20 hits</text>
+  <text x="485.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">1/20 &lt;200ms</text>
   <text x="576.50" y="651.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">5%</text>
-  <text x="576.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">1/20 &lt;200ms · 9 hits</text>
+  <text x="576.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">1/20 &lt;200ms</text>
   <text x="667.50" y="651.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">10%</text>
-  <text x="667.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">2/20 &lt;200ms · 9 hits</text>
+  <text x="667.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">2/20 &lt;200ms</text>
   <text x="758.50" y="651.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
-  <text x="758.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">6/20 hits</text>
+  <text x="758.50" y="664.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">0/20 &lt;200ms</text>
   <text x="849.50" y="651.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
   <text x="849.50" y="664.00" fill="#CF222E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">SIGSEGV</text>
   <line x1="120.00" y1="670.00" x2="895.00" y2="670.00" stroke="#E6EAEF"/>
@@ -394,15 +394,15 @@
   <text x="122.00" y="855.00" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.3" font-weight="500">Steady p50 latency</text>
   <text x="122.00" y="868.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">median (correct only)</text>
   <text x="303.50" y="855.00" fill="#0A3069" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="700" text-anchor="middle">10.70 ms</text>
-  <text x="303.50" y="868.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=137/170 hits</text>
+  <text x="303.50" y="868.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">137/170 hits</text>
   <text x="394.50" y="855.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">26.01 ms</text>
-  <text x="394.50" y="868.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=162/170 hits</text>
+  <text x="394.50" y="868.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">162/170 hits</text>
   <text x="485.50" y="855.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">27.70 ms</text>
-  <text x="485.50" y="868.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=162/170 hits</text>
+  <text x="485.50" y="868.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">162/170 hits</text>
   <text x="576.50" y="855.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">141.95 ms</text>
-  <text x="576.50" y="868.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=88/170 hits</text>
+  <text x="576.50" y="868.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">88/170 hits</text>
   <text x="667.50" y="855.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">110.83 ms</text>
-  <text x="667.50" y="868.00" fill="#CF222E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">timeout · n=65</text>
+  <text x="667.50" y="868.00" fill="#CF222E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">timeout · 65 hits</text>
   <text x="758.50" y="855.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle">—</text>
   <text x="758.50" y="868.00" fill="#CF222E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">timeout</text>
   <text x="849.50" y="855.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle">—</text>
@@ -428,19 +428,19 @@
   <text x="122.00" y="923.00" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.3" font-weight="500">Opening &lt; 200 ms</text>
   <text x="122.00" y="936.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">20 startup queries</text>
   <text x="303.50" y="923.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
-  <text x="303.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">16/20 hits</text>
+  <text x="303.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">0/20 &lt;200ms</text>
   <text x="394.50" y="923.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
-  <text x="394.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">16/20 hits</text>
+  <text x="394.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">0/20 &lt;200ms</text>
   <text x="485.50" y="923.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">25%</text>
-  <text x="485.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">5/20 &lt;200ms · 18 hits</text>
+  <text x="485.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">5/20 &lt;200ms</text>
   <text x="576.50" y="923.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="700" text-anchor="middle">35%</text>
-  <text x="576.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">7/20 &lt;200ms · 7 hits</text>
+  <text x="576.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">7/20 &lt;200ms</text>
   <text x="667.50" y="923.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">10%</text>
-  <text x="667.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">2/20 &lt;200ms · 2 hits</text>
+  <text x="667.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">2/20 &lt;200ms</text>
   <text x="758.50" y="923.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">5%</text>
-  <text x="758.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">1/20 &lt;200ms · 10 hits</text>
+  <text x="758.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">1/20 &lt;200ms</text>
   <text x="849.50" y="923.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
-  <text x="849.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">5/20 hits</text>
+  <text x="849.50" y="936.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">0/20 &lt;200ms</text>
   <line x1="120.00" y1="942.00" x2="895.00" y2="942.00" stroke="#E6EAEF"/>
   <rect x="349.50" y="942.50" width="90.00" height="33.00" fill="#DDF0FF"/>
   <rect x="440.50" y="942.50" width="90.00" height="33.00" fill="#DDF0FF"/>
@@ -540,19 +540,19 @@
   <text x="122.00" y="1127.00" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.3" font-weight="500">Steady p50 latency</text>
   <text x="122.00" y="1140.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">median (correct only)</text>
   <text x="303.50" y="1127.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">1.42 ms</text>
-  <text x="303.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=125/170 hits</text>
+  <text x="303.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">125/170 hits</text>
   <text x="394.50" y="1127.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">13.86 ms</text>
-  <text x="394.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=140/170 hits</text>
+  <text x="394.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">140/170 hits</text>
   <text x="485.50" y="1127.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">14.70 ms</text>
-  <text x="485.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=140/170 hits</text>
+  <text x="485.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">140/170 hits</text>
   <text x="576.50" y="1127.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0.43 ms</text>
-  <text x="576.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=31/170 hits</text>
+  <text x="576.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">31/170 hits</text>
   <text x="667.50" y="1127.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle">—</text>
   <text x="667.50" y="1140.00" fill="#CF222E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">exit 11</text>
   <text x="758.50" y="1127.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0.37 ms</text>
-  <text x="758.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=53/170 hits</text>
+  <text x="758.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">53/170 hits</text>
   <text x="849.50" y="1127.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="700" text-anchor="middle">0.30 ms</text>
-  <text x="849.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=55/170 hits</text>
+  <text x="849.50" y="1140.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">55/170 hits</text>
   <line x1="120.00" y1="1146.00" x2="895.00" y2="1146.00" stroke="#E6EAEF"/>
   <rect x="258.50" y="1146.50" width="90.00" height="33.00" fill="#DDF0FF"/>
   <text x="122.00" y="1161.00" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.3" font-weight="500">Steady p95 latency</text>
@@ -572,17 +572,17 @@
   <text x="122.00" y="1195.00" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.3" font-weight="500">Opening &lt; 200 ms</text>
   <text x="122.00" y="1208.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">20 startup queries</text>
   <text x="303.50" y="1195.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
-  <text x="303.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">15/20 hits</text>
+  <text x="303.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">0/20 &lt;200ms</text>
   <text x="394.50" y="1195.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
-  <text x="394.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">15/20 hits</text>
+  <text x="394.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">0/20 &lt;200ms</text>
   <text x="485.50" y="1195.00" fill="#0A3069" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="700" text-anchor="middle">45%</text>
-  <text x="485.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">9/20 &lt;200ms · 15 hits</text>
+  <text x="485.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">9/20 &lt;200ms</text>
   <text x="576.50" y="1195.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">20%</text>
-  <text x="576.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">4/20 &lt;200ms · 4 hits</text>
+  <text x="576.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">4/20 &lt;200ms</text>
   <text x="667.50" y="1195.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">20%</text>
-  <text x="667.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">4/20 &lt;200ms · 4 hits</text>
+  <text x="667.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">4/20 &lt;200ms</text>
   <text x="758.50" y="1195.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">5%</text>
-  <text x="758.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">1/20 &lt;200ms · 4 hits</text>
+  <text x="758.50" y="1208.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">1/20 &lt;200ms</text>
   <text x="849.50" y="1195.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0%</text>
   <text x="849.50" y="1208.00" fill="#CF222E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">SIGSEGV</text>
   <line x1="120.00" y1="1214.00" x2="895.00" y2="1214.00" stroke="#E6EAEF"/>
@@ -685,17 +685,17 @@
   <text x="122.00" y="1399.00" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11.3" font-weight="500">Steady p50 latency</text>
   <text x="122.00" y="1412.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">median (correct only)</text>
   <text x="303.50" y="1399.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">1.17 ms</text>
-  <text x="303.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=136/170 hits</text>
+  <text x="303.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">136/170 hits</text>
   <text x="394.50" y="1399.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">9.36 ms</text>
-  <text x="394.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=138/170 hits</text>
+  <text x="394.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">138/170 hits</text>
   <text x="485.50" y="1399.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">10.22 ms</text>
-  <text x="485.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=138/170 hits</text>
+  <text x="485.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">138/170 hits</text>
   <text x="576.50" y="1399.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" font-weight="700" text-anchor="middle">0.48 ms</text>
-  <text x="576.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=28/170 hits</text>
+  <text x="576.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">28/170 hits</text>
   <text x="667.50" y="1399.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0.51 ms</text>
-  <text x="667.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=36/170 hits</text>
+  <text x="667.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">36/170 hits</text>
   <text x="758.50" y="1399.00" fill="#1F2328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">0.78 ms</text>
-  <text x="758.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">n=35/170 hits</text>
+  <text x="758.50" y="1412.00" fill="#59636E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">35/170 hits</text>
   <text x="849.50" y="1399.00" fill="#6E7781" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle">—</text>
   <text x="849.50" y="1412.00" fill="#CF222E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle">SIGSEGV</text>
   <line x1="120.00" y1="1418.00" x2="895.00" y2="1418.00" stroke="#E6EAEF"/>

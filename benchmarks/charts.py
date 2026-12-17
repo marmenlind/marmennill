@@ -332,7 +332,7 @@ def render_crystal_scorecard(crystal_report, theme_name):
             if fail and q["hits"] == 0:
                 subs.append(fail)
             else:
-                subs.append(f'{q["under_200"]}/20 <200ms · {q["hits"]} hits' if q["under_200"] else f'{q["hits"]}/20 hits')
+                subs.append(f'{q["under_200"]}/{q["total"]} <200ms')
         rows_spec.append((proj, proj_sub, "Opening < 200 ms", "20 startup queries", vals, True, texts, subs, True))
 
         # 2. Steady <200ms %
@@ -374,7 +374,7 @@ def render_crystal_scorecard(crystal_report, theme_name):
             if q["hits"] and q["p50"] is not None:
                 vals.append(q["p50"] if not fail else None)
                 texts.append(f'{q["p50"]:,.2f} ms')
-                subs.append(f'{fail} · n={q["hits"]}' if fail else f'n={q["hits"]}/{q["total"]} hits')
+                subs.append(f'{fail} · {q["hits"]} hits' if fail else f'{q["hits"]}/{q["total"]} hits')
             else:
                 vals.append(None)
                 texts.append("—")
