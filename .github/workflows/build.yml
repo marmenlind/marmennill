@@ -29,7 +29,9 @@ jobs:
         env:
           HOMEBREW_NO_INSTALL_UPGRADE: 1
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-        run: brew update && brew install crystal || true
+        run: brew update && brew install crystal
+      - name: Install dependencies
+        run: shards install --production --ignore-crystal-version
       - name: Build the binary
         run: |
           # Homebrew ships LLVM as a versioned, keg-only formula (`llvm@22` for
@@ -72,7 +74,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path bin | Out-Null
           crystal build src/marmennill.cr -o bin\marmennill.exe --release --no-debug
-          Get-ChildItem bin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7.0.1
         with:

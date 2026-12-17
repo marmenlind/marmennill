@@ -1,10 +1,10 @@
-/docs/
+/docs/*
+!/docs/ARCHITECTURE.md
 /lib/
 /bin/
 /.shards/
 /test*
 .vscode/
-.lab-notes/
 *.dwarf
 *.exe
 *.dll
