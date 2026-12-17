@@ -35,15 +35,20 @@ module Marmennill::Mcp
     def initialize(@input : IO, @output : IO, @explicit_root : String? = nil,
                    log_file : IO? = nil, log_level : ::Log::Severity = :info)
       @root = @explicit_root || Dir.current
-      @lsp = LSP::Server.new(IO::Memory.new, SilentOutput.new)
+      @lsp = Server.silent_lsp(log_file, log_level)
+    end
+
+    def self.silent_lsp(log_file : IO? = nil, log_level : ::Log::Severity = :info) : LSP::Server
+      lsp = LSP::Server.new(IO::Memory.new, SilentOutput.new)
       ::Log.setup do |config|
         config.bind("*", log_level, ::Log::IOBackend.new(log_file, dispatcher: :sync)) if log_file
       end
+      EnvironmentConfig.run
+      Marmennill.default_crystal_flags
+      lsp
     end
 
     def run
-      EnvironmentConfig.run
-      Marmennill.default_crystal_flags
       # Keep reading while a tool waits for compilation so EOF interrupts the wait.
       spawn do
         while frame = read_frame
@@ -147,7 +152,7 @@ module Marmennill::Mcp
         protocolVersion: VERSIONS.includes?(version) ? version : "2025-03-26",
         capabilities:    {tools: {listChanged: false}},
         serverInfo:      {name: "marmennill", version: Marmennill::VERSION},
-        instructions:    "Compiler-verified Crystal code intelligence (1-based line and column coordinates).",
+        instructions:    "Crystal code intelligence by symbol or 1-based line and character column. Check the source and analysis header for freshness.",
       }
     end
 

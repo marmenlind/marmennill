@@ -1,4 +1,6 @@
 require "./session"
+require "./position"
+require "./inspect"
 
 module Marmennill::Mcp
   # Per-call source lines keep location rendering consistent without keeping
@@ -18,59 +20,91 @@ module Marmennill::Mcp
     end
 
     def call(name : String, args : Params, &)
+      @lines.clear
       document = @session.sync(args["file"]?.try(&.as_s))
       if document
         @lines[document.path] = document.contents.lines
       end
 
-      if name.in?("crystal_project_status", "crystal_diagnostics")
-        diagnostics = name == "crystal_diagnostics"
-        wait = args["wait_for_compile"]?.try(&.as_bool)
-        wait = diagnostics if wait.nil?
-        if wait
-          timeout = args["timeout_ms"]?.try(&.as_i) || (diagnostics ? 20000 : 15000)
-          deadline = Time.instant + timeout.clamp(100, 60000).milliseconds
-          while workspace.analysis_pending?
-            remaining = deadline - Time.instant
-            break if remaining <= Time::Span.zero || yield
-            sleep Math.min(remaining, 10.milliseconds)
-          end
+      diagnostics = name == "crystal_diagnostics"
+      wait = args["wait_for_compile"]?.try(&.as_bool)
+      wait = diagnostics if wait.nil?
+      @session.check_compiler_inputs if wait || diagnostics || name == "crystal_project_status"
+      if wait
+        timeout = args["timeout_ms"]?.try(&.as_i) || (diagnostics ? 20000 : 15000)
+        deadline = Time.instant + timeout.clamp(100, 60000).milliseconds
+        while workspace.analysis_pending?
+          remaining = deadline - Time.instant
+          break if remaining <= Time::Span.zero || yield
+          sleep Math.min(remaining, 10.milliseconds)
         end
-        text = diagnostics ? diagnostic_text(document) : project_status
       else
         workspace.await_startup_restore(document.try(&.uri))
-        limit = (args["limit"]?.try(&.as_i) || 100).clamp(1, 500)
-        if name == "crystal_symbols"
-          text = symbols(document, args["query"]?.try(&.as_s) || "", limit)
-        else
-          doc = document.not_nil!
-          pos = position(doc, args["line"].as_i, args["column"].as_i)
-          text = at_position(name, args, doc, pos, limit)
-        end
       end
+      limit = (args["limit"]?.try(&.as_i) || (name == "crystal_references" ? 50 : 100)).clamp(1, 500)
+      text = case name
+             when "crystal_project_status"
+               project_status
+             when "crystal_diagnostics"
+               analysis = freshness(document)
+               source = analysis == :up_to_date ? :compiled_snapshot : :lightweight_fallback
+               header(source, analysis) + diagnostic_text(document, analysis)
+             when "crystal_symbols"
+               symbols(document, args["query"]?.try(&.as_s) || "", limit)
+             else
+               read(name, args, document.not_nil!, limit)
+             end
       result(text)
     rescue ex : ToolError | LSP::Exception | File::Error
       result(ex.message || "Unable to complete tool call.", true)
     end
 
-    private def at_position(name, args, doc, pos, limit)
+    private def read(name, args, doc, limit)
       # A background publication can expire the read view mid-query.
       # Retry once against the new snapshot with the same disk buffers.
+      pos = resolve_position(doc, args) unless name == "crystal_inspect_range"
       2.times do |attempt|
-        case name
-        when "crystal_hover"
-          return hover(doc, pos)
-        when "crystal_definition"
-          return definitions(doc, pos, args["kind"]? == "type_definition")
-        when "crystal_references"
-          return references(doc, pos, args["include_declaration"]? != false, limit)
-        when "crystal_rename_preview"
-          return rename(doc, pos, args["new_name"].as_s)
-        end
+        @read = Lightweight::ReadProvenance.new
+        text = if !pos
+                 inspect_range(doc, args)
+               else
+                 case name
+                 when "crystal_hover"
+                   hover(doc, pos)
+                 when "crystal_definition"
+                   definitions(doc, pos, args["kind"]? == "type_definition")
+                 when "crystal_references"
+                   references(doc, pos, args["include_declaration"]? != false, limit)
+                 when "crystal_rename_preview"
+                   return rename(doc, pos, args["new_name"].as_s)
+                 else
+                   raise InvalidParams.new("Unknown tool '#{name}'")
+                 end
+               end
+        return header(@read.source, freshness(doc, @read)) + text
       rescue ex : LSP::Exception
         raise ex unless attempt == 0 && ex.code.request_cancelled?
       end
-      raise InvalidParams.new("Unknown tool '#{name}'")
+      raise ToolError.new("Read view expired")
+    end
+
+    @read = Lightweight::ReadProvenance.new
+
+    private def freshness(doc, read = nil)
+      projects = workspace.projects
+      if doc
+        project = doc.project? || Project.best_fit_for_file(projects, doc.uri, require_dependency: false)
+        projects = [project] if project
+      end
+      return :warm_stale if read.try(&.stale?) || projects.any?(&.warm_stale?)
+      return :refreshing if projects.any? { |project| workspace.refresh_pending?(project) }
+      return :library if projects.any?(&.library_mode?)
+      return :unavailable if projects.empty? || projects.any? { |item| !item.compile_fingerprint }
+      :up_to_date
+    end
+
+    private def header(source, analysis)
+      "[source: #{source} · analysis: #{analysis}]\n"
     end
 
     private def result(text, failed = false)
@@ -114,11 +148,11 @@ module Marmennill::Mcp
         snapshot = project.snapshot
         state = if project.warm_stale?
                   "warm_stale"
-                elsif workspace.analysis_pending?
+                elsif workspace.refresh_pending?(project)
                   "analyzing"
                 elsif project.library_mode?
                   "library"
-                elsif snapshot && snapshot.generation.epoch == project.epoch && snapshot.generation.mode.full_semantic?
+                elsif snapshot && snapshot.generation.epoch == project.epoch && snapshot.generation.mode.full_semantic? && project.compile_fingerprint.try(&.outcome.complete_semantic?)
                   "ready"
                 else
                   "degraded"
@@ -139,7 +173,7 @@ module Marmennill::Mcp
       "#{count} #{label}#{count == 1 ? "" : "s"}"
     end
 
-    private def diagnostic_text(document)
+    private def diagnostic_text(document, analysis)
       rows = [] of String
       workspace.current_diagnostics.each do |uri, reports|
         path = Utils.uri_to_path(uri)
@@ -149,7 +183,7 @@ module Marmennill::Mcp
           rows << "#{location(path, report.range.start)} [#{severity}] #{report.message.strip}"
         end
       end
-      rows.unshift("Analysis in progress. Diagnostics may be incomplete.") if workspace.analysis_pending?
+      rows.unshift("Analysis in progress. Diagnostics may be incomplete.") if analysis == :refreshing || (analysis == :warm_stale && workspace.analysis_pending?)
       rows.empty? ? "No diagnostics (0 errors, 0 warnings)." : rows.join('\n')
     end
 
@@ -159,7 +193,7 @@ module Marmennill::Mcp
         token = line[span[0]...span[1]]
       end
       context = "#{location(doc.path, pos)}: #{line.strip}"
-      if info = workspace.hover(lsp, doc.uri, pos)
+      if info = workspace.hover(lsp, doc.uri, pos, provenance: @read)
         content = case value = info.contents
                   when LSP::MarkupContent
                     value.value
@@ -178,9 +212,9 @@ module Marmennill::Mcp
 
     private def definitions(doc, pos, type)
       targets = if type
-                  workspace.type_definitions(lsp, doc.uri, pos)
+                  workspace.type_definitions(lsp, doc.uri, pos, provenance: @read)
                 else
-                  workspace.definitions(lsp, doc.uri, pos).as?(Array(LSP::Location))
+                  workspace.definitions(lsp, doc.uri, pos, provenance: @read).as?(Array(LSP::Location))
                 end
       return "No definition found at #{location(doc.path, pos)}." unless targets && !targets.empty?
       targets.map do |target|
@@ -197,7 +231,7 @@ module Marmennill::Mcp
     end
 
     private def references(doc, pos, include_declaration, limit)
-      targets = workspace.references(lsp, doc.uri, pos, include_declaration: include_declaration)
+      targets = workspace.references(lsp, doc.uri, pos, include_declaration: include_declaration, provenance: @read)
         .uniq { |target| {target.uri, target.range.start.line, target.range.start.character} }
       rows = [count_label(targets.size, "reference")]
       rows[0] += " (showing #{limit})" if limit < targets.size

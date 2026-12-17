@@ -104,10 +104,33 @@ Run `marmennill --mcp --workspace /path/to/project` to give a coding agent acces
 Without `--workspace`, Marmennill uses the first valid local root supplied during initialization or the current directory. Use a trusted project, since Crystal compilation can execute macros. The server checks disk changes before each tool call. File paths can be absolute or relative to the workspace. Lines and character columns start at 1.
 
 - Call `crystal_project_status` with `{"wait_for_compile":true}` to wait for compiler results. Navigation can also use the source index during compilation.
-- Use `crystal_hover`, `crystal_definition` and `crystal_references` with a position such as `{"file":"src/main.cr","line":12,"column":5}`. Set `"kind":"type_definition"` to navigate to a value's type.
+- Use `crystal_hover`, `crystal_definition`, `crystal_references` and `crystal_rename_preview` with a symbol such as `{"file":"src/main.cr","line":12,"symbol":"deliver"}` or exact coordinates such as `{"file":"src/main.cr","line":12,"column":5}`. Symbol lookup checks the specified line, then up to three lines in either direction. Omit the line to search the whole file. For multiple matches, repeat the query with the suggested 1-based `occurrence`.
+- Set `"kind":"type_definition"` on `crystal_definition` to navigate to a value's type. References default to 50 results and accept a `limit` up to 500.
+- Call `crystal_inspect_range` with `file` and either `symbol` or inclusive `start_line` and `end_line` to see enclosing declarations, types and outgoing calls for up to 150 lines.
 - Use `crystal_symbols` with a `query` to search the workspace or a `file` to outline a document.
 - Call `crystal_diagnostics` after editing files. It waits for analysis by default and accepts an optional `file` filter.
 - Pass a position and `new_name` to `crystal_rename_preview` to review proposed changes. It never writes the edits.
+
+Hover, definition, references, inspection and diagnostics begin with a source and analysis header. `compiled_snapshot` identifies compiler results, `dirty_snapshot_reused` identifies verified sites mapped to the edited text, and `compiler_seeded_body` means inference replayed the edited method with compiler-provided inputs. `lightweight_fallback` indicates source-based results. Wait for refreshing or stale analysis with `"wait_for_compile":true`.
+
+### One-shot queries
+
+Use the same tools from a shell. The first command below waits for a build and saves the snapshot for later commands.
+
+```sh
+marmennill query status --wait
+marmennill query hover src/main.cr:12 --symbol deliver
+marmennill query definition src/main.cr:12:5 --type
+marmennill query references src/main.cr --symbol Store --occurrence 1 --limit 10
+marmennill query symbols Store
+marmennill query inspect src/main.cr:10-45
+marmennill query rename-preview src/main.cr:12 --symbol deliver --to dispatch
+marmennill query diagnostics --json
+```
+
+Marmennill searches upward from the file or current directory for `shard.yml` or `.marmennill.yml`. Use `--workspace DIR` to set the root explicitly and resolve relative file paths from it. Diagnostics wait by default unless you pass `--no-wait`. Other queries restore a cached snapshot if available and return immediately unless you pass `--wait`. Use `--timeout-ms` to bound the wait. Only query trusted projects because compilation can run Crystal macros.
+
+With `--json`, standard output contains `ok` and `output`. Exit codes are 0 for a successful query (including a diagnostics list containing errors), 1 for a tool error such as ambiguous matches, and 2 for invalid usage.
 
 ## Project configuration
 

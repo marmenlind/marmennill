@@ -2,11 +2,11 @@ require "./marmennill/requires"
 require "./marmennill/*"
 
 Marmennill.binary_entrypoint = true
-if ARGV.includes?("--analyze") && !ARGV.includes?("--mcp")
+if ARGV.first? != "query" && ARGV.includes?("--analyze") && !ARGV.includes?("--mcp")
   exit Marmennill::WorkerMain.run(ARGV)
 end
 
-if ARGV.includes?("--version")
+if ARGV.first? != "query" && ARGV.includes?("--version")
   puts("#{Marmennill::VERSION} (Crystal #{Crystal::VERSION})")
   exit
 end

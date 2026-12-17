@@ -393,18 +393,18 @@ describe "read views" do
 
   it "rechecks the disk closure, manifest, macro environment and presence inputs on each read" do
     extra = <<-'SRC'
-      {% if env("MARMENNILL_GATE12") || file_exists?(__DIR__ + "/switch.cr") %}
+      {% if env("MARMENNILL_READ_INPUT") || file_exists?(__DIR__ + "/switch.cr") %}
         SWITCH = 1
       {% end %}
       SRC
-    original = ENV["MARMENNILL_GATE12"]?
-    ENV.delete("MARMENNILL_GATE12")
+    original = ENV["MARMENNILL_READ_INPUT"]?
+    ENV.delete("MARMENNILL_READ_INPUT")
     with_dirty_read(extra) do |app, ws, main, provider|
       app.change(provider, "\n" + DirtyReadWorkspace::PROVIDER)
       ws.dirty_read_view(main).eligible?.should be_true
-      ENV["MARMENNILL_GATE12"] = "on"
+      ENV["MARMENNILL_READ_INPUT"] = "on"
       ws.dirty_read_view(main).eligible?.should be_false
-      ENV.delete("MARMENNILL_GATE12")
+      ENV.delete("MARMENNILL_READ_INPUT")
       switch = app.write("switch.cr", "true")
       ws.dirty_read_view(main).eligible?.should be_false
       File.delete(Marmennill::Utils.uri_to_path(switch))
@@ -422,7 +422,7 @@ describe "read views" do
       ws.dirty_read_view(main).reason.should eq(:inputs)
     end
   ensure
-    ENV["MARMENNILL_GATE12"] = original
+    ENV["MARMENNILL_READ_INPUT"] = original
   end
 
   it "retains source coverage in shadow mode and rejects a concurrent change even at the same version" do

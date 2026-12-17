@@ -85,6 +85,13 @@ class Marmennill::Workspace
     @background_analysis.get > 0 || scheduler.active_count > 0 || scheduler.pending_count > 0
   end
 
+  def refresh_pending?(project)
+    return false unless analysis_pending?
+    return true unless project.compile_fingerprint.try(&.outcome.complete_semantic?)
+    entry = project.entry_point? || return true
+    @documents_mutex.synchronize { compile_invalidated?(entry.to_s) }
+  end
+
   def current_diagnostics
     @documents_mutex.synchronize do
       @diagnostic_store.keys.to_h do |key|
@@ -131,12 +138,13 @@ class Marmennill::Workspace
     # The editor may have closed its pipe during worker teardown.
   end
 
-  def open_document(params : LSP::DidOpenTextDocumentParams, *, server : LSP::Server? = nil)
+  def open_document(params : LSP::DidOpenTextDocumentParams, *, server : LSP::Server? = nil, disk_baseline : String? = nil)
     raw_uri = params.text_document.uri
     uri = URI.parse(raw_uri)
     return unless params.text_document.language_id == "crystal" || Utils.uri_to_path(uri).ends_with?(".cr")
     project = project_for_file(uri)
     document = TextDocument.new(uri, project, params.text_document.text, params.text_document.version)
+    document.anchor_disk_overlay(disk_baseline) if disk_baseline
     previous = @documents_mutex.synchronize do
       old = @opened_documents[raw_uri]?
       supersede_overlay_locked(diagnostic_key(raw_uri, uri)) if old
@@ -302,7 +310,23 @@ class Marmennill::Workspace
       capture_dispatch_locked(project, entry || project.root_uri)
     end
     clear_query_caches(clear_hierarchies: true)
-    return unless entry
+    schedule_disk_compile(server, project, entry, dispatch) if entry
+  end
+
+  # Keep the installed generation for certified reads until the new disk
+  # compilation passes the same dispatch and input checks as a save.
+  def reanalyze_disk(server, project)
+    return unless entry = project.entry_point?
+    project.clear_source_index
+    dispatch = @documents_mutex.synchronize do
+      @compile_invalidations[entry.to_s] = Time.instant
+      capture_dispatch_locked(project, entry)
+    end
+    clear_query_caches(clear_hierarchies: true)
+    schedule_disk_compile(server, project, entry, dispatch)
+  end
+
+  private def schedule_disk_compile(server, project, entry, dispatch)
     spawn_analysis do
       select
       when @shutdown.receive?
@@ -684,6 +708,13 @@ class Marmennill::Workspace
             next false if compile_invalidated?(key, started) || progress.cancelled? || cancel.closed? ||
                           @scheduler.superseded?(coalesce_key, generation.id)
             next false if project && snapshot && !project.install_snapshot(snapshot, generation.project_epoch, macro_env: data.try(&.macro_env), macro_file_exists: data.try(&.macro_file_exists) || {} of String => Bool)
+            if project && snapshot
+              @opened_documents.each_value do |doc|
+                next unless doc.disk_overlay? && snapshot.includes?(doc.path) && snapshot.generation.source_digest(doc.path) == doc.content_sha256
+                doc.mark_saved
+                @dirty_reuse.close(doc.path)
+              end
+            end
             project.compile_fingerprint = inputs if project
             staged = @diagnostic_store.promote_provisional(generation.id)
             if diagnostics.completed? && !ignore_diagnostics
@@ -862,6 +893,12 @@ class Marmennill::Workspace
           current = docs[key]?
           if captured.try(&.unsaved) || current.try(&.unsaved)
             return false unless current && current == captured
+            # Only a disk-backed buffer can be committed against its live
+            # contents. Validate both the dispatch identity and compiler bytes.
+            if (overlay = @opened_documents[key]?) && overlay.disk_overlay? && overlay.open_token == current.open_token
+              return false unless inputs ? inputs.digests[path]? == overlay.content_sha256 : disk_source(path) == overlay.contents
+              next
+            end
             # A stable dirty sibling is an overlay on the disk compilation.
             # Even a syntax failure can return diagnostics without a fingerprint.
             return false unless saved_path && path != saved_path
@@ -903,7 +940,9 @@ class Marmennill::Workspace
       next if dispatch && !dropped.includes?(key) && !@diagnostic_store.snapshot_valid?(dispatch, dispatch.project_epoch, current_docs, key)
       uri = open_uris[key]? || key
       opened = @opened_documents[uri]?
-      source = opened.try(&.saved_contents) || disk_source(Utils.uri_to_path(key)) unless reports.empty?
+      unless reports.empty?
+        source = opened.try { |doc| doc.disk_overlay? ? doc.contents : doc.saved_contents } || disk_source(Utils.uri_to_path(key))
+      end
       published = staged.try(&.includes?(key)) && @diagnostic_store.saved_compiler(key, owner).to_json == reports.to_json
       @diagnostic_store.set_saved_compiler(key, reports, owner, source)
       next if published || @diagnostic_store.has_syntax?(key) || (opened.try(&.unsaved?) && !dropped.includes?(key))
@@ -1334,7 +1373,10 @@ class Marmennill::Workspace
       project: state.project, snap: state.snapshot, external: state.external)
     # Keep read-specific permissions out of shared query caches.
     return query unless query && (seed = state.seed) && !completion_source
-    query.dup.tap { |copy| copy.seed_alignment = seed }
+    query.dup.tap do |copy|
+      copy.seed_alignment = seed
+      copy.provenance = state.view.try(&.provenance)
+    end
   end
 
   private def body_filename(uri, query, state)
@@ -1350,8 +1392,8 @@ class Marmennill::Workspace
     {facts, token, token.try(&.role.comment_or_string?)}
   end
 
-  def hover(server : LSP::Server, file_uri : URI, position : LSP::Position)
-    with_read_view(file_uri, :hover) do |text_document, state, view|
+  def hover(server : LSP::Server, file_uri : URI, position : LSP::Position, *, provenance : Lightweight::ReadProvenance? = nil)
+    with_read_view(file_uri, :hover, provenance) do |text_document, state, view|
       _, token, excluded = cursor_facts(text_document, position, view)
       next if excluded
       if hover = view.hover(text_document.path, position, token)
@@ -1398,9 +1440,9 @@ class Marmennill::Workspace
     end
   end
 
-  def type_definitions(server : LSP::Server, file_uri : URI, position : LSP::Position, *, cancelled : (-> Bool)? = nil)
+  def type_definitions(server : LSP::Server, file_uri : URI, position : LSP::Position, *, cancelled : (-> Bool)? = nil, provenance : Lightweight::ReadProvenance? = nil)
     raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
-    result = with_read_view(file_uri, :type_definition) do |text_document, state, view|
+    result = with_read_view(file_uri, :type_definition, provenance) do |text_document, state, view|
       _, token, excluded = cursor_facts(text_document, position, view)
       next if excluded
       if targets = view.lookup(text_document.path, position.line, position.character, token).try(&.type_definitions)
@@ -1437,7 +1479,7 @@ class Marmennill::Workspace
     [] of LSP::Location
   end
 
-  def references(server : LSP::Server, file_uri : URI, position : LSP::Position, *, include_declaration : Bool = true, cancelled : (-> Bool)? = nil)
+  def references(server : LSP::Server, file_uri : URI, position : LSP::Position, *, include_declaration : Bool = true, cancelled : (-> Bool)? = nil, provenance : Lightweight::ReadProvenance? = nil)
     raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
     opened = @documents_mutex.synchronize { @opened_documents[file_uri.to_s]? }
     project = opened.try(&.project?) || project_for_file(file_uri, require_dependency: false)
@@ -1446,6 +1488,9 @@ class Marmennill::Workspace
       TextDocument.new(file_uri, project, File.read(Utils.uri_to_path(file_uri)))
     end
     state = request_state(document, project)
+    if provenance
+      provenance.stale = !state.external.empty?
+    end
     query = request_query(document, state, cache: !opened.nil?)
     snap = state.snapshot
     source = fix_source(document.contents)
@@ -1476,6 +1521,7 @@ class Marmennill::Workspace
       filename: filename,
       cancelled: cancelled,
       has_unsaved: has_unsaved || !state.compiled,
+      provenance: provenance,
       snapshot: snap,
     )
   rescue ex : LSP::Exception
@@ -1496,8 +1542,8 @@ class Marmennill::Workspace
     end
   end
 
-  def definitions(server : LSP::Server, file_uri : URI, position : LSP::Position)
-    with_read_view(file_uri, :definition) do |text_document, state, view|
+  def definitions(server : LSP::Server, file_uri : URI, position : LSP::Position, *, provenance : Lightweight::ReadProvenance? = nil)
+    with_read_view(file_uri, :definition, provenance) do |text_document, state, view|
       facts, token, excluded = cursor_facts(text_document, position, view)
       next if excluded && !facts.lines[position.line]?.try(&.matches?(/\A\s*require\s+["']/))
       if (match = view.lookup(text_document.path, position.line, position.character, token)) && (targets = match.definitions)

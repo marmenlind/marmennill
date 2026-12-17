@@ -31,10 +31,13 @@ module Marmennill::Mcp
 
   record Tool, name : String, description : String, fields : Hash(String, Field), required = [] of String do
     def schema
-      {name: name, description: description, inputSchema: {
-        type: "object", properties: fields.transform_values(&.schema),
-        required: required, additionalProperties: false,
-      }}
+      input = {type: "object", properties: fields.transform_values(&.schema),
+               required: required, additionalProperties: false}
+      if fields.has_key?("symbol")
+        pair = name == "crystal_inspect_range" ? %w(start_line end_line) : %w(line column)
+        input = input.merge({anyOf: [{required: %w(symbol)}, {required: pair}]})
+      end
+      {name: name, description: description, inputSchema: input}
     end
 
     def validate(args : Params)
@@ -47,16 +50,25 @@ module Marmennill::Mcp
         expected = field.choices.try(&.join(" or ")) || field.type
         raise InvalidParams.new("Expected #{expected} for '#{key}'")
       end
+      if fields.has_key?("symbol")
+        if symbol = args["symbol"]?
+          raise InvalidParams.new("Expected a non-empty symbol") if symbol.as_s.blank?
+          if args["start_line"]? || args["end_line"]?
+            raise InvalidParams.new("Choose a symbol or a line range")
+          end
+        elsif name == "crystal_inspect_range"
+          unless args["start_line"]? && args["end_line"]?
+            raise InvalidParams.new("Provide symbol or both start_line and end_line")
+          end
+        elsif !args["line"]? || !args["column"]?
+          raise InvalidParams.new("Provide symbol or both line and column")
+        end
+      end
     end
   end
 
   module Schema
-    FILE     = Field.new("string", "Crystal file path, absolute or relative to the workspace root.")
-    POSITION = {
-      "file"   => FILE,
-      "line"   => Field.new("integer", "1-based line number."),
-      "column" => Field.new("integer", "1-based character column."),
-    }
+    FILE  = Field.new("string", "Crystal file path, absolute or relative to the workspace root.")
     LIMIT = Field.new("integer", "Maximum results, 1 to 500 (default 100).")
 
     def self.wait_options(wait, timeout)
@@ -66,21 +78,33 @@ module Marmennill::Mcp
       }
     end
 
+    READ   = wait_options(false, 15000)
+    SYMBOL = READ.merge({
+      "file"       => FILE,
+      "symbol"     => Field.new("string", "Non-empty Crystal identifier or operator. Supply a symbol or both coordinates."),
+      "line"       => Field.new("integer", "1-based line. For symbols, search up to 3 lines away if needed."),
+      "occurrence" => Field.new("integer", "1-based match number on the line, in the nearby lines, or in the file."),
+    })
+    POSITION = SYMBOL.merge({"column" => Field.new("integer", "1-based character column.")})
+
     TOOLS = [
-      Tool.new("crystal_project_status", "Show projects, targets, flags, snapshots and diagnostic counts.",
-        wait_options(false, 15000)),
-      Tool.new("crystal_hover", "Inspect the signature, inferred type and documentation at a position.",
-        POSITION, POSITION.keys),
+      Tool.new("crystal_project_status", "Show projects, targets, flags, snapshots and diagnostic counts.", READ),
+      Tool.new("crystal_hover", "Inspect the signature, inferred type and documentation at a symbol or position.",
+        POSITION, %w(file)),
       Tool.new("crystal_definition", "Find declarations or type definitions with numbered source context.",
-        POSITION.merge({"kind" => Field.new("string", "Navigation kind (default definition).", %w(definition type_definition))}), POSITION.keys),
+        POSITION.merge({"kind" => Field.new("string", "Navigation kind (default definition).", %w(definition type_definition))}), %w(file)),
       Tool.new("crystal_references", "List references with source locations and matching lines.",
-        POSITION.merge({"include_declaration" => Field.new("boolean", "Include declarations (default true)."), "limit" => LIMIT}), POSITION.keys),
+        POSITION.merge({"include_declaration" => Field.new("boolean", "Include declarations (default true)."),
+                        "limit"               => Field.new("integer", "Maximum results, 1 to 500 (default 50).")}), %w(file)),
       Tool.new("crystal_symbols", "Outline a file or search for symbols across the workspace.",
-        {"file" => FILE, "query" => Field.new("string", "Case-insensitive symbol name substring."), "limit" => LIMIT}),
+        READ.merge({"file" => FILE, "query" => Field.new("string", "Case-insensitive symbol name substring."), "limit" => LIMIT})),
       Tool.new("crystal_diagnostics", "Check errors and warnings on disk, optionally for one file.",
         wait_options(true, 20000).merge({"file" => FILE})),
       Tool.new("crystal_rename_preview", "Check a rename for collisions and preview edits without writing files.",
-        POSITION.merge({"new_name" => Field.new("string", "Replacement Crystal identifier.")}), POSITION.keys + ["new_name"]),
+        POSITION.merge({"new_name" => Field.new("string", "Replacement Crystal identifier.")}), %w(file new_name)),
+      Tool.new("crystal_inspect_range", "Summarize declarations, types and outgoing calls for a symbol or an inclusive range of up to 150 lines.",
+        SYMBOL.merge({"start_line" => Field.new("integer", "1-based first line."),
+                      "end_line"   => Field.new("integer", "1-based last line.")}), %w(file)),
     ]
 
     def self.call(params : Params)

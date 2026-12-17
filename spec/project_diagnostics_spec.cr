@@ -189,7 +189,7 @@ describe "saved diagnostics" do
     api = "src/api.cr"
     clean = %(require "./other"\nrequire "./api"\ngreet(42)\n)
     with_diagnostics_fixture({"shard.yml" => "name: app\n", main => clean + "missing_diagnostics_fixture\n",
-                  other => "OTHER = 1\n", api => "def greet(value : Int32); end\n"}) do |app|
+                              other => "OTHER = 1\n", api => "def greet(value : Int32); end\n"}) do |app|
       [main, other, api].each { |name| app.open(name) }
       app.workspace.recalculate_dependencies(app.server, app.workspace.projects.first)
       app.compile(main)
@@ -273,9 +273,9 @@ describe "targets and settings" do
     command = "src/ctl/command.cr"
     extra = "src/extra.cr"
     with_diagnostics_fixture({"shard.yml" => manifest, main => "class Primary; end\n",
-                  "src/ctl.cr" => %(require "./ctl/command"\nrun_command\n),
-                  command => "def run_command; missing_secondary; end\n",
-                  extra => "missing_standalone\n"}) do |app|
+                              "src/ctl.cr" => %(require "./ctl/command"\nrun_command\n),
+                              command => "def run_command; missing_secondary; end\n",
+                              extra => "missing_standalone\n"}) do |app|
       project = app.workspace.projects.first
       project.entry_point?.to_s.should eq(app.uri(main))
       project.secondary_targets["ctl"].should eq("src/ctl.cr")
@@ -306,8 +306,8 @@ describe "targets and settings" do
     spec = "spec/metrics_spec.cr"
     helper = "src/options.cr"
     with_diagnostics_fixture({"shard.yml" => "name: app\n", main => %(require "./options"\n),
-                  helper => "class Options; def collect; missing_collector; end; end\n",
-                  spec => %(require "../src/app"\nOptions.new.collect\n)}) do |app|
+                              helper => "class Options; def collect; missing_collector; end; end\n",
+                              spec => %(require "../src/app"\nOptions.new.collect\n)}) do |app|
       app.compile(main).not_nil!.committed.should be_true
       original = app.workspace.projects.first.snapshot.not_nil!
       app.output.clear

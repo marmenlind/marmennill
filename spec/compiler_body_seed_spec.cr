@@ -249,7 +249,7 @@ describe SeedAnalysis::CompilerBodySeed do
   end
 
   it "checks the full actual vector and revalidates the macro environment even after a cache hit" do
-    key = "MARMENNILL_GATE34_INPUT"
+    key = "MARMENNILL_SEED_INPUT"
     old = ENV.delete(key)
     calls = SeedProject::CALLS + %Q(\n{% if env("#{key}") %}\n  SWITCH = 1\n{% end %}\n)
     with_seed_project(SeedProject::SOURCE, calls) do |app|

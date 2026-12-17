@@ -1,11 +1,13 @@
 require "log"
 require "yaml"
 require "./version"
+require "./mcp/query_cli"
 require "./lightweight/snapshot_cache"
 
 module Marmennill::CLI
   USAGE = <<-HELP
     Usage: marmennill [options]
+           marmennill query <command> [arguments] [options]
 
     With no options, run the Crystal language server over standard input and output.
 
@@ -18,9 +20,12 @@ module Marmennill::CLI
           --log-level <debug|info|warn|error>
                                          Set verbosity (MARMENNILL_LOG_LEVEL, default info)
           --doctor [dir]                 Check Crystal and project settings
+
+    #{Mcp::QueryCLI::USAGE}
     HELP
 
   def self.run(args : Array(String)) : Int32
+    return Mcp::QueryCLI.run(args.skip(1)) if args.first? == "query"
     mcp = args.includes?("--mcp")
     if mcp && args.includes?("--analyze")
       raise ArgumentError.new("--mcp cannot be combined with --analyze")

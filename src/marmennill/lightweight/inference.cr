@@ -91,7 +91,10 @@ module Marmennill::Lightweight
       return process_node(ast) unless definition || @current_type_name
       if definition
         if variants = @query.compiler_variants(definition, @filename, @source)
-          return if infer_variants(ast, definition, variants)
+          if infer_variants(ast, definition, variants)
+            @query.provenance.try { |read| read.source = :compiler_seeded_body }
+            return
+          end
         end
         @method_body = body = @query.method_body(definition, @filename, @current_type_name)
         seed_arg_types(definition, ast, body, respect_cursor: !@eager_args)

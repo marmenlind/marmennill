@@ -147,7 +147,7 @@ describe "Marmennill MCP stdio" do
       client.request("prompts/list")["result"]["prompts"].as_a.should be_empty
       client.request("resources/list", separator: "\r\n")["result"]["resources"].as_a.should be_empty
       tools = client.request("tools/list")["result"]["tools"].as_a
-      tools.map(&.["name"].as_s).sort.should eq(%w(crystal_project_status crystal_hover crystal_definition crystal_references crystal_symbols crystal_diagnostics crystal_rename_preview).sort)
+      tools.map(&.["name"].as_s).sort.should eq(%w(crystal_project_status crystal_hover crystal_definition crystal_references crystal_symbols crystal_diagnostics crystal_rename_preview crystal_inspect_range).sort)
       tools.each do |tool|
         schema = tool["inputSchema"]
         schema["type"].should eq("object")
@@ -156,9 +156,9 @@ describe "Marmennill MCP stdio" do
         required = schema["required"].as_a.map(&.as_s)
         case tool["name"].as_s
         when "crystal_rename_preview"
-          required.should eq(%w(file line column new_name))
-        when "crystal_definition", "crystal_references", "crystal_hover"
-          required.should eq(%w(file line column))
+          required.should eq(%w(file new_name))
+        when "crystal_definition", "crystal_references", "crystal_hover", "crystal_inspect_range"
+          required.should eq(%w(file))
         else
           required.should be_empty
         end
@@ -198,6 +198,9 @@ describe "Marmennill MCP stdio" do
         %({"name":"unknown"}),
         %({"name":3}),
         %({"name":"crystal_hover","arguments":{"file":"main.cr"}}),
+        %({"name":"crystal_hover","arguments":{"file":"main.cr","symbol":" "}}),
+        %({"name":"crystal_definition","arguments":{"file":"main.cr","line":2}}),
+        %({"name":"crystal_inspect_range","arguments":{"file":"main.cr","start_line":1}}),
         %({"name":"crystal_symbols","arguments":null}),
         %({"name":"crystal_symbols","arguments":{"limit":3.5}}),
         %({"name":"crystal_symbols","arguments":{"limit":9223372036854775807}}),
@@ -237,7 +240,7 @@ describe "Marmennill MCP stdio" do
       definition = client.call("definition", pick)
       definition.should contain("src/store.cr:8:7")
       definition.should contain("8 |   def pick(flag)")
-      definition.lines.size.should eq(6)
+      definition.lines.size.should eq(7)
       type = client.call("definition", {file: main, line: 3, column: 10, kind: "type_definition"})
       type.should contain("src/store.cr:6:7")
       type.should contain("6 | class Store")
@@ -246,7 +249,7 @@ describe "Marmennill MCP stdio" do
       refs.should contain("src/main.cr:3:1: chosen = store.pick(true)")
       refs.should contain("src/main.cr:4:6: puts chosen")
       client.call("references", chosen.merge(include_declaration: false)).should contain("1 reference")
-      client.call("references", chosen.merge(limit: 0)).lines.size.should eq(2)
+      client.call("references", chosen.merge(limit: 0)).lines.size.should eq(3)
 
       column = McpClient::MAIN.lines.last.rindex!('n') + 1
       cursor = {file: main, line: 5, column: column}
@@ -284,7 +287,7 @@ describe "Marmennill MCP stdio" do
       clean = "No diagnostics (0 errors, 0 warnings)."
       main = File.join(client.root, "src", "main.cr")
       store = File.join(client.root, "src", "store.cr")
-      client.call("diagnostics", {file: main}).should eq(clean)
+      client.call("diagnostics", {file: main}).should end_with(clean)
       original_time = File.info(main).modification_time
       File.write(main, McpClient::MAIN.sub(".pick(", ".oops("))
       File.touch(main, original_time)
@@ -293,12 +296,12 @@ describe "Marmennill MCP stdio" do
       errors.should contain("oops")
       client.call("project_status").should contain("1 error")
       File.write(main, McpClient::MAIN)
-      client.call("diagnostics", {file: main}).should eq(clean)
+      client.call("diagnostics", {file: main}).should end_with(clean)
       File.write(store, McpClient::STORE.sub("ChildQueue.new", "ChildQueue.missing"))
       client.call("diagnostics").should contain("src/store.cr:9:")
-      client.call("diagnostics", {file: main}).should eq(clean)
+      client.call("diagnostics", {file: main}).should end_with(clean)
       File.write(store, McpClient::STORE)
-      client.call("diagnostics").should eq(clean)
+      client.call("diagnostics").should end_with(clean)
 
       File.write(main, McpClient::MAIN.sub("n = 7", %(n = "hi")))
       cursor = {file: "src/main.cr", line: 5, column: 11}
@@ -375,4 +378,193 @@ describe "Marmennill MCP stdio" do
       end
     end
   {% end %}
+end
+
+describe "Crystal agent queries" do
+  it "resolves tokens, code before prose, drift, shorthand calls and numbered occurrences" do
+    with_mcp do |client|
+      main = "src/main.cr"
+      File.write(File.join(client.root, main), McpClient::MAIN + <<-'SRC'
+
+        # pick, chosen
+        puts "pick"
+        [Store.new].map(&.close)
+        closer = 23
+        puts 1 + 2
+        SRC
+      )
+      File.write(File.join(client.root, "src/store.cr"), McpClient::STORE.sub("class Store", "class Store\n  def close\n    true\n  end"))
+      client.call("project_status", {wait_for_compile: true}).should contain("ready")
+      client.call("hover", {file: main, symbol: "chosen", line: 4}).should contain("chosen : Queue+ | Nil")
+      client.call("definition", {file: main, symbol: "pick", line: 5}).should contain("src/store.cr:11:7")
+      client.call("definition", {file: main, symbol: "close"}).should contain("src/store.cr:7:7")
+      client.call("references", {file: main, symbol: "chosen", line: 3}).should contain("2 references")
+      client.call("rename_preview", {file: main, symbol: "chosen", line: 4, new_name: "item"}).should contain("+puts item")
+      client.call("hover", {file: main, symbol: "+"}).should contain("src/main.cr:10:8")
+      client.call("hover", {file: main, symbol: "pick"}).should contain("src/main.cr:3:16")
+      message = client.call("hover", {file: main, symbol: "chosen"}, failed: true)
+      message.should contain("occurrence 1 -> src/main.cr:3:1: chosen = store.pick(true)")
+      message.should contain("occurrence 2 -> src/main.cr:4:6: puts chosen")
+      args = {file: main, line: 5, symbol: "n"}
+      client.call("hover", args, failed: true).should contain("occurrence 2 ->")
+      client.call("hover", args.merge(occurrence: 2)).should contain("src/main.cr:5:23:")
+      client.call("hover", args.merge(occurrence: 3), failed: true).should contain("out of range")
+      client.call("hover", {file: main, symbol: "pick", line: 11}, failed: true).should contain("No match")
+    end
+  end
+
+  it "checks both shifted siblings and a seeded local immediately after a disk-only edit" do
+    with_mcp(log: true) do |client|
+      handler = "src/handler.cr"
+      path = File.join(client.root, handler)
+      before = <<-'SRC'
+        class Handler
+          def handle(store, flag)
+            store.pick(flag)
+          end
+
+          def sibling(store, flag)
+            answer = store.pick(flag)
+            answer
+          end
+        end
+        SRC
+      File.write(path, before)
+      File.write(File.join(client.root, "src/main.cr"), <<-'SRC'
+        require "./store"
+        require "./handler"
+        handler = Handler.new
+        handler.handle(Store.new, true)
+        handler.sibling(Store.new, false)
+        SRC
+      )
+      client.call("project_status", {wait_for_compile: true}).should contain("ready")
+      after = before.sub("    store.pick(flag)", "    fresh = store.pick(flag)\n\n    # Return the chosen queue.\n    fresh")
+      File.write(path, after)
+      sibling = {file: handler, line: 11, symbol: "answer", wait_for_compile: false}
+      hover = client.call("hover", sibling)
+      hover.should start_with("[source: dirty_snapshot_reused · analysis: refreshing]"), hover
+      hover.should contain("answer : Queue+ | Nil")
+      target = client.call("definition", sibling)
+      target.should contain("dirty_snapshot_reused"), target
+      target.should contain("src/handler.cr:10:5")
+      fresh = {file: handler, line: 3, symbol: "fresh", wait_for_compile: false}
+      seeded = client.call("hover", fresh)
+      seeded.should contain("compiler_seeded_body"), seeded
+      seeded.should contain("fresh : Queue+ | Nil")
+      clean = "[source: compiled_snapshot · analysis: up_to_date]"
+      client.call("diagnostics", {wait_for_compile: true}).should start_with(clean)
+      client.call("hover", fresh).should start_with(clean)
+
+      File.write(path, after.sub("fresh = store.pick(flag)", "fresh = store.missing(flag)"))
+      client.call("diagnostics", {wait_for_compile: true}).should contain("missing")
+      File.write(path, after)
+      client.call("diagnostics", {wait_for_compile: true}).should end_with("No diagnostics (0 errors, 0 warnings).")
+      client.call("hover", fresh).should start_with(clean)
+    end
+  end
+
+  it "inspects one method by range or name with typed bindings and call targets" do
+    with_mcp do |client|
+      main = "src/main.cr"
+      File.write(File.join(client.root, main), <<-'SRC'
+        require "./store"
+        class Handler
+          @store = Store.new
+          @@active = true
+          def handle(flag)
+            selected = @store.pick(flag)
+            selected if @@active
+          end
+        end
+        Handler.new.handle(false)
+        SRC
+      )
+      client.call("project_status", {wait_for_compile: true}).should contain("ready")
+      by_name = client.call("inspect_range", {file: main, symbol: "handle"})
+      by_range = client.call("inspect_range", {file: main, start_line: 5, end_line: 8})
+      by_name.should eq(by_range)
+      by_name.should start_with("[source: compiled_snapshot · analysis: up_to_date]"), by_name
+      by_name.should contain("class Handler")
+      by_name.should contain("def handle(flag : Bool) : Queue+ | Nil"), by_name
+      by_name.should contain("@store : Store")
+      by_name.should contain("@@active : Bool")
+      by_name.scan("selected : Queue+ | Nil").size.should eq(1)
+      by_name.should contain("L6: @store.pick -> Store#pick (src/store.cr:8) : Queue+ | Nil"), by_name
+      client.call("hover", {file: main, symbol: "@store", line: 6}).should contain("@store : Store")
+      client.call("hover", {file: main, symbol: "active"}, failed: true).should contain("No match")
+      client.call("inspect_range", {file: main, symbol: "selected", line: 6}).should eq(by_name)
+    end
+  end
+end
+
+describe "External dependencies" do
+  it "vetoes compiled disk facts for an unopened file outside the workspace" do
+    with_mcp(log: true) do |client|
+      external = File.tempname("marmennill-external-", ".cr")
+      begin
+        File.write(external, "def external_value\n  42\nend\n")
+        main = "src/main.cr"
+        File.write(File.join(client.root, main), %(require "../../#{File.basename(external)}"\nanswer = external_value\nputs answer\n))
+        args = {file: main, symbol: "answer", line: 3}
+        client.call("hover", args.merge(wait_for_compile: true)).should contain("answer : Int32")
+        File.write(external, "def external_value\n  \"changed\"\nend\n")
+        live = client.call("hover", args)
+        live.should start_with("[source: lightweight_fallback · analysis: warm_stale]"), live
+        live.should_not contain("answer : Int32")
+        File.read(File.join(client.root, "server.log")).should contain("vetoes=disk")
+      ensure
+        File.delete?(external)
+      end
+    end
+  end
+end
+
+describe "Bounded Crystal queries" do
+  it "caps references and inclusive ranges and recovers nearby matches in distance order" do
+    with_mcp do |client|
+      main = "src/main.cr"
+      File.write(File.join(client.root, main), "total = 1\n" + "puts total\n" * 51 + "\n" * 98 + "beyond = 9\n")
+      refs = client.call("references", {file: main, symbol: "total", line: 1})
+      refs.should contain("52 references (showing 50)")
+      refs.lines.size.should eq(52)
+      summary = client.call("inspect_range", {file: main, start_line: 1, end_line: 151})
+      summary.should contain("L1-150")
+      summary.should_not contain("beyond")
+      args = {file: main, symbol: "total", line: 53}
+      choices = client.call("hover", args, failed: true)
+      choices.should contain("occurrence 1 -> src/main.cr:52:6:")
+      choices.should contain("occurrence 2 -> src/main.cr:51:6:")
+      client.call("hover", args.merge(occurrence: 2)).should contain("src/main.cr:51:6:")
+    end
+  end
+
+  it "discards macro-generated facts after an unopened non-Crystal input changes" do
+    with_mcp do |client|
+      main = "src/main.cr"
+      input = File.join(client.root, "src", "input.txt")
+      File.write(input, "one")
+      File.write(File.join(client.root, main), <<-'SRC'
+        {% if read_file(__DIR__ + "/input.txt") == "one" %}
+          def generated
+            42
+          end
+        {% else %}
+          def generated
+            "changed"
+          end
+        {% end %}
+        answer = generated
+        puts answer
+        SRC
+      )
+      args = {file: main, symbol: "answer", line: 11}
+      client.call("hover", args.merge(wait_for_compile: true)).should contain("answer : Int32")
+      File.write(input, "two")
+      live = client.call("hover", args)
+      live.should contain("lightweight_fallback")
+      live.should_not contain("answer : Int32")
+      client.call("hover", args.merge(wait_for_compile: true)).should contain("answer : String")
+    end
+  end
 end
