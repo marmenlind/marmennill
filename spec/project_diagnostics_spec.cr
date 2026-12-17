@@ -90,7 +90,7 @@ private class DiagnosticsWorkspace
   delegate workspace, to: @controller
 
   def path(name)
-    File.join(root, name)
+    File.expand_path(name, root)
   end
 
   def uri(name)
