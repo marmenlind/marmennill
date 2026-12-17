@@ -34,15 +34,15 @@ CoreDNS was closer to LavinMQ in size than the other Go candidate. [NSQ at `85cf
 
 Bold values mark the best result in each numeric column.
 
-| Server | Project | Cold first nav ms | Cold analysis s | Warm first nav ms | Warm ready ms | Steady p50 / p95 ms | Dirty p50 / p95 ms | Steady parent MB | Peak tree MB |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| marmennill | lavinmq | **431.54** | 23.365 | 273.42 | 214.08 | 17.14 / 59.58 | 73.95 / 98.96 | 372.9 | 1,960.9 |
-| marmennill | marmennill | 604.92 | 27.910 | 514.01 | 346.38 | 29.40 / 93.95 | 117.62 / 275.38 | 525.1 | 3,436.1 |
-| gopls | coredns | 8,101.25 | 11.602 | 889.05 | 970.22 | **0.36 / 3.05** | 12.62 / 14.58 | 3,582.1 | 3,613.6 |
-| rust-analyzer | rumqtt | 11,685.99 | 36.917 | 3,856.03 | 4,288.08 | 11.11 / 173.17 | 90.64 / 227.28 | 1,614.7 | 3,734.4 |
-| zls | zls | 12,474.94 | 12.413 | **146.12** | **53.57** | **0.36 / 3.79** | **11.11 / 19.94** | **25.6** | 926.6 |
-| typescript-language-server | hono | 1,903.91 | **2.066** | 1,900.61 | 2,061.38 | 1.64 / 39.93 | 15.21 / 20.25 | 71.0 | 1,094.1 |
-| pyright | aiohttp | 1,461.04 | 2.891 | 1,348.01 | 2,567.09 | 0.51 / 32.05 | 60.51 / 70.78 | 337.1 | **337.1** |
+| Server | Project | Cold first nav ms | Cold analysis s | Warm first nav ms | Warm ready ms | Steady p50 ms | Steady p95 ms | Dirty p50 ms | Dirty p95 ms | Steady parent MB | Peak tree MB |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| marmennill | lavinmq | **431.54** | 23.365 | 273.42 | 214.08 | 17.14 | 59.58 | 73.95 | 98.96 | 372.9 | 1,960.9 |
+| marmennill | marmennill | 604.92 | 27.910 | 514.01 | 346.38 | 29.40 | 93.95 | 117.62 | 275.38 | 525.1 | 3,436.1 |
+| gopls | coredns | 8,101.25 | 11.602 | 889.05 | 970.22 | **0.36** | **3.05** | 12.62 | **14.58** | 3,582.1 | 3,613.6 |
+| rust-analyzer | rumqtt | 11,685.99 | 36.917 | 3,856.03 | 4,288.08 | 11.11 | 173.17 | 90.64 | 227.28 | 1,614.7 | 3,734.4 |
+| zls | zls | 12,474.94 | 12.413 | **146.12** | **53.57** | **0.36** | 3.79 | **11.11** | 19.94 | **25.6** | 926.6 |
+| typescript-language-server | hono | 1,903.91 | **2.066** | 1,900.61 | 2,061.38 | 1.64 | 39.93 | 15.21 | 20.25 | 71.0 | 1,094.1 |
+| pyright | aiohttp | 1,461.04 | 2.891 | 1,348.01 | 2,567.09 | 0.51 | 32.05 | 60.51 | 70.78 | 337.1 | **337.1** |
 
 **First navigation** runs from process launch to the first correct cross-file definition. The client initializes, opens the five probe files and requests the first fixture's definition. It retries a miss or error after 100 ms until success or a final attempt after readiness. The measurement includes polling delay. The JSON retains all attempts. The scored definition is requested again after analysis.
 

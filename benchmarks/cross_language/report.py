@@ -61,13 +61,15 @@ def markdown(report):
     win_wnav = best_indices([d["warm"]["first_ms"] for d in datas])
     win_wrdy = best_indices([d["warm"]["ready_ms"] for d in datas])
     win_sp50 = best_indices([v["steady"]["p50"] if v["steady"]["n"] else None for v in verified_all])
+    win_sp95 = best_indices([v["steady"]["p95"] if v["steady"]["n"] else None for v in verified_all])
     win_dp50 = best_indices([v["dirty"]["p50"] if v["dirty"]["n"] else None for v in verified_all])
+    win_dp95 = best_indices([v["dirty"]["p95"] if v["dirty"]["n"] else None for v in verified_all])
     win_par = best_indices([d["cold"]["parent_mb"] for d in datas])
     win_ptree = best_indices([d["cold"]["peak_tree_mb"] for d in datas])
 
     table(("Server", "Project", "Cold first nav ms", "Cold analysis s", "Warm first nav ms", "Warm ready ms",
-           "Steady p50 / p95 ms", "Dirty p50 / p95 ms", "Steady parent MB", "Peak tree MB"),
-          (":---", ":---", *(["---:"] * 8)))
+           "Steady p50 ms", "Steady p95 ms", "Dirty p50 ms", "Dirty p95 ms", "Steady parent MB", "Peak tree MB"),
+          (":---", ":---", *(["---:"] * 10)))
     for idx, (data, verified) in enumerate(zip(datas, verified_all)):
         cold, warm = data["cold"], data["warm"]
 
@@ -75,9 +77,9 @@ def markdown(report):
             ms = session["first_ms"]
             return f"{ms:,.2f}" if ms is not None else "miss"
 
-        def latency(phase):
+        def q_val(phase, key):
             t = verified[phase]
-            return f'{t["p50"]:,.2f} / {t["p95"]:,.2f}' if t["n"] else None
+            return f'{t[key]:,.2f}' if t["n"] else None
 
         row(
             data["server"],
@@ -86,8 +88,10 @@ def markdown(report):
             bold_if(f'{cold["analysis_ms"]/1000:,.3f}', idx in win_cana),
             bold_if(nav(warm), idx in win_wnav),
             bold_if(f'{warm["ready_ms"]:,.2f}', idx in win_wrdy),
-            bold_if(latency("steady"), idx in win_sp50),
-            bold_if(latency("dirty"), idx in win_dp50),
+            bold_if(q_val("steady", "p50"), idx in win_sp50),
+            bold_if(q_val("steady", "p95"), idx in win_sp95),
+            bold_if(q_val("dirty", "p50"), idx in win_dp50),
+            bold_if(q_val("dirty", "p95"), idx in win_dp95),
             bold_if(f'{cold["parent_mb"]:,.1f}', idx in win_par),
             bold_if(f'{cold["peak_tree_mb"]:,.1f}', idx in win_ptree),
         )

@@ -157,14 +157,14 @@ Queries discover the root from the file or current directory. Use `--workspace D
   <img alt="Marmennill 0.21.0 benchmark overview across Crystal LSPs and 6 languages" src="./benchmarks/assets/readme-overview-light.svg" width="100%">
 </picture>
 
-The [Crystal LSP comparison](./benchmarks/RESULTS.md) runs five Crystal language servers on four projects using 760 compiler-sampled `v1` probes (`190` per project, seed `20261217`). Latency percentiles include correct responses only; `Steady <200ms %` divides correct replies below 200 ms by all 170 steady requests across all eight tested features. Kemal and crystal-db were opened standalone without an external caller driver.
+The [Crystal LSP comparison](./benchmarks/RESULTS.md) runs five Crystal language servers on four projects using 760 compiler-sampled `v1` probes (`190` per project, seed `20261217`), measuring Marmennill across three explicit modes: **`lightweight`** (pre-compile AST only, zero compiler wait), **`cold compile`** (first full build from empty cache), and **`disk cache`** (cached snapshot reopen). Latency percentiles include correct responses only; `Steady <200ms %` divides correct replies below 200 ms by all 170 steady requests across all eight tested features.
 
-| Project | Def / Hover | Steady <200ms % | Analysis s | Reopen ms | Steady p50 ms | Dirty p50 ms | Parent / Peak MB |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `lavinmq` | 100% / 100% | 96.5% | 14.255 | 330.39 | 17.80 | 39.87 | 416.1 / 1,684.9 |
-| `marmennill` | 100% / 100% | 95.3% | 26.775 | 448.39 | 26.01 | 80.39 | 549.5 / 3,415.8 |
-| `kemal` *(library)* | 94.3% / 82.9% | 82.4% | 5.773 | 95.04 | 13.86 | 24.43 | 211.3 / 630.4 |
-| `crystal-db` *(library)* | 97.1% / 62.9% | 81.2% | 4.788 | 104.45 | 9.36 | 19.79 | 204.7 / 550.8 |
+| Project | Lightweight `<200ms` | Compiled `<200ms` | Def / Hover (compiled) | Analysis s | Reopen ms | Steady p50 ms | Steady p95 ms | Parent MB | Peak tree MB |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lavinmq` | 81.2% | 96.5% | 100% / 100% | 14.255 | 330.39 | 17.80 | 50.59 | 416.1 | 1,684.9 |
+| `marmennill` | 79.4% | 95.3% | 100% / 100% | 26.775 | 448.39 | 26.01 | 69.56 | 549.5 | 3,415.8 |
+| `kemal` *(library)* | 73.5% | 82.4% | 94.3% / 82.9% | 5.773 | 95.04 | 13.86 | 24.28 | 211.3 | 630.4 |
+| `crystal-db` *(library)* | 80.0% | 81.2% | 97.1% / 62.9% | 4.788 | 104.45 | 9.36 | 22.09 | 204.7 | 550.8 |
 
 The [cross-language benchmark](./benchmarks/CROSS_LANGUAGE.md) measures startup, correct-response latency and whole-tree memory across seven 25k–44k LOC workloads in six languages (`marmennill` on LavinMQ and Marmennill, `gopls` on CoreDNS, `rust-analyzer` on rumqtt, `zls` on ZLS, `typescript-language-server` on Hono, and `pyright` on aiohttp).
 

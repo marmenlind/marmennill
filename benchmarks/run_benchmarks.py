@@ -123,14 +123,15 @@ def measure(client, root, probes, files, stats, args):
             row, start = pending.pop(msg["id"])
             record(row, msg, (now - start) * 1000)
 
-    stats["phase"] = "analysis"
-    deadline = clock() + (args.startup_timeout if stats["server"] == "marmennill" else 3)
-    while not client.end and client.state != "ready":
-        if client.proc.poll() is not None:
-            raise ConnectionError("Server exited")
-        if not client.begin and clock() >= deadline:
-            break
-        time.sleep(.01)
+    if stats.get("mode") != "lightweight":
+        stats["phase"] = "analysis"
+        deadline = clock() + (args.startup_timeout if stats["server"] == "marmennill" else 3)
+        while not client.end and client.state != "ready":
+            if client.proc.poll() is not None:
+                raise ConnectionError("Server exited")
+            if not client.begin and clock() >= deadline:
+                break
+            time.sleep(.01)
 
     consecutive = 0
     for phase in ("steady", "dirty"):
@@ -164,12 +165,14 @@ def measure(client, root, probes, files, stats, args):
     stats["phase"] = "shutdown"
 
 
-def run(name, binary, root, project, env, warm, args):
-    label = name + (" (reopen)" if warm else "")
+def run(name, binary, root, project, env, warm, args, *, label=None, mode=None):
+    label = label or (name + (" (disk cache)" if warm else ""))
     print(f"{project.name} / {label}", file=sys.stderr, flush=True)
     probes, files = load(root, project.name, project.probes)
     stats = dict(server=name, label=label, warm=warm, phase="initialize", timeouts=0, crashes=0,
                  samples=schedule(probes, not args.no_mid_compile))
+    if mode:
+        stats["mode"] = mode
     with tempfile.TemporaryFile() as log:
         client = Client(binary, root, env, log)
 
@@ -257,13 +260,23 @@ def environment(temp):
 
 
 def compare(name, binary, project, args):
+    if name == "marmennill":
+        with tempfile.TemporaryDirectory() as lw_temp:
+            lw_root = project.server_workspace(Path(lw_temp) / project.source.name)
+            lw_env = dict(environment(lw_temp), MARMENNILL_SNAPSHOT_CACHE="0",
+                          MARMENNILL_WORKER_BIN="/nonexistent-worker")
+            yield run(name, binary, lw_root, project, lw_env, False, args,
+                      label="marmennill (lightweight)", mode="lightweight")
     with tempfile.TemporaryDirectory() as temp:
         root = project.server_workspace(Path(temp) / project.source.name)
         env = environment(temp)
-        cold = run(name, binary, root, project, env, False, args)
+        cold_label = "marmennill (cold compile)" if name == "marmennill" else name
+        cold_mode = "cold_compile" if name == "marmennill" else None
+        cold = run(name, binary, root, project, env, False, args, label=cold_label, mode=cold_mode)
         yield cold
         if name == "marmennill" and not cold.get("failure"):
-            yield run(name, binary, root, project, env, True, args)
+            yield run(name, binary, root, project, env, True, args,
+                      label="marmennill (disk cache)", mode="disk_cache")
 
 
 def cli_comparison(binary, project):
@@ -328,11 +341,11 @@ def markdown(report):
 
     acc_align = [":---", *(["---:"] * len(FEATURES))]
     perf_titles = (
-        "Server", "Analysis s", "Reopen ms", "Cold <200ms %", "Cold p50 / p95 ms",
-        "Steady <200ms %", "Steady p50 / p95 ms", "Dirty p50 / p95 ms",
-        "Parent / Peak MB", "Errors", "Timeouts", "Status",
+        "Server", "Analysis s", "Reopen ms", "Open <200ms %", "Open p50 ms", "Open p95 ms",
+        "Steady <200ms %", "Steady p50 ms", "Steady p95 ms", "Dirty p50 ms", "Dirty p95 ms",
+        "Parent MB", "Peak tree MB", "Errors", "Timeouts", "Status",
     )
-    perf_align = [":---", *(["---:"] * 10), ":---"]
+    perf_align = [":---", *(["---:"] * 14), ":---"]
 
     for project, results in report["projects"].items():
         lines.append(f"## {project}\n")
@@ -372,25 +385,26 @@ def markdown(report):
              if r["latency_ms"]["steady"]["total"] else None for r in results],
             higher=True,
         )
-        win_cold_p50 = best_values([ok_val(r, r["latency_ms"]["cold"]["p50"])
-                                    if r["latency_ms"]["cold"]["hits"] else None for r in results])
-        win_steady_p50 = best_values([ok_val(r, r["latency_ms"]["steady"]["p50"])
-                                      if r["latency_ms"]["steady"]["hits"] else None for r in results])
-        win_dirty_p50 = best_values([ok_val(r, r["latency_ms"]["dirty"]["p50"])
-                                     if r["latency_ms"]["dirty"]["hits"] else None for r in results])
-        win_mem = best_values([ok_val(r, r.get("parent_mb")) for r in results])
+        win_q = {
+            (ph, k): best_values([ok_val(r, r["latency_ms"][ph][k])
+                                  if r["latency_ms"][ph]["hits"] else None for r in results])
+            for ph in ("cold", "steady", "dirty") for k in ("p50", "p95")
+        }
+        win_parent = best_values([ok_val(r, r.get("parent_mb")) for r in results])
+        win_peak = best_values([ok_val(r, r["peak_tree_mb"]) for r in results])
 
         for idx, r in enumerate(results):
-            def latency(phase):
+            def q_cell(phase, key):
                 q = r["latency_ms"][phase]
-                return f'{q["p50"]:,.2f} / {q["p95"]:,.2f}' if q["hits"] else None
+                val = f'{q[key]:,.2f}' if q["hits"] and q[key] is not None else None
+                return bold_if(val, idx in win_q[(phase, key)])
 
             def rate(phase):
                 q = r["latency_ms"][phase]
                 return percentage(q["under_200"], q["total"])
 
-            parent_s = f'{r["parent_mb"]:,.1f}' if r.get("parent_mb") else "—"
-            memory = f'{parent_s} / {r["peak_tree_mb"]:,.1f}'
+            parent_s = f'{r["parent_mb"]:,.1f}' if r.get("parent_mb") else None
+            peak_s = f'{r["peak_tree_mb"]:,.1f}'
             status = r.get("failure", "complete")
             if r.get("shutdown_timeout"):
                 status += ", shutdown timeout"
@@ -401,11 +415,15 @@ def markdown(report):
                 bold_if(analysis_s, idx in win_analysis),
                 bold_if(reopen_ms, idx in win_reopen),
                 bold_if(rate("cold"), idx in win_cold_rate),
-                bold_if(latency("cold"), idx in win_cold_p50),
+                q_cell("cold", "p50"),
+                q_cell("cold", "p95"),
                 bold_if(rate("steady"), idx in win_steady_rate),
-                bold_if(latency("steady"), idx in win_steady_p50),
-                bold_if(latency("dirty"), idx in win_dirty_p50),
-                bold_if(memory, idx in win_mem),
+                q_cell("steady", "p50"),
+                q_cell("steady", "p95"),
+                q_cell("dirty", "p50"),
+                q_cell("dirty", "p95"),
+                bold_if(parent_s, idx in win_parent),
+                bold_if(peak_s, idx in win_peak),
                 r["errors"],
                 r["timeouts"],
                 status,

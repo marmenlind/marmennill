@@ -8,48 +8,48 @@
   <text x="38.00" y="99.00" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.5">170 steady requests across 8 features per project</text>
   <text x="38.00" y="127.00" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">lavinmq</text>
   <text x="38.00" y="140.00" fill="#7D8590" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.3">33.4k LOC</text>
-  <rect x="128.00" y="116.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="116.00" width="196.80" height="9.50" fill="#2F81F7" rx="2"/>
-  <text x="338.00" y="124.50" fill="#E6EDF3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.5" font-weight="700">96.5%</text>
-  <rect x="128.00" y="129.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="129.00" width="64.80" height="9.50" fill="#6E7681" rx="2"/>
-  <text x="338.00" y="137.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5">31.8% crystalline</text>
-  <rect x="128.00" y="142.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="142.00" width="39.60" height="9.50" fill="#545D68" rx="2"/>
-  <text x="338.00" y="150.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5">19.4% lattice</text>
+  <rect x="128.00" y="116.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="116.00" width="185.22" height="9.50" fill="#2F81F7" rx="2"/>
+  <text x="326.00" y="124.50" fill="#E6EDF3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.2" font-weight="700">96.5% compiled</text>
+  <rect x="128.00" y="129.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="129.00" width="155.86" height="9.50" fill="#58A6FF" rx="2"/>
+  <text x="326.00" y="137.50" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2" font-weight="600">81.2% lightweight</text>
+  <rect x="128.00" y="142.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="142.00" width="60.99" height="9.50" fill="#6E7681" rx="2"/>
+  <text x="326.00" y="150.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">31.8% crystalline</text>
   <text x="38.00" y="183.00" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">marmennill</text>
   <text x="38.00" y="196.00" fill="#7D8590" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.3">32.4k LOC</text>
-  <rect x="128.00" y="172.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="172.00" width="194.40" height="9.50" fill="#2F81F7" rx="2"/>
-  <text x="338.00" y="180.50" fill="#E6EDF3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.5" font-weight="700">95.3%</text>
-  <rect x="128.00" y="185.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="185.00" width="60.00" height="9.50" fill="#6E7681" rx="2"/>
-  <text x="338.00" y="193.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5">29.4% crystalline</text>
-  <rect x="128.00" y="198.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="198.00" width="49.20" height="9.50" fill="#545D68" rx="2"/>
-  <text x="338.00" y="206.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5">24.1% crystalino</text>
+  <rect x="128.00" y="172.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="172.00" width="182.96" height="9.50" fill="#2F81F7" rx="2"/>
+  <text x="326.00" y="180.50" fill="#E6EDF3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.2" font-weight="700">95.3% compiled</text>
+  <rect x="128.00" y="185.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="185.00" width="152.47" height="9.50" fill="#58A6FF" rx="2"/>
+  <text x="326.00" y="193.50" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2" font-weight="600">79.4% lightweight</text>
+  <rect x="128.00" y="198.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="198.00" width="56.47" height="9.50" fill="#6E7681" rx="2"/>
+  <text x="326.00" y="206.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">29.4% crystalline</text>
   <text x="38.00" y="239.00" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">kemal</text>
   <text x="38.00" y="252.00" fill="#7D8590" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.3">library</text>
-  <rect x="128.00" y="228.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="228.00" width="168.00" height="9.50" fill="#2F81F7" rx="2"/>
-  <text x="338.00" y="236.50" fill="#E6EDF3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.5" font-weight="700">82.4%</text>
-  <rect x="128.00" y="241.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="241.00" width="61.20" height="9.50" fill="#6E7681" rx="2"/>
-  <text x="338.00" y="249.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5">30% lattice</text>
-  <rect x="128.00" y="254.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="254.00" width="58.80" height="9.50" fill="#545D68" rx="2"/>
-  <text x="338.00" y="262.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5">28.8% cr-analyzer</text>
+  <rect x="128.00" y="228.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="228.00" width="158.12" height="9.50" fill="#2F81F7" rx="2"/>
+  <text x="326.00" y="236.50" fill="#E6EDF3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.2" font-weight="700">82.4% compiled</text>
+  <rect x="128.00" y="241.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="241.00" width="141.18" height="9.50" fill="#58A6FF" rx="2"/>
+  <text x="326.00" y="249.50" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2" font-weight="600">73.5% lightweight</text>
+  <rect x="128.00" y="254.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="254.00" width="57.60" height="9.50" fill="#6E7681" rx="2"/>
+  <text x="326.00" y="262.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">30% lattice</text>
   <text x="38.00" y="295.00" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">crystal-db</text>
   <text x="38.00" y="308.00" fill="#7D8590" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.3">library</text>
-  <rect x="128.00" y="284.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="284.00" width="165.60" height="9.50" fill="#2F81F7" rx="2"/>
-  <text x="338.00" y="292.50" fill="#E6EDF3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.5" font-weight="700">81.2%</text>
-  <rect x="128.00" y="297.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="297.00" width="43.20" height="9.50" fill="#6E7681" rx="2"/>
-  <text x="338.00" y="305.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5">21.2% crystalino</text>
-  <rect x="128.00" y="310.00" width="204.00" height="9.50" fill="#1C2128" rx="2"/>
-  <rect x="128.00" y="310.00" width="36.00" height="9.50" fill="#545D68" rx="2"/>
-  <text x="338.00" y="318.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.5">17.6% lattice</text>
+  <rect x="128.00" y="284.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="284.00" width="155.86" height="9.50" fill="#2F81F7" rx="2"/>
+  <text x="326.00" y="292.50" fill="#E6EDF3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="9.2" font-weight="700">81.2% compiled</text>
+  <rect x="128.00" y="297.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="297.00" width="153.60" height="9.50" fill="#58A6FF" rx="2"/>
+  <text x="326.00" y="305.50" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2" font-weight="600">80% lightweight</text>
+  <rect x="128.00" y="310.00" width="192.00" height="9.50" fill="#1C2128" rx="2"/>
+  <rect x="128.00" y="310.00" width="40.66" height="9.50" fill="#6E7681" rx="2"/>
+  <text x="326.00" y="318.50" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="9.2">21.2% crystalino</text>
   <text x="482.00" y="84.00" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600">Cross-language · Cold 1st nav &amp; Memory</text>
   <text x="482.00" y="99.00" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.5">Top: launch to 1st cross-file def · Bottom: steady / peak tree RAM</text>
   <text x="482.00" y="117.00" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="600">Cold first navigation (lower is better)</text>

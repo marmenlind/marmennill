@@ -218,6 +218,12 @@ class ReportTest(unittest.TestCase):
     def setUpClass(cls):
         cls.report = json.loads((HERE / "results/0.21.0.json").read_text())
 
+    MARMENNILL_LABELS = (
+        "marmennill (lightweight)",
+        "marmennill (cold compile)",
+        "marmennill (disk cache)",
+    )
+
     def test_inputs(self):
         r = self.report
         self.assertEqual(r["suite_version"], "v1")
@@ -270,7 +276,7 @@ class ReportTest(unittest.TestCase):
     def test_every_session(self):
         for project, sessions in self.report["projects"].items():
             probes = read_suite(fixture(project))["probes"]
-            self.assertEqual([r["label"] for r in sessions], [SERVERS[0], "marmennill (reopen)", *SERVERS[1:]])
+            self.assertEqual([r["label"] for r in sessions], [*self.MARMENNILL_LABELS, *SERVERS[1:]])
             steady = [i for i, p in enumerate(probes, 1) if "edit" not in p]
             dirty = [i for i, p in enumerate(probes, 1) if "edit" in p]
             cold = [i for m in ("definition", "hover") for i in [j for j in steady if probes[j-1]["method"] == m][:10]]
@@ -323,7 +329,8 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(summarize(rows), session["latency_ms"][phase])
 
     def test_self_snapshot(self):
-        fresh, reopened = self.report["projects"]["marmennill"][:2]
+        lightweight, fresh, reopened = self.report["projects"]["marmennill"][:3]
+        self.assertNotIn("analysis_s", lightweight)
         self.assertGreater(fresh["analysis_s"], 0)
         self.assertGreater(reopened["reopen_ms"], 0)
         cli = self.report["cli"]["marmennill"]
@@ -336,14 +343,14 @@ class ReportTest(unittest.TestCase):
         self.assertIn(generated.strip(), published)
         rows = [line.strip("|").split(" | ") for line in published.splitlines() if line.startswith("|")]
         rows = [[cell.strip().removeprefix("**").removesuffix("**") for cell in row] for row in rows]
-        self.assertEqual(len(rows), 4 * 2 * (6 + 2) + 6)
+        self.assertEqual(len(rows), 4 * 2 * (7 + 2) + 6)
 
         def percent(n, total):
             return f"{100 * n / total:.1f}".removesuffix(".0") + "%"
 
         for i, sessions in enumerate(self.report["projects"].values()):
-            self.assertEqual(rows[16*i + 1], [":---", *(["---:"] * len(FEATURES))])
-            self.assertEqual(rows[16*i + 9], [":---", *(["---:"] * 10), ":---"])
+            self.assertEqual(rows[18*i + 1], [":---", *(["---:"] * len(FEATURES))])
+            self.assertEqual(rows[18*i + 10], [":---", *(["---:"] * 14), ":---"])
             for j, r in enumerate(sessions):
                 accuracy = r["accuracy"]
                 cells = [r["label"]]
@@ -352,7 +359,7 @@ class ReportTest(unittest.TestCase):
                         cells.append(percent(accuracy[feature]["hits"], accuracy[feature]["total"]))
                     else:
                         cells.append("—")
-                self.assertEqual(rows[16*i + 2 + j], cells)
+                self.assertEqual(rows[18*i + 2 + j], cells)
 
                 ana = f'{r["analysis_s"]:,.3f}' if r.get("analysis_s") is not None else "—"
                 reopen = f'{r["reopen_ms"]:,.2f}' if r.get("reopen_ms") is not None else "—"
@@ -361,13 +368,13 @@ class ReportTest(unittest.TestCase):
                     q = r["latency_ms"][phase]
                     if phase != "dirty":
                         cells.append(percent(q["under_200"], q["total"]))
-                    cells.append("—" if q["p50"] is None else f'{q["p50"]:,.2f} / {q["p95"]:,.2f}')
+                    cells.append("—" if q["p50"] is None else f'{q["p50"]:,.2f}')
+                    cells.append("—" if q["p95"] is None else f'{q["p95"]:,.2f}')
                 parent_s = f'{r["parent_mb"]:,.1f}' if r.get("parent_mb") else "—"
-                cells.append(f'{parent_s} / {r["peak_tree_mb"]:,.1f}')
-                cells.extend([str(r["errors"]), str(r["timeouts"])])
+                cells.extend([parent_s, f'{r["peak_tree_mb"]:,.1f}', str(r["errors"]), str(r["timeouts"])])
                 status = r.get("failure", "complete")
                 cells.append(status + (", shutdown timeout" if r.get("shutdown_timeout") else ""))
-                self.assertEqual(rows[16*i + 10 + j], cells)
+                self.assertEqual(rows[18*i + 11 + j], cells)
 
         self.assertEqual(tuple(self.report["cli"]), PROJECTS)
         self.assertEqual(rows[-5], [":---", ":---", ":---", "---:", "---:", "---:"])
