@@ -12,7 +12,11 @@ module Marmennill::WorkerMain
     tx.write(:worker_ready, WorkerProtocol.encode(WorkerReady.new(Process.pid, pgid)))
     req = rx.expect(:analyze_request, AnalyzeRequest)
     ENV["CRYSTAL_CACHE_DIR"] = req.cache_dir
-    EnvironmentConfig.run(preserve_cache_dir: true) unless ENV["CRYSTAL_PATH"]?
+    if ENV["CRYSTAL_PATH"]?
+      EnvironmentConfig.ensure_crystal_path!
+    else
+      EnvironmentConfig.run(preserve_cache_dir: true)
+    end
     unless File.expand_path(Crystal::CacheDir.instance.dir) == File.expand_path(req.cache_dir)
       raise "Worker cache directory mismatch"
     end

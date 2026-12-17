@@ -64,23 +64,32 @@ module Marmennill
 
   module EnvironmentConfig
     @@path_mutex = Mutex.new
-    @@discovered_path_checked = false
-    @@discovered_crystal_path : String? = nil
+    @@discovered_env_checked = false
+    @@discovered_env = {} of String => String
 
-    # Populate ENV["CRYSTAL_PATH"] from `crystal env` once whenever unset so
-    # portable Crystal distributions ($ORIGIN\src on Windows and relocatable
-    # tarballs) resolve stdlib relative to crystal(.exe) rather than
+    # Populate CRYSTAL_PATH and CRYSTAL_LIBRARY_PATH from `crystal env` once
+    # whenever unset so portable Crystal distributions ($ORIGIN\src and
+    # $ORIGIN\lib on Windows, plus relocatable tarballs) resolve stdlib and
+    # native link libraries relative to crystal(.exe) rather than
     # marmennill(.exe) or a standalone spec runner binary.
     def self.ensure_crystal_path! : Nil
-      return if ENV["CRYSTAL_PATH"]?.try { |v| !v.empty? }
-      path = @@path_mutex.synchronize do
-        unless @@discovered_path_checked
-          @@discovered_path_checked = true
-          @@discovered_crystal_path = initialize_from_crystal_env["CRYSTAL_PATH"]?.try { |v| v unless v.empty? }
+      need_path = !ENV["CRYSTAL_PATH"]?.try { |v| !v.empty? }
+      need_lib = !ENV["CRYSTAL_LIBRARY_PATH"]?.try { |v| !v.empty? }
+      return unless need_path || need_lib
+
+      discovered = @@path_mutex.synchronize do
+        unless @@discovered_env_checked
+          @@discovered_env_checked = true
+          @@discovered_env = initialize_from_crystal_env
         end
-        @@discovered_crystal_path
+        @@discovered_env
       end
-      ENV["CRYSTAL_PATH"] = path if path && !ENV["CRYSTAL_PATH"]?.try { |v| !v.empty? }
+      if need_path && (path = discovered["CRYSTAL_PATH"]?) && !path.empty?
+        ENV["CRYSTAL_PATH"] = path unless ENV["CRYSTAL_PATH"]?.try { |v| !v.empty? }
+      end
+      if need_lib && (lib_path = discovered["CRYSTAL_LIBRARY_PATH"]?) && !lib_path.empty?
+        ENV["CRYSTAL_LIBRARY_PATH"] = lib_path unless ENV["CRYSTAL_LIBRARY_PATH"]?.try { |v| !v.empty? }
+      end
     end
 
     # Add the `crystal env` environment variables to the current env.

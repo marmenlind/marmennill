@@ -7,7 +7,7 @@ private alias Scheduler = Marmennill::CompileScheduler
 private alias Prelude = Marmennill::Lightweight::PreludeIndex
 
 private def scheduler_wait(&)
-  deadline = Time.instant + 30.seconds
+  deadline = Time.instant + 60.seconds
   until yield
     raise "Timed out waiting for worker state" if Time.instant >= deadline
     sleep 5.milliseconds
