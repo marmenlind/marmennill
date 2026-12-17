@@ -123,7 +123,9 @@ Single sequential run on Ubuntu 26.04.1 x86-64, Linux 6.6.114.1 (WSL2), AMD Ryze
 | [Larimar](https://github.com/nobodywasishere/larimar) | 0.1.0 | `897f385c7b809cd0d1ab1402c220bc47ed3523f3` |
 | [Ameba LS](https://github.com/crystal-ameba/ameba-ls) | 0.2.1-dev | `ab815324490a8f002a42b5af6cb27c4663e28365` |
 
-Marmennill was built with `-O2 --no-debug`. Other binaries were prebuilt. The table records their accompanying checkouts and uses manifest versions where the server lacks a version command. The raw report identifies the exact executables by SHA-256. Larimar used `libtree-sitter.so.0.27` and [tree-sitter-crystal](https://github.com/crystal-lang-tools/tree-sitter-crystal/tree/50ca9e6fcfb16a2cbcad59203cfd8ad650e25c49). Put the runtime library on the loader path and list the parent of the built `tree-sitter-crystal` directory in `parser-directories` in `$XDG_CONFIG_HOME/tree-sitter/config.json`.
+Marmennill was built with `-O2 --no-debug`. Other binaries were prebuilt. The table records their accompanying checkouts and uses manifest versions where the server lacks a version command. The raw report identifies the exact executables by SHA-256.
+
+Each server ran with its default configuration on Crystal 1.22.3. If a different flag, environment setting or newer commit improves another server's coverage or avoids a failure, pull requests updating `benchmarks/` are very welcome. Larimar used `libtree-sitter.so.0.27` and [tree-sitter-crystal](https://github.com/crystal-lang-tools/tree-sitter-crystal/tree/50ca9e6fcfb16a2cbcad59203cfd8ad650e25c49). Put the runtime library on the loader path and list the parent of the built `tree-sitter-crystal` directory in `parser-directories` in `$XDG_CONFIG_HOME/tree-sitter/config.json`.
 
 Follow the [setup commands and matching rules](./README.md). With these binaries on PATH, run from the repository root.
 

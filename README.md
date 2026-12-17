@@ -153,10 +153,10 @@ Queries discover the root from the file or current directory. Use `--workspace D
 
 One Linux run with Crystal 1.22.3. Latencies below are cold-session medians after analysis. Dirty edits include sending the unsaved change and receiving the hover.
 
-| Project | Exact matches | Cold analysis | Reopen readiness | Steady p50 | Dirty p50 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| LavinMQ | 55/56 | 13.37 s | 164 ms | 16.39 ms | 34.33 ms |
-| crystal-db | 53/55 | 4.35 s | 89 ms | 8.90 ms | 12.38 ms |
+| Project | Exact matches | Cold analysis | Reopen readiness | Steady p50 | Dirty p50 | Parent / Worker peak RAM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LavinMQ | 55/56 | 13.37 s | 164 ms | 16.39 ms | 34.33 ms | 370 MB / 1,407 MB |
+| crystal-db | 53/55 | 4.35 s | 89 ms | 8.90 ms | 12.38 ms | 222 MB / 369 MB |
 
 LavinMQ's cached state was provisional during a background refresh. The library reopened without a new compile. See the [eight-server comparison](./benchmarks/RESULTS.md), [reproduction steps](./benchmarks/README.md) and [architecture](./docs/ARCHITECTURE.md).
 
@@ -169,8 +169,9 @@ LavinMQ's cached state was provisional during a background refresh. The library 
 ## Known limitations
 
 - Full project type diagnostics refresh on save. Syntax and provable project call-arity checks run while you type.
-- Without a main target, uninstantiated generic library code relies on lightweight AST and type inference. Set `main` to a program or spec that exercises it for concrete specializations.
+- Uncalled, unannotated methods (`def add(x, y)`) have no single concrete type in Crystal until instantiated by a caller. Marmennill shows concrete types once called and keeps unconstrained library code symbolic rather than guessing; set `main` to a program or spec to specialize a library against concrete callers.
 - Macros that run shell commands or read untracked environment state can require background revalidation. During refresh, affected requests fall back to source inference when compiler facts cannot be verified.
+- `callHierarchy`, `typeHierarchy`, and `textDocument/implementation` are not implemented yet.
 
 ## Development and credits
 
