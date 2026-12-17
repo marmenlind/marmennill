@@ -44,7 +44,7 @@ private class McpClient
     env = {"MARMENNILL_WORKER_BIN" => nil, "MARMENNILL_LOG_FILE" => nil,
            "MARMENNILL_SNAPSHOT_CACHE_DIR" => File.join(root, "snapshots")}
     @process = Process.new(BINARY, args, input: :pipe, output: :pipe, error: :pipe, env: env)
-    @process.output.read_timeout = 45.seconds
+    @process.output.read_timeout = 75.seconds
   end
 
   def close

@@ -78,7 +78,7 @@ module Marmennill::Mcp
       }
     end
 
-    READ   = wait_options(false, 15000)
+    READ   = wait_options(false, 30000)
     SYMBOL = READ.merge({
       "file"       => FILE,
       "symbol"     => Field.new("string", "Non-empty Crystal identifier or operator. Supply a symbol or both coordinates."),
@@ -99,7 +99,7 @@ module Marmennill::Mcp
       Tool.new("crystal_symbols", "Outline a file or search for symbols across the workspace.",
         READ.merge({"file" => FILE, "query" => Field.new("string", "Case-insensitive symbol name substring."), "limit" => LIMIT})),
       Tool.new("crystal_diagnostics", "Check errors and warnings on disk, optionally for one file.",
-        wait_options(true, 20000).merge({"file" => FILE})),
+        wait_options(true, 45000).merge({"file" => FILE})),
       Tool.new("crystal_rename_preview", "Check a rename for collisions and preview edits without writing files.",
         POSITION.merge({"new_name" => Field.new("string", "Replacement Crystal identifier.")}), %w(file new_name)),
       Tool.new("crystal_inspect_range", "Summarize declarations, types and outgoing calls for a symbol or an inclusive range of up to 150 lines.",

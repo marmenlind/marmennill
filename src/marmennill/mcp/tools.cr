@@ -31,7 +31,7 @@ module Marmennill::Mcp
       wait = diagnostics if wait.nil?
       @session.check_compiler_inputs if wait || diagnostics || name == "crystal_project_status"
       if wait
-        timeout = args["timeout_ms"]?.try(&.as_i) || (diagnostics ? 20000 : 15000)
+        timeout = args["timeout_ms"]?.try(&.as_i) || (diagnostics ? 45000 : 30000)
         deadline = Time.instant + timeout.clamp(100, 60000).milliseconds
         while workspace.analysis_pending?
           remaining = deadline - Time.instant
