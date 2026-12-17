@@ -29,7 +29,7 @@ class Marmennill::Controller
 
   def when_ready : Nil
     workspace.begin_startup_restore
-    spawn do
+    workspace.spawn_analysis do
       # Restore every project before a cold dependency pass can occupy the worker.
       startup = workspace.projects.map do |project|
         {project, workspace.restore_cached_snapshot(@server, project)}

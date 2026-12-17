@@ -1,7 +1,7 @@
 require "./diagnostics"
 
 module Marmennill
-  # Per-URI versioned diagnostic state store (`REQ-DIAG-02`).
+  # Per-URI versioned diagnostic state store.
   # Keeps saved compiler reports, syntax parser errors, local proved
   # diagnostics, and overlay compiler diagnostics strictly separated so
   # parser repairs restore prior semantic errors and stale compiles never
@@ -42,6 +42,10 @@ module Marmennill
     def clear : Nil
       @lanes.clear
       @provisional_uris_by_gen.clear
+    end
+
+    def keys
+      @lanes.keys
     end
 
     def delete(key : String) : Nil

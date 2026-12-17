@@ -24,29 +24,42 @@ module Marmennill::ProcessStreams
     end
   {% end %}
 
+  # Reserve the original pipe for protocol frames, including when a library
+  # or a subprocess writes directly to the standard output descriptor.
+  def self.isolate_stdout : IO::FileDescriptor
+    output : IO::FileDescriptor
+    {% if flag?(:win32) %}
+      output = duplicate(LibC::STD_OUTPUT_HANDLE)
+      old_out = STDOUT.fd
+      STDOUT.reopen(STDERR)
+      if LibC.SetStdHandle(LibC::STD_OUTPUT_HANDLE, LibC.GetStdHandle(LibC::STD_ERROR_HANDLE)) == 0
+        raise IO::Error.from_winerror("SetStdHandle")
+      end
+      LibC.CloseHandle(LibC::HANDLE.new(old_out))
+    {% else %}
+      output = duplicate(1)
+      raise IO::Error.from_errno("dup2 stdout") if LibC.dup2(2, 1) < 0
+    {% end %}
+    output.tap { |io| io.sync = true }
+  end
+
   def self.isolate_worker_stdio : {IO::FileDescriptor, IO::FileDescriptor}
+    input : IO::FileDescriptor
     {% if flag?(:win32) %}
       input = duplicate(LibC::STD_INPUT_HANDLE)
-      output = duplicate(LibC::STD_OUTPUT_HANDLE)
-      old_in, old_out = STDIN.fd, STDOUT.fd
+      old_in = STDIN.fd
       File.open(File::NULL, "r") { |file| STDIN.reopen(file) }
-      STDOUT.reopen(STDERR)
-      if LibC.SetStdHandle(LibC::STD_INPUT_HANDLE, LibC::HANDLE.new(STDIN.fd)) == 0 ||
-         LibC.SetStdHandle(LibC::STD_OUTPUT_HANDLE, LibC.GetStdHandle(LibC::STD_ERROR_HANDLE)) == 0
+      if LibC.SetStdHandle(LibC::STD_INPUT_HANDLE, LibC::HANDLE.new(STDIN.fd)) == 0
         raise IO::Error.from_winerror("SetStdHandle")
       end
       LibC.CloseHandle(LibC::HANDLE.new(old_in))
-      LibC.CloseHandle(LibC::HANDLE.new(old_out))
-      {input, output.tap { |io| io.sync = true }}
     {% else %}
       input = duplicate(0)
-      output = duplicate(1)
       File.open(File::NULL, "r") do |file|
         raise IO::Error.from_errno("dup2 stdin") if LibC.dup2(file.fd, 0) < 0
       end
-      raise IO::Error.from_errno("dup2 stdout") if LibC.dup2(2, 1) < 0
-      {input, output.tap { |io| io.sync = true }}
     {% end %}
+    {input, isolate_stdout}
   end
 end
 

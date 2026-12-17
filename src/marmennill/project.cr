@@ -101,8 +101,8 @@ class Marmennill::Project
     @snapshot.same?(snapshot) && snapshot.generation.epoch == @epoch
   end
 
-  def editor_snapshot?(snapshot : Lightweight::ProjectSnapshot, external : Hash(String, String)? = nil, &) : Bool
-    return false if snapshot.changed_inputs(external)
+  def editor_snapshot?(snapshot : Lightweight::ProjectSnapshot, external : Hash(String, String)? = nil, *, overlays : Hash(String, String)? = nil, &) : Bool
+    return false if snapshot.changed_inputs(external, overlays: overlays)
     return false unless yield
     config = configuration
     return false unless config.entry_point && config == read_configuration && snapshot.inputs_match?(config.lib_path)

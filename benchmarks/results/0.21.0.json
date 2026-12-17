@@ -1,0 +1,1225 @@
+{
+  "python": "3.14.4",
+  "system": "Linux",
+  "sha256": {
+    "marmennill": "f392f5ea1488e04fc4e60c5b28b77c262f7d6f178d7dd8ac951687f139b4dfec",
+    "crystalline": "1b5c7b9e821c095c9b708bbcd7acffcf6c30b1c3677622201c6c99e5ce84e223",
+    "crystalino": "0127a5b2fa0f6aaddb368adb7941ae3fcb8930ae2cd5bab58dfdcf3d3dc0b371",
+    "lattice": "a58054b710ef3e0f6a8020eb9629db638601f6d502dc6780a9e39a818cecad2c",
+    "liger": "d0904cbfef36bb47abaf97145446d464ce1be3a06a4ecdd1133feb2cff7c4c78",
+    "cr-analyzer": "ecbd02f51ad30f8295ea4b1b2cb5303a254b5d5aa80f774bfe2333ec4411e3fb",
+    "larimar": "9a076c47e923430257e89fd453132493e919d616ebff8f8f3453499d7ae7f757",
+    "ameba-ls": "016060e7e46b2c5425576f75dafdaf3d517128f09c9c521609be1239fbc078cb"
+  },
+  "projects": {
+    "lavinmq": [
+      {
+        "project": "lavinmq",
+        "server": "marmennill",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {
+          "definition": {
+            "hits": 10,
+            "total": 10
+          },
+          "typeDefinition": {
+            "hits": 8,
+            "total": 8
+          },
+          "hover": {
+            "hits": 10,
+            "total": 10
+          },
+          "references": {
+            "hits": 5,
+            "total": 5
+          },
+          "rename": {
+            "hits": 4,
+            "total": 4
+          },
+          "completion": {
+            "hits": 7,
+            "total": 7
+          },
+          "inlayHint": {
+            "hits": 3,
+            "total": 4
+          },
+          "dirty": {
+            "hits": 8,
+            "total": 8
+          }
+        },
+        "misses": [46],
+        "samples": {
+          "steady": [16.365, 17.253, 81.208, 16.862, 16.823, 16.777, 18.424, 31.706, 16.389, 15.6, 15.719, 15.323, 30.433, 15.843, 15.918, 15.621, 15.621, 15.621, 30.068, 15.896, 17.382, 16.105, 15.663, 30.208, 16.014, 15.541, 15.226, 14.945, 33.695, 2.359, 19.066, 0.641, 18.794, 0.686, 15.763, 0.547, 19.335, 21.813, 32.2, 22.011, 18.865, 18.543, 19.904, 43.592, 16.415, 17.04, 15.204, 15.383],
+          "compiling": [3.658, 10.134, 2.821, 6.914, 4.224, 4.109, 3.931, 4.242, 4.393, 0.652, 3.156, 5.634],
+          "dirty": [48.062, 32.197, 34.328, 105.91, 27.531, 47.577, 38.938, 23.845]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "inlayHint",
+          "references",
+          "rename",
+          "typeDefinition"
+        ],
+        "first_phase": "initial",
+        "first_ms": 357.75,
+        "analysis_s": 13.366,
+        "parent_mb": 370.4,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": 1407.2,
+        "latency_ms": {
+          "steady": {
+            "p50": 16.39,
+            "p95": 33.7,
+            "n": 48
+          },
+          "compiling": {
+            "p50": 4.11,
+            "p95": 10.13,
+            "n": 12
+          },
+          "dirty": {
+            "p50": 34.33,
+            "p95": 105.91,
+            "n": 8
+          }
+        },
+        "label": "marmennill"
+      },
+      {
+        "project": "lavinmq",
+        "server": "marmennill",
+        "warm": true,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {
+          "definition": {
+            "hits": 10,
+            "total": 10
+          },
+          "typeDefinition": {
+            "hits": 8,
+            "total": 8
+          },
+          "hover": {
+            "hits": 10,
+            "total": 10
+          },
+          "references": {
+            "hits": 5,
+            "total": 5
+          },
+          "rename": {
+            "hits": 4,
+            "total": 4
+          },
+          "completion": {
+            "hits": 7,
+            "total": 7
+          },
+          "inlayHint": {
+            "hits": 3,
+            "total": 4
+          },
+          "dirty": {
+            "hits": 8,
+            "total": 8
+          }
+        },
+        "misses": [46],
+        "samples": {
+          "steady": [18.483, 17.797, 36.076, 18.213, 17.378, 17.031, 17.01, 30.875, 15.834, 14.991, 15.202, 15.475, 30.425, 16.661, 16.125, 15.703, 15.436, 15.735, 30.073, 16.64, 15.732, 15.459, 15.868, 30.667, 16.027, 15.333, 15.621, 15.028, 33.955, 2.194, 19.303, 0.774, 19.048, 0.809, 15.597, 0.44, 18.78, 19.806, 31.82, 22.234, 18.02, 18.273, 18.451, 39.597, 15.64, 16.859, 15.809, 15.355],
+          "compiling": [23.03, 34.59, 20.855, 17.626, 17.559, 17.679, 17.73, 25.77, 18.255, 16.743, 16.442, 18.635],
+          "dirty": [46.923, 32.819, 34.044, 303.669, 28.658, 50.192, 38.593, 24.613]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "inlayHint",
+          "references",
+          "rename",
+          "typeDefinition"
+        ],
+        "first_phase": "initial",
+        "first_ms": 223.82,
+        "reopen_ms": 163.57,
+        "restore": "warm_stale",
+        "analysis_s": 9.648,
+        "parent_mb": 464.4,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": 1411.1,
+        "latency_ms": {
+          "steady": {
+            "p50": 16.64,
+            "p95": 33.95,
+            "n": 48
+          },
+          "compiling": {
+            "p50": 17.73,
+            "p95": 34.59,
+            "n": 12
+          },
+          "dirty": {
+            "p50": 34.04,
+            "p95": 303.67,
+            "n": 8
+          }
+        },
+        "cli_ms": 258.82,
+        "label": "marmennill (reopen)"
+      },
+      {
+        "project": "lavinmq",
+        "server": "crystalline",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {
+          "definition": {
+            "hits": 10,
+            "total": 10
+          },
+          "hover": {
+            "hits": 7,
+            "total": 10
+          },
+          "completion": {
+            "hits": 7,
+            "total": 7
+          },
+          "dirty": {
+            "hits": 3,
+            "total": 8
+          }
+        },
+        "misses": [20, 21, 28, 50, 51, 54, 55, 56],
+        "samples": {
+          "steady": [17.351, 11.108, 6.186, 305.442, 115.135, 510.596, 960.126, 75.717, 84.727, 23.076, 4.004, 12.807, 18.474, 24.784, 30.897, 105.727, 37.052, 7.211, 36.253, 8.098, 9.083, 8.673, 914.178, 42.641, 77.737, 16.136, 17.281],
+          "compiling": [33.934, 45.877, 5.11, 221.646, 68.943, 215.776, 43.659, 158.581, 66.066, 36.395],
+          "dirty": [98.574, 141.467, 1010.405, 186.839, 53.719, 28.227, 385.994, 46.236]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover"
+        ],
+        "first_phase": "initial",
+        "first_ms": 114.16,
+        "analysis_s": 7.684,
+        "parent_mb": 2252.4,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 24.78,
+            "p95": 914.18,
+            "n": 27
+          },
+          "compiling": {
+            "p50": 45.88,
+            "p95": 221.65,
+            "n": 10
+          },
+          "dirty": {
+            "p50": 98.57,
+            "p95": 1010.4,
+            "n": 8
+          }
+        },
+        "label": "crystalline"
+      },
+      {
+        "project": "lavinmq",
+        "server": "crystalino",
+        "warm": false,
+        "crashes": 1,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {},
+        "misses": [],
+        "samples": {
+          "steady": [],
+          "compiling": [36.047, 16.407, 9.492, 190.639, 121.919, 196.435, 39.284],
+          "dirty": []
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "rename"
+        ],
+        "first_phase": "initial",
+        "first_ms": 114.43,
+        "failure": "Server closed stdout",
+        "exit_code": -11,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "compiling": {
+            "p50": 39.28,
+            "p95": 196.44,
+            "n": 7
+          },
+          "dirty": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          }
+        },
+        "label": "crystalino"
+      },
+      {
+        "project": "lavinmq",
+        "server": "lattice",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {
+          "definition": {
+            "hits": 7,
+            "total": 10
+          },
+          "typeDefinition": {
+            "hits": 0,
+            "total": 8
+          },
+          "hover": {
+            "hits": 0,
+            "total": 10
+          },
+          "references": {
+            "hits": 3,
+            "total": 5
+          },
+          "rename": {
+            "hits": 2,
+            "total": 4
+          },
+          "completion": {
+            "hits": 4,
+            "total": 7
+          },
+          "inlayHint": {
+            "hits": 1,
+            "total": 4
+          },
+          "dirty": {
+            "hits": 0,
+            "total": 8
+          }
+        },
+        "misses": [1, 2, 7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 38, 43, 44, 45, 46, 47, 49, 50, 51, 52, 53, 54, 55, 56],
+        "samples": {
+          "steady": [0.497, 0.242, 0.346, 0.407, 0.354, 0.313, 0.391, 0.344, 2.049, 0.454, 0.44, 0.486, 0.54, 5138.95, 172.305, 4674.313, 4681.462, 0.699, 0.676, 233.41, 3.399, 3.772, 4.66, 42.308, 9.428, 1.722, 4.239, 8.609, 0.46, 0.315, 0.294, 0.296, 0.291, 0.362, 0.296, 0.352, 0.297, 341.858, 20.704, 345.626, 330.946, 368.802, 611.301, 624.547, 0.315, 0.892, 0.847, 0.284],
+          "compiling": [],
+          "dirty": [181.048, 352.677, 360.703, 327.872, 324.211, 325.679, 368.05, 330.351]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "inlayHint",
+          "references",
+          "rename",
+          "typeDefinition"
+        ],
+        "first_phase": "steady",
+        "first_ms": 4017.86,
+        "parent_mb": 46.3,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 0.68,
+            "p95": 4674.31,
+            "n": 48
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": 327.87,
+            "p95": 368.05,
+            "n": 8
+          }
+        },
+        "label": "lattice"
+      },
+      {
+        "project": "lavinmq",
+        "server": "liger",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 5,
+        "accuracy": {
+          "definition": {
+            "hits": 7,
+            "total": 10
+          },
+          "hover": {
+            "hits": 0,
+            "total": 10
+          },
+          "references": {
+            "hits": 0,
+            "total": 5
+          },
+          "rename": {
+            "hits": 2,
+            "total": 4
+          },
+          "completion": {
+            "hits": 0,
+            "total": 7
+          },
+          "dirty": {
+            "hits": 0,
+            "total": 8
+          }
+        },
+        "misses": [1, 2, 7, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 35, 37, 38, 39, 40, 41, 42, 43, 44, 49, 50, 51, 52, 53, 54, 55, 56],
+        "samples": {
+          "steady": [0.475, 0.239, 0.396, 0.477, 0.374, 0.356, 0.435, 0.417, 0.527, 0.52, 0.689, 66.818, 4.019, 3.39, 5.496, 55.374, 11.349, 1.916, 4.55, 5.013, 0.169, 0.163, 0.152, 0.128, 456.432, 0.468, 478.613, 371.526, 551.23, 750.287, 660.956],
+          "compiling": [],
+          "dirty": [187.886, 387.195, 368.487, 349.094, 411.953, 341.573, 380.636, 332.64]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "references",
+          "rename"
+        ],
+        "first_phase": "steady",
+        "first_ms": 3911.32,
+        "parent_mb": 49.3,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 0.69,
+            "p95": 660.96,
+            "n": 31
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": 349.09,
+            "p95": 411.95,
+            "n": 8
+          }
+        },
+        "label": "liger"
+      },
+      {
+        "project": "lavinmq",
+        "server": "cr-analyzer",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 1,
+        "errors": 0,
+        "accuracy": {
+          "definition": {
+            "hits": 8,
+            "total": 10
+          },
+          "typeDefinition": {
+            "hits": 5,
+            "total": 8
+          },
+          "hover": {
+            "hits": 0,
+            "total": 10
+          },
+          "references": {
+            "hits": 5,
+            "total": 5
+          },
+          "rename": {
+            "hits": 4,
+            "total": 4
+          },
+          "completion": {
+            "hits": 5,
+            "total": 7
+          },
+          "dirty": {
+            "hits": 0,
+            "total": 8
+          }
+        },
+        "misses": [2, 9, 11, 13, 14, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 38, 42, 49, 50, 51, 52, 53, 54, 55, 56],
+        "samples": {
+          "steady": [0.357, 0.165, 0.198, 0.775, 0.585, 0.501, 0.278, 0.969, 0.861, 0.536, 0.126, 0.592, 0.725, 0.67, 0.654, 0.613, 0.652, 0.581, 0.168, 0.145, 0.143, 0.158, 0.143, 0.146, 0.145, 0.136, 0.131, 0.163, 0.149, 0.152, 0.182, 0.159, 0.161, 0.185, 0.139, 0.139, 0.153, 0.201, 0.343, 1.581, 1.099, 1.441, 2.501, 3.574],
+          "compiling": [],
+          "dirty": [146.795, 395.673, 349.443, 307.431, 189.506, 137.431, 299.352, 230.666]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "references",
+          "rename",
+          "typeDefinition"
+        ],
+        "first_phase": "initial",
+        "first_ms": 16730.07,
+        "parent_mb": 756.8,
+        "shutdown_timeout": true,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 0.2,
+            "p95": 1.58,
+            "n": 44
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": 230.67,
+            "p95": 395.67,
+            "n": 8
+          }
+        },
+        "label": "cr-analyzer"
+      },
+      {
+        "project": "lavinmq",
+        "server": "larimar",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 7,
+        "accuracy": {
+          "completion": {
+            "hits": 0,
+            "total": 7
+          },
+          "inlayHint": {
+            "hits": 0,
+            "total": 4
+          }
+        },
+        "misses": [38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48],
+        "samples": {
+          "steady": [0.311, 1.026, 0.29, 0.258],
+          "compiling": [],
+          "dirty": []
+        },
+        "providers": [
+          "completion",
+          "inlayHint"
+        ],
+        "parent_mb": 73.9,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 0.29,
+            "p95": 1.03,
+            "n": 4
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          }
+        },
+        "label": "larimar"
+      },
+      {
+        "project": "lavinmq",
+        "server": "ameba-ls",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {},
+        "misses": [],
+        "samples": {
+          "steady": [],
+          "compiling": [],
+          "dirty": []
+        },
+        "providers": [],
+        "parent_mb": 15.5,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          }
+        },
+        "label": "ameba-ls"
+      }
+    ],
+    "crystal-db": [
+      {
+        "project": "crystal-db",
+        "server": "marmennill",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {
+          "definition": {
+            "hits": 10,
+            "total": 10
+          },
+          "typeDefinition": {
+            "hits": 5,
+            "total": 7
+          },
+          "hover": {
+            "hits": 10,
+            "total": 10
+          },
+          "references": {
+            "hits": 5,
+            "total": 5
+          },
+          "rename": {
+            "hits": 4,
+            "total": 4
+          },
+          "completion": {
+            "hits": 7,
+            "total": 7
+          },
+          "inlayHint": {
+            "hits": 4,
+            "total": 4
+          },
+          "dirty": {
+            "hits": 8,
+            "total": 8
+          }
+        },
+        "misses": [14, 15],
+        "samples": {
+          "steady": [15.676, 9.411, 8.747, 8.871, 9.371, 8.698, 8.984, 8.726, 19.846, 8.133, 9.212, 8.767, 9.278, 9.124, 9.477, 9.7, 9.053, 9.977, 9.695, 18.42, 9.969, 9.223, 8.446, 8.211, 7.828, 9.982, 8.562, 8.905, 0.945, 8.491, 0.452, 8.81, 0.591, 15.875, 0.43, 8.826, 10.004, 23.822, 9.493, 9.049, 8.493, 8.717, 8.474, 8.157, 7.559, 15.4, 8.181],
+          "compiling": [12.123, 1.738, 1.067, 1.375, 2.241, 1.028, 1.695, 1.256, 1.154, 0.477, 2.104, 0.778],
+          "dirty": [11.733, 13.11, 12.379, 9.702, 34.565, 13.334, 12.873, 12.054]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "inlayHint",
+          "references",
+          "rename",
+          "typeDefinition"
+        ],
+        "first_phase": "initial",
+        "first_ms": 266.53,
+        "analysis_s": 4.347,
+        "parent_mb": 221.6,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": 369.3,
+        "latency_ms": {
+          "steady": {
+            "p50": 8.9,
+            "p95": 18.42,
+            "n": 47
+          },
+          "compiling": {
+            "p50": 1.26,
+            "p95": 12.12,
+            "n": 12
+          },
+          "dirty": {
+            "p50": 12.38,
+            "p95": 34.56,
+            "n": 8
+          }
+        },
+        "label": "marmennill"
+      },
+      {
+        "project": "crystal-db",
+        "server": "marmennill",
+        "warm": true,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {
+          "definition": {
+            "hits": 10,
+            "total": 10
+          },
+          "typeDefinition": {
+            "hits": 5,
+            "total": 7
+          },
+          "hover": {
+            "hits": 10,
+            "total": 10
+          },
+          "references": {
+            "hits": 5,
+            "total": 5
+          },
+          "rename": {
+            "hits": 4,
+            "total": 4
+          },
+          "completion": {
+            "hits": 7,
+            "total": 7
+          },
+          "inlayHint": {
+            "hits": 4,
+            "total": 4
+          },
+          "dirty": {
+            "hits": 8,
+            "total": 8
+          }
+        },
+        "misses": [14, 15],
+        "samples": {
+          "steady": [11.001, 12.473, 11.231, 11.998, 31.985, 15.754, 12.088, 9.669, 8.697, 8.059, 9.51, 8.204, 8.729, 8.224, 8.304, 14.874, 8.337, 8.971, 8.815, 8.617, 9.676, 8.484, 7.964, 7.792, 7.995, 9.56, 13.828, 8.904, 0.782, 8.474, 0.394, 7.866, 0.579, 7.826, 0.389, 7.688, 10.002, 20.204, 9.202, 8.96, 8.173, 14.581, 8.373, 8.198, 7.697, 7.739, 7.761],
+          "compiling": [],
+          "dirty": [11.472, 13.326, 11.997, 9.239, 34.265, 19.425, 12.32, 12.3]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "inlayHint",
+          "references",
+          "rename",
+          "typeDefinition"
+        ],
+        "first_phase": "initial",
+        "first_ms": 112.35,
+        "reopen_ms": 89.27,
+        "restore": "ready",
+        "parent_mb": 173.0,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 8.62,
+            "p95": 15.75,
+            "n": 47
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": 12.3,
+            "p95": 34.27,
+            "n": 8
+          }
+        },
+        "cli_ms": 116.43,
+        "label": "marmennill (reopen)"
+      },
+      {
+        "project": "crystal-db",
+        "server": "crystalline",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {
+          "definition": {
+            "hits": 7,
+            "total": 10
+          },
+          "hover": {
+            "hits": 5,
+            "total": 10
+          },
+          "completion": {
+            "hits": 5,
+            "total": 7
+          },
+          "dirty": {
+            "hits": 7,
+            "total": 8
+          }
+        },
+        "misses": [4, 5, 8, 21, 22, 23, 25, 26, 38, 43, 50],
+        "samples": {
+          "steady": [0.842, 0.633, 0.851, 3.265, 1.736, 8.429, 7.785, 4.137, 4.611, 2.549, 0.556, 0.487, 0.657, 0.781, 0.689, 8.397, 1.438, 1.293, 27.42, 11.969, 1.086, 4.061, 5.611, 3.639, 2.335, 2.143, 0.794],
+          "compiling": [],
+          "dirty": [5.903, 4.971, 31.315, 1.133, 11.601, 12.581, 4.887, 7.703]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover"
+        ],
+        "first_phase": "initial",
+        "first_ms": 35.29,
+        "parent_mb": 320.0,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 2.14,
+            "p95": 11.97,
+            "n": 27
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": 5.9,
+            "p95": 31.32,
+            "n": 8
+          }
+        },
+        "label": "crystalline"
+      },
+      {
+        "project": "crystal-db",
+        "server": "crystalino",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {
+          "definition": {
+            "hits": 8,
+            "total": 10
+          },
+          "hover": {
+            "hits": 6,
+            "total": 10
+          },
+          "rename": {
+            "hits": 4,
+            "total": 4
+          },
+          "completion": {
+            "hits": 6,
+            "total": 7
+          },
+          "dirty": {
+            "hits": 8,
+            "total": 8
+          }
+        },
+        "misses": [4, 5, 21, 22, 25, 26, 43],
+        "samples": {
+          "steady": [0.723, 0.585, 0.592, 3.056, 1.656, 12.708, 6.317, 20.179, 4.512, 2.225, 0.762, 0.561, 0.761, 0.772, 0.783, 4.201, 0.882, 0.723, 10.912, 26.062, 0.87, 0.678, 0.445, 0.237, 0.886, 5.832, 5.254, 3.212, 2.198, 2.177, 0.878],
+          "compiling": [],
+          "dirty": [5.218, 5.115, 26.469, 1.11, 11.543, 12.289, 4.665, 22.257]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "rename"
+        ],
+        "first_phase": "initial",
+        "first_ms": 38.95,
+        "parent_mb": 293.3,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 0.89,
+            "p95": 20.18,
+            "n": 31
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": 5.22,
+            "p95": 26.47,
+            "n": 8
+          }
+        },
+        "label": "crystalino"
+      },
+      {
+        "project": "crystal-db",
+        "server": "lattice",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {
+          "definition": {
+            "hits": 5,
+            "total": 10
+          },
+          "typeDefinition": {
+            "hits": 0,
+            "total": 7
+          },
+          "hover": {
+            "hits": 0,
+            "total": 10
+          },
+          "references": {
+            "hits": 1,
+            "total": 5
+          },
+          "rename": {
+            "hits": 0,
+            "total": 4
+          },
+          "completion": {
+            "hits": 0,
+            "total": 7
+          },
+          "inlayHint": {
+            "hits": 0,
+            "total": 4
+          },
+          "dirty": {
+            "hits": 0,
+            "total": 8
+          }
+        },
+        "misses": [1, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55],
+        "samples": {
+          "steady": [0.387, 0.377, 0.24, 0.278, 0.264, 0.225, 0.16, 0.236, 0.232, 0.374, 0.307, 0.284, 0.335, 8.441, 8.011, 3.235, 7.409, 10.161, 51.147, 17.532, 13.757, 17.618, 8.837, 1.665, 1.593, 0.116, 6.083, 0.438, 0.424, 0.372, 0.308, 0.599, 2.895, 0.266, 0.228, 0.246, 325.779, 321.322, 329.294, 329.033, 610.82, 604.53, 571.818, 0.422, 0.346, 0.32, 0.303],
+          "compiling": [],
+          "dirty": [25.761, 37.27, 33.785, 24.008, 27.308, 29.741, 40.46, 31.306]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "inlayHint",
+          "references",
+          "rename",
+          "typeDefinition"
+        ],
+        "first_phase": "steady",
+        "first_ms": 3263.84,
+        "parent_mb": 25.0,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 0.42,
+            "p95": 571.82,
+            "n": 47
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": 29.74,
+            "p95": 40.46,
+            "n": 8
+          }
+        },
+        "label": "lattice"
+      },
+      {
+        "project": "crystal-db",
+        "server": "liger",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 5,
+        "accuracy": {
+          "definition": {
+            "hits": 5,
+            "total": 10
+          },
+          "hover": {
+            "hits": 0,
+            "total": 10
+          },
+          "references": {
+            "hits": 0,
+            "total": 5
+          },
+          "rename": {
+            "hits": 1,
+            "total": 4
+          },
+          "completion": {
+            "hits": 0,
+            "total": 7
+          },
+          "dirty": {
+            "hits": 0,
+            "total": 8
+          }
+        },
+        "misses": [1, 6, 7, 8, 10, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 36, 37, 38, 39, 40, 41, 42, 43, 48, 49, 50, 51, 52, 53, 54, 55],
+        "samples": {
+          "steady": [0.492, 0.494, 0.343, 0.316, 0.313, 0.194, 0.203, 0.263, 0.253, 0.402, 14.418, 48.494, 17.089, 13.646, 17.073, 9.027, 1.916, 1.452, 0.134, 5.791, 0.295, 0.155, 0.209, 0.126, 375.652, 371.774, 332.677, 331.675, 601.853, 597.969, 558.96],
+          "compiling": [],
+          "dirty": [22.766, 34.966, 30.599, 22.761, 27.018, 27.562, 36.844, 30.859]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "references",
+          "rename"
+        ],
+        "first_phase": "steady",
+        "first_ms": 3235.05,
+        "parent_mb": 18.4,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 1.45,
+            "p95": 597.97,
+            "n": 31
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": 27.56,
+            "p95": 36.84,
+            "n": 8
+          }
+        },
+        "label": "liger"
+      },
+      {
+        "project": "crystal-db",
+        "server": "cr-analyzer",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 1,
+        "errors": 0,
+        "accuracy": {
+          "definition": {
+            "hits": 7,
+            "total": 10
+          },
+          "typeDefinition": {
+            "hits": 3,
+            "total": 7
+          },
+          "hover": {
+            "hits": 0,
+            "total": 10
+          },
+          "references": {
+            "hits": 5,
+            "total": 5
+          },
+          "rename": {
+            "hits": 4,
+            "total": 4
+          },
+          "completion": {
+            "hits": 4,
+            "total": 7
+          },
+          "dirty": {
+            "hits": 0,
+            "total": 8
+          }
+        },
+        "misses": [1, 4, 8, 11, 13, 14, 15, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 37, 38, 43, 48, 49, 50, 51, 52, 53, 54, 55],
+        "samples": {
+          "steady": [0.426, 0.319, 0.446, 0.256, 0.201, 1.314, 1.094, 1.233, 0.386, 0.327, 0.232, 0.227, 1.124, 1.07, 0.995, 0.469, 1.113, 0.132, 0.136, 0.139, 0.17, 0.158, 0.128, 0.128, 0.127, 0.161, 0.137, 0.136, 0.137, 0.137, 0.171, 0.153, 0.132, 0.14, 0.14, 0.147, 0.421, 2.131, 2.725, 0.877, 0.724, 0.536, 0.298],
+          "compiling": [],
+          "dirty": [26.868, 74.214, 50.882, 116.248, 122.391, 128.314, 89.595, 51.861]
+        },
+        "providers": [
+          "completion",
+          "definition",
+          "hover",
+          "references",
+          "rename",
+          "typeDefinition"
+        ],
+        "first_phase": "steady",
+        "first_ms": 6965.52,
+        "parent_mb": 417.9,
+        "shutdown_timeout": true,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 0.23,
+            "p95": 1.31,
+            "n": 43
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": 74.21,
+            "p95": 128.31,
+            "n": 8
+          }
+        },
+        "label": "cr-analyzer"
+      },
+      {
+        "project": "crystal-db",
+        "server": "larimar",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 7,
+        "accuracy": {
+          "completion": {
+            "hits": 0,
+            "total": 7
+          },
+          "inlayHint": {
+            "hits": 0,
+            "total": 4
+          }
+        },
+        "misses": [37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47],
+        "samples": {
+          "steady": [0.545, 0.183, 0.158, 0.36],
+          "compiling": [],
+          "dirty": []
+        },
+        "providers": [
+          "completion",
+          "inlayHint"
+        ],
+        "parent_mb": 72.1,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": 0.18,
+            "p95": 0.55,
+            "n": 4
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          }
+        },
+        "label": "larimar"
+      },
+      {
+        "project": "crystal-db",
+        "server": "ameba-ls",
+        "warm": false,
+        "crashes": 0,
+        "timeouts": 0,
+        "errors": 0,
+        "accuracy": {},
+        "misses": [],
+        "samples": {
+          "steady": [],
+          "compiling": [],
+          "dirty": []
+        },
+        "providers": [],
+        "parent_mb": 14.2,
+        "exit_code": 0,
+        "orphans": 0,
+        "worker_mb": null,
+        "latency_ms": {
+          "steady": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "compiling": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "dirty": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          }
+        },
+        "label": "ameba-ls"
+      }
+    ]
+  },
+  "context_ms": {
+    "lavinmq": 4916.08,
+    "crystal-db": 931.95
+  }
+}

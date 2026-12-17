@@ -81,7 +81,7 @@ module Marmennill::Lightweight
 
     # Reuse the read buffer and OpenSSL context across the closure. Allocating
     # a new copy of every source for every cursor is expensive.
-    def changed_inputs(external : Hash(String, String)?, *, macro_only = false) : Bool
+    def changed_inputs(external : Hash(String, String)?, *, macro_only = false, overlays : Hash(String, String)? = nil) : Bool
       scratch = Bytes.new(16 * 1024)
       hex = Bytes.new(64)
       sha = Digest::SHA256.new
@@ -98,6 +98,8 @@ module Marmennill::Lightweight
           end
           sha.hexfinal(hex)
           next if hex == digest.to_slice
+          # Never exempt an unreadable input or a non-source macro dependency.
+          next if overlays && includes?(file) && file.ends_with?(".cr") && (live = overlays[file]?) && hex == live.to_slice
           external[file] = File.read(file) if external && includes?(file)
         rescue IO::Error
           external[file] = "" if external && includes?(file)

@@ -180,7 +180,7 @@ module Marmennill::Lightweight
 
       case type_info.kind
       when TypeKind::Alias
-        # REQ-TDEF-01 row 1: written alias name -> lexical alias declaration
+        # Resolve a written alias name to its lexical declaration.
         locs = declarations_for_exact_type(resolved, type_info, query)
         {locs, locs ? "resolved alias declaration" : "missing alias locations"}
       when TypeKind::Constant

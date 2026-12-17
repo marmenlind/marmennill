@@ -76,6 +76,10 @@ module Marmennill::Lightweight
       TypeUtils.expand_type_names(@strings[@types[id - 1].spelling])
     end
 
+    def variant_types(variant : Variant)
+      type_names(variant.type_id)
+    end
+
     private def locations(spans)
       spans.uniq.map do |span|
         LSP::Location.new(uri: Utils.path_to_uri(@strings[span.file_id]), range: span.range)

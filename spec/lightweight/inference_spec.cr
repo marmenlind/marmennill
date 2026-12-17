@@ -839,7 +839,7 @@ describe Marmennill::Lightweight::Inference do
 
   it "preserves deferred calls inside when branches alongside later reassignments" do
     source = <<-CRYSTAL
-      class Linden
+      class Maple
         def measure
           1
         end
@@ -856,7 +856,7 @@ describe Marmennill::Lightweight::Inference do
       end
 
       def trigger
-        item = Linden.new
+        item = Maple.new
         case
         when true
           inspect_tree(payload: item)
@@ -866,7 +866,7 @@ describe Marmennill::Lightweight::Inference do
       end
     CRYSTAL
 
-    expect_seeded_receiver(source, "payload", "measure", ["Linden", "Rowan"])
+    expect_seeded_receiver(source, "payload", "measure", ["Maple", "Rowan"])
   end
 
   it "preserves calls across sibling branches without leaking branch-local assignments" do

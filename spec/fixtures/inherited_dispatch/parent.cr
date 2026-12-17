@@ -25,7 +25,7 @@ module Catalog
   end
 end
 
-class Catalog::Gate
+class Catalog::Lock
   def around(&)
     begin
       yield
@@ -39,7 +39,7 @@ class Catalog::Gate
 end
 
 class Catalog::Processor
-  @gate = Catalog::Gate.new
+  @lock = Catalog::Lock.new
 end
 
 module FirstLabels

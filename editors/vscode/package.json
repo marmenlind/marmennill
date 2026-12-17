@@ -1,0 +1,152 @@
+{
+  "name": "marmennill",
+  "displayName": "Marmennill (Crystal Language Server)",
+  "version": "0.21.0",
+  "publisher": "marmenlind",
+  "description": "Crystal diagnostics, completion, navigation and refactoring with Marmennill.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/marmenlind/marmennill.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onLanguage:crystal"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "crystal",
+        "aliases": [
+          "Crystal",
+          "crystal"
+        ],
+        "extensions": [
+          ".cr"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "marmennill.restartServer",
+        "title": "Marmennill: Restart Language Server"
+      },
+      {
+        "command": "marmennill.openLogs",
+        "title": "Marmennill: Show Server Logs"
+      },
+      {
+        "command": "marmennill.runDoctor",
+        "title": "Marmennill: Run Environment Doctor"
+      },
+      {
+        "command": "marmennill.showMenu",
+        "title": "Marmennill: Show Menu"
+      }
+    ],
+    "configuration": {
+      "title": "Marmennill",
+      "properties": {
+        "marmennill.server.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Server executable. Leave empty to search PATH first."
+        },
+        "marmennill.server.autoDownload": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Download the matching GitHub release when Marmennill is missing from PATH."
+        },
+        "marmennill.devbox.mode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "default": "auto",
+          "description": "Auto uses Devbox when devbox.json and devbox are present and Crystal is missing from PATH.",
+          "scope": "resource"
+        },
+        "marmennill.logLevel": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ],
+          "default": "info",
+          "description": "Server verbosity. Debug logs can contain source code.",
+          "scope": "resource"
+        },
+        "marmennill.logFile": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path for server logs. Leave empty to log to the Marmennill output channel.",
+          "scope": "resource"
+        },
+        "marmennill.flags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Crystal compile flags without -D. An explicit list replaces project flags.",
+          "scope": "resource"
+        },
+        "marmennill.main": {
+          "type": "string",
+          "default": "",
+          "description": "Override the project's Crystal entrypoint.",
+          "scope": "resource"
+        },
+        "marmennill.target": {
+          "type": "string",
+          "default": "",
+          "description": "Select a target from shard.yml.",
+          "scope": "resource"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && esbuild src/extension.ts --bundle --platform=node --target=node20 --external:vscode --minify --outfile=dist/extension.js",
+    "test": "tsc && node --test .test/test/*.test.js",
+    "package": "npm run build && vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "@types/vscode": "1.91.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "^11.0.9"
+    }
+  }
+}

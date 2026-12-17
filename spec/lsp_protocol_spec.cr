@@ -2,7 +2,7 @@ require "spec"
 require "../src/marmennill/requires"
 require "../src/marmennill/main"
 
-describe "Gate 4 LSP Protocol Extensions & Cancellation" do
+describe "LSP protocol extensions and cancellation" do
   it "advertises typeDefinitionProvider and referencesProvider in SERVER_CAPABILITIES" do
     json = JSON.parse(Marmennill::SERVER_CAPABILITIES.to_json)
     json["typeDefinitionProvider"].as_bool.should be_true

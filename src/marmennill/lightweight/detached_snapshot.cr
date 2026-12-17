@@ -230,7 +230,7 @@ module Marmennill::Lightweight
 
   # Pointer-free snapshot bridging compiler/index snapshots, per-file lexical
   # edits, and generation-scoped resolved cross-file edges. Supports deterministic
-  # binary serialization so Gate 4/5 and out-of-process workers share one contract.
+  # binary serialization so the server and out-of-process workers share one contract.
   class DetachedSnapshot
     MAGIC = "MSNP\x02".to_slice
 

@@ -7,7 +7,7 @@ class Marmennill::Workspace
     @opened_documents.values.map { |doc| Lightweight::BufferStamp.capture(doc) }.sort_by! { |s| {s.path, s.open_token} }
   end
 
-  private def with_read_view(uri, operation, &)
+  private def with_read_view(uri, operation, provenance = nil, &)
     started = Time.instant
     document, stamps = @documents_mutex.synchronize do
       doc = @opened_documents[uri.to_s]? || return
@@ -16,6 +16,7 @@ class Marmennill::Workspace
     project = document.project? || project_for_file(uri, require_dependency: false)
     snapshot = project.try(&.snapshot)
     view = Lightweight::ReadView.new(operation, snapshot.try(&.id), project.try(&.epoch), stamps)
+    view.provenance = provenance
     view.veto(:ambiguous_path) if stamps.uniq(&.path).size != stamps.size
     state = request_state(document, project, snapshot, view: view)
     prepared = Time.instant
@@ -27,6 +28,10 @@ class Marmennill::Workspace
     unless valid
       view.veto(:expired)
       raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Read view expired")
+    end
+    if provenance
+      provenance.source = view.dirty? ? :dirty_snapshot_reused : :compiled_snapshot if view.hits > 0 && !provenance.seeded?
+      provenance.stale = view.vetoes.any? { |reason| reason.in?(:disk, :epoch, :inputs, :macro_input, :require_closure) }
     end
     result
   ensure
@@ -89,7 +94,11 @@ class Marmennill::Workspace
   # either sites or shared queries. A closed provider may change without a
   # notification (even with identical size and mtime).
   private record RequestState, project : Project?, snapshot : Lightweight::ProjectSnapshot?,
-    compiled : Bool, external : Hash(String, String), seed : Lightweight::CompilerBodySeed::Alignment? do
+    compiled : Bool, external : Hash(String, String), view : Lightweight::ReadView? do
+    def seed
+      view.try(&.seed_alignment)
+    end
+
     def sites
       snapshot.try(&.compiled_sites) if compiled
     end
@@ -101,7 +110,15 @@ class Marmennill::Workspace
     compiled = false
     macro_change = false
     if project && snap && snap.generation.mode.full_semantic?
-      valid = project.editor_snapshot?(snap, external) { true }
+      # Only read views certify dirty buffers. Other callers still need the
+      # full disk closure to match, even for an open file.
+      if view
+        overlays = @documents_mutex.synchronize do
+          @opened_documents.values.select(&.unsaved?).to_h { |doc| {doc.path, doc.content_sha256} }
+        end
+        project.compile_fingerprint.try(&.macro_read_files.each { |file| overlays.delete(file) })
+      end
+      valid = project.editor_snapshot?(snap, external, overlays: overlays) { true }
       if !valid
         view.try(&.veto(!external.empty? ? :disk : (snap.generation.epoch != project.epoch ? :epoch : :inputs)))
       elsif project.library_mode?
@@ -141,9 +158,24 @@ class Marmennill::Workspace
     end
     # Even fallback queries must not reuse a macro-generated signature or
     # summary after its inputs change.
+    if project && (inputs = project.compile_fingerprint)
+      macro_change ||= external.any? { |path, _| inputs.macro_read_files.includes?(path) }
+    end
     if macro_change || (!valid && project && snap && (!project.macro_inputs_match?(snap) || snap.changed_inputs(nil, macro_only: true)))
       snap = nil
     end
-    RequestState.new(project, snap, compiled, external, view.try(&.seed_alignment))
+    RequestState.new(project, snap, compiled, external, view)
+  end
+
+  # The whole range, including its hints and call targets, belongs to one
+  # checked publication. Avoid validating the disk closure once per token.
+  def with_inspection(uri, range, ast, provenance, &)
+    with_read_view(uri, :inspect, provenance) do |doc, state, view|
+      query = request_query(doc, state, parsed_ast: ast)
+      filename = body_filename(uri, query, state) if query
+      context = Lightweight::InlayHints::Context.new(query, filename, state.sites, state.project.try(&.overlay_state), view)
+      hints = @inlay_hints.hints(doc, range) { context }
+      yield query, filename, view, hints, state.snapshot
+    end
   end
 end

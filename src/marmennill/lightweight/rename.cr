@@ -228,11 +228,12 @@ module Marmennill::Lightweight
 
     private class Binding
       getter uses = [] of Location
+      getter scope : Crystal::ASTNode?
       getter parameter : Crystal::Def?
       getter shorthand : Location?
       property unsafe = false
 
-      def initialize(@parameter = nil, @shorthand = nil)
+      def initialize(@scope, @parameter = nil, @shorthand = nil)
       end
     end
 
@@ -256,6 +257,7 @@ module Marmennill::Lightweight
       @templates = [] of Crystal::ASTNode
       @owner = "::"
       @binding : Binding?
+      @scope : Crystal::ASTNode?
       @method : Crystal::Def?
 
       def initialize(@entry : Entry, @name : String)
@@ -277,7 +279,7 @@ module Marmennill::Lightweight
           return false
         when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::LibDef
           owner = declare(node.name)
-          scope(owner) { node.accept_children(self) }
+          scope(owner, node) { node.accept_children(self) }
           return false
         when Crystal::Alias, Crystal::AnnotationDef
           declare(node.name)
@@ -300,21 +302,23 @@ module Marmennill::Lightweight
           scope(owner, node) { node.accept_children(self) }
           return false
         when Crystal::FunDef
-          scope(@owner) { node.accept_children(self) }
+          scope(@owner, node) { node.accept_children(self) }
           return false
         when Crystal::ProcLiteral
-          parent = @binding
+          parent, previous = @binding, @scope
+          @scope = node
           node.def.accept_children(self)
-          @binding = parent
+          @binding, @scope = parent, previous
           return false
         when Crystal::Block
-          parent = @binding
+          parent, previous = @binding, @scope
+          @scope = node
           @binding = nil
           node.args.each(&.accept(self))
           node.unpacks.try &.each_value { |unpack| unpack.accept(self) }
           @binding ||= parent
           node.body.accept(self)
-          @binding = parent
+          @binding, @scope = parent, previous
           return false
         when Crystal::Rescue
           # The exception name is stored without a source location.
@@ -342,7 +346,7 @@ module Marmennill::Lightweight
             return false
           end
           if path = Lightweight.record_type_path(node)
-            scope(qualify(path)) do
+            scope(qualify(path), node) do
               accessor(node)
               node.block.try(&.accept(self))
             end
@@ -367,11 +371,11 @@ module Marmennill::Lightweight
         end
       end
 
-      private def scope(owner, method = nil, &)
-        previous = {@owner, @binding, @method}
-        @owner, @binding, @method = owner, nil, method
+      private def scope(owner, node, &)
+        previous = {@owner, @binding, @method, @scope}
+        @owner, @binding, @method, @scope = owner, nil, node.as?(Crystal::Def), node
         yield
-        @owner, @binding, @method = previous
+        @owner, @binding, @method, @scope = previous
       end
 
       private def qualify(path)
@@ -389,7 +393,7 @@ module Marmennill::Lightweight
       end
 
       private def bind(method = nil, shorthand = nil)
-        binding = Binding.new(method, shorthand)
+        binding = Binding.new(@scope, method, shorthand)
         @bindings << binding
         binding
       end
@@ -493,6 +497,15 @@ module Marmennill::Lightweight
     private def add_binding(binding, name, replacement)
       refuse(UNSAFE) if binding.unsafe
       refuse("Rename the shorthand field parameter instead.") if binding.shorthand
+      if name != replacement
+        # Both visitors walk the same parsed tree. Distinguish sibling
+        # blocks and adjacent methods by the node that owns each binding.
+        sites_for(@document.path, replacement).bindings.each do |other|
+          next unless other.scope.same?(binding.scope)
+          next if binding.parameter && other.parameter # Checked with external labels below.
+          refuse("A local named #{replacement} already exists in this scope.")
+        end
+      end
       binding.uses.each { |loc| add(loc, name, replacement) }
     end
 
@@ -507,6 +520,9 @@ module Marmennill::Lightweight
         if query.find_type_info(parent).try(&.defines_var?(name, class_var: class_var))
           family.concat(query.var_owner_family(parent, name, class_var: class_var))
         end
+      end
+      if name != replacement && family.any? { |type| query.visible_fields_for(type, class_var: class_var).has_key?(replacement) }
+        refuse("A field named #{replacement} already exists.")
       end
       matches = matching_files(core)
       matches.each do |path, text|
@@ -660,6 +676,9 @@ module Marmennill::Lightweight
       family = Set{owner}
       indexed = [] of MethodInfo
       if owner == "::"
+        if name != replacement && query.top_level_methods.any?(&.name.==(replacement))
+          refuse("A method named #{replacement} already exists.")
+        end
         indexed = query.top_level_methods.select(&.name.==(name))
       else
         # Include overloads and overrides, but never mix the two method
@@ -672,7 +691,11 @@ module Marmennill::Lightweight
         end
         family = query.type_family(roots)
         family.each do |type|
-          query.find_type_info(type).try &.methods_named(name).each do |m|
+          next unless info = query.find_type_info(type)
+          if name != replacement && info.methods_named(replacement).any? { |m| m.class_method == side }
+            refuse("A method named #{replacement} already exists in #{type}.")
+          end
+          info.methods_named(name).each do |m|
             indexed << m if m.class_method == side
           end
         end

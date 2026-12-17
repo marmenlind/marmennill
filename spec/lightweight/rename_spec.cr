@@ -195,7 +195,7 @@ describe Marmennill::Lightweight::Rename do
   end
 
   it "keeps the nullable suffix and generic parameters outside the edit" do
-    check_rename("struct «Wrap»(T); end; x : «Wrap»(String)? = nil", "Box")
+    check_rename("struct «Wrap»(T); end; x : «Wrap»(String)? = nil", "WrappedValue")
   end
 
   it "resolves aliases without changing the aliased class" do

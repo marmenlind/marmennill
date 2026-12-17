@@ -43,6 +43,14 @@ class Marmennill::TextDocument
   getter? dirty = false
   getter open_token : UInt64 = @@next_open_token.add(1_u64) + 1_u64
   getter saved_contents : String?
+  getter? disk_overlay = false
+
+  # A disk-backed overlay has already been saved by the host. Its editor
+  # baseline stays pinned to the compiled revision until publication.
+  def anchor_disk_overlay(baseline : String)
+    mark_saved(baseline)
+    @disk_overlay = unsaved?
+  end
 
   def initialize(@uri, @project, contents : String, @version : Int32? = nil)
     @path = Utils.uri_to_path(@uri)
@@ -133,6 +141,7 @@ class Marmennill::TextDocument
   end
 
   def mark_saved(saved : String? = contents)
+    @disk_overlay = false
     @saved_contents = saved
     @saved_sha256 = nil
     @dirty = contents != saved

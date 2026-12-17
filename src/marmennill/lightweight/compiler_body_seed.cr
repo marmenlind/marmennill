@@ -140,6 +140,7 @@ module Marmennill::Lightweight
 
   class Query
     property seed_alignment : CompilerBodySeed::Alignment?
+    property provenance : ReadProvenance?
 
     # Declaration-only summary joins cannot select a specialization. For
     # a call in the new prefix require the complete input tuple, and never

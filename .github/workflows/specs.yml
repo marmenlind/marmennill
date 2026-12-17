@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Download source
         uses: actions/checkout@v6.0.2
+      - name: Check benchmark scoring and published results
+        run: python3 -m unittest discover -s benchmarks
       - name: Install Crystal
         uses: crystal-lang/install-crystal@v1.10.0
       - name: Install LLVM (Linux)
@@ -30,7 +32,7 @@ jobs:
       - name: Build analysis worker
         run: mkdir -p bin && crystal build src/marmennill.cr -o bin/marmennill -O2 --no-debug
       - name: Run tests
-        run: MARMENNILL_WORKER_BIN=$PWD/bin/marmennill crystal spec
+        run: bash scripts/spec-batches.sh
 
   macos:
     name: Specs (macos-latest)
@@ -57,7 +59,7 @@ jobs:
       - name: Build analysis worker
         run: mkdir -p bin && crystal build src/marmennill.cr -o bin/marmennill -O2 --no-debug
       - name: Run tests
-        run: MARMENNILL_WORKER_BIN=$PWD/bin/marmennill crystal spec
+        run: bash scripts/spec-batches.sh
 
   windows:
     name: Specs (windows-latest)
@@ -75,8 +77,21 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path bin | Out-Null
           crystal build src/marmennill.cr -o bin\marmennill.exe --no-debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run tests
         shell: pwsh
         run: |
           $env:MARMENNILL_WORKER_BIN = Join-Path $PWD "bin\marmennill.exe"
-          crystal spec
+          function Invoke-SpecBatches($Pattern, $Parts) {
+            $files = @(Get-ChildItem -Path $Pattern -File | Sort-Object FullName)
+            for ($i = 0; $i -lt $Parts; $i++) {
+              $start = [int][Math]::Floor($i * $files.Count / $Parts)
+              $end = [int][Math]::Floor(($i + 1) * $files.Count / $Parts) - 1
+              $batch = $files[$start..$end].FullName
+              Write-Host "Testing $($batch[0]) through $($batch[-1])"
+              crystal spec --no-debug @batch
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+          Invoke-SpecBatches "spec/lightweight/*_spec.cr" 2
+          Invoke-SpecBatches "spec/*_spec.cr" 3

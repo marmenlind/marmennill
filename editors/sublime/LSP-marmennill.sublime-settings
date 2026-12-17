@@ -1,0 +1,9 @@
+{
+  "enabled": true,
+  "command": ["marmennill", "--stdio"],
+  "selector": "source.crystal",
+  "initializationOptions": {
+    "projectStatus": true,
+    "marmennill": {}
+  }
+}

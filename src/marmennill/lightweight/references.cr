@@ -31,6 +31,7 @@ module Marmennill::Lightweight
       fallback_files : Hash(String, String)? = nil,
       has_unsaved : Bool = false,
       snapshot : ProjectSnapshot? = project.try(&.snapshot),
+      provenance : ReadProvenance? = nil,
     ) : Array(LSP::Location)
       new(
         source: source,
@@ -47,6 +48,7 @@ module Marmennill::Lightweight
         fallback_files: fallback_files,
         has_unsaved: has_unsaved,
         snapshot: snapshot,
+        provenance: provenance,
       ).find_all
     end
 
@@ -65,6 +67,7 @@ module Marmennill::Lightweight
       @fallback_files : Hash(String, String)? = nil,
       @has_unsaved : Bool = false,
       @snapshot : ProjectSnapshot? = nil,
+      @provenance : ReadProvenance? = nil,
     )
       @reference_index = @project.try(&.reference_index) || FALLBACK_INDEX
       @lines_cache = {} of String => Array(String)
@@ -892,6 +895,7 @@ module Marmennill::Lightweight
       if compiled
         compiled_edges = @reference_index.edges_for_targets(target_keys, compiled)
         compiled_edges.each do |edge|
+          @provenance.try { |read| read.source = :compiled_snapshot }
           next if decl_spans.any? { |d| d.file == edge.from_file && d.start_line == edge.from_span.start_line && d.start_col == edge.from_span.start_col }
           add_span(result, edge.from_span)
           compiled_coords << {edge.from_file, edge.from_span.start_line, edge.from_span.start_col}

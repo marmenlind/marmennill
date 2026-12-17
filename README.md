@@ -1,141 +1,180 @@
-<div align="center">
-  <img src="assets/3-1 merman.jpg" alt="Marmennill woodcut" />
-  <h1>Marmennill</h1>
-  <p><strong>A semantic Language Server for Crystal.</strong></p>
-  <a href="https://github.com/marmenlind/marmennill/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
-</div>
+<img src="assets/marmennill.jpg" width="160" align="right" alt="Marmennill woodcut">
 
----
+# Marmennill 0.21.0
 
-**Marmennill** is a [Language Server Protocol (LSP)](https://microsoft.github.io/language-server-protocol/) implementation written in and for [Crystal](https://crystal-lang.org/). It pairs an incremental source and type-inference index with a disposable out-of-process `marmennill --analyze` compiler worker, atomic `ProjectSnapshot` publication, and persistent disk snapshot caching so navigation stays fast across edits, compiles, and project reopens.
+**Crystal compiler navigation for your editor, terminal and coding agent.** Jump from a call to its implementation, inspect inferred types, find references and preview renames. The same binary speaks LSP and MCP.
 
-## Features
+Marmennill runs the compiler in a disposable `--analyze` process. The editor keeps a compact snapshot when that process exits. During edits it reuses verified sites, infers new locals from compiler-provided method inputs and tolerates incomplete syntax. On the [LavinMQ benchmark](./benchmarks/RESULTS.md), a new server restored its disk snapshot in **164 ms** while full checks continued in the background.
 
-- **Go to definition & type definition:** Jump to methods, classes, structs, modules, constants, macros, variable/expression types, and standard library targets across files.
-- **Find references:** Locate project-wide and open-buffer references across call sites, type annotations, and declarations.
-- **Hover:** Inspect inferred variable types, method signatures, and expanded macros.
-- **Completion:** Complete methods, types, modules, constants, instance variables, and macros on `.`, `::`, `@`, or identifier input.
-- **Signature help:** View active call parameters, splats, named tuples, and block arguments.
-- **Diagnostics:** Report syntax and semantic compiler errors across saved files and unsaved edits without stalling interactive requests.
-- **Formatting:** Format whole files or selected ranges.
-- **Symbols & navigation:** Outline documents with document symbols, workspace symbol search, folding ranges, selection ranges, and document highlights.
-- **Semantic tokens:** Refine editor syntax highlighting with parsed symbols.
+## 1-minute install
 
-## Architecture highlights
+Install Crystal and the project's shards in your shell or Devbox. Open trusted projects only. Crystal compilation can execute macros and shell commands.
 
-- **Isolated compiler worker (`--analyze`):** Full `Crystal::Compiler` runs execute in a short-lived child process that streams extracted semantic facts back to the main server and exits, returning compiler RAM to the OS.
-- **Immutable `ProjectSnapshot` + persistent disk cache:** Semantic facts are published atomically per compile generation and cached on disk with structural validation, restoring warm project reopens without waiting on a full recompile (set `MARMENNILL_SNAPSHOT_CACHE=0` to disable disk snapshot caching).
-
-## Build from source
-
-Requires Crystal `>= 1.22.0` (`< 2.0.0`), LLVM development headers matching your Crystal toolchain, and `shards`.
+**Linux x64 and macOS Apple silicon**
 
 ```sh
-git clone https://github.com/marmenlind/marmennill.git
-cd marmennill
-shards install
-mkdir -p bin
-
-# Fast multi-module build (Unix)
-CRYSTAL_PATH=lib:/usr/share/crystal/src crystal build ./src/marmennill.cr -o ./bin/marmennill -O2 --no-debug
-
-# Release build (Unix)
-crystal build ./src/marmennill.cr -o ./bin/marmennill --release --no-debug --progress
+curl -fsSL https://raw.githubusercontent.com/marmenlind/marmennill/v0.21.0/scripts/install.sh -o install.sh
+sh install.sh --version v0.21.0
+export PATH="$HOME/.local/bin:$PATH"
+marmennill --version
 ```
 
-On Windows (PowerShell):
+**Windows x64** in PowerShell
 
 ```powershell
-shards install
-New-Item -ItemType Directory -Force -Path bin | Out-Null
-crystal build src\marmennill.cr -o bin\marmennill.exe --release --no-debug
+Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/marmenlind/marmennill/v0.21.0/scripts/install.ps1 -OutFile install.ps1
+.\install.ps1 -Version v0.21.0
+marmennill --version
 ```
 
-Check the compiled binary:
+From a checkout, run `sh scripts/install.sh` or `.\scripts\install.ps1`. You can also unpack a [GitHub Releases binary](https://github.com/marmenlind/marmennill/releases/tag/v0.21.0) onto your PATH. See [installer options and offline installation](./editors/README.md).
+
+### Build from source
+
+Use Crystal 1.22 or later in the 1.x series, Shards and LLVM development files matching Crystal. This release was tested with Crystal 1.22.3.
 
 ```sh
+git clone --branch v0.21.0 https://github.com/marmenlind/marmennill.git
+cd marmennill
+shards install
+shards build marmennill --release --no-debug
 ./bin/marmennill --version
 ```
 
-If compilation fails because `llvm-config` is not on `PATH` (common on macOS Homebrew), pass `LLVM_CONFIG` explicitly:
-
-```sh
-export LLVM_CONFIG="$(ls -d "$(brew --prefix)"/opt/llvm*/bin/llvm-config 2>/dev/null | sort -V | tail -n 1)"
-crystal build ./src/marmennill.cr -o ./bin/marmennill -O2 --no-debug
-```
+To build every target, use `shards build --release --no-debug`. On macOS, set `LLVM_CONFIG` to the matching Homebrew `llvm-config` executable if it isn't on PATH.
 
 ## Editor setup
 
-Point your editor's Crystal LSP client at `./bin/marmennill` (`bin\marmennill.exe` on Windows, or place it on your `PATH`). Ensure `crystal` is also on your `PATH` so background compilation workers can run.
+Open the folder containing `shard.yml` and a `.cr` file. Disable any other Crystal language server for that workspace. Alongside navigation, Marmennill offers completion, signature help, inlay hints, formatting, symbols, semantic tokens and code actions.
 
-- **VS Code:** Install the Crystal Language extension and set the server executable path to `marmennill`.
-- **Zed:** Use `zed-crystal` and configure it to launch `marmennill`.
-- **Neovim:** Configure `nvim-lspconfig` or `coc.nvim` with `cmd = { "marmennill" }` for filetype `crystal`.
-- **Emacs (`lsp-mode`):** Register `(lsp-stdio-connection '("marmennill"))` for `crystal-mode`.
-- **JetBrains IDEs:** Works across all editions (including Community) via Red Hat's [LSP4IJ](https://plugins.jetbrains.com/plugin/23257-lsp4ij) plugin as a custom stdio server for `*.cr`, or via JetBrains' native LSP Client API (IntelliJ Platform `2026.2+` / `2026.1.4+`).
+| Editor | Get started |
+| --- | --- |
+| [VS Code](./editors/vscode/) | Download the VSIX from Releases and run `code --install-extension marmennill-0.21.0.vsix`. The extension can download the server automatically. Use `marmennill.server.path` for a local build. |
+| [Neovim 0.11+ and 0.10](./editors/neovim/) | Copy the Lua module to your runtime path and add `require("marmennill").setup({ devbox = "auto" })`. It uses native LSP configuration on 0.11+ and `vim.lsp.start` on 0.10. |
+| [Sublime Text](./editors/sublime/) | Install LSP and a Crystal syntax package. Add the provided settings for `source.crystal` to `User/LanguageServers.sublime-settings`. |
+| [Zed](./editors/zed/) | Install Crystal syntax support, load `editors/zed` as a dev extension and select `marmennill` for Crystal. |
 
-### Diagnostics and logging
+Other LSP clients can launch `marmennill --stdio`. If the root contains `devbox.json`, VS Code and Neovim automatically use Devbox when it is on PATH and Crystal is missing. To prefer Devbox even with a host compiler, set `marmennill.devbox.mode` or Neovim's `devbox` to `"always"`. Other editors can run `devbox run -- marmennill --stdio`.
 
-Run `marmennill --doctor [dir]` to inspect Crystal, the nearest shard manifest, installed shards and the snapshot cache. The default directory is the current working directory.
+### Try it on LavinMQ
 
-Use `marmennill --log-file /path/to/server.log --log-level debug` to append timestamped logs. The corresponding environment variables are `MARMENNILL_LOG_FILE` and `MARMENNILL_LOG_LEVEL`. Flags take precedence. Supported levels are `debug`, `info` (default), `warn` and `error`. Debug logging includes message contents and can contain source code.
+Run `shards install --production` in the checkout, then `marmennill --doctor .`. The server picks the `lavinmq` target and `src/lavinmq.cr` without configuration. Open that file and jump from `Launcher.new(config).run` to `Launcher#run`. To test unsaved inference, open `src/lavinmq/launcher.cr`, add `held_lock = lock` just before `lock.acquire` and hover over the new local.
 
-### File changes and project status
+### Project configuration
 
-Clients with dynamic registration receive watchers for Crystal files, `shard.yml`, `shard.lock` and `.marmennill.yml`. Other clients can send `workspace/didChangeWatchedFiles` directly. Open buffers remain authoritative until save or close.
+Marmennill prefers the target matching the shard name, then the first target with an existing main file. For libraries it tries `src/<shard_name>.cr`. To override the target locally, put `.marmennill.yml` beside `shard.yml`.
 
-To receive `marmennill/projectStatus`, set `initializationOptions.projectStatus` or `initializationOptions.marmennill.projectStatus` to `true`. Each notification includes the project root path, a session-wide increasing `seq`, `activeCompiles`, the project `epoch`, `dirtyDocs` and a `state` of `starting`, `analyzing`, `ready`, `modified`, `warm_stale` or `limited`.
-
-## Project configuration
-
-Marmennill prefers the target matching the shard name, then the first declared target with an existing main file. A library can use `src/<shard_name>.cr`. Other binaries and specs are analyzed on demand. Run `marmennill --doctor` to see the primary entrypoint, targets and active compiler flags.
-
-The server discovers nested shards up to three directories below the workspace root, skipping hidden and dependency directories. Each file belongs to its nearest project. Set `marmennill.projects` in the root `shard.yml` to choose subprojects explicitly. Glob patterns are relative to that root.
-
-```yml
-marmennill:
-  main: .marmennill_main.cr
-  flags:
-    - execution_context
-  projects:
-    - packages/*
-```
-
-Legacy `crystalline:` keys in existing `shard.yml` files remain supported as fallbacks.
-
-For local overrides, create `.marmennill.yml` beside `shard.yml`. In other repositories, add `.marmennill.yml` to `.git/info/exclude` to keep it local. Use `target` for a declared target name or `main` for a file path.
-
-```yml
+```yaml
 target: lavinmqctl
 flags: [patched_libgc]
 ```
 
-Editor settings override the local file, which overrides the manifest. Set `initializationOptions` or send `workspace/didChangeConfiguration` with the following `settings` object. Top-level keys also work. A supplied flag list replaces the inherited list, including when empty.
+Use `main: src/lavinmq.cr` in place of `target` to select a file directly. Supply flag names without `-D` and only enable flags supported by your build. Editor settings override the local file, which overrides `marmennill:` in the manifest. An explicit `flags: []` clears inherited flags. Legacy `crystalline:` settings remain a fallback.
+
+Nested shards are discovered up to three directories deep. Set `marmennill.projects` in the root manifest to a list of relative globs such as `["packages/*"]` to choose them explicitly. Each file belongs to its nearest project.
+
+## Built-in MCP for coding agents
+
+Run `marmennill --mcp --workspace /path/to/repo` over stdio. Replace the example path with your checkout's absolute path. The session checks disk changes before each call. Save editor changes before asking an agent in a separate process to inspect them.
+
+Use this JSON in [Claude Code](https://code.claude.com/docs/en/mcp) (`.mcp.json`), [Cursor](https://cursor.com/docs/context/mcp) (`.cursor/mcp.json`) or [Antigravity](https://antigravity.google/docs/mcp/) (**Manage MCP Servers → View raw config**).
 
 ```json
-{"marmennill": {"main": "src/lavinmq.cr", "flags": ["patched_libgc"]}}
+{
+  "mcpServers": {
+    "crystal": {
+      "command": "marmennill",
+      "args": ["--mcp", "--workspace", "/path/to/repo"]
+    }
+  }
+}
 ```
 
-For library shards whose code is only exercised by tests, pointing `main` at a spec entrypoint lets the background compiler analyze library code too:
+[Codex CLI](https://developers.openai.com/codex/mcp/) stores MCP settings in TOML. Register the same command directly with `codex mcp add crystal -- marmennill --mcp --workspace /path/to/repo`, or paste this into `~/.codex/config.toml`.
 
-```crystal
-require "./spec/**"
+```toml
+[mcp_servers.crystal]
+command = "marmennill"
+args = ["--mcp", "--workspace", "/path/to/repo"]
 ```
 
-## Development
+<details>
+<summary>Reuse the JSON configuration with Codex CLI</summary>
+
+If you saved the JSON above as `.mcp.json`, you can import that entry instead. Run this from the directory containing the file.
 
 ```sh
-# Build worker binary and run the test suite
-mkdir -p bin
-crystal build ./src/marmennill.cr -o ./bin/marmennill -O2 --no-debug
-MARMENNILL_WORKER_BIN=$PWD/bin/marmennill crystal spec
-
-# Format source files
-crystal tool format
+python3 - <<'PY'
+import json, subprocess
+with open(".mcp.json") as config:
+    server = json.load(config)["mcpServers"]["crystal"]
+subprocess.run(["codex", "mcp", "add", "crystal", "--", server["command"], *server["args"]], check=True)
+PY
 ```
 
-## Credits & name
+</details>
 
-- Builds on [elbywan/crystalline](https://github.com/elbywan/crystalline) (MIT) by Julien Elbaz, which drew early inspiration from [Scry](https://github.com/crystal-lang-tools/scry).
-- Named after **Marmennill**, the prophetic sea-being (*marbendill* / *marmennill*) from Old Norse and Icelandic folklore.
-- Header woodcut artwork: public-domain historical print (`assets/3-1 merman.jpg`).
+### Eight tools, one workspace
+
+Use symbol names to avoid counting columns. For example, send `{"file":"src/lavinmq/launcher.cr","line":119,"symbol":"lock"}` to `crystal_hover`. If needed the lookup checks three lines either side. Omit the line to search the whole file. For multiple matches, use the suggested one-based `occurrence`. Exact `line` and `column` coordinates also start at 1.
+
+| Tool | What to ask for |
+| --- | --- |
+| `crystal_project_status` | Check targets, flags, snapshot freshness and diagnostic counts. Pass `{"wait_for_compile":true}` to wait. |
+| `crystal_hover` | Get a type, signature or documentation at a symbol. |
+| `crystal_definition` | Find declarations. Add `"kind":"type_definition"` for the type of a value. |
+| `crystal_references` | Find uses with source lines. The default limit is 50, up to 500. |
+| `crystal_symbols` | Search by `query` or outline one `file`. |
+| `crystal_diagnostics` | Check the workspace or one file. Waits for analysis by default. |
+| `crystal_rename_preview` | Check `new_name` for collisions and inspect proposed edits without writing them. |
+| `crystal_inspect_range` | Get enclosing declarations, types and outgoing calls in one request. Pass a symbol or inclusive `start_line` and `end_line` covering up to 150 lines. |
+
+Read the source and freshness headers where present. They distinguish compiler results, verified reuse, compiler-seeded inference and source-only fallback. See [how analysis works](./docs/ARCHITECTURE.md).
+
+### One-shot queries for shells and CI
+
+From the [benchmarked LavinMQ checkout](./benchmarks/README.md), try these commands. The first warms the cache. A subsequent one-shot hover took 259 ms on LavinMQ and 116 ms on crystal-db in the published run.
+
+```sh
+marmennill query status --wait --timeout-ms 60000
+marmennill query hover src/lavinmq/launcher.cr:119 --symbol lock
+marmennill query definition src/lavinmq.cr:38 --symbol run
+marmennill query definition src/lavinmq/launcher.cr:119:7 --type
+marmennill query references src/lavinmq/launcher.cr:119 --symbol lock --limit 10
+marmennill query symbols Launcher
+marmennill query diagnostics --json --timeout-ms 60000
+marmennill query rename-preview src/lavinmq/launcher.cr:119 --symbol lock --to directory_lock
+marmennill query inspect src/lavinmq/launcher.cr:117-123
+```
+
+Queries discover the root from the file or current directory. Use `--workspace DIR` to override it. Diagnostics wait by default unless you pass `--no-wait`. Other commands use available results unless you pass `--wait`. With `--json`, stdout contains `ok` and `output`. Exit code 0 means the query succeeded, even if it lists diagnostics. Tool errors return 1 and usage errors return 2.
+
+## Benchmarks
+
+One Linux run with Crystal 1.22.3. Latencies below are cold-session medians after analysis. Dirty edits include sending the unsaved change and receiving the hover.
+
+| Project | Exact matches | Cold analysis | Reopen readiness | Steady p50 | Dirty p50 | Parent / Worker peak RAM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LavinMQ | 55/56 | 13.37 s | 164 ms | 16.39 ms | 34.33 ms | 370 MB / 1,407 MB |
+| crystal-db | 53/55 | 4.35 s | 89 ms | 8.90 ms | 12.38 ms | 222 MB / 369 MB |
+
+LavinMQ's cached state was provisional during a background refresh. The library reopened without a new compile. See the [eight-server comparison](./benchmarks/RESULTS.md), [reproduction steps](./benchmarks/README.md) and [architecture](./docs/ARCHITECTURE.md).
+
+## Troubleshooting
+
+- Run `marmennill --doctor .` in the project root. Check the Crystal path, main file, flags, installed dependencies and cache. In Devbox, run `devbox run -- marmennill --doctor .`.
+- Add `--log-file /path/to/marmennill.log --log-level debug` to the server command. The equivalents are `MARMENNILL_LOG_FILE` and `MARMENNILL_LOG_LEVEL`. Debug logs can contain source code. Review them before sharing.
+- To investigate a cache issue, restart with `MARMENNILL_SNAPSHOT_CACHE=0`. Record the output of `marmennill --version` and the steps to reproduce the issue.
+
+## Known limitations
+
+- Full project type diagnostics refresh on save. Syntax and provable project call-arity checks run while you type.
+- Uncalled, unannotated methods (`def add(x, y)`) have no single concrete type in Crystal until instantiated by a caller. Marmennill shows concrete types once called and keeps unconstrained library code symbolic rather than guessing; set `main` to a program or spec to specialize a library against concrete callers.
+- Macros that run shell commands or read untracked environment state can require background revalidation. During refresh, affected requests fall back to source inference when compiler facts cannot be verified.
+- `callHierarchy`, `typeHierarchy`, and `textDocument/implementation` are not implemented yet.
+
+## Development and credits
+
+After `shards install`, run `mkdir -p bin`, `crystal build src/marmennill.cr -o bin/marmennill -O2 --no-debug` and `bash scripts/spec-batches.sh` on Linux or macOS. Run `crystal tool format src spec` before contributing.
+
+[MIT licensed](./LICENSE). Marmennill builds on Julien Elbaz's [Crystalline](https://github.com/elbywan/crystalline), inspired by [Scry](https://github.com/crystal-lang-tools/scry). The name comes from the prophetic sea-being of Old Norse and Icelandic folklore. The header uses a public-domain historical woodcut.

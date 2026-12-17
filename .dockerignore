@@ -1,6 +1,6 @@
 .vscode
 .github
-.lab-notes
+benchmarks
 .shards
 assets
 bin

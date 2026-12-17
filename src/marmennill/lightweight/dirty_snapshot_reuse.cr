@@ -162,6 +162,15 @@ module Marmennill::Lightweight
       names = LocalNames.new
       definition.args.each(&.accept(names))
       kept.each(&.accept(names))
+      # Extracting a call into a fresh local and immediately returning it
+      # preserves both dispatch and exit type. Compare the original call,
+      # never discard a new call just because its result is unused.
+      if kept.size >= 2 && (result = kept.last.as?(Crystal::Var)) &&
+         (assignment = kept[-2].as?(Crystal::Assign)) && assignment.target == result &&
+         !result.special_var? && names.counts[result.name] == 2 && assignment.value.is_a?(Crystal::Call)
+        kept.pop
+        kept[-1] = assignment.value
+      end
       kept.map_with_index do |node, i|
         next node if i == kept.size - 1 && !nil_return?(definition)
         if node.is_a?(Crystal::Assign) && (var = node.target.as?(Crystal::Var))
@@ -330,8 +339,19 @@ module Marmennill::Lightweight
     end
   end
 
+  # Per request only. Never put this on a shared clean query or cached proof.
+  class ReadProvenance
+    property source = :lightweight_fallback
+    property? stale = false
+
+    def seeded?
+      source == :compiler_seeded_body
+    end
+  end
+
   # A capability for ONE feature, never a project-wide "compiled" bit.
   class ReadView
+    property provenance : ReadProvenance?
     getter operation : Symbol
     getter snapshot_id : UInt64?
     getter epoch : UInt64?
@@ -440,6 +460,36 @@ module Marmennill::Lightweight
       hover = @sites.try(&.hover(match)) || return miss(:feature)
       @hits += 1
       hover
+    end
+
+    def signature_seeds(snapshot, site)
+      return unless eligible? && snapshot && site
+      if map = @maps[site.filename]?
+        line = map.current.lines[site.line - 1]? || return
+        col = PositionUtils.char_to_utf16_index(line, site.column - 1)
+        token = map.current.authored_token_at(site.line - 1, col) || return
+        row, _, saved = map.verified_token(site.line - 1, col, token) || return
+        site = MethodSite.new(site.filename, row + 1, saved.span.start_char + 1, site.name)
+      end
+      seeds = snapshot.summary.body_seeds(site) || return
+      @hits += 1
+      seeds
+    end
+
+    # Keep each overload's owner, return type and target together.
+    def each_call_target(match, &)
+      sites = @sites || return
+      match.variants.each do |variant|
+        next unless variant.role.call? && (spans = variant.definitions)
+        spans.each do |span|
+          path = sites.string(span.file_id) || next
+          range = span.range
+          if map = @maps[path]?
+            range = map.verified_target(range) || next
+          end
+          yield sites.string(variant.owner), variant.class_method, path, range.start.line, sites.variant_types(variant)
+        end
+      end
     end
   end
 end
