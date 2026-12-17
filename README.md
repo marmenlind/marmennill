@@ -157,7 +157,7 @@ Queries discover the root from the file or current directory. Use `--workspace D
   <img alt="Marmennill 0.21.0 benchmark overview across Crystal LSPs and 6 languages" src="./benchmarks/assets/readme-overview-light.svg" width="100%">
 </picture>
 
-The [Crystal LSP comparison](./benchmarks/RESULTS.md) runs five Crystal language servers on four projects using 760 compiler-sampled `v1` probes (`190` per project, seed `20261217`), measuring Marmennill across three explicit modes: **`lightweight`** (pre-compile AST only, zero compiler wait), **`cold compile`** (first full build from empty cache), and **`disk cache`** (cached snapshot reopen). Latency percentiles include correct responses only; `Steady <200ms %` divides correct replies below 200 ms by all 170 steady requests across all eight tested features.
+The [Crystal LSP comparison](./benchmarks/RESULTS.md) runs five Crystal language servers on four projects using 760 `v1` probes randomly sampled from Crystal's typed AST (`190` per project, stratified, seed `20261217`), measuring Marmennill across three explicit modes: **`lightweight`** (pre-compile AST only, zero compiler wait), **`cold compile`** (first full build from empty cache), and **`disk cache`** (cached snapshot reopen). Latency percentiles include correct responses only; `Steady <200ms %` divides correct replies below 200 ms by all 170 steady requests across all eight tested features.
 
 | Project | Lightweight `<200ms` | Compiled `<200ms` | Def / Hover (compiled) | Analysis s | Reopen ms | Steady p50 ms | Steady p95 ms | Parent MB | Peak tree MB |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

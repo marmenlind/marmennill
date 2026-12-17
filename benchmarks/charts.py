@@ -166,33 +166,105 @@ def short_failure(session):
     return fail[:14]
 
 
-def render_crystal_scorecard(crystal_report, theme_name):
-    """Render DeepMind/Anthropic-style Crystal 5-server scorecard + scale bars."""
+def lavinmq_lifecycle_rows(crystal_report, col_labels):
+    lav = {r["label"]: r for r in crystal_report["projects"]["lavinmq"]}
+    lav_ord = [lav[k] for k, _, _, _ in col_labels]
+    rows = []
+
+    vals, texts, subs = [], [], []
+    for c_idx, r in enumerate(lav_ord):
+        rm = r.get("reopen_ms")
+        vals.append(rm)
+        if c_idx == 0:
+            texts.append("0 ms*")
+            subs.append("no compile")
+        elif rm is not None:
+            texts.append(f"{rm:,.1f} ms")
+            subs.append("disk snapshot")
+        else:
+            texts.append("—")
+            subs.append(None)
+    rows.append(("lavinmq", "lifecycle", "Disk cache ready", "snapshot restore", vals, False, texts, subs, True))
+
+    vals, texts, subs = [], [], []
+    for c_idx, r in enumerate(lav_ord):
+        ana = r.get("analysis_s")
+        fail = short_failure(r)
+        vals.append(ana if not fail else None)
+        if c_idx == 0:
+            texts.append("skipped")
+            subs.append("AST only")
+        elif ana is not None:
+            texts.append(f"{ana:,.2f} s")
+            subs.append("bg refresh" if c_idx == 2 else fail)
+        else:
+            texts.append("—")
+            subs.append(fail)
+    rows.append((None, None, "Compiler build time", "launch to compile end", vals, False, texts, subs, False))
+
+    vals, texts, subs = [], [], []
+    for r in lav_ord:
+        pm = r.get("parent_mb")
+        fail = short_failure(r)
+        vals.append(pm if not fail else None)
+        texts.append(f"{pm:,.1f} MB" if pm is not None else "—")
+        subs.append(f'peak {r["peak_tree_mb"]:,.0f} MB')
+    rows.append((None, None, "Steady parent RAM", "lavinmq post-query", vals, False, texts, subs, False))
+    return rows
+
+
+def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
+    """Render DeepMind/Anthropic-style Crystal scorecard + scale bars (LavinMQ-only or all 4 repos)."""
     width = 920
-    # Layout calculation
     panel_y = 66
-    panel_h = 228
-    table_top = 316
+    panel_h = 160 if only_lavinmq else 228
+    table_top = panel_y + panel_h + 22
     row_h = 34
-    projects_meta = [
-        ("lavinmq", "33.4k LOC app"),
-        ("marmennill", "32.4k LOC LSP"),
-        ("kemal", "web library"),
-        ("crystal-db", "DB library"),
-    ]
-    # 8 rows per project (Opening <200ms, Steady <200ms, Def, Hover, Refs, Edits, Steady p50, Steady p95) = 32 + 3 LavinMQ lifecycle rows = 35
-    num_rows = 35
+    if only_lavinmq:
+        projects_meta = [("lavinmq", "33.4k LOC app")]
+        feature_list = (
+            ("definition", "Definition", "35 probes"),
+            ("typeDefinition", "Type definition", "25 probes"),
+            ("hover", "Hover", "35 probes"),
+            ("references", "References", "10 cross · 10 local"),
+            ("completion", "Completion", "25 probes"),
+            ("rename", "Rename", "8 cross · 7 local"),
+            ("inlayHint", "Inlay hints", "15 probes"),
+            ("dirty", "Unsaved edits", "20 compiled edits"),
+        )
+        # 12 LavinMQ rows (Opening, Steady, 8 features, Steady p50, Steady p95) + 3 LavinMQ lifecycle rows = 15
+        num_rows = 15
+    else:
+        projects_meta = [
+            ("lavinmq", "33.4k LOC app"),
+            ("marmennill", "32.4k LOC LSP"),
+            ("kemal", "web library"),
+            ("crystal-db", "DB library"),
+        ]
+        feature_list = (
+            ("definition", "Definition", "35 probes"),
+            ("hover", "Hover", "35 probes"),
+            ("references", "References", "10 cross · 10 local"),
+            ("dirty", "Unsaved edits", "20 compiled edits"),
+        )
+        # 8 rows per project = 32 + 3 LavinMQ lifecycle rows placed directly under LavinMQ = 35
+        num_rows = 35
+
     height = table_top + 52 + num_rows * row_h + 46
     svg = SvgBuilder(width, height, theme_name)
     t = svg.t
 
     # Title & Legend
-    svg.text(24, 32, "Crystal LSP Comparison · Marmennill 0.21.0", size=16.5, weight="700")
-    svg.text(24, 51, "760 compiler-sampled v1 probes (190 × 4 projects, seed 20261217) · 3 Marmennill modes vs. 4 peer servers", size=11.2, fill=t["muted"])
+    if only_lavinmq:
+        svg.text(24, 32, "Crystal LSP Comparison · LavinMQ (33.4k LOC)", size=16.5, weight="700")
+        svg.text(24, 51, "190 v1 probes randomly sampled from Crystal's typed AST (seed 20261217) · 3 Marmennill modes vs. 4 peer servers", size=11.1, fill=t["muted"])
+    else:
+        svg.text(24, 32, "Crystal LSP Comparison · All 4 Projects (760 Probes)", size=16.5, weight="700")
+        svg.text(24, 51, "760 v1 probes randomly sampled from Crystal's typed AST (190 × 4, seed 20261217) · 3 Marmennill modes vs. 4 peers", size=11.1, fill=t["muted"])
     draw_legend_pill(svg, 676, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
     draw_legend_pill(svg, 798, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
 
-    # Top Scale Panels: Left = Steady <200ms % on LavinMQ & Marmennill, Right = Parent vs Peak Tree RAM
+    # Top Scale Panels
     svg.rect(24, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=8)
     svg.rect(468, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=8)
 
@@ -208,12 +280,17 @@ def render_crystal_scorecard(crystal_report, theme_name):
         ("crystalino", "crystalino"),
         ("cr-analyzer", "cr-analyzer"),
     ]
-    for idx_p, proj in enumerate(("lavinmq", "marmennill")):
-        gy = panel_y + 52 + idx_p * 86
-        svg.text(38, gy + 8, proj, size=11, weight="700")
+    bar_projects = ("lavinmq",) if only_lavinmq else ("lavinmq", "marmennill")
+    for idx_p, proj in enumerate(bar_projects):
+        gy = (panel_y + 48) if only_lavinmq else (panel_y + 52 + idx_p * 86)
+        if not only_lavinmq:
+            svg.text(38, gy + 8, proj, size=11, weight="700")
         by_label = {r["label"]: r for r in crystal_report["projects"][proj]}
+        pitch = 16.0 if only_lavinmq else 11.0
+        bh = 10.5 if only_lavinmq else 8.0
+        y0 = gy + (4 if only_lavinmq else 13)
         for s_idx, (key, disp) in enumerate(server_order):
-            ry = gy + 13 + s_idx * 11
+            ry = y0 + s_idx * pitch
             r = by_label[key]
             is_m = key.startswith("marmennill")
             is_lw = key == "marmennill (lightweight)"
@@ -221,20 +298,20 @@ def render_crystal_scorecard(crystal_report, theme_name):
             pct = 100.0 * q["under_200"] / q["total"]
             bar_x = 160
             bar_max = 172
-            svg.text(154, ry + 7.5, disp, size=9.2, fill=t["text"] if is_m else t["muted"],
+            svg.text(154, ry + bh - 1, disp, size=9.5 if only_lavinmq else 9.2, fill=t["text"] if is_m else t["muted"],
                      weight="600" if is_m else "400", anchor="end")
-            svg.rect(bar_x, ry, bar_max, 8, fill=t["bar_track"], rx=2)
+            svg.rect(bar_x, ry, bar_max, bh, fill=t["bar_track"], rx=2)
             bw = bar_max * (pct / 100.0)
             if bw > 0:
                 bfill = bar_secondary if is_lw else (t["bar_primary"] if is_m else t["bar_peer"])
-                svg.rect(bar_x, ry, max(2.0, bw), 8, fill=bfill, rx=2)
+                svg.rect(bar_x, ry, max(2.0, bw), bh, fill=bfill, rx=2)
             fail = short_failure(r)
             tag = f"{pct:.1f}%".replace(".0%", "%")
             if fail and pct == 0:
                 tag = f"0% ({fail})"
             elif fail:
                 tag = f"{tag} ({fail})"
-            svg.text(bar_x + bar_max + 7, ry + 7.5, tag, size=9.2,
+            svg.text(bar_x + bar_max + 7, ry + bh - 1, tag, size=9.5 if only_lavinmq else 9.2,
                      fill=t["danger"] if fail else (t["text"] if is_m else t["muted"]),
                      weight="700" if key == "marmennill (cold compile)" else ("600" if is_lw else "400"), mono=True)
 
@@ -242,7 +319,7 @@ def render_crystal_scorecard(crystal_report, theme_name):
     svg.text(482, panel_y + 22, "Memory: Steady parent vs. Peak process tree (GB)", size=12.5, weight="600")
     svg.text(482, panel_y + 37, "Solid = resident parent after queries · Shaded = transient compile peak", size=10.5, fill=t["muted"])
 
-    max_mb = 4700.0
+    max_mb = 2400.0 if only_lavinmq else 4700.0
     mem_servers = [
         ("marmennill (cold compile)", "marmennill (compiled)"),
         ("marmennill (lightweight)", "marmennill (AST)"),
@@ -250,12 +327,18 @@ def render_crystal_scorecard(crystal_report, theme_name):
         ("crystalino", "crystalino"),
         ("lattice", "lattice"),
     ]
-    for idx_p, proj in enumerate(("lavinmq", "marmennill")):
-        gy = panel_y + 52 + idx_p * 86
-        svg.text(482, gy + 8, proj, size=11, weight="700")
+    if only_lavinmq:
+        mem_servers.append(("cr-analyzer", "cr-analyzer"))
+    for idx_p, proj in enumerate(bar_projects):
+        gy = (panel_y + 48) if only_lavinmq else (panel_y + 52 + idx_p * 86)
+        if not only_lavinmq:
+            svg.text(482, gy + 8, proj, size=11, weight="700")
         by_label = {r["label"]: r for r in crystal_report["projects"][proj]}
+        pitch = 16.0 if only_lavinmq else 12.8
+        bh = 10.5 if only_lavinmq else 8.5
+        y0 = gy + (4 if only_lavinmq else 14)
         for s_idx, (key, disp) in enumerate(mem_servers):
-            ry = gy + 14 + s_idx * 12.8
+            ry = y0 + s_idx * pitch
             r = by_label[key]
             is_m = key.startswith("marmennill")
             is_lw = key == "marmennill (lightweight)"
@@ -263,24 +346,24 @@ def render_crystal_scorecard(crystal_report, theme_name):
             peak = r["peak_tree_mb"]
             bar_x = 602
             bar_max = 174
-            svg.text(596, ry + 8, disp, size=9.2, fill=t["text"] if is_m else t["muted"],
+            svg.text(596, ry + bh - 1, disp, size=9.5 if only_lavinmq else 9.2, fill=t["text"] if is_m else t["muted"],
                      weight="600" if is_m else "400", anchor="end")
-            svg.rect(bar_x, ry, bar_max, 8.5, fill=t["bar_track"], rx=2)
+            svg.rect(bar_x, ry, bar_max, bh, fill=t["bar_track"], rx=2)
             peak_w = bar_max * min(1.0, peak / max_mb)
             parent_w = bar_max * min(1.0, parent / max_mb)
             if peak_w > 0:
-                svg.rect(bar_x, ry, max(2.0, peak_w), 8.5,
+                svg.rect(bar_x, ry, max(2.0, peak_w), bh,
                          fill=t["bar_primary_peak"] if is_m else t["bar_peer_peak"],
                          stroke=t["bar_primary_stroke"] if is_m else t["bar_peer"],
                          stroke_width=0.75, rx=2, opacity=0.34)
             if parent_w > 0:
                 pfill = bar_secondary if is_lw else (t["bar_primary"] if is_m else t["bar_peer"])
-                svg.rect(bar_x, ry, max(2.0, parent_w), 8.5, fill=pfill, rx=2)
+                svg.rect(bar_x, ry, max(2.0, parent_w), bh, fill=pfill, rx=2)
             p_txt = f"{parent / 1000:.2f}" if parent else "—"
             k_txt = f"{peak / 1000:.2f} GB"
             fail = short_failure(r)
             label = f"{p_txt} / {k_txt}" if not fail else f"{p_txt} / {k_txt}*"
-            svg.text(bar_x + bar_max + 7, ry + 8, label, size=9.2,
+            svg.text(bar_x + bar_max + 7, ry + bh - 1, label, size=9.5 if only_lavinmq else 9.2,
                      fill=t["warn"] if fail else (t["text"] if is_m else t["muted"]),
                      weight="700" if key == "marmennill (cold compile)" else ("600" if is_lw else "400"), mono=True)
 
@@ -346,13 +429,8 @@ def render_crystal_scorecard(crystal_report, theme_name):
             subs.append(fail if fail else f'{q["under_200"]}/{q["total"]} <200ms')
         rows_spec.append((None, None, "Steady < 200 ms", "all 8 features", vals, True, texts, subs, False))
 
-        # 3-6. Key feature accuracies
-        for feat_key, feat_title, feat_sub in (
-            ("definition", "Definition", "35 probes"),
-            ("hover", "Hover", "35 probes"),
-            ("references", "References", "10 cross · 10 local"),
-            ("dirty", "Unsaved edits", "20 compiled edits"),
-        ):
+        # Feature accuracies
+        for feat_key, feat_title, feat_sub in feature_list:
             vals, texts, subs = [], [], []
             for r in ordered:
                 acc = r["accuracy"].get(feat_key)
@@ -366,7 +444,7 @@ def render_crystal_scorecard(crystal_report, theme_name):
                     subs.append(None)
             rows_spec.append((None, None, feat_title, feat_sub, vals, True, texts, subs, False))
 
-        # 7. Steady p50 ms (lower is better among completed sessions)
+        # Steady p50 ms
         vals, texts, subs = [], [], []
         for r in ordered:
             q = r["latency_ms"]["steady"]
@@ -381,7 +459,7 @@ def render_crystal_scorecard(crystal_report, theme_name):
                 subs.append(fail)
         rows_spec.append((None, None, "Steady p50 latency", "median (correct only)", vals, False, texts, subs, False))
 
-        # 8. Steady p95 ms (own dedicated row — never stuffed under p50)
+        # Steady p95 ms (own dedicated row)
         vals, texts, subs = [], [], []
         for r in ordered:
             q = r["latency_ms"]["steady"]
@@ -396,49 +474,9 @@ def render_crystal_scorecard(crystal_report, theme_name):
                 subs.append(fail)
         rows_spec.append((None, None, "Steady p95 latency", "95th pct (correct only)", vals, False, texts, subs, False))
 
-    # Final 3 Lifecycle rows on LavinMQ: Cached reopen ready, Compile time, Steady parent RAM
-    lav = {r["label"]: r for r in crystal_report["projects"]["lavinmq"]}
-    lav_ord = [lav[k] for k, _, _, _ in col_labels]
-
-    vals, texts, subs = [], [], []
-    for c_idx, r in enumerate(lav_ord):
-        rm = r.get("reopen_ms")
-        vals.append(rm)
-        if c_idx == 0:
-            texts.append("0 ms*")
-            subs.append("no compile")
-        elif rm is not None:
-            texts.append(f"{rm:,.1f} ms")
-            subs.append("disk snapshot")
-        else:
-            texts.append("—")
-            subs.append(None)
-    rows_spec.append(("Lifecycle", "lavinmq", "Disk cache ready", "snapshot restore", vals, False, texts, subs, True))
-
-    vals, texts, subs = [], [], []
-    for c_idx, r in enumerate(lav_ord):
-        ana = r.get("analysis_s")
-        fail = short_failure(r)
-        vals.append(ana if not fail else None)
-        if c_idx == 0:
-            texts.append("skipped")
-            subs.append("AST only")
-        elif ana is not None:
-            texts.append(f"{ana:,.2f} s")
-            subs.append("bg refresh" if c_idx == 2 else fail)
-        else:
-            texts.append("—")
-            subs.append(fail)
-    rows_spec.append((None, None, "Compiler build time", "launch to compile end", vals, False, texts, subs, False))
-
-    vals, texts, subs = [], [], []
-    for r in lav_ord:
-        pm = r.get("parent_mb")
-        fail = short_failure(r)
-        vals.append(pm if not fail else None)
-        texts.append(f"{pm:,.1f} MB" if pm is not None else "—")
-        subs.append(f'peak {r["peak_tree_mb"]:,.0f} MB')
-    rows_spec.append((None, None, "Steady parent RAM", "lavinmq post-query", vals, False, texts, subs, False))
+        # Place LavinMQ lifecycle rows immediately under LavinMQ so they appear in context!
+        if proj == "lavinmq":
+            rows_spec.extend(lavinmq_lifecycle_rows(crystal_report, col_labels))
 
     for r_idx, (cat, cat_sub, m_name, m_sub, vals, hib, texts, subs, is_group_start) in enumerate(rows_spec):
         ry = header_y + header_h + r_idx * row_h
@@ -709,7 +747,7 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
     t = svg.t
 
     svg.text(24, 30, "Marmennill 0.21.0 · Benchmark Overview", size=16.5, weight="700")
-    svg.text(24, 48, "Left: 5 Crystal LSPs on 760 compiler-sampled v1 probes · Right: 6-language startup & process-tree memory (25k–44k LOC)", size=11.2, fill=t["muted"])
+    svg.text(24, 48, "Left: 5 Crystal LSPs on 760 randomly sampled v1 probes · Right: 6-language startup & process-tree memory (25k–44k LOC)", size=11.1, fill=t["muted"])
 
     panel_y = 62
     panel_h = 282
@@ -832,7 +870,8 @@ def build_all(crystal_report=None, xlang_report=None):
         xlang_report = json.loads((HERE / "cross_language/results/0.21.0.json").read_text(encoding="utf-8"))
     outputs = {}
     for theme in ("light", "dark"):
-        outputs[f"crystal-scorecard-{theme}.svg"] = render_crystal_scorecard(crystal_report, theme)
+        outputs[f"crystal-lavinmq-scorecard-{theme}.svg"] = render_crystal_scorecard(crystal_report, theme, only_lavinmq=True)
+        outputs[f"crystal-scorecard-{theme}.svg"] = render_crystal_scorecard(crystal_report, theme, only_lavinmq=False)
         outputs[f"cross-language-scorecard-{theme}.svg"] = render_cross_language_scorecard(xlang_report, theme)
         outputs[f"readme-overview-{theme}.svg"] = render_readme_overview(crystal_report, xlang_report, theme)
     return outputs

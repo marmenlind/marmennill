@@ -393,7 +393,7 @@ class ReportTest(unittest.TestCase):
         import charts
 
         generated = charts.build_all(self.report)
-        self.assertEqual(len(generated), 6)
+        self.assertEqual(len(generated), 8)
         for name, content in generated.items():
             path = HERE / "assets" / name
             self.assertTrue(path.is_file(), f"Missing SVG asset: {path}")

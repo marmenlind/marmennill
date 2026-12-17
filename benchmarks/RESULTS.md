@@ -2,7 +2,7 @@
 
 17 December 2026 · [Reproduction and scoring](./README.md) · [Raw samples and hashes](./results/0.21.0.json) · [Separate cross-language run](./CROSS_LANGUAGE.md)
 
-The comparison covers four pinned projects. The Marmennill sessions and CLI timings were rerun after fixing snapshot construction. The four comparison servers retain their original sessions on the same inputs. The stock Crystal compiler supplied the candidates and answer keys. Each project has 190 `v1` probes drawn with seed `20261217`. All 760 probes passed compiler verification, including 80 independently compiled edits. The sample covers code instantiated by the selected entry points. Other callers, compilers and seeds can change the results.
+The comparison covers four pinned projects. The Marmennill sessions and CLI timings were rerun after fixing snapshot construction. The four comparison servers retain their original sessions on the same inputs. The stock Crystal compiler supplied the candidates and answer keys. Each project has 190 `v1` probes randomly sampled (stratified across features) with seed `20261217`. All 760 probes passed compiler verification, including 80 independently compiled edits. The sample covers code instantiated by the selected entry points. Other callers, compilers and seeds can change the results.
 
 Marmennill is measured in three modes: `marmennill (lightweight)` queries the pre-compile AST engine immediately without running `--analyze`, `marmennill (cold compile)` starts with an empty cache and completes a full background compile, and `marmennill (disk cache)` reopens with the compiled snapshot already cached on disk. Across `cold compile` sessions, Marmennill matched 604/680 steady requests and 74/80 edits (`534/680` steady and `62/80` edits in `lightweight` without compiling). All 604 correct steady replies arrived in under 200 ms. In the opening batches it matched 67/80, with none under 200 ms. Local references matched 39/40 and cross-file references 24/40. Local renames matched 28/28 and cross-file renames 17/32.
 
@@ -15,10 +15,20 @@ Marmennill is measured in three modes: `marmennill (lightweight)` queries the pr
 Three tools are outside this comparison. The lint-only companion runs alongside Marmennill and advertises no navigation providers. Larimar is an early Tree-sitter framework prototype. Liger is the unmaintained upstream of Lattice. Lattice fixes Liger's `include_declaration` JSON deserialization error.
 
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/crystal-lavinmq-scorecard-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/crystal-lavinmq-scorecard-light.svg">
+  <img alt="Crystal LSP comparison scorecard on LavinMQ including lifecycle" src="./assets/crystal-lavinmq-scorecard-light.svg" width="100%">
+</picture>
+
+<details>
+<summary><strong>Expand full 4-project visual scorecard (lavinmq + lifecycle, marmennill, kemal, crystal-db)</strong></summary>
+<br>
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/crystal-scorecard-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="./assets/crystal-scorecard-light.svg">
-  <img alt="Crystal LSP comparison scorecard and memory scale chart" src="./assets/crystal-scorecard-light.svg" width="100%">
+  <img alt="Crystal LSP comparison scorecard across all four projects" src="./assets/crystal-scorecard-light.svg" width="100%">
 </picture>
+</details>
 
 Bold values mark the best result in each column (among completed sessions in the performance tables). `marmennill (cold compile)` and `marmennill (disk cache)` evaluate steady probes against the same compiled snapshot once ready and differ in the startup, reopen, latency and memory columns.
 
