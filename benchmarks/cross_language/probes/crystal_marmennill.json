@@ -4,7 +4,7 @@
   {"method": "definition", "file": "src/marmennill/cli.cr", "line": 112, "symbol": "parse_crystal_env_output", "expect": "src/marmennill/main.cr:114"},
   {"method": "definition", "file": "src/marmennill/controller.cr", "line": 31, "symbol": "begin_startup_restore", "expect": "src/marmennill/workspace.cr:481"},
   {"method": "definition", "file": "src/marmennill/controller.cr", "line": 35, "symbol": "restore_cached_snapshot", "expect": "src/marmennill/workspace.cr:518"},
-  {"method": "definition", "file": "src/marmennill/project.cr", "line": 679, "symbol": "uri_to_path", "expect": "src/marmennill/utils.cr:27"},
+  {"method": "definition", "file": "src/marmennill/controller.cr", "line": 15, "symbol": "start", "occurrence": 1, "expect": "src/marmennill/ext/lsp_server.cr:7"},
   {"method": "hover", "file": "src/marmennill/cli.cr", "line": 142, "symbol": "root", "expect": "String"},
   {"method": "hover", "file": "src/marmennill/cli.cr", "line": 143, "symbol": "project", "expect": "Marmennill::Project"},
   {"method": "hover", "file": "src/marmennill/cli.cr", "line": 112, "symbol": "output", "expect": "IO::Memory"},
@@ -28,5 +28,5 @@
   {"method": "dirty", "file": "src/marmennill/cli.cr", "line": 143, "symbol": "root_uri", "expect": "URI", "edit": {"before": 142, "text": "root_uri = Utils.parse_file_uri(root)\nroot_uri.to_s\n# inspect"}, "below": {"line": 142, "symbol": "parse_file_uri", "expect": "src/marmennill/utils.cr:23"}},
   {"method": "dirty", "file": "src/marmennill/cli.cr", "line": 146, "symbol": "is_library", "expect": "Bool", "edit": {"before": 145, "text": "is_library = project.library_mode?\nis_library.to_s\n# inspect"}, "below": {"line": 145, "symbol": "default_lib_path", "expect": "src/marmennill/project.cr:734"}},
   {"method": "dirty", "file": "src/marmennill/controller.cr", "line": 39, "symbol": "is_busy", "expect": "Bool", "edit": {"before": 38, "text": "is_busy = workspace.analysis_pending?\nis_busy.to_s\n# inspect"}, "below": {"line": 38, "symbol": "startup_restored", "expect": "src/marmennill/workspace.cr:69"}},
-  {"method": "dirty", "file": "src/marmennill/project.cr", "line": 675, "symbol": "usable_path", "expect": "Bool", "edit": {"before": 674, "text": "usable_path = Utils.diagnostic_path?(path)\nusable_path.to_s\n# inspect"}, "below": {"line": 674, "symbol": "directory_prefix", "expect": "src/marmennill/utils.cr:38"}}
+  {"method": "dirty", "file": "src/marmennill/workspace.cr", "line": 300, "symbol": "active_flags", "expect": "Array(String)", "edit": {"before": 299, "text": "active_flags = project.flags\nactive_flags.to_s\n# inspect"}, "below": {"line": 299, "symbol": "read_configuration", "expect": "src/marmennill/project.cr:506"}}
 ]

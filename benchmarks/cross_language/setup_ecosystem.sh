@@ -90,7 +90,6 @@ checkout marmenlind/marmennill 44b539426cb5745591663a13b2b3f6b5cc8ceb93
 if [[ ! -f marmennill/lib/.shards.info ]] || ! (cd marmennill && shards check --production --frozen); then
     (cd marmennill && shards install --production --frozen)
 fi
-checkout nsqio/nsq 85cf10c09c6c3c86160d6f0eb156f62d0efc1648
 checkout coredns/coredns 33e3c3a6dc9dfcd22d8f556e614c2f7afe271b7e
 checkout bytebeamio/rumqtt e886a788935d1b78a666b45124b9036cd6d14002
 checkout zigtools/zls 7485feeeda45d1ad09422ae83af73307ab9e6c9e

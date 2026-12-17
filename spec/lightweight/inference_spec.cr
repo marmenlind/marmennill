@@ -776,6 +776,47 @@ describe Marmennill::Lightweight::Inference do
     inference.not_nil!.types_for_instance_var("@values").should eq(["Hash(String, String)"])
   end
 
+  it "keeps array element types when a factory call reassigns a getter in an overlay" do
+    source = <<-CRYSTAL
+      class Item
+        def self.load : Array(Item)
+          [new]
+        end
+
+        def label : String
+          "item"
+        end
+      end
+
+      class Store
+        getter items = [] of Item
+
+        def initialize(load : Bool)
+          @items = Item.load if load
+        end
+
+        def display
+          @items.each do |item|
+            item.label
+          end
+        end
+      end
+    CRYSTAL
+    uri = URI.parse("file:///tmp/store.cr")
+    path = Marmennill::Utils.uri_to_path(uri)
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    source = source.sub("item.label", "text = item.label\n      text.size\n      item.label")
+    overlay = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    query = Marmennill::Lightweight::Query.new(index, overlay: overlay, secondary: prelude_index)
+    lines = source.lines
+    row = lines.index!(&.includes?("text.size"))
+    hover = Marmennill::Lightweight::Hover.hover(source, row, lines[row].index!("text"), query).not_nil!
+    hover.contents.as(LSP::MarkupContent).value.lines.should contain("text : String")
+    row = lines.rindex!(&.includes?("item.label"))
+    targets = Marmennill::Lightweight::Definitions.definitions(source, uri, row, lines[row].index!("label"), query).not_nil!
+    targets.map(&.range.start.line).should eq([lines.index!(&.includes?("def label"))])
+  end
+
   it "terminates cleanly when a same-file method recurses inside a block" do
     source = <<-CRYSTAL
       class Worker

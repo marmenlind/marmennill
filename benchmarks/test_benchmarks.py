@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 
 from probe import HERE, coordinate, edited, fixture, load, matches, params, position, read_suite
 from projects import PINS, PROJECTS, discover_main
-from run_benchmarks import FEATURES, SERVERS, markdown, measure, percentile, response, schedule, score, summarize
+from run_benchmarks import (FEATURES, SERVERS, cursor, markdown, measure, percentile, response,
+                            schedule, score, summarize, time_command)
 from sample_probes import sample, write_suite
 
 
@@ -201,10 +202,28 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual([x["contentChanges"][0]["text"] for x in changes], ["db = conn\ndb", "db"])
         self.assertEqual([x["textDocument"]["version"] for x in changes], [2, 3])
 
+    def test_cli_interpolated_parameter_without_context(self):
+        probes = [dict(method="hover", group="parameter", file="app.cr", line=n, column=9) for n in (1, 2, 3)]
+        files = {"app.cr": 'def log(name)\nputs "#{name}"\n  puts  name\nend'}
+        with patch("run_benchmarks.load", return_value=(probes, files)):
+            target = cursor(Mock())
+        self.assertEqual(target, "app.cr:2:9")
+        cli = dict(cursor=target, cache=None, hover_ms=1.5, context_ms=None, context_error="no context")
+        table = markdown(dict(projects={}, cli={"sample": cli}))
+        self.assertIn("| sample | `app.cr:2:9` | unavailable | 1.50 | — | — |", table.splitlines())
+
+    def test_failed_context_is_optional_but_hover_is_strict(self):
+        failed = {"status": "failed", "message": "no context information found"}
+        with patch("run_benchmarks.subprocess.run", return_value=Mock(stdout=json.dumps(failed))):
+            self.assertEqual(time_command(["crystal", "tool", "context"], self.root, {}, allow_failed=True),
+                             (None, failed))
+            with self.assertRaises(ValueError):
+                time_command(["marmennill", "query", "hover"], self.root, {})
+
     def test_partial_session_denominator(self):
         probes = [{"method": "hover"}] * 35
-        samples = schedule(probes, cold=False)
-        self.assertEqual(samples["cold"], [])
+        samples = schedule(probes)
+        self.assertEqual(len(samples["cold"]), 10)
         samples["steady"][0].update(status="hit", ms=5)
         samples["steady"][1].update(status="interrupted")
         stats = {"samples": samples}
@@ -313,21 +332,6 @@ class ReportTest(unittest.TestCase):
                             accuracy[feature] = dict(total=len(rows), hits=sum(r["status"] == "hit" for r in rows))
                     self.assertEqual(r["accuracy"], accuracy)
 
-    def test_separate_retry(self):
-        retry = json.loads((HERE / "results/crystalino-kemal.json").read_text())
-        self.assertFalse(retry["cold"])
-        for key in ("probe_sha256", "src_sha256"):
-            self.assertEqual(retry[key], {"kemal": self.report[key]["kemal"]})
-        self.assertEqual(retry["fixture_sha256"], self.report["fixture_sha256"])
-        self.assertEqual(retry["sha256"], {"crystalino": self.report["sha256"]["crystalino"]})
-        session, = retry["projects"]["kemal"]
-        self.assertEqual(session["exit_code"], -11)
-        self.assertEqual(session["samples"]["cold"], [])
-        self.assertEqual(len(session["samples"]["steady"]), 170)
-        self.assertEqual(sum("ms" in row for row in session["samples"]["steady"]), 5)
-        for phase, rows in session["samples"].items():
-            self.assertEqual(summarize(rows), session["latency_ms"][phase])
-
     def test_self_snapshot(self):
         lightweight, fresh, reopened = self.report["projects"]["marmennill"][:3]
         self.assertNotIn("analysis_s", lightweight)
@@ -383,10 +387,15 @@ class ReportTest(unittest.TestCase):
             self.assertTrue(cli["has_hover"])
             self.assertTrue(cli["hover_source"].startswith("[source: "))
             self.assertGreater(cli["hover_ms"], 0)
-            self.assertGreater(cli["context_ms"], 0)
-            self.assertEqual(cells, [project, f'`{cli["cursor"]}`', cli["cache"] or "unavailable",
-                                     f'{cli["hover_ms"]:,.2f}', f'{cli["context_ms"]:,.2f}',
-                                     f'{cli["context_ms"] / cli["hover_ms"]:,.2f}×'])
+            self.assertEqual(cells[:4], [project, f'`{cli["cursor"]}`', cli["cache"] or "unavailable",
+                                         f'{cli["hover_ms"]:,.2f}'])
+            if cli["context_ms"] is None:
+                self.assertTrue(cli.get("context_error"))
+                self.assertEqual(cells[4:], ["—", "—"])
+            else:
+                self.assertGreater(cli["context_ms"], 0)
+                self.assertEqual(cells[4:], [f'{cli["context_ms"]:,.2f}',
+                                             f'{cli["context_ms"] / cli["hover_ms"]:,.2f}×'])
 
     def test_svg_charts(self):
         import xml.etree.ElementTree as ET

@@ -35,13 +35,12 @@ def summarize(rows):
                 p50=percentile(correct, .5), p95=percentile(correct, .95))
 
 
-def schedule(probes, cold=True):
+def schedule(probes):
     steady = [i for i, p in enumerate(probes, 1) if "edit" not in p]
     dirty = [i for i, p in enumerate(probes, 1) if "edit" in p]
     opening = []
-    if cold:
-        for method in ("definition", "hover"):
-            opening.extend([i for i in steady if probes[i-1]["method"] == method][:10])
+    for method in ("definition", "hover"):
+        opening.extend([i for i in steady if probes[i-1]["method"] == method][:10])
     return {phase: [dict(id=i, status="unattempted") for i in ids]
             for phase, ids in (("cold", opening), ("steady", steady), ("dirty", dirty))}
 
@@ -170,7 +169,7 @@ def run(name, binary, root, project, env, warm, args, *, label=None, mode=None):
     print(f"{project.name} / {label}", file=sys.stderr, flush=True)
     probes, files = load(root, project.name, project.probes)
     stats = dict(server=name, label=label, warm=warm, phase="initialize", timeouts=0, crashes=0,
-                 samples=schedule(probes, not args.no_mid_compile))
+                 samples=schedule(probes))
     if mode:
         stats["mode"] = mode
     with tempfile.TemporaryFile() as log:
@@ -232,12 +231,16 @@ def run(name, binary, root, project, env, warm, args, *, label=None, mode=None):
     return stats
 
 
-def time_command(command, root, env):
+def time_command(command, root, env, *, allow_failed=False):
     start = clock()
-    result = subprocess.run(command, cwd=root, env=env, capture_output=True, timeout=120, check=True)
+    result = subprocess.run(command, cwd=root, env=env, capture_output=True, timeout=120, check=not allow_failed)
     elapsed = round((clock() - start) * 1000, 2)
     data = json.loads(result.stdout)
-    if not (data.get("status") == "ok" or data.get("ok")):
+    if allow_failed:
+        if data.get("status") != "ok":
+            return None, data
+        result.check_returncode()
+    elif not (data.get("status") == "ok" or data.get("ok")):
         raise ValueError(f"Unsuccessful command: {command}")
     return elapsed, data
 
@@ -247,7 +250,7 @@ def cursor(project):
     for p in probes:
         if p["group"] == "parameter" and p["method"] == "hover":
             line = files[p["file"]].splitlines()[p["line"]-1]
-            if "def " not in line and "#{" not in line:
+            if "def " not in line:
                 return f'{p["file"]}:{p["line"]}:{p["column"]}'
     raise ValueError(f"No parameter use for CLI comparison on {project.name}")
 
@@ -298,7 +301,9 @@ def cli_comparison(binary, project):
     with tempfile.TemporaryDirectory() as temp:
         root = project.compiler_workspace(Path(temp) / project.source.name)
         command = ["crystal", "tool", "context", "-f", "json", "-c", target, project.main]
-        cli["context_ms"], _ = time_command(command, root, os.environ)
+        cli["context_ms"], data = time_command(command, root, os.environ, allow_failed=True)
+        if cli["context_ms"] is None:
+            cli["context_error"] = data.get("message") or data.get("status") or "failed"
     return cli
 
 
@@ -464,7 +469,6 @@ def main():
     parser.add_argument("--startup-timeout", type=float, default=30)
     parser.add_argument("--session-timeout", type=float, default=180)
     parser.add_argument("--output", type=Path, default=HERE / "results/latest.json")
-    parser.add_argument("--no-mid-compile", action="store_true", help="skip the cold slice")
     parser.add_argument("--verbose", action="store_true", help="print missed probes and stderr tails")
     args = parser.parse_args()
     if min(args.timeout, args.startup_timeout, args.session_timeout) <= 0 or args.output.suffix != ".json":
@@ -493,7 +497,7 @@ def main():
                   suite_version=suite.get("suite_version"),
                   crystal=subprocess.check_output(["crystal", "--version"], text=True).splitlines()[0],
                   timeout_s=args.timeout, startup_timeout_s=args.startup_timeout, session_timeout_s=args.session_timeout,
-                  cold=not args.no_mid_compile, sha256={n: digest(b) for n, b in servers.items()},
+                  sha256={n: digest(b) for n, b in servers.items()},
                   fixture_sha256={f: digest(HERE / f) for f in ("db_example.cr", "kemal_example.cr", "kemal.lock")}
                   if not args.repo else {},
                   probe_sha256={}, src_sha256={}, projects={}, cli={})

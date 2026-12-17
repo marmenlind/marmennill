@@ -1193,7 +1193,8 @@ module Marmennill::Lightweight
     private def syntax_value_type_name(node : Crystal::ASTNode) : String?
       case node
       when Crystal::Call
-        node.obj.try { |obj| syntax_value_type_name(obj) }
+        # Only constructors provide a result type from the receiver syntax.
+        constant_value_type_name(node)
       when Crystal::Path
         node.to_s
       when Crystal::Generic

@@ -574,7 +574,7 @@ def metadata(languages):
                 versions=versions, sha256=hashes, bytes=sizes,
                 rss_columns=["elapsed_ms", "parent_bytes", "largest_child_bytes", "sum_children_bytes"],
                 interval_ms=25, settle_ms=750, retry_ms=100, diagnostic_deadline_ms=3000,
-                nsq=inventory("go", "nsq"), projects={})
+                projects={})
 
 
 def write_report(output, report):
