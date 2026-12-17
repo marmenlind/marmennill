@@ -279,7 +279,7 @@ end
 describe "macro inputs" do
   it "keeps transparent macro inputs exact only while their values still match" do
     source = <<-'SOURCE'
-      {% if env("M651_FLAG") == "one" && !file_exists?(__DIR__ + "/switch") %}
+      {% if env("MARMENNILL_LIFECYCLE_FLAG") == "one" && !file_exists?(__DIR__ + "/switch") %}
         VALUE = "old"
       {% else %}
         VALUE = 42
@@ -288,8 +288,8 @@ describe "macro inputs" do
       puts value
       SOURCE
     lifecycle_project(source) do |root, path|
-      old = ENV["M651_FLAG"]?
-      ENV["M651_FLAG"] = "one"
+      old = ENV["MARMENNILL_LIFECYCLE_FLAG"]?
+      ENV["MARMENNILL_LIFECYCLE_FLAG"] = "one"
       first, server, _ = lifecycle_controller(root)
       uri = lifecycle_open(first, path)
       ws = first.workspace
@@ -303,7 +303,7 @@ describe "macro inputs" do
       File.write(switch, "")
       project.current_snapshot?(saved).should be_false
       File.delete(switch)
-      ENV["M651_FLAG"] = "two"
+      ENV["MARMENNILL_LIFECYCLE_FLAG"] = "two"
       project.current_snapshot?(saved).should be_false
       reopened, second, _ = lifecycle_controller(root)
       ws = reopened.workspace
@@ -316,14 +316,14 @@ describe "macro inputs" do
       ws.hover(second, URI.parse(uri), position).not_nil!.contents.as(LSP::MarkupContent).value.should contain("Int32")
     ensure
       ws.try(&.shutdown)
-      ENV["M651_FLAG"] = old
+      ENV["MARMENNILL_LIFECYCLE_FLAG"] = old
     end
   end
 
   it "rechecks evaluated env, presence and read_file inputs before serving any warm types" do
     source = <<-'SOURCE'
       {% begin %}
-        {% key = "M651_" + "FLAG" %}
+        {% key = "MARMENNILL_LIFECYCLE_" + "FLAG" %}
         {% present = file_exists?(__DIR__ + "/switch") %}
         {% data = read_file(__DIR__ + "/data") %}
         {% optional = read_file?(__DIR__ + "/optional") %}
@@ -341,8 +341,8 @@ describe "macro inputs" do
       puts value
       SOURCE
     lifecycle_project(source) do |root, path|
-      old = ENV["M651_FLAG"]?
-      ENV["M651_FLAG"] = "one"
+      old = ENV["MARMENNILL_LIFECYCLE_FLAG"]?
+      ENV["MARMENNILL_LIFECYCLE_FLAG"] = "one"
       switch = File.join(root, "src", "switch")
       data = File.join(root, "src", "data")
       optional = File.join(root, "src", "optional")
@@ -353,7 +353,7 @@ describe "macro inputs" do
       first.on_shutdown
       position = LSP::Position.new(line: source.lines.index!("puts value"), character: 6)
       [:same, :env, :exists, :read, :optional].each do |change|
-        ENV["M651_FLAG"] = change == :env ? "two" : "one"
+        ENV["MARMENNILL_LIFECYCLE_FLAG"] = change == :env ? "two" : "one"
         File.delete?(switch)
         File.write(switch, "") if change == :exists
         File.write(data, change == :read ? "no" : "yes")
@@ -368,9 +368,9 @@ describe "macro inputs" do
           if change == :same
             ws.lifecycle_compiled?(uri).should be_true
             hover.not_nil!.should contain("String")
-            ENV["M651_FLAG"] = "two"
+            ENV["MARMENNILL_LIFECYCLE_FLAG"] = "two"
             ws.lifecycle_compiled?(uri).should be_false
-            ENV["M651_FLAG"] = "one"
+            ENV["MARMENNILL_LIFECYCLE_FLAG"] = "one"
             File.write(switch, "")
             ws.lifecycle_compiled?(uri).should be_false
           else
@@ -386,7 +386,7 @@ describe "macro inputs" do
         end
       end
     ensure
-      ENV["M651_FLAG"] = old
+      ENV["MARMENNILL_LIFECYCLE_FLAG"] = old
     end
   end
 end

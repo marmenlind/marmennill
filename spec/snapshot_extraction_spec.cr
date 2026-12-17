@@ -195,7 +195,7 @@ module Marmennill::Lightweight
         { {first, "Int32"}, {second, "String"} }.each do |snapshot, expected|
           snapshot.index.types["SampleValue"].name.should be(snapshot.summary.types["SampleValue"].name)
           snapshot.summary.types["SampleValue"].methods_named("value").first.return_type.should eq(expected)
-          snapshot.compiled_sites.lookup(path, 5, 14).not_nil!.type_names.should eq([expected])
+          snapshot.compiled_sites.lookup(path, 5, "SampleValue.new.".size).not_nil!.type_names.should eq([expected])
         end
       end
     end
