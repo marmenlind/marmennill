@@ -29,6 +29,11 @@ class ProtocolTest(unittest.TestCase):
                 self.assertTrue(typed("x", expected, answer(signature)))
                 for bad in ("x", "x: any", "x: unknown", "y: " + expected, signature + " | null"):
                     self.assertFalse(typed("x", expected, answer(bad)))
+        # Unfenced Markdown prose must not match a bare type line.
+        prose = {"contents": {"kind": "markdown", "value": "Returns a count.\nInt32\nSee docs."}}
+        self.assertFalse(typed("x", "Int32", prose))
+        self.assertTrue(typed("x", "Int32", {"contents": {"kind": "markdown", "value": "x : Int32"}}))
+        self.assertTrue(typed("x", "Int32", {"contents": {"kind": "plaintext", "value": "Int32"}}))
 
     def test_links_and_cross_file_references(self):
         root = Path.cwd().resolve()
@@ -103,6 +108,12 @@ class ProtocolTest(unittest.TestCase):
         self.assertIsNone(s.settled(849))
         self.assertEqual(s.settled(850), 100)
         s = Startup("crystal_marmennill", [])
+        s.observe("$/progress", {"token": "workspace/compile/1", "value": {"kind": "begin", "title": "Compiling"}}, 10)
+        s.observe("$/progress", {"token": "workspace/compile/1", "value": {"kind": "end", "message": "Superseded."}}, 50)
+        self.assertIsNone(s.ready)
+        s.observe("$/progress", {"token": "workspace/compile/2", "value": {"kind": "begin", "title": "Compiling"}}, 60)
+        s.observe("$/progress", {"token": "workspace/compile/2", "value": {"kind": "end", "message": "Cancelled."}}, 80)
+        self.assertIsNone(s.ready)
         s.observe("marmennill/projectStatus", {"state": "warm_stale"}, 100)
         self.assertIsNone(s.settled(1000))
         s.observe("marmennill/projectStatus", {"state": "ready"}, 1100)

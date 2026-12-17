@@ -176,11 +176,11 @@ def lavinmq_lifecycle_rows(crystal_report, col_labels):
         rm = r.get("reopen_ms")
         vals.append(rm)
         if c_idx == 0:
-            texts.append("0 ms*")
-            subs.append("no compile")
+            texts.append("—")
+            subs.append("cache disabled")
         elif rm is not None:
             texts.append(f"{rm:,.1f} ms")
-            subs.append("disk snapshot")
+            subs.append("provisional" if r.get("restore") == "warm_stale" else "disk snapshot")
         else:
             texts.append("—")
             subs.append(None)
@@ -509,7 +509,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
             win = c_idx in winners
             txt = texts[c_idx]
             sub = subs[c_idx]
-            muted_txt = txt in ("—", "skipped", "0 ms*")
+            muted_txt = txt in ("—", "skipped")
             txt_fill = (t["accent_text"] if c_idx < 3 else t["peer_win_text"]) if win else (t["subtle"] if muted_txt else t["text"])
             if sub:
                 svg.text(cx, ry + 15, txt, size=11, weight="700" if win else "400", fill=txt_fill, anchor="middle", mono=not muted_txt)

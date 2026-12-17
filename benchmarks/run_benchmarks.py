@@ -198,6 +198,8 @@ def run(name, binary, root, project, env, warm, args, *, label=None, mode=None):
             stats["compile_begin_ms"] = round((client.begin - client.started) * 1000, 3)
         if client.end:
             stats["analysis_s"] = round(client.end - client.started, 3)
+        if client.end_message:
+            stats["analysis_message"] = client.end_message
         if client.restore:
             stats.update(restore=client.state, reopen_ms=round((client.restore - client.started) * 1000, 2))
         if args.verbose or stats["exit_code"]:
@@ -216,6 +218,11 @@ def run(name, binary, root, project, env, warm, args, *, label=None, mode=None):
         stats["crashes"] = 1
     else:
         failure = None
+    if not failure and name == "marmennill":
+        if warm and not client.restore:
+            failure = "cache not restored"
+        elif mode == "cold_compile" and client.state != "ready" and client.end_message not in (None, "Completed successfully."):
+            failure = f"analysis: {client.end_message.rstrip('.')}"
     if failure:
         rows = stats["samples"].get(phase, [])
         # k counts replies received in this phase, before the interruption.

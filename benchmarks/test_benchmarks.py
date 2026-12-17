@@ -220,6 +220,27 @@ class ProbeTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 time_command(["marmennill", "query", "hover"], self.root, {})
 
+    def test_progress_ignores_superseded_and_cancelled(self):
+        import io
+        from lsp import Client
+        msgs = [
+            {"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "workspace/compile/1", "value": {"kind": "begin", "title": "Compiling"}}},
+            {"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "workspace/compile/1", "value": {"kind": "end", "message": "Superseded."}}},
+            {"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "workspace/compile/2", "value": {"kind": "begin", "title": "Compiling"}}},
+            {"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "workspace/compile/2", "value": {"kind": "end", "message": "Completed successfully."}}},
+        ]
+        raw = b"".join(f"Content-Length: {len(b)}\r\n\r\n".encode() + b for b in (json.dumps(m).encode() for m in msgs))
+        client = Client.__new__(Client)
+        client.inbox = __import__("queue").Queue()
+        client.begin = client.end = client.restore = None
+        client.state = client.token = client.end_message = None
+        client.proc = Mock(stdout=io.BytesIO(raw))
+        client.read()
+        self.assertIsNotNone(client.begin)
+        self.assertIsNotNone(client.end)
+        self.assertEqual(client.token, "workspace/compile/2")
+        self.assertEqual(client.end_message, "Completed successfully.")
+
     def test_partial_session_denominator(self):
         probes = [{"method": "hover"}] * 35
         samples = schedule(probes)
@@ -407,7 +428,7 @@ class ReportTest(unittest.TestCase):
             path = HERE / "assets" / name
             self.assertTrue(path.is_file(), f"Missing SVG asset: {path}")
             self.assertEqual(path.read_text(encoding="utf-8"), content)
-            for forbidden in ("<style", "<foreignObject", "<script"):
+            for forbidden in ("<style", "<foreignObject", "<script", "0 ms*"):
                 self.assertNotIn(forbidden, content)
             root = ET.fromstring(content)
             self.assertTrue(root.tag.endswith("svg"))

@@ -141,14 +141,16 @@ def typed(symbol, expected, result):
     """Match the type field in a signature, never an occurrence in prose."""
     contents = result["contents"]
     for block in contents if isinstance(contents, list) else [contents]:
+        is_markdown = isinstance(block, dict) and block.get("kind") == "markdown"
         text = block["value"] if isinstance(block, dict) else block
         fences = re.findall(r"```[^\n]*\n(.*?)```", text, re.S)
+        structured = bool(fences) or not is_markdown
         for signature in fences or [text]:
             for line in signature.splitlines():
                 line = line.strip(" \t`").removesuffix("+")
                 name = re.escape(symbol)
                 match = re.fullmatch(rf"(?:(?:\(variable\)|var|const|let(?: mut)?) )?{name}(?:\s*:\s*|\s+)(.+)", line)
-                if line in (expected, "(" + expected + ")") or (match and match[1] == expected):
+                if (structured and line in (expected, "(" + expected + ")")) or (match and match[1] == expected):
                     return True
     return False
 

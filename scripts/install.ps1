@@ -76,19 +76,48 @@ try {
         $env:Path = $savedPath
     }
     if ($checkCode -ne 0) { throw 'The new executable failed its version check.' }
-    foreach ($dllName in $extractedDlls) {
-        $dllSource = Join-Path $temp $dllName
-        $dllDest = Join-Path $InstallDir $dllName
-        if ([IO.File]::Exists($dllDest)) {
-            [IO.File]::Replace($dllSource, $dllDest, (Join-Path $temp "previous-$dllName"))
-        } else {
-            [IO.File]::Move($dllSource, $dllDest)
+    $replaced = [System.Collections.Generic.List[object]]::new()
+    $added = [System.Collections.Generic.List[string]]::new()
+    try {
+        foreach ($dllName in $extractedDlls) {
+            $dllSource = Join-Path $temp $dllName
+            $dllDest = Join-Path $InstallDir $dllName
+            if ([IO.File]::Exists($dllDest)) {
+                $backup = Join-Path $temp "previous-$dllName"
+                [IO.File]::Replace($dllSource, $dllDest, $backup)
+                $replaced.Add(@($dllDest, $backup))
+            } else {
+                [IO.File]::Move($dllSource, $dllDest)
+                $added.Add($dllDest)
+            }
         }
-    }
-    if ([IO.File]::Exists($destination)) {
-        [IO.File]::Replace($exe, $destination, (Join-Path $temp 'previous.exe'))
-    } else {
-        [IO.File]::Move($exe, $destination)
+        if ([IO.File]::Exists($destination)) {
+            $exeBackup = Join-Path $temp 'previous.exe'
+            [IO.File]::Replace($exe, $destination, $exeBackup)
+            $replaced.Add(@($destination, $exeBackup))
+        } else {
+            [IO.File]::Move($exe, $destination)
+            $added.Add($destination)
+        }
+    } catch {
+        for ($i = $added.Count - 1; $i -ge 0; $i--) {
+            if ([IO.File]::Exists($added[$i])) {
+                try { [IO.File]::Delete($added[$i]) } catch {}
+            }
+        }
+        for ($i = $replaced.Count - 1; $i -ge 0; $i--) {
+            $destPath, $backupPath = $replaced[$i]
+            if ([IO.File]::Exists($backupPath)) {
+                try {
+                    if ([IO.File]::Exists($destPath)) {
+                        [IO.File]::Replace($backupPath, $destPath, [NullString]::Value)
+                    } else {
+                        [IO.File]::Move($backupPath, $destPath)
+                    }
+                } catch {}
+            }
+        }
+        throw
     }
 } finally {
     Remove-Item -LiteralPath $temp -Recurse -Force

@@ -94,7 +94,7 @@ class Client:
         self.inbox = queue.Queue()
         self.serial = 0
         self.begin = self.end = self.restore = None
-        self.state = self.token = None
+        self.state = self.token = self.end_message = None
         self.started = clock()
         self.proc = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=stderr, cwd=root, env=env, start_new_session=True)
@@ -135,11 +135,15 @@ class Client:
                     self.send(id=message["id"], result=result)
                 elif method == "$/progress":
                     kind = params["value"].get("kind")
-                    if kind == "begin" and self.begin is None and str(params["token"]).startswith("workspace/compile"):
+                    if kind == "begin" and str(params["token"]).startswith("workspace/compile") and not self.end:
+                        if self.begin is None:
+                            self.begin = now
                         self.token = params["token"]
-                        self.begin = now
                     if kind == "end" and self.begin and params["token"] == self.token and not self.end:
-                        self.end = now
+                        message = params["value"].get("message")
+                        self.end_message = message
+                        if message not in ("Superseded.", "Cancelled."):
+                            self.end = now
                 elif method == "marmennill/projectStatus":
                     if params["state"] in ("ready", "warm_stale") and not self.restore and not self.begin:
                         self.state = params["state"]

@@ -149,7 +149,8 @@ class Startup:
                     raise RuntimeError("Zig build configuration failed")
                 self.finished.add(title)
                 if self.language == "crystal" and str(token).startswith("workspace/compile"):
-                    self.ready = self.ready or ms
+                    if value.get("message") in (None, "", "Completed successfully."):
+                        self.ready = self.ready or ms
             else:
                 return
             event = [kind, title, str(token), value.get("message", "")[:120]]
