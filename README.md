@@ -27,7 +27,7 @@ Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/marmenlind/
 marmennill --version
 ```
 
-From a checkout, run `sh scripts/install.sh` or `.\scripts\install.ps1`. You can also unpack a [GitHub Releases binary](https://github.com/marmenlind/marmennill/releases/tag/v0.21.0) onto your PATH. See [installer options and offline installation](./editors/README.md).
+From a checkout, run `sh scripts/install.sh` or `.\scripts\install.ps1`. You can also unpack a [GitHub Releases archive](https://github.com/marmenlind/marmennill/releases/tag/v0.21.0) onto your PATH (on Windows, keep the companion `.dll` files beside `marmennill.exe`). See [installer options and offline installation](./editors/README.md).
 
 ### Build from source
 

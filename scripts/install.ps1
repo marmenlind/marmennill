@@ -47,17 +47,44 @@ try {
     }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $extractedDlls = @()
     $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $FromArchive).ProviderPath)
     try {
-        $entries = @($zip.Entries | Where-Object { $_.Name -eq 'marmennill.exe' })
+        $entries = @($zip.Entries | Where-Object { $_.Name -eq 'marmennill.exe' -and !$_.FullName.EndsWith('/') })
         if ($entries.Count -ne 1) { throw 'Expected one marmennill.exe in the ZIP archive.' }
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $exe)
+
+        $dllEntries = @($zip.Entries | Where-Object { $_.Name -match '^[A-Za-z0-9._-]+\.dll$' -and !$_.FullName.EndsWith('/') })
+        $seenDlls = @{}
+        foreach ($dll in $dllEntries) {
+            $key = $dll.Name.ToLowerInvariant()
+            if ($seenDlls.ContainsKey($key)) { throw "Duplicate DLL entry $($dll.Name) in the ZIP archive." }
+            $seenDlls[$key] = $true
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($dll, (Join-Path $temp $dll.Name))
+            $extractedDlls += $dll.Name
+        }
     } finally {
         $zip.Dispose()
     }
 
-    $installed = & $exe --version
-    if ($LASTEXITCODE -ne 0) { throw 'The new executable failed its version check.' }
+    $savedPath = $env:Path
+    try {
+        $env:Path = Join-Path $env:SystemRoot 'System32'
+        $installed = & $exe --version
+        $checkCode = $LASTEXITCODE
+    } finally {
+        $env:Path = $savedPath
+    }
+    if ($checkCode -ne 0) { throw 'The new executable failed its version check.' }
+    foreach ($dllName in $extractedDlls) {
+        $dllSource = Join-Path $temp $dllName
+        $dllDest = Join-Path $InstallDir $dllName
+        if ([IO.File]::Exists($dllDest)) {
+            [IO.File]::Replace($dllSource, $dllDest, (Join-Path $temp "previous-$dllName"))
+        } else {
+            [IO.File]::Move($dllSource, $dllDest)
+        }
+    }
     if ([IO.File]::Exists($destination)) {
         [IO.File]::Replace($exe, $destination, (Join-Path $temp 'previous.exe'))
     } else {
