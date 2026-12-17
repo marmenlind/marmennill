@@ -11,7 +11,7 @@ sys.path.insert(0, "/harness")
 from bench import LSPClient, extract_completion_labels, to_lsp_pos
 
 
-CORPORA = Path("/corpora-dev")
+CORPORA = Path(os.environ.get("MARMENNILL_CORPORA", "corpora")).resolve()
 SUITES = {
     "lavinmq": ("lavinmq-dev-sample", "src/lavinmq.cr", 38, "Launcher", ".run"),
     "stdlib-sample": ("stdlib-sample", "src/main.cr", 6, "URI", ".parse"),
@@ -55,9 +55,9 @@ def replay(args, suite):
     with (CORPORA / "ground-truth" / (oracle + ".jsonl")).open() as stream:
         mutations = {token: row for row in map(json.loads, stream)
                      if row["kind"] == "diagnostic" and row["file"] == relative
-                     for token in ("__lab_no_such_method", "__lab_type_err")
+                     for token in ("_no_such_method", "_type_err")
                      if token in row.get("mutated_text", "")}
-    unknown, mismatch = mutations["__lab_no_such_method"], mutations["__lab_type_err"]
+    unknown, mismatch = mutations["_no_such_method"], mutations["_type_err"]
 
     client = DiagnosticClient(args.binary, root)
     try:
@@ -118,12 +118,12 @@ def replay(args, suite):
                 if late is not None:
                     print(f"{suite} {name} v{version} published late at {late:.2f} ms", flush=True)
 
-        trial("open unknown", unknown["mutated_text"], 1, unknown["line"], "__lab_no_such_method")
+        trial("open unknown", unknown["mutated_text"], 1, unknown["line"], "_no_such_method")
         if not args.cold:
             trial("unrelated edit", "\n" + unknown["mutated_text"], 2, unknown["line"] + 1,
-                  "__lab_no_such_method", offset=1)
+                  "_no_such_method", offset=1)
             trial("replacement mismatch", mismatch["mutated_text"], 3, mismatch["line"],
-                  "__lab_type_err", completion=True)
+                  "_type_err", completion=True)
             trial("correction", clean, 4, None, "")
 
             def after_correction(at, method, params):

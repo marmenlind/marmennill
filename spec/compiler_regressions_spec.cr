@@ -4,7 +4,7 @@ require "file_utils"
 require "../src/marmennill/requires"
 require "../src/marmennill/main"
 
-describe "v6.3.0e fixes" do
+describe "compiler regressions" do
 
   it "unwinds VirtualFile diagnostics to true_filename and clamps out-of-bounds spans (#1)" do
     dir = File.join(Dir.tempdir, "marmennill_diag_clamp_#{Random::Secure.hex(4)}")

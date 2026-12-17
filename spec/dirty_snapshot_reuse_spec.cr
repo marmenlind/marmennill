@@ -2,83 +2,83 @@ require "spec"
 require "file_utils"
 require "../src/marmennill/main"
 
-private alias Gate12 = Marmennill::Lightweight
+private alias DirtyRead = Marmennill::Lightweight
 
 class LSP::Server
-  def gate12_links(enabled = false)
+  def dirty_read_links(enabled = false)
     @client_capabilities = LSP::ClientCapabilities.from_json(%({"textDocument":{"definition":{"linkSupport":#{enabled}}}}))
   end
 end
 
 class Marmennill::Workspace
-  def gate12_view(uri, operation = :hover)
+  def dirty_read_view(uri, operation = :hover)
     with_read_view(uri, operation) { |_, _, view| view }.not_nil!
   end
 
-  def gate12_clean?(uri)
+  def dirty_read_clean?(uri)
     request_state(@opened_documents[uri.to_s]).compiled
   end
 
-  def gate12_mixed_read(uri, &)
+  def dirty_read_mixed_read(uri, &)
     with_read_view(uri, :hover) { |_, _, _| yield }
   end
 end
 
-private def gate12_pos(line, column)
+private def dirty_read_pos(line, column)
   LSP::Position.new(line: line, character: column)
 end
 
-private def gate12_range(row, start, finish)
-  LSP::Range.new(start: gate12_pos(row, start), end: gate12_pos(row, finish))
+private def dirty_read_range(row, start, finish)
+  LSP::Range.new(start: dirty_read_pos(row, start), end: dirty_read_pos(row, finish))
 end
 
-private def gate12_compare(old, live, macros = Set(String).new)
-  base = Gate12::FileStructuralDigest.new(Gate12::DocumentFacts.new("provider.cr", old), macros)
-  current = Gate12::FileStructuralDigest.new(Gate12::DocumentFacts.new("provider.cr", live), macros)
-  Gate12::DirtySnapshotReuse.new.compare(base, current)
+private def dirty_read_compare(old, live, macros = Set(String).new)
+  base = DirtyRead::FileStructuralDigest.new(DirtyRead::DocumentFacts.new("provider.cr", old), macros)
+  current = DirtyRead::FileStructuralDigest.new(DirtyRead::DocumentFacts.new("provider.cr", live), macros)
+  DirtyRead::DirtySnapshotReuse.new.compare(base, current)
 end
 
-describe Gate12::LineDeltaRemapper do
+describe DirtyRead::LineDeltaRemapper do
   it "inverts disjoint shifts and projects UTF-16 spans with opposite endpoint affinities" do
     saved = "first\r\n🍎left.right\r\nthird\r\n# gone\r\nlast"
     live = "# new\r\n\r\nfirst\r\n🍎left.   right\r\nthird\r\nlast"
-    map = Gate12::LineDeltaRemapper.new(saved, live)
+    map = DirtyRead::LineDeltaRemapper.new(saved, live)
     map.trivia?.should be_true
     map.current_to_saved(3, 10).should eq({1, 7})
     map.current_to_saved(3, 9).should be_nil
     map.current_to_saved(3, 1).should be_nil
     map.current_to_saved(0, 0).should be_nil
     map.current_to_saved(5, 0).should eq({4, 0})
-    map.saved_to_current(gate12_range(1, 2, 7)).try(&.to_json).should eq(gate12_range(3, 2, 7).to_json)
-    map.saved_to_current(gate12_range(1, 7, 12)).try(&.to_json).should eq(gate12_range(3, 10, 15).to_json)
-    map.saved_to_current(gate12_range(1, 2, 12)).should be_nil
-    map.saved_to_current(LSP::Range.new(start: gate12_pos(2, 0), end: gate12_pos(4, 3))).should be_nil
+    map.saved_to_current(dirty_read_range(1, 2, 7)).try(&.to_json).should eq(dirty_read_range(3, 2, 7).to_json)
+    map.saved_to_current(dirty_read_range(1, 7, 12)).try(&.to_json).should eq(dirty_read_range(3, 10, 15).to_json)
+    map.saved_to_current(dirty_read_range(1, 2, 12)).should be_nil
+    map.saved_to_current(LSP::Range.new(start: dirty_read_pos(2, 0), end: dirty_read_pos(4, 3))).should be_nil
     map.segments.each do |s|
       saved.to_slice[s.saved_bytes].should eq(live.to_slice[s.current_bytes])
     end
   end
 
   it "keeps interior runs between multiple replacements without certifying the file" do
-    map = Gate12::LineDeltaRemapper.new("aa middle zz\nuntouched\nend", "🍎x middle other\nuntouched\nfinished")
+    map = DirtyRead::LineDeltaRemapper.new("aa middle zz\nuntouched\nend", "🍎x middle other\nuntouched\nfinished")
     map.trivia?.should be_false
     map.current_to_saved(0, 4).should eq({0, 3})
     map.current_to_saved(1, 0).should eq({1, 0})
-    map.saved_to_current(gate12_range(0, 0, 9)).should be_nil
-    map.saved_to_current(gate12_range(0, 3, 9)).try(&.to_json).should eq(gate12_range(0, 4, 10).to_json)
+    map.saved_to_current(dirty_read_range(0, 0, 9)).should be_nil
+    map.saved_to_current(dirty_read_range(0, 3, 9)).try(&.to_json).should eq(dirty_read_range(0, 4, 10).to_json)
   end
 
   it "requires the token's spelling, mask and role to survive a round trip" do
-    map = Gate12::LineDeltaRemapper.new("x = 1", "   x = 1")
+    map = DirtyRead::LineDeltaRemapper.new("x = 1", "   x = 1")
     token = map.current.authored_token_at(0, 3).not_nil!
     map.verified_token(0, 3, token).not_nil![2].text.should eq("x")
-    map.verified_token(0, 3, token.copy_with(role: Gate12::CursorRole::Read)).should be_nil
+    map.verified_token(0, 3, token.copy_with(role: DirtyRead::CursorRole::Read)).should be_nil
     map.verified_token(0, 3, token.copy_with(text: "y")).should be_nil
-    comment = Gate12::LineDeltaRemapper.new("x", "# x")
-    comment.verified_target(gate12_range(0, 0, 1)).should be_nil
+    comment = DirtyRead::LineDeltaRemapper.new("x", "# x")
+    comment.verified_target(dirty_read_range(0, 0, 1)).should be_nil
   end
 end
 
-describe Gate12::DirtySnapshotReuse do
+describe DirtyRead::DirtySnapshotReuse do
   it "checks the ordered surface, including fields omitted by AST equality" do
     {
       {"def f; 1; end", "private def f; 1; end"},
@@ -97,7 +97,7 @@ describe Gate12::DirtySnapshotReuse do
       {"macro x; 1; end", "macro x; 2; end"},
       {"@[Foo(1)]\nclass A; end", "@[Foo(2)]\nclass A; end"},
     }.each do |old, live|
-      gate12_compare(old, live).map.should be_nil, live
+      dirty_read_compare(old, live).map.should be_nil, live
     end
   end
 
@@ -115,29 +115,29 @@ describe Gate12::DirtySnapshotReuse do
       {"1", "{{ 1 }}"},
       {"emit(1)", "emit(2)"},
     }.each do |old, live|
-      gate12_compare("def f : Nil; #{old}; end", "def f : Nil; #{live}; end", Set{"emit"}).map.should be_nil, live
+      dirty_read_compare("def f : Nil; #{old}; end", "def f : Nil; #{live}; end", Set{"emit"}).map.should be_nil, live
     end
-    gate12_compare("def f; x = 1; x; end", %(def f; x = "s"; x; end)).map.should be_nil
+    dirty_read_compare("def f; x = 1; x; end", %(def f; x = "s"; x; end)).map.should be_nil
     default = "def f(x = __END_LINE__); x; end"
-    gate12_compare(default, "\n#{default}").map.should be_nil
+    dirty_read_compare(default, "\n#{default}").map.should be_nil
     {"__LINE__", "{{ 1 }}", "emit(1)"}.each do |expression|
       source = "def f; #{expression}; end\n"
-      gate12_compare(source, "\n#{source}", Set{"emit"}).map.should be_nil, expression
+      dirty_read_compare(source, "\n#{source}", Set{"emit"}).map.should be_nil, expression
     end
   end
 
   it "admits only unchanged primitive exit shapes or dead straight-line locals" do
-    gate12_compare("def f : Nil; x = 1; x; end", %(def f : Nil; x = "s"; x; end)).local_edit.should be_true
+    dirty_read_compare("def f : Nil; x = 1; x; end", %(def f : Nil; x = "s"; x; end)).local_edit.should be_true
     { {"1", "2"}, {"1.25", "2.5"}, {"true", "false"}, {"'a'", "'b'"}, {":foo", ":bar"},
      { %("log"), %("changed") }, { %(puts "log"), %(puts "changed") }, {"a = 123; a", "a = 456; a"},
      {"tail", "unused = 3; tail"} }.each do |old, live|
-      proof = gate12_compare("def f; #{old}; end", "def f; #{live}; end")
+      proof = dirty_read_compare("def f; #{old}; end", "def f; #{live}; end")
       proof.local_edit.should be_true, "#{live}: #{proof.reason}"
     end
   end
 end
 
-private class Gate12Workspace
+private class DirtyReadWorkspace
   PROVIDER = <<-'SRC'
     class Queue
     end
@@ -221,12 +221,12 @@ private class Gate12Workspace
     source = extra.empty? ? CONSUMER : CONSUMER + "\n" + extra
     @main = write("main.cr", source)
     @server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
-    @server.gate12_links
+    @server.dirty_read_links
     @workspace = Marmennill::Workspace.new(@server, Marmennill::Utils.path_to_uri(@root))
     open(@main, source)
     open(@provider, PROVIDER)
     @workspace.compile(@server, @main, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
-    @workspace.gate12_clean?(@main).should be_true
+    @workspace.dirty_read_clean?(@main).should be_true
   end
 
   def write(file, source)
@@ -250,7 +250,7 @@ private class Gate12Workspace
   def at(uri, fragment, name)
     lines = @workspace.opened_documents[uri.to_s].contents.lines
     row = lines.index!(&.includes?(fragment))
-    gate12_pos(row, Marmennill::PositionUtils.char_to_utf16_index(lines[row], lines[row].index!(name)))
+    dirty_read_pos(row, Marmennill::PositionUtils.char_to_utf16_index(lines[row], lines[row].index!(name)))
   end
 
   def hover(uri, fragment, name)
@@ -258,16 +258,16 @@ private class Gate12Workspace
   end
 
   def hints(uri)
-    @workspace.inlay_hints(uri, LSP::Range.new(start: gate12_pos(0, 0), end: gate12_pos(60, 0)))
+    @workspace.inlay_hints(uri, LSP::Range.new(start: dirty_read_pos(0, 0), end: dirty_read_pos(60, 0)))
   end
 end
 
-private def with_gate12(extra = "", &)
+private def with_dirty_read(extra = "", &)
   Marmennill::EnvironmentConfig.run(preserve_cache_dir: true)
-  dir = File.tempname("marmennill-gate12-")
+  dir = File.tempname("marmennill-dirty_read-")
   old = ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"]?
   ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = File.join(dir, "cache")
-  app = Gate12Workspace.new(File.join(dir, "project"), extra)
+  app = DirtyReadWorkspace.new(File.join(dir, "project"), extra)
   yield app, app.workspace, app.main, app.provider
 ensure
   app.try(&.workspace.shutdown)
@@ -275,18 +275,18 @@ ensure
   FileUtils.rm_rf(dir) if dir
 end
 
-describe "v6.6.0 read views" do
+describe "read views" do
   it "maps virtual types, same-file and cross-file targets, links and entire hint viewports" do
-    with_gate12 do |app, ws, main, provider|
+    with_dirty_read do |app, ws, main, provider|
       baseline = app.hints(main)
       baseline.should_not be_empty
       local = app.hints(provider)
       local.should_not be_empty
       app.hover(main, "puts sibling", "sibling").should contain("Queue+ | Nil")
-      shifted = "# one\n# two\n\n" + Gate12Workspace::PROVIDER
+      shifted = "# one\n# two\n\n" + DirtyReadWorkspace::PROVIDER
       app.change(provider, shifted)
-      ws.gate12_clean?(main).should be_false
-      view = ws.gate12_view(provider)
+      ws.dirty_read_clean?(main).should be_false
+      view = ws.dirty_read_view(provider)
       view.eligible?.should be_true, view.vetoes.to_s
       cursor = app.at(provider, "local_queue =", "local_queue")
       path = Marmennill::Utils.uri_to_path(provider)
@@ -299,33 +299,33 @@ describe "v6.6.0 read views" do
       app.hints(main).to_json.should eq(baseline.to_json)
       local.each { |hint| hint.position.line += 3 }
       app.hints(provider).to_json.should eq(local.to_json)
-      app.change(main, "\n" + Gate12Workspace::CONSUMER)
+      app.change(main, "\n" + DirtyReadWorkspace::CONSUMER)
       { {main, "store.foo"}, {provider, "= foo"} }.each do |uri, line|
         origin = app.at(uri, line, "foo")
         target = app.at(provider, "def foo", "foo")
         locations = ws.definitions(app.server, uri, origin).as(Array(LSP::Location))
         locations.map(&.uri).should eq([provider.to_s])
         locations.first.range.start.to_json.should eq(target.to_json)
-        app.server.gate12_links(true)
+        app.server.dirty_read_links(true)
         link = ws.definitions(app.server, uri, origin).as(Array(LSP::LocationLink)).first
         link.origin_selection_range.try(&.start.to_json).should eq(origin.to_json)
         link.target_range.to_json.should eq(locations.first.range.to_json)
         link.target_selection_range.to_json.should eq(link.target_range.to_json)
-        app.server.gate12_links
+        app.server.dirty_read_links
       end
       targets = ws.type_definitions(app.server, main, app.at(main, "puts sibling", "sibling"))
       targets.map { |target| {target.uri, target.range.start.line} }.should eq([{provider.to_s, 3}])
-      app.change(provider, Gate12Workspace::PROVIDER.sub("  # original documentation\n", ""))
-      ws.gate12_view(main).eligible?.should be_true
+      app.change(provider, DirtyReadWorkspace::PROVIDER.sub("  # original documentation\n", ""))
+      ws.dirty_read_view(main).eligible?.should be_true
       app.hover(main, "puts sibling", "sibling").should contain("Queue+ | Nil")
       ws.definitions(app.server, main, app.at(main, "store.foo", "foo")).as(Array(LSP::Location)).first.range.start.line.should eq(app.at(provider, "def foo", "foo").line)
     end
   end
 
   it "retains sibling sites for local edits and falls back inside the edited method and for changed docs" do
-    with_gate12 do |app, ws, main, provider|
-      app.change(provider, Gate12Workspace::PROVIDER.sub("initial", "revised").sub("101", "202"))
-      view = ws.gate12_view(main)
+    with_dirty_read do |app, ws, main, provider|
+      app.change(provider, DirtyReadWorkspace::PROVIDER.sub("initial", "revised").sub("101", "202"))
+      view = ws.dirty_read_view(main)
       view.eligible?.should be_true, view.vetoes.to_s
       view.classification.should eq(:local)
       pos = app.at(provider, "puts message", "message")
@@ -336,10 +336,10 @@ describe "v6.6.0 read views" do
       hints.any? { |h| h.position.line == app.at(provider, "local_queue =", "local_queue").line && h.label.includes?("Queue") }.should be_true
       app.hover(main, "puts sibling", "sibling").should contain("Queue+ | Nil")
       app.hover(provider, "local_queue =", "local_queue").should contain("Queue+ | Nil")
-      app.change(provider, Gate12Workspace::PROVIDER.sub("original documentation", "updated documentation"))
-      doc_view = ws.gate12_view(main)
+      app.change(provider, DirtyReadWorkspace::PROVIDER.sub("original documentation", "updated documentation"))
+      doc_view = ws.dirty_read_view(main)
       origin = app.at(main, "store.foo", "foo")
-      facts = Gate12::DocumentFacts.new(main.to_s, Gate12Workspace::CONSUMER)
+      facts = DirtyRead::DocumentFacts.new(main.to_s, DirtyReadWorkspace::CONSUMER)
       doc_view.hover(Marmennill::Utils.uri_to_path(main), origin, facts.authored_token_at(origin.line, origin.character)).should be_nil
       doc_view.reason.should eq(:documentation)
       doc = app.hover(main, "store.foo", "foo")
@@ -350,7 +350,7 @@ describe "v6.6.0 read views" do
   end
 
   it "composes adverse edits by union, never authorizes broken syntax, and restores clean identity on undo" do
-    with_gate12 do |app, ws, main, provider|
+    with_dirty_read do |app, ws, main, provider|
       app.hover(main, "varied_result", "varied_result").should contain("varied_result : Int32")
       app.hover(main, "picked", "picked").should contain("picked : Int32")
       {
@@ -363,8 +363,8 @@ describe "v6.6.0 read views" do
         {"def foo(flag)", "def foo(flag = true)", "store.foo"},
         {"def foo(flag)", "def foo(", "store.foo"},
       }.each do |old, replacement, fragment|
-        app.change(provider, Gate12Workspace::PROVIDER.sub(old, replacement))
-        ws.gate12_view(main).eligible?.should be_false, replacement
+        app.change(provider, DirtyReadWorkspace::PROVIDER.sub(old, replacement))
+        ws.dirty_read_view(main).eligible?.should be_false, replacement
         if fragment == "store.invoke"
           point = app.at(provider, "    x", "x")
           result = ws.hover(app.server, provider, point).try(&.contents.as(LSP::MarkupContent).value)
@@ -379,14 +379,14 @@ describe "v6.6.0 read views" do
           result.should contain("String")
         end
       end
-      app.change(main, "\n" + Gate12Workspace::CONSUMER)
-      ws.gate12_view(main).eligible?.should be_false
-      app.change(provider, Gate12Workspace::PROVIDER)
-      ws.gate12_view(main).eligible?.should be_true
-      app.change(main, Gate12Workspace::CONSUMER)
-      ws.gate12_clean?(main).should be_true
+      app.change(main, "\n" + DirtyReadWorkspace::CONSUMER)
+      ws.dirty_read_view(main).eligible?.should be_false
+      app.change(provider, DirtyReadWorkspace::PROVIDER)
+      ws.dirty_read_view(main).eligible?.should be_true
+      app.change(main, DirtyReadWorkspace::CONSUMER)
+      ws.dirty_read_clean?(main).should be_true
       expect_raises(LSP::Exception, "expired") do
-        ws.gate12_mixed_read(main) { app.open(provider, Gate12Workspace::PROVIDER) }
+        ws.dirty_read_mixed_read(main) { app.open(provider, DirtyReadWorkspace::PROVIDER) }
       end
     end
   end
@@ -399,27 +399,27 @@ describe "v6.6.0 read views" do
       SRC
     original = ENV["MARMENNILL_GATE12"]?
     ENV.delete("MARMENNILL_GATE12")
-    with_gate12(extra) do |app, ws, main, provider|
-      app.change(provider, "\n" + Gate12Workspace::PROVIDER)
-      ws.gate12_view(main).eligible?.should be_true
+    with_dirty_read(extra) do |app, ws, main, provider|
+      app.change(provider, "\n" + DirtyReadWorkspace::PROVIDER)
+      ws.dirty_read_view(main).eligible?.should be_true
       ENV["MARMENNILL_GATE12"] = "on"
-      ws.gate12_view(main).eligible?.should be_false
+      ws.dirty_read_view(main).eligible?.should be_false
       ENV.delete("MARMENNILL_GATE12")
       switch = app.write("switch.cr", "true")
-      ws.gate12_view(main).eligible?.should be_false
+      ws.dirty_read_view(main).eligible?.should be_false
       File.delete(Marmennill::Utils.uri_to_path(switch))
-      ws.gate12_view(main).eligible?.should be_true
+      ws.dirty_read_view(main).eligible?.should be_true
       path = Marmennill::Utils.uri_to_path(provider)
       time = File.info(path).modification_time
-      File.write(path, Gate12Workspace::PROVIDER.sub("101", "909"))
+      File.write(path, DirtyReadWorkspace::PROVIDER.sub("101", "909"))
       File.touch(path, time)
-      ws.gate12_view(main).reason.should eq(:disk)
-      File.write(path, Gate12Workspace::PROVIDER)
-      ws.gate12_view(main).eligible?.should be_true
+      ws.dirty_read_view(main).reason.should eq(:disk)
+      File.write(path, DirtyReadWorkspace::PROVIDER)
+      ws.dirty_read_view(main).eligible?.should be_true
       app.open(switch, "true")
-      ws.gate12_view(main).reason.should eq(:macro_input)
+      ws.dirty_read_view(main).reason.should eq(:macro_input)
       File.write(File.join(ws.projects.first.root_path, "shard.lock"), "changed")
-      ws.gate12_view(main).reason.should eq(:inputs)
+      ws.dirty_read_view(main).reason.should eq(:inputs)
     end
   ensure
     ENV["MARMENNILL_GATE12"] = original
@@ -427,20 +427,20 @@ describe "v6.6.0 read views" do
 
   it "retains source coverage in shadow mode and rejects a concurrent change even at the same version" do
     old = ENV["MARMENNILL_DIRTY_REUSE"]?
-    with_gate12 do |app, ws, main, provider|
-      app.change(provider, "\n" + Gate12Workspace::PROVIDER)
+    with_dirty_read do |app, ws, main, provider|
+      app.change(provider, "\n" + DirtyReadWorkspace::PROVIDER)
       ENV["MARMENNILL_DIRTY_REUSE"] = "shadow"
-      view = ws.gate12_view(main)
+      view = ws.dirty_read_view(main)
       view.reason.should eq(:shadow)
       view.maps.size.should eq(1)
       view.eligible?.should be_false
       app.hover(provider, "puts message", "message").should contain("String")
       ENV["MARMENNILL_DIRTY_REUSE"] = "off"
-      ws.gate12_view(main).maps.should be_empty
+      ws.dirty_read_view(main).maps.should be_empty
       expect_raises(LSP::Exception, "expired") do
-        ws.gate12_mixed_read(main) do
+        ws.dirty_read_mixed_read(main) do
           doc = ws.opened_documents[provider.to_s]
-          doc.update_contents([{Gate12Workspace::PROVIDER, nil}], version: doc.version?)
+          doc.update_contents([{DirtyReadWorkspace::PROVIDER, nil}], version: doc.version?)
           Fiber.yield
         end
       end
@@ -450,9 +450,9 @@ describe "v6.6.0 read views" do
   end
 
   it "does not reuse sites after read_file or reflected AST edits, while allowing unrelated backticks and non-line-sensitive macros" do
-    with_gate12(%(puts {{ read_file(__DIR__ + "/provider.cr") }})) do |app, ws, main, provider|
-      app.change(provider, "# changed\n" + Gate12Workspace::PROVIDER)
-      ws.gate12_view(main).reason.should eq(:opaque_macro)
+    with_dirty_read(%(puts {{ read_file(__DIR__ + "/provider.cr") }})) do |app, ws, main, provider|
+      app.change(provider, "# changed\n" + DirtyReadWorkspace::PROVIDER)
+      ws.dirty_read_view(main).reason.should eq(:opaque_macro)
       app.hover(provider, "puts message", "message").should contain("String")
     end
 
@@ -463,9 +463,9 @@ describe "v6.6.0 read views" do
         getter extra_tag : Int32 = 7
       end
       SRC
-    with_gate12(backtick_extra) do |app, ws, main, provider|
-      app.change(provider, "# shifted comment\n" + Gate12Workspace::PROVIDER)
-      ws.gate12_view(main).eligible?.should be_true
+    with_dirty_read(backtick_extra) do |app, ws, main, provider|
+      app.change(provider, "# shifted comment\n" + DirtyReadWorkspace::PROVIDER)
+      ws.dirty_read_view(main).eligible?.should be_true
       app.hover(main, "sibling = store.foo", "sibling").should contain("Queue+ | Nil")
     end
 
@@ -481,11 +481,11 @@ describe "v6.6.0 read views" do
         end
       end
       SRC
-    with_gate12(reflect_extra) do |app, ws, main, provider|
-      app.change(provider, "# comment only\n" + Gate12Workspace::PROVIDER)
-      ws.gate12_view(main).eligible?.should be_true
-      app.change(provider, Gate12Workspace::PROVIDER.sub(%("initial"), %("mutated")))
-      ws.gate12_view(main).reason.should eq(:opaque_macro)
+    with_dirty_read(reflect_extra) do |app, ws, main, provider|
+      app.change(provider, "# comment only\n" + DirtyReadWorkspace::PROVIDER)
+      ws.dirty_read_view(main).eligible?.should be_true
+      app.change(provider, DirtyReadWorkspace::PROVIDER.sub(%("initial"), %("mutated")))
+      ws.dirty_read_view(main).reason.should eq(:opaque_macro)
     end
   end
 end

@@ -3,7 +3,7 @@ require "file_utils"
 require "../src/marmennill/main"
 require "./progress_client"
 
-private def gate2a_snapshot(project, mode, epoch = project.epoch)
+private def publication_snapshot(project, mode, epoch = project.epoch)
   target = Marmennill::Utils.uri_to_path(project.entry_point?.not_nil!)
   generation = Marmennill::Lightweight::AnalysisGeneration.new(target, project.flags, "closure",
     Hash(String, Int32).new, Crystal::VERSION, epoch, mode,
@@ -16,8 +16,8 @@ private def gate2a_snapshot(project, mode, epoch = project.epoch)
     search_paths: Crystal::CrystalPath.for_project(project.default_lib_path).entries)
 end
 
-private def with_gate2a_project(source : String, &)
-  root = File.join(Dir.tempdir, "marmennill-gate2a-#{Random::Secure.hex(8)}")
+private def with_publication_project(source : String, &)
+  root = File.join(Dir.tempdir, "marmennill-publication-#{Random::Secure.hex(8)}")
   FileUtils.mkdir_p(File.join(root, "src"))
   begin
     uri = Marmennill::Utils.parse_file_uri(File.join(root, "src", "main.cr"))
@@ -35,7 +35,7 @@ private def with_gate2a_project(source : String, &)
   end
 end
 
-private def gate2a_change(workspace, server, uri, source)
+private def publication_change(workspace, server, uri, source)
   workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
     text_document: LSP::VersionedTextDocumentIdentifier.new(uri: uri.to_s, version: 2),
     content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: source)]))
@@ -43,19 +43,19 @@ end
 
 describe Marmennill::Lightweight::ProjectSnapshot do
   it "publishes one generation and refuses stale epochs, out-of-order results and late top-level passes" do
-    with_gate2a_project("puts 1") do |_, _, project, _|
+    with_publication_project("puts 1") do |_, _, project, _|
       full = Marmennill::Lightweight::SnapshotMode::FullSemantic
       top = Marmennill::Lightweight::SnapshotMode::TopLevel
-      older = gate2a_snapshot(project, full)
-      snap = gate2a_snapshot(project, full)
+      older = publication_snapshot(project, full)
+      snap = publication_snapshot(project, full)
       snap.id.should be > older.id
       project.install_snapshot(snap, 1_u64).should be_false
       project.snapshot.should be_nil
       project.install_snapshot(snap, 0_u64).should be_true
       graph = project.require_graph
       project.install_snapshot(older, 0_u64).should be_false
-      project.install_snapshot(gate2a_snapshot(project, full, 1_u64), 0_u64).should be_false
-      project.install_snapshot(gate2a_snapshot(project, top), 0_u64).should be_false
+      project.install_snapshot(publication_snapshot(project, full, 1_u64), 0_u64).should be_false
+      project.install_snapshot(publication_snapshot(project, top), 0_u64).should be_false
       project.snapshot.should be(snap)
       project.require_graph.should be(graph)
       project.dependencies.should eq(snap.dependencies)
@@ -64,13 +64,13 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       project.call_diagnostics.should be(snap.call_diagnostics)
       project.detached_snapshot.should be(snap.detached_snapshot)
       project.epoch += 1_u64
-      project.install_snapshot(gate2a_snapshot(project, top), 1_u64).should be_true
+      project.install_snapshot(publication_snapshot(project, top), 1_u64).should be_true
     end
   end
 
   it "keeps captured compiler facts intact across edits, close and a new publication" do
     source = "class Example\n  def probe; 1; end\nend\nExample.new.probe\n"
-    with_gate2a_project(source) do |server, workspace, project, uri|
+    with_publication_project(source) do |server, workspace, project, uri|
       path = Marmennill::Utils.uri_to_path(uri)
       workspace.recalculate_dependencies(server, project)
       top = project.snapshot.not_nil!
@@ -87,7 +87,7 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       detached.serialize(before)
       detached.resolved_edges.should_not be_empty
       edited = source.gsub("probe", "changed")
-      gate2a_change(workspace, server, uri, edited)
+      publication_change(workspace, server, uri, edited)
       project.snapshot.should be(snap)
       overlay = project.overlay_state
       detached.effective_file_facts(overlay)[path].declarations.any?(&.name.==("changed")).should be_true
@@ -116,7 +116,7 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       Example.new.probe("two")
       Example.probe(3)
       CRYSTAL
-    with_gate2a_project(source) do |server, workspace, project, uri|
+    with_publication_project(source) do |server, workspace, project, uri|
       workspace.compile(server, uri).should_not be_nil
       snap = project.snapshot.not_nil!
       edges = snap.detached_snapshot.resolved_edges.select(&.target.name.==("probe")).sort_by(&.from_span.start_line)
@@ -132,7 +132,7 @@ describe Marmennill::Lightweight::ProjectSnapshot do
         project.reference_index.edges_for_targets(Set{id.copy_with(signature: "other")}).should be_empty
       end
       {false, true}.each do |dirty|
-        gate2a_change(workspace, server, uri, source + "\n# edit") if dirty
+        publication_change(workspace, server, uri, source + "\n# edit") if dirty
         ids.each_with_index do |id, i|
           declaration = {1, id.name_span.start_col}
           call = {3 + i, source.lines[3 + i].index!("probe")}
@@ -164,7 +164,7 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       job.token
       (ARGV.empty? ? job : Alternative.new).render
       CRYSTAL
-    with_gate2a_project(source) do |server, workspace, project, uri|
+    with_publication_project(source) do |server, workspace, project, uri|
       workspace.compile(server, uri).should_not be_nil
       snap = project.snapshot.not_nil!
       edges = snap.detached_snapshot.resolved_edges
@@ -185,7 +185,7 @@ describe Marmennill::Lightweight::ProjectSnapshot do
   end
   it "installs a compiled snapshot when a clean dependency is opened mid-compile" do
     source = "class Example\n  def probe; 1; end\nend\nExample.new.probe\n"
-    with_gate2a_project(source) do |server, workspace, project, uri|
+    with_publication_project(source) do |server, workspace, project, uri|
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source),
       ), server: server)

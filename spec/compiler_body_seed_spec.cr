@@ -2,10 +2,10 @@ require "spec"
 require "file_utils"
 require "../src/marmennill/main"
 
-private alias Gate34 = Marmennill::Lightweight
+private alias SeedAnalysis = Marmennill::Lightweight
 
 class Marmennill::Workspace
-  def gate34_query(uri)
+  def body_seed_query(uri)
     with_read_view(uri, :hover) { |doc, state, _| request_query(doc, state) }.not_nil!
   end
 end
@@ -117,7 +117,7 @@ private class SeedProject
   end
 
   def query
-    @workspace.gate34_query(@uri)
+    @workspace.body_seed_query(@uri)
   end
 
   def infer(fragment, token)
@@ -127,13 +127,13 @@ private class SeedProject
       fail "unexpected caller walk"
       {} of String => String
     end
-    Gate34::Inference.for(@source, pos.line + 1, pos.character + 1, q, filename: @path).not_nil!
+    SeedAnalysis::Inference.for(@source, pos.line + 1, pos.character + 1, q, filename: @path).not_nil!
   end
 end
 
 private def with_seed_project(source = SeedProject::SOURCE, calls = SeedProject::CALLS, *, library = false, &)
   Marmennill::EnvironmentConfig.run(preserve_cache_dir: true)
-  dir = File.tempname("marmennill-gate34-")
+  dir = File.tempname("marmennill-body_seed-")
   old = ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"]?
   ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = File.join(dir, "cache")
   app = SeedProject.new(File.join(dir, "project"), source, calls, library: library)
@@ -144,7 +144,7 @@ ensure
   FileUtils.rm_rf(dir) if dir
 end
 
-describe Gate34::CompilerBodySeed do
+describe SeedAnalysis::CompilerBodySeed do
   it "replays the live body from actual arguments for hover, completion, type definition and hints" do
     with_seed_project do |app|
       app.edit(app.source.sub("    client.queue_for(frame)", "    fresh = client.queue_for(frame)\n    fresh.deq"))
@@ -176,12 +176,12 @@ describe Gate34::CompilerBodySeed do
       io.size.should be < Marmennill::WorkerProtocol::MAX_TOTAL_STREAM_BYTES
       site = snapshot.summary.method_bodies.keys.find(&.name.==("pair")).not_nil!
       {false, true}.each do |deferred|
-        copy = Gate34::ProjectSnapshot.deserialize(IO::Memory.new(io.to_slice), defer_tables: deferred)
+        copy = SeedAnalysis::ProjectSnapshot.deserialize(IO::Memory.new(io.to_slice), defer_tables: deferred)
         seeds = copy.summary.body_seeds(site).not_nil!
         seeds.map(&.param_bindings).should eq([[{"a", "Int32"}, {"b", "String"}], [{"a", "Symbol"}, {"b", "Bool"}]])
       end
       io.to_slice[4] = 4_u8
-      expect_raises(ArgumentError, /header/) { Gate34::ProjectSnapshot.deserialize(IO::Memory.new(io.to_slice)) }
+      expect_raises(ArgumentError, /header/) { SeedAnalysis::ProjectSnapshot.deserialize(IO::Memory.new(io.to_slice)) }
 
       app.edit(app.source.sub("  b\nend", "  selected = if a.is_a?(Int32)\n    b\n  end\n  selected\nend"))
       app.hover("selected =", "selected").should contain("selected : String | Nil")
@@ -234,14 +234,14 @@ describe Gate34::CompilerBodySeed do
   end
 
   it "drops an oversized family as a whole, including on deferred decode" do
-    calls = (1..Gate34::CompilerBodySeed::MAX_VARIANTS + 1).join("\n") { |i| "many({#{Array.new(i, "1").join(", ")}})" }
+    calls = (1..SeedAnalysis::CompilerBodySeed::MAX_VARIANTS + 1).join("\n") { |i| "many({#{Array.new(i, "1").join(", ")}})" }
     with_seed_project("def many(x)\n  x\nend", "require \"./handler\"\n" + calls) do |app|
       snapshot = app.snapshot
       site = snapshot.summary.method_bodies.keys.find(&.name.==("many")).not_nil!
       snapshot.summary.body_seeds(site).should be_nil
       io = IO::Memory.new
       snapshot.serialize(io)
-      restored = Gate34::ProjectSnapshot.deserialize(IO::Memory.new(io.to_slice), defer_tables: true)
+      restored = SeedAnalysis::ProjectSnapshot.deserialize(IO::Memory.new(io.to_slice), defer_tables: true)
       restored.summary.body_seeds(site).should be_nil
       app.edit(app.source.sub("  x", "  local = 123"))
       app.hover("local =", "local").should contain("local : Int32")

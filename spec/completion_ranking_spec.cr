@@ -58,7 +58,7 @@ private def polish_tokens(source)
   tokens
 end
 
-describe "v6.5.1 Stage 1.3b" do
+describe "completion ranking" do
   it "advertises only the structural completion triggers" do
     Marmennill::SERVER_CAPABILITIES.completion_provider.not_nil!.trigger_characters.should eq([".", ":", "@", "/", "\""])
   end

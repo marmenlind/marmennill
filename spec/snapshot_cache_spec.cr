@@ -41,7 +41,7 @@ private def open_snap_doc(workspace, path : String, text : String? = nil, versio
 end
 
 private def with_snap_project(files : Hash(String, String), *, shard_yml : String = "name: sample\n", shard_lock : String? = nil, &)
-  root = File.join(Dir.tempdir, "marmennill-v641-#{Random::Secure.hex(6)}")
+  root = File.join(Dir.tempdir, "marmennill-snapshot-#{Random::Secure.hex(6)}")
   cache_dir = File.join(root, ".snap-cache")
   Dir.mkdir_p(File.join(root, "src"))
   File.write(File.join(root, "shard.yml"), shard_yml)

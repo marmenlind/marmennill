@@ -30,8 +30,8 @@ puts read(store["key"])
 
 class Processor < Catalog::Processor
   def run(store : Store)
-    puts @gate.around { store["key"] }.label
-    puts @gate.around { 42 }
+    puts @lock.around { store["key"] }.label
+    puts @lock.around { 42 }
   end
 end
 

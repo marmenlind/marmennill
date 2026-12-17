@@ -7,7 +7,7 @@ private alias Outcome = Marmennill::CompileOutcome
 private alias Codec = Marmennill::Lightweight::SnapshotCodec
 private alias Client = Marmennill::WorkerClient
 
-private def gate3a_request(root, operation : Marmennill::WorkerOperation = :full_project)
+private def worker_client_request(root, operation : Marmennill::WorkerOperation = :full_project)
   path = File.join(root, "main.cr")
   dispatch = Marmennill::DiagnosticStore::DispatchSnapshot.new(17_u64, path, [] of String,
     {} of String => Marmennill::DiagnosticStore::DocumentVersion, 123_u64)
@@ -15,13 +15,13 @@ private def gate3a_request(root, operation : Marmennill::WorkerOperation = :full
     dispatch, {} of String => String, [] of {String, String})
 end
 
-private def with_gate3a(source, *, requires_worker = true, &)
+private def with_worker_client(source, *, requires_worker = true, &)
   if requires_worker && !ENV.has_key?("MARMENNILL_WORKER_BIN")
     pending!("Set MARMENNILL_WORKER_BIN to the built marmennill executable")
   end
   root = File.join(Dir.tempdir, "marmennill-test-#{Random::Secure.hex(6)}")
   Dir.mkdir(root)
-  req = gate3a_request(root)
+  req = worker_client_request(root)
   File.write(req.target_path, source)
   yield Client.new(root), req
 ensure
@@ -30,7 +30,7 @@ end
 
 describe Marmennill::WorkerClient do
   it "isolates macro stdin, stdout and a large stderr burst while streaming a full snapshot" do
-    with_gate3a(<<-'CR') do |client, req|
+    with_worker_client(<<-'CR') do |client, req|
       {% if flag?(:win32) %}
         {% input = system("powershell.exe -NoProfile -NonInteractive -Command \"[Console]::In.ReadToEnd()\"") %}
         {% burst = system("powershell.exe -NoProfile -NonInteractive -Command \"[Console]::Error.Write('stderr-burst' * 100000)\"") %}
@@ -40,9 +40,9 @@ describe Marmennill::WorkerClient do
       {% end %}
       {% noise = system("echo NOISY_STDOUT") %}
       {% puts "DIRECT_STDOUT" %}
-      class GateWorker
+      class SampleWorker
       end
-      GateWorker.new
+      SampleWorker.new
       CR
       early = [] of Marmennill::Diagnostics
       result = client.run(req, on_provisional_diagnostics: ->(d : Marmennill::Diagnostics) { early << d; nil })
@@ -55,7 +55,7 @@ describe Marmennill::WorkerClient do
       client.stderr_tail.size.should eq(64)
       snap = result.snapshot.not_nil!
       result.snapshot_bytes.not_nil!.should_not be_empty
-      snap.index.types.has_key?("GateWorker").should be_true
+      snap.index.types.has_key?("SampleWorker").should be_true
       snap.generation.epoch.should eq(17)
       config = Marmennill::Project::Configuration.new(nil, :test, [] of String, "", nil, nil)
       fp = Marmennill::Project::CompileFingerprint.from_data(result.outcome, config, result.fingerprint_data.not_nil!)
@@ -72,7 +72,7 @@ end
 
 describe Marmennill::WorkerClient do
   it "returns top level indexes and honors in-memory target overrides" do
-    with_gate3a("invalid +") do |client, req|
+    with_worker_client("invalid +") do |client, req|
       result = client.run(req.copy_with(operation: Marmennill::WorkerOperation::TopLevel,
         file_overrides: {req.target_path => "class FromMemory\nend\n"}))
       result.error.should be_nil
@@ -84,7 +84,7 @@ describe Marmennill::WorkerClient do
   end
 
   it "returns standalone syntax diagnostics with no snapshot" do
-    with_gate3a("") do |client, req|
+    with_worker_client("") do |client, req|
       result = client.run(req.copy_with(operation: Marmennill::WorkerOperation::StandaloneOverlay,
         fail_fast: true, sources: [{req.target_path, "def broken(\n"}]))
       result.error.should be_nil
@@ -97,7 +97,7 @@ describe Marmennill::WorkerClient do
   end
 
   it "builds a loadable binary prelude cache" do
-    with_gate3a("") do |client, req|
+    with_worker_client("") do |client, req|
       result = client.run(req.copy_with(operation: Marmennill::WorkerOperation::Prelude))
       result.error.should be_nil
       path = File.join(req.project_root, "cache")
@@ -109,7 +109,7 @@ describe Marmennill::WorkerClient do
   end
 
   it "compiles macro executables only in the transient cache" do
-    with_gate3a(%({{ run("./generate.cr") }}\n)) do |client, req|
+    with_worker_client(%({{ run("./generate.cr") }}\n)) do |client, req|
       parent = File.join(req.project_root, "parent-cache")
       Dir.mkdir(parent)
       marker = File.join(req.project_root, "cache-path")
@@ -134,7 +134,7 @@ describe Marmennill::WorkerClient do
 
   unless {{flag?(:win32)}}
     it "cancels the worker and reaps a background grandchild before removing the generation" do
-      with_gate3a("") do |client, req|
+      with_worker_client("") do |client, req|
         marker = File.join(req.project_root, "sleep-pid")
         File.write(req.target_path, %({% pid = system("sleep 60 & echo $! > #{marker}; wait") %}\n))
         cancel = Channel(Nil).new(1)
@@ -156,7 +156,7 @@ describe Marmennill::WorkerClient do
   end
 
   it "enforces a deadline even before WorkerReady" do
-    with_gate3a("") do |client, req|
+    with_worker_client("") do |client, req|
       client.run(req, timeout: 1.microsecond).outcome.should eq(Outcome::TimedOut)
       Process.exists?(client.pid.not_nil!).should be_false
       Dir.exists?(client.gen_dir.not_nil!).should be_false
@@ -164,7 +164,7 @@ describe Marmennill::WorkerClient do
   end
 
   it "never falls back from an invalid explicit worker" do
-    with_gate3a("", requires_worker: false) do |client, req|
+    with_worker_client("", requires_worker: false) do |client, req|
       original = ENV["MARMENNILL_WORKER_BIN"]?
       begin
         [req.target_path, req.target_path + ".missing"].each do |bad|
@@ -179,7 +179,7 @@ describe Marmennill::WorkerClient do
   end
 end
 
-private def gate3a_header(io, size = 1_u32, seq = 0_u32, kind = Wire::MsgKind::SnapshotChunk)
+private def worker_client_header(io, size = 1_u32, seq = 0_u32, kind = Wire::MsgKind::SnapshotChunk)
   io << "MARW"
   {Wire::VERSION, kind.value, 123_u64, seq, size}.each { |n| io.write_bytes(n, Wire::FORMAT) }
 end
@@ -188,14 +188,14 @@ describe Marmennill::WorkerProtocol do
   it "rejects bad magic, version, kind, generation, sequence and excessive length before reading payloads" do
     {0, 4, 6, 8, 16, 23}.each do |offset|
       io = IO::Memory.new
-      gate3a_header(io)
+      worker_client_header(io)
       io.size.should eq(24)
       io.to_slice[offset] = 255_u8
       io.rewind
       expect_raises(ArgumentError) { Wire::Stream.new(io, 123_u64, true).read }
     end
     io = IO::Memory.new
-    gate3a_header(io, Wire::MAX_REQUEST_BYTES + 1, kind: Wire::MsgKind::AnalyzeRequest)
+    worker_client_header(io, Wire::MAX_REQUEST_BYTES + 1, kind: Wire::MsgKind::AnalyzeRequest)
     io.rewind
     expect_raises(ArgumentError, /length/) { Wire::Stream.new(io, 123_u64, false).read }
   end
@@ -203,7 +203,7 @@ describe Marmennill::WorkerProtocol do
   it "rejects replayed frames and truncated payloads" do
     io = IO::Memory.new
     2.times do
-      gate3a_header(io)
+      worker_client_header(io)
       io << "x"
     end
     io.rewind
@@ -211,7 +211,7 @@ describe Marmennill::WorkerProtocol do
     rx.read
     expect_raises(ArgumentError, /sequence/) { rx.read }
     io.clear
-    gate3a_header(io, 2_u32)
+    worker_client_header(io, 2_u32)
     io << "x"
     io.rewind
     expect_raises(IO::EOFError) { Wire::Stream.new(io, 123_u64, true).read }
@@ -224,13 +224,13 @@ describe Marmennill::WorkerProtocol do
     count = (Wire::MAX_TOTAL_STREAM_BYTES // payload.size).to_u32
     count.times do |i|
       io.clear
-      gate3a_header(io, Wire::MAX_CHUNK_BYTES, i.to_u32)
+      worker_client_header(io, Wire::MAX_CHUNK_BYTES, i.to_u32)
       io.write(payload)
       io.rewind
       rx.read
     end
     io.clear
-    gate3a_header(io, 1_u32, count)
+    worker_client_header(io, 1_u32, count)
     io.rewind
     expect_raises(ArgumentError, /Stream too large/) { rx.read }
   end
@@ -298,7 +298,7 @@ end
 
 describe "worker credit barrier" do
   it "rejects a stale ACK before emitting a second chunk" do
-    with_gate3a("puts 42") do |_, req|
+    with_worker_client("puts 42") do |_, req|
       cache = File.join(req.project_root, "cache")
       Dir.mkdir(cache)
       worker = Process.new(ENV["MARMENNILL_WORKER_BIN"], ["--analyze", "123"],

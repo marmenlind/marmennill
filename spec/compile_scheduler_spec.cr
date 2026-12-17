@@ -6,7 +6,7 @@ require "./progress_client"
 private alias Scheduler = Marmennill::CompileScheduler
 private alias Prelude = Marmennill::Lightweight::PreludeIndex
 
-private def gate3b_wait(&)
+private def scheduler_wait(&)
   deadline = Time.instant + 30.seconds
   until yield
     raise "Timed out waiting for worker state" if Time.instant >= deadline
@@ -14,7 +14,7 @@ private def gate3b_wait(&)
   end
 end
 
-private def gate3b_frames(output)
+private def scheduler_frames(output)
   stream = IO::Memory.new(output.to_s)
   frames = [] of JSON::Any
   while header = stream.gets
@@ -24,38 +24,38 @@ private def gate3b_frames(output)
   frames
 end
 
-private def gate3b_reports(output, uri)
-  gate3b_frames(output).compact_map do |message|
+private def scheduler_reports(output, uri)
+  scheduler_frames(output).compact_map do |message|
     if message["method"]? == "textDocument/publishDiagnostics" && message["params"]["uri"] == uri.to_s
       message["params"]
     end
   end
 end
 
-private def gate3b_change(server, workspace, uri, version, text)
+private def scheduler_change(server, workspace, uri, version, text)
   workspace.update_document(server, LSP::DidChangeTextDocumentParams.new(
     text_document: LSP::VersionedTextDocumentIdentifier.new(uri: uri.to_s, version: version),
     content_changes: [LSP::DidChangeTextDocumentParams::TextDocumentContentChangeEvent.new(range: nil, text: text)]))
 end
 
-private def gate3b_prepare_save(server, workspace, uri, text)
+private def scheduler_prepare_save(server, workspace, uri, text)
   File.write(Marmennill::Utils.uri_to_path(uri), text)
   workspace.prepare_save_compile(server, LSP::DidSaveTextDocumentParams.new(
     text_document: LSP::TextDocumentIdentifier.new(uri: uri.to_s), text: text)).not_nil!
 end
 
-private def gate3b_save(server, workspace, uri, text)
-  dispatch = gate3b_prepare_save(server, workspace, uri, text)
+private def scheduler_save(server, workspace, uri, text)
+  dispatch = scheduler_prepare_save(server, workspace, uri, text)
   result = Channel(Marmennill::CompileSummary?).new(1)
   spawn { result.send(workspace.compile(server, uri, dispatch: dispatch)) }
   result
 end
 
-private def gate3b_project(*, requires_worker = true, &)
+private def scheduler_project(*, requires_worker = true, &)
   if requires_worker && !ENV.has_key?("MARMENNILL_WORKER_BIN")
     pending!("Set MARMENNILL_WORKER_BIN to the built executable")
   end
-  root = File.join(Dir.tempdir, "marmennill-gate3b-#{Random::Secure.hex(6)}")
+  root = File.join(Dir.tempdir, "marmennill-scheduler-#{Random::Secure.hex(6)}")
   Dir.mkdir_p(File.join(root, "src"))
   File.write(File.join(root, "shard.yml"), "name: example\ntargets:\n  example:\n    main: src/main.cr\n")
   uri = Marmennill::Utils.parse_file_uri(File.join(root, "src", "main.cr"))
@@ -79,7 +79,7 @@ describe Marmennill::CompileScheduler do
     rejected = Channel(Bool?).new(1)
     scheduler.pause_slot_for_test do
       spawn { rejected.send(scheduler.run(gen_id: 1_u64, coalesce_key: "job") { true }) }
-      gate3b_wait { scheduler.pending_count == 1 }
+      scheduler_wait { scheduler.pending_count == 1 }
       scheduler.supersede("job", 2_u64)
       scheduler.supersede("job", 1_u64)
       scheduler.pending_count.should eq(0)
@@ -93,9 +93,9 @@ describe Marmennill::CompileScheduler do
           scheduler.run(gen_id: i.to_u64, priority: priority) { order << i }
         end
       end
-      gate3b_wait { scheduler.pending_count == 10 }
+      scheduler_wait { scheduler.pending_count == 10 }
     end
-    gate3b_wait { order.size == 10 }
+    scheduler_wait { order.size == 10 }
     order.index!(0).should eq(6)
   end
 
@@ -109,28 +109,28 @@ describe Marmennill::CompileScheduler do
           scheduler.run(gen_id: i.to_u64, priority: priority) { order << i }
         end
       end
-      gate3b_wait { scheduler.pending_count == 10 }
+      scheduler_wait { scheduler.pending_count == 10 }
     end
-    gate3b_wait { order.size == 10 }
+    scheduler_wait { order.size == 10 }
     order.should eq([0, 1, 2, 8, 3, 4, 5, 9, 6, 7])
   end
 
   it "commits a new wildcard dependency with an unchanged dirty sibling and rejects later edits on screen or disk" do
-    gate3b_project(requires_worker: false) do |server, workspace, main, output, root|
+    scheduler_project(requires_worker: false) do |server, workspace, main, output, root|
       ext = File.join(root, "src", "ext")
       Dir.mkdir(ext)
       File.write(File.join(ext, "seed.cr"), "SEED = 1")
       saved = %(require "./ext/*"\n)
-      gate3b_save(server, workspace, main, saved).receive.not_nil!.committed.should be_true
+      scheduler_save(server, workspace, main, saved).receive.not_nil!.committed.should be_true
 
-      dirty = saved + "1.missing_gate3b\nvalue = App::Fresh.ping\nvalue\n"
-      gate3b_change(server, workspace, main, 2, dirty)
+      dirty = saved + "1.missing_scheduler\nvalue = App::Fresh.ping\nvalue\n"
+      scheduler_change(server, workspace, main, 2, dirty)
       fresh = Marmennill::Utils.parse_file_uri(File.join(ext, "fresh.cr"))
       source = "module App::Fresh\n  def self.ping : Int32\n    77\n  end\nend\n"
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(uri: fresh.to_s, language_id: "crystal", version: 1, text: source)))
       output.clear
-      gate3b_save(server, workspace, fresh, source).receive.not_nil!.committed.should be_true
+      scheduler_save(server, workspace, fresh, source).receive.not_nil!.committed.should be_true
 
       project = workspace.projects.first
       snapshot = project.snapshot.not_nil!
@@ -139,16 +139,16 @@ describe Marmennill::CompileScheduler do
       document.contents.should eq(dirty)
       hover = workspace.hover(server, main, LSP::Position.new(line: 3, character: 1))
       hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("value : Int32")
-      reports = gate3b_reports(output, main)
+      reports = scheduler_reports(output, main)
       reports.map(&.["version"].as_i).should eq([2])
-      reports.first["diagnostics"].to_s.should contain("missing_gate3b")
+      reports.first["diagnostics"].to_s.should contain("missing_scheduler")
 
-      dispatch = gate3b_prepare_save(server, workspace, fresh, source.sub("77", "78"))
-      gate3b_change(server, workspace, main, 3, dirty + "puts value\n")
+      dispatch = scheduler_prepare_save(server, workspace, fresh, source.sub("77", "78"))
+      scheduler_change(server, workspace, main, 3, dirty + "puts value\n")
       workspace.compile(server, fresh, dispatch: dispatch).should be_nil
       project.snapshot.should be(snapshot)
 
-      dispatch = gate3b_prepare_save(server, workspace, fresh, source.sub("77", "79"))
+      dispatch = scheduler_prepare_save(server, workspace, fresh, source.sub("77", "79"))
       File.write(document.path, saved + "puts 1\n")
       workspace.compile(server, fresh, dispatch: dispatch).should be_nil
       project.snapshot.should be(snapshot)
@@ -156,18 +156,18 @@ describe Marmennill::CompileScheduler do
   end
 
   it "cancels overlapping saves, reaps the macro and publishes only the last generation" do
-    gate3b_project do |server, workspace, uri, output, root|
+    scheduler_project do |server, workspace, uri, output, root|
       marker = File.join(root, "child")
       File.write(File.join(root, "src/slow.cr"), %(File.write(#{marker.inspect}, Process.pid.to_s)\nsleep 60\nputs "1"))
-      first = gate3b_save(server, workspace, uri, %({{ run("./slow.cr") }}\n1.obsolete))
-      gate3b_wait { File.exists?(marker) && File.size(marker) > 0 }
+      first = scheduler_save(server, workspace, uri, %({{ run("./slow.cr") }}\n1.obsolete))
+      scheduler_wait { File.exists?(marker) && File.size(marker) > 0 }
       worker = workspace.scheduler.active_pid.not_nil!
       child = File.read(marker).to_i64
       workspace.recalculate_dependencies(server, workspace.projects.first)
       workspace.scheduler.active_pid.should eq(worker)
-      stale = Array.new(3) { |i| gate3b_save(server, workspace, uri, "1.obsolete_#{i}") }
+      stale = Array.new(3) { |i| scheduler_save(server, workspace, uri, "1.obsolete_#{i}") }
       last = "class LastSave\nend\nLastSave.new"
-      final = gate3b_save(server, workspace, uri, last)
+      final = scheduler_save(server, workspace, uri, last)
       first.receive.should be_nil
       stale.each { |reply| reply.receive.should be_nil }
       final.receive.not_nil!.committed.should be_true
@@ -178,48 +178,48 @@ describe Marmennill::CompileScheduler do
       workspace.scheduler.active_count.should eq(0)
       Process.exists?(worker).should be_false
       Process.exists?(child).should be_false
-      gate3b_reports(output, uri).map(&.["diagnostics"].as_a.size).should eq([0])
+      scheduler_reports(output, uri).map(&.["diagnostics"].as_a.size).should eq([0])
     end
   end
 
   unless {{flag?(:win32)}}
     it "rolls back a provisional clear after SIGKILL and recovers on the next save" do
-      gate3b_project do |server, workspace, uri, output, root|
+      scheduler_project do |server, workspace, uri, output, root|
         workspace.compile(server, uri).not_nil!
         baseline = workspace.projects.first.snapshot.not_nil!
         # Rollback may restore a report only onto the same source. Change
         # the provider, leaving the caller's saved bytes untouched.
         provider = File.join(root, "src/provider.cr")
         File.write(provider, "")
-        caller = %(require "./provider"\n1.missing_gate3b)
-        gate3b_save(server, workspace, uri, caller).receive.should be_nil
-        previous = gate3b_reports(output, uri).last["diagnostics"]
-        previous.to_s.should contain("missing_gate3b")
+        caller = %(require "./provider"\n1.missing_scheduler)
+        scheduler_save(server, workspace, uri, caller).receive.should be_nil
+        previous = scheduler_reports(output, uri).last["diagnostics"]
+        previous.to_s.should contain("missing_scheduler")
         output.clear
-        File.write(provider, "struct Int32; def missing_gate3b; end; end")
-        reply = gate3b_save(server, workspace, uri, caller)
-        gate3b_wait { output.to_s.includes?("publishDiagnostics") }
+        File.write(provider, "struct Int32; def missing_scheduler; end; end")
+        reply = scheduler_save(server, workspace, uri, caller)
+        scheduler_wait { output.to_s.includes?("publishDiagnostics") }
         pid = workspace.scheduler.active_pid.not_nil!
         {% unless flag?(:win32) %}
           Process.signal(Signal::KILL, pid)
         {% end %}
         reply.receive.should be_nil
         Process.exists?(pid).should be_false
-        reports = gate3b_reports(output, uri)
+        reports = scheduler_reports(output, uri)
         reports.first["diagnostics"].as_a.should be_empty
         reports.last["diagnostics"].should eq(previous)
         workspace.projects.first.snapshot.should be(baseline)
-        gate3b_save(server, workspace, uri, "puts 3").receive.not_nil!.committed.should be_true
+        scheduler_save(server, workspace, uri, "puts 3").receive.not_nil!.committed.should be_true
         workspace.projects.first.snapshot.should_not be(baseline)
-        gate3b_reports(output, uri).last["diagnostics"].as_a.should be_empty
+        scheduler_reports(output, uri).last["diagnostics"].as_a.should be_empty
       end
     end
 
     it "routes workDoneProgress cancellation to the worker tree and ends progress once" do
-      gate3b_project do |server, workspace, uri, output, root|
+      scheduler_project do |server, workspace, uri, output, root|
         marker = File.join(root, "child")
-        reply = gate3b_save(server, workspace, uri, %({% pid = system("sleep 60 & echo $! > #{marker}; wait") %}))
-        gate3b_wait { File.exists?(marker) && File.size(marker) > 0 }
+        reply = scheduler_save(server, workspace, uri, %({% pid = system("sleep 60 & echo $! > #{marker}; wait") %}))
+        scheduler_wait { File.exists?(marker) && File.size(marker) > 0 }
         child = File.read(marker).strip.to_i64
         pid = workspace.scheduler.active_pid.not_nil!
         create = server.unregister_sent_request(server.requests_sent.keys.first).as(LSP::WorkDoneProgressCreateRequest)
@@ -231,41 +231,41 @@ describe Marmennill::CompileScheduler do
         Process.exists?(pid).should be_false
         Process.exists?(child).should be_false
         workspace.scheduler.active_count.should eq(0)
-        gate3b_frames(output).select { |m| m["method"]? == "$/progress" }.map(&.["params"]["value"]["kind"].as_s).should eq(["begin", "end"])
+        scheduler_frames(output).select { |m| m["method"]? == "$/progress" }.map(&.["params"]["value"]["kind"].as_s).should eq(["begin", "end"])
       end
     end
   end
 
   it "replaces standalone overlay workers across rapid edits and clears the final error" do
-    gate3b_project do |server, workspace, _, output, root|
+    scheduler_project do |server, workspace, _, output, root|
       uri = Marmennill::Utils.path_to_uri(File.join(root, "standalone.cr"))
       workspace.open_document(LSP::DidOpenTextDocumentParams.new(
         text_document: LSP::TextDocumentItem.new(uri: uri, language_id: "crystal", version: 1, text: "1.obsolete")), server: server)
-      gate3b_wait { workspace.scheduler.active_pid }
+      scheduler_wait { workspace.scheduler.active_pid }
       pid = workspace.scheduler.active_pid.not_nil!
-      gate3b_change(server, workspace, uri, 2, "2.obsolete")
-      gate3b_change(server, workspace, uri, 3, "3.missing_gate3b")
-      gate3b_wait { output.to_s.includes?("missing_gate3b") }
+      scheduler_change(server, workspace, uri, 2, "2.obsolete")
+      scheduler_change(server, workspace, uri, 3, "3.missing_scheduler")
+      scheduler_wait { output.to_s.includes?("missing_scheduler") }
       Process.exists?(pid).should be_false
-      gate3b_change(server, workspace, uri, 4, "puts 4")
-      gate3b_wait { gate3b_reports(output, uri).last["version"] == 4 }
-      reports = gate3b_reports(output, uri)
+      scheduler_change(server, workspace, uri, 4, "puts 4")
+      scheduler_wait { scheduler_reports(output, uri).last["version"] == 4 }
+      reports = scheduler_reports(output, uri)
       reports.map(&.["version"].as_i).should eq([3, 4])
       reports.last["diagnostics"].as_a.should be_empty
     end
   end
 
   it "schedules a real prelude worker and atomically publishes a readable cache" do
-    gate3b_project do |_, workspace, _, _, root|
+    scheduler_project do |_, workspace, _, _, root|
       cache_home = {{flag?(:win32)}} ? "LOCALAPPDATA" : "XDG_CACHE_HOME"
       previous = ENV[cache_home]?
       old_index = Prelude.get
       begin
         ENV[cache_home] = root
         Prelude.ensure_loaded(scheduler: workspace.scheduler)
-        gate3b_wait { workspace.scheduler.active_pid }
+        scheduler_wait { workspace.scheduler.active_pid }
         pid = workspace.scheduler.active_pid.not_nil!
-        gate3b_wait { Prelude.get != old_index && Dir.glob(Path[root, "marmennill", "*.bin"]).size == 1 }
+        scheduler_wait { Prelude.get != old_index && Dir.glob(Path[root, "marmennill", "*.bin"]).size == 1 }
         Process.exists?(pid).should be_false
         Dir.glob(Path[root, "marmennill", "*.tmp.*"]).should be_empty
         path = Dir.glob(Path[root, "marmennill", "*.bin"]).first
@@ -279,7 +279,7 @@ describe Marmennill::CompileScheduler do
 end
 
 # Leave the slot free for a controlled compile after the real LSP handshake.
-private class Gate3bController < Marmennill::Controller
+private class SchedulerController < Marmennill::Controller
   def when_ready : Nil
   end
 end
@@ -287,11 +287,11 @@ end
 describe Marmennill::Controller do
   {% for shutdown in [true, false] %}
     it "reaps the active worker on {{shutdown ? "shutdown".id : "EOF".id}}" do
-      gate3b_project do |_, _, uri, _, root|
+      scheduler_project do |_, _, uri, _, root|
         reader, writer = IO.pipe
         output = IO::Memory.new
         server = LSP::Server.new(reader, output)
-        controller = Gate3bController.new(server, start: false)
+        controller = SchedulerController.new(server, start: false)
         finished = Channel(Nil).new(1)
         spawn do
           server.start(controller)
@@ -301,20 +301,20 @@ describe Marmennill::Controller do
           init = {jsonrpc: "2.0", id: 1, method: "initialize", params: {rootUri: Marmennill::Utils.path_to_uri(root), capabilities: {window: {workDoneProgress: false}}}}.to_json
           writer << "Content-Length: #{init.bytesize}\r\n\r\n#{init}"
           writer.flush
-          gate3b_wait { controller.workspace? }
+          scheduler_wait { controller.workspace? }
           ws = controller.workspace
-          reply = gate3b_save(server, ws, uri, "puts 42")
-          gate3b_wait { ws.scheduler.active_pid }
+          reply = scheduler_save(server, ws, uri, "puts 42")
+          scheduler_wait { ws.scheduler.active_pid }
           pid = ws.scheduler.active_pid.not_nil!
           {% if shutdown %}
             shutdown = %({"jsonrpc":"2.0","id":2,"method":"shutdown"})
             writer << "Content-Length: #{shutdown.bytesize}\r\n\r\n#{shutdown}"
             writer.flush
-            gate3b_wait { output.to_s.includes?(%("id":2)) }
+            scheduler_wait { output.to_s.includes?(%("id":2)) }
             Process.exists?(pid).should be_false
           {% end %}
           writer.close
-          gate3b_wait { finished.closed? }
+          scheduler_wait { finished.closed? }
           reply.receive.should be_nil
           ws.scheduler.active_count.should eq(0)
           Process.exists?(pid).should be_false

@@ -3,17 +3,17 @@ require "./progress_client"
 require "../src/marmennill/requires"
 require "../src/marmennill/main"
 
-private alias StageLW = Marmennill::Lightweight
+private alias Navigation = Marmennill::Lightweight
 
-private class StageProbe
-  getter query : StageLW::Query
+private class NavigationProbe
+  getter query : Navigation::Query
   getter uri : URI
   getter source : String
 
   def initialize(@source, secondary = nil)
-    @path = File.join(Dir.tempdir, "stage13-#{Random::Secure.hex(5)}.cr")
+    @path = File.join(Dir.tempdir, "navigation-#{Random::Secure.hex(5)}.cr")
     @uri = Marmennill::Utils.parse_file_uri(@path)
-    @query = StageLW::Query.new(StageLW::Index.from_source(@source, @path).not_nil!, secondary: secondary)
+    @query = Navigation::Query.new(Navigation::Index.from_source(@source, @path).not_nil!, secondary: secondary)
   end
 
   def col(row, word)
@@ -22,23 +22,23 @@ private class StageProbe
   end
 
   def refs(row, word, decl = true)
-    StageLW::References.references(source, uri, row, col(row, word), query, nil, include_declaration: decl).map { |l| l.range.start.line }
+    Navigation::References.references(source, uri, row, col(row, word), query, nil, include_declaration: decl).map { |l| l.range.start.line }
   end
 
   def target(row, word)
-    StageLW::Definitions.definitions(source, uri, row, col(row, word), query).try &.map { |l|
+    Navigation::Definitions.definitions(source, uri, row, col(row, word), query).try &.map { |l|
       {l.range.start.line, l.range.start.character, l.range.end.character}
     }
   end
 
   def hover(row, word)
-    StageLW::Hover.hover(source, row, col(row, word), query, filename: @path).try(&.contents.as(LSP::MarkupContent).value) || ""
+    Navigation::Hover.hover(source, row, col(row, word), query, filename: @path).try(&.contents.as(LSP::MarkupContent).value) || ""
   end
 end
 
-describe "v6.5.1 Stage 1.3a" do
+describe "source navigation" do
   it "links property readers, writes and backing field reads to the argument" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       class Settings
         property region : String = "US"
         def show
@@ -57,7 +57,7 @@ describe "v6.5.1 Stage 1.3a" do
   end
 
   it "navigates foreign declarations inside the library namespace" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       module SQLite3
       end
       lib LibDB
@@ -73,7 +73,7 @@ describe "v6.5.1 Stage 1.3a" do
   end
 
   it "separates rescue bindings in sequential begin blocks" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       def recover
         begin
           raise "first"
@@ -93,7 +93,7 @@ describe "v6.5.1 Stage 1.3a" do
   end
 
   it "keeps lexical type parameters ahead of similarly named constants" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       class Outer::T
       end
       class Pool(T)
@@ -110,7 +110,7 @@ describe "v6.5.1 Stage 1.3a" do
   end
 
   it "uses a scoped yield receiver for bare calls" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       class Builder
         def widget : String
           "ok"
@@ -128,11 +128,11 @@ describe "v6.5.1 Stage 1.3a" do
     probe.hover(10, "widget").should contain("Builder#widget")
     [1, 10].each { |row| probe.refs(row, "widget").should eq([1, 10]) }
     context = Marmennill::CompletionContext.detect(probe.source.lines[10], 5, nil).not_nil!
-    StageLW::Completion.complete(probe.source, 10, context, probe.query).not_nil!.map(&.filter_text).should contain("widget")
+    Navigation::Completion.complete(probe.source, 10, context, probe.query).not_nil!.map(&.filter_text).should contain("widget")
   end
 
   it "prefers visible inherited macros over unrelated global functions" do
-    probe = StageProbe.new <<-'CR'
+    probe = NavigationProbe.new <<-'CR'
       def main(argc, argv)
       end
       class Base
@@ -154,7 +154,7 @@ describe "v6.5.1 Stage 1.3a" do
   end
 
   it "indexes top-level and qualified macros in source and follows calls from their headers" do
-    probe = StageProbe.new <<-'CR'
+    probe = NavigationProbe.new <<-'CR'
       module Features
         macro create(name)
           {{name}} = 1
@@ -175,7 +175,7 @@ describe "v6.5.1 Stage 1.3a" do
   end
 
   it "unmasks nested interpolation expressions but leaves raw heredocs literal" do
-    probe = StageProbe.new <<-'CR'
+    probe = NavigationProbe.new <<-'CR'
       table_name = "users"
       sql = <<-SQL
       📚 #{ {key: "}"}.size } #{table_name}
@@ -191,7 +191,7 @@ describe "v6.5.1 Stage 1.3a" do
   end
 
   it "preserves incomplete tuple positions and defers partial conditional summaries" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       class Value
         @data : String?
         def maybe
@@ -213,7 +213,7 @@ describe "v6.5.1 Stage 1.3a" do
   end
 
   it "infers uninitialized declarations, endless ranges and logical assignments" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       value = uninitialized Int32
       span = 1..
       def check(a : String?)
@@ -224,15 +224,15 @@ describe "v6.5.1 Stage 1.3a" do
     probe.hover(0, "value").should contain("value : Int32")
     probe.hover(1, "span").should contain("Range(Int32, Nil)")
     probe.hover(4, "name").should contain("name : String")
-    early = StageLW::PreludeIndex.early_source_index_for_test.not_nil!
-    typed = StageProbe.new(probe.source + "\nstruct Range(B, E)\nend", early)
+    early = Navigation::PreludeIndex.early_source_index_for_test.not_nil!
+    typed = NavigationProbe.new(probe.source + "\nstruct Range(B, E)\nend", early)
     {0 => "value", 1 => "span", 4 => "name"}.each do |row, name|
-      StageLW::TypeDefinition.type_definitions(typed.source, typed.uri, row, typed.col(row, name), typed.query).not_nil!.should_not be_empty
+      Navigation::TypeDefinition.type_definitions(typed.source, typed.uri, row, typed.col(row, name), typed.query).not_nil!.should_not be_empty
     end
   end
 
   it "partitions responds_to? arms" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       class HasFoo
         def foo
         end
@@ -253,14 +253,14 @@ describe "v6.5.1 Stage 1.3a" do
     probe.hover(12, "x").lines.should contain("x : Other")
     {10 => {"foo", "bar"}, 12 => {"bar", "foo"}}.each do |row, names|
       context = Marmennill::CompletionContext.detect(probe.source.lines[row], probe.col(row, names[0]), ".").not_nil!
-      items = StageLW::Completion.complete(probe.source, row, context, probe.query).not_nil!.map(&.filter_text)
+      items = Navigation::Completion.complete(probe.source, row, context, probe.query).not_nil!.map(&.filter_text)
       items.should contain(names[0])
       items.should_not contain(names[1])
     end
   end
 
   it "specializes the result of lazy array initialization in generic methods" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       class Cache(T)
         @data : Array(T)?
         def data
@@ -279,9 +279,9 @@ describe "v6.5.1 Stage 1.3a" do
   end
 end
 
-describe "v6.5.1 reference symmetry" do
+describe "reference symmetry" do
   it "connects abstract declarations, overrides, super and polymorphic calls" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       abstract class Root
         abstract def render
       end
@@ -311,7 +311,7 @@ describe "v6.5.1 reference symmetry" do
   end
 
   it "follows ivars back through mixins and subclasses without reaching unrelated owners" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       class Base
         def initialize(@server : Int32)
         end
@@ -342,7 +342,7 @@ describe "v6.5.1 reference symmetry" do
   end
 
   it "limits module contracts to compatible implementations and their calls" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       module Renderer
         abstract def render(value : String)
       end
@@ -363,7 +363,7 @@ describe "v6.5.1 reference symmetry" do
   end
 
   it "resolves record and qualified type declarations and field tokens on an overlay" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       module Ns
       end
       class Ns::Child
@@ -384,7 +384,7 @@ describe "v6.5.1 reference symmetry" do
   end
 
   it "uses typed block inputs for short blocks and follows forwarded arguments" do
-    probe = StageProbe.new <<-CR
+    probe = NavigationProbe.new <<-CR
       class Emitter
         def emit(text : String)
         end
@@ -401,8 +401,8 @@ describe "v6.5.1 reference symmetry" do
   end
 
   it "chooses the Regex overload and narrows channel receives inside loops" do
-    early = StageLW::PreludeIndex.early_source_index_for_test.not_nil!
-    probe = StageProbe.new(<<-CR, early)
+    early = Navigation::PreludeIndex.early_source_index_for_test.not_nil!
+    probe = NavigationProbe.new(<<-CR, early)
       def read(ch : Channel(String))
         while item = ch.receive?
           item.upcase
@@ -415,19 +415,19 @@ describe "v6.5.1 reference symmetry" do
   end
 end
 
-private def stage_position(row, column)
+private def navigation_position(row, column)
   LSP::Position.new(line: row, character: column)
 end
 
-private def stage_open(workspace, path, source)
+private def navigation_open(workspace, path, source)
   uri = Marmennill::Utils.parse_file_uri(path)
   workspace.open_document(LSP::DidOpenTextDocumentParams.new(
     text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source)))
   uri
 end
 
-private def stage_workspace(source, files = {} of String => String, &)
-  dir = File.join(Dir.tempdir, "stage13-#{Random::Secure.hex(6)}")
+private def navigation_workspace(source, files = {} of String => String, &)
+  dir = File.join(Dir.tempdir, "navigation-#{Random::Secure.hex(6)}")
   FileUtils.mkdir_p(File.join(dir, "src"))
   begin
     File.write(File.join(dir, "shard.yml"), "name: example\ntargets:\n  example:\n    main: src/main.cr\n")
@@ -440,7 +440,7 @@ private def stage_workspace(source, files = {} of String => String, &)
     server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
     server.enable_progress_for_test
     workspace = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(dir))
-    uri = stage_open(workspace, File.join(dir, "src/main.cr"), source)
+    uri = navigation_open(workspace, File.join(dir, "src/main.cr"), source)
     yield workspace, server, uri, dir
   ensure
     workspace.try(&.shutdown)
@@ -448,17 +448,17 @@ private def stage_workspace(source, files = {} of String => String, &)
   end
 end
 
-describe "v6.5.1 workspace navigation" do
+describe "workspace navigation" do
   it "keeps unopened spec callers scoped to spec queries and respects open buffers" do
     source = "class Service\n  def ping\n  end\nend\nService.new.ping"
     use = "require \"../src/main\"\nService.new.ping"
-    stage_workspace(source, {"spec/a.cr" => use, "spec/nested/b.cr" => use, "benchmarks/bench.cr" => use}) do |ws, server, uri, dir|
-      position = stage_position(1, 6)
+    navigation_workspace(source, {"spec/a.cr" => use, "spec/nested/b.cr" => use, "benchmarks/bench.cr" => use}) do |ws, server, uri, dir|
+      position = navigation_position(1, 6)
       ws.references(server, uri, position).map(&.range.start.line).should eq([1, 4])
       file = File.join(dir, "spec/a.cr")
       spec_uri = Marmennill::Utils.parse_file_uri(file)
-      ws.references(server, spec_uri, stage_position(1, 12)).map { |l| File.basename(l.uri) }.sort.should eq(%w[a.cr b.cr main.cr main.cr])
-      stage_open(ws, file, "\n" + use)
+      ws.references(server, spec_uri, navigation_position(1, 12)).map { |l| File.basename(l.uri) }.sort.should eq(%w[a.cr b.cr main.cr main.cr])
+      navigation_open(ws, file, "\n" + use)
       ws.references(server, uri, position).map { |l| {File.basename(l.uri), l.range.start.line} }.sort.should eq([{"a.cr", 2}, {"main.cr", 1}, {"main.cr", 4}])
     end
   end
@@ -475,8 +475,8 @@ describe "v6.5.1 workspace navigation" do
       box.amount = 2
       box.amount
       CR
-    stage_workspace(source) do |ws, _, uri, _|
-      position = stage_position(1, 11)
+    navigation_workspace(source) do |ws, _, uri, _|
+      position = navigation_position(1, 11)
       ws.rename(uri, position).as(LSP::PrepareRenameResult).placeholder.should eq("amount")
       edits = ws.rename(uri, position, "total").as(LSP::WorkspaceEdit).changes.not_nil![uri.to_s]
       edits.map { |e| {e.range.start.line, e.new_text} }.should eq([{1, "total"}, {3, "@total"}, {7, "total"}, {8, "total"}])
@@ -503,14 +503,14 @@ describe "v6.5.1 workspace navigation" do
         limit
       end
       CR
-    stage_workspace(source) do |ws, server, uri, _|
-      pos = stage_position(7, 5)
+    navigation_workspace(source) do |ws, server, uri, _|
+      pos = navigation_position(7, 5)
       ws.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.should contain("table : Table")
       ws.type_definitions(server, uri, pos).map(&.range.start.line).should eq([0])
       ws.references(server, uri, pos).map(&.range.start.line).should eq([5, 7])
-      ws.completion(server, uri, stage_position(7, 11), ".").not_nil!.items.any?(&.filter_text.==("label")).should be_true
-      ws.completion(server, uri, stage_position(11, 8), ".").should be_nil
-      hints = ws.inlay_hints(uri, LSP::Range.new(start: stage_position(6, 0), end: stage_position(13, 0)))
+      ws.completion(server, uri, navigation_position(7, 11), ".").not_nil!.items.any?(&.filter_text.==("label")).should be_true
+      ws.completion(server, uri, navigation_position(11, 8), ".").should be_nil
+      hints = ws.inlay_hints(uri, LSP::Range.new(start: navigation_position(6, 0), end: navigation_position(13, 0)))
       hints.map(&.position.line).should eq([8])
       changes = ws.rename(uri, pos, "model").as(LSP::WorkspaceEdit).changes.not_nil![uri.to_s]
       changes.map { |e| {e.range.start.line, e.range.start.character} }.should eq([{5, 0}, {7, 5}])
@@ -553,15 +553,15 @@ describe "v6.5.1 workspace navigation" do
       settings.region
       Options.new(1).count
       CR
-    stage_workspace(source) do |ws, server, uri, _|
+    navigation_workspace(source) do |ws, server, uri, _|
       ws.compile(server, uri, ignore_diagnostics: true).should_not be_nil
       snapshot = ws.projects.first.snapshot.not_nil!
       path = Marmennill::Utils.uri_to_path(uri)
-      query = StageLW::Query.new(snapshot.index, snapshot.summary)
-      targets = StageLW::Definitions.definitions(source, uri, 10, 9, query).not_nil!
+      query = Navigation::Query.new(snapshot.index, snapshot.summary)
+      targets = Navigation::Definitions.definitions(source, uri, 10, 9, query).not_nil!
       targets.map { |l| {l.range.start.line, l.range.start.character} }.should eq([{2, 6}])
       [2, 10, 13].each do |row|
-        refs = ws.references(server, uri, stage_position(row, source.lines[row].index!("issue")))
+        refs = ws.references(server, uri, navigation_position(row, source.lines[row].index!("issue")))
         refs.map { |l| {l.range.start.line, l.range.start.character} }.should eq([{2, 6}, {10, 9}, {13, 11}])
       end
       sites = snapshot.compiled_sites
@@ -569,7 +569,7 @@ describe "v6.5.1 workspace navigation" do
       sites.lookup(path, 32, 0).try(&.definitions.try(&.map(&.range.start.character))).should eq([7])
       sites.lookup(path, 32, 15).try(&.definitions.try(&.map(&.range.start.character))).should eq([16])
       [27, 30, 31].each do |row|
-        refs = ws.references(server, uri, stage_position(row, source.lines[row].index!("region")))
+        refs = ws.references(server, uri, navigation_position(row, source.lines[row].index!("region")))
         refs.map(&.range.start.line).should eq([27, 30, 31])
       end
       [21, 22].each do |row|
@@ -577,7 +577,7 @@ describe "v6.5.1 workspace navigation" do
         sites.lookup(path, row, col).try(&.definitions.try(&.map(&.range.start.line))).should eq([5])
         snapshot.compiled_edges.not_nil!.targets_at(path, row, col).try(&.map(&.name)).should eq(["jobs"])
       end
-      StageLW::Hover.hover(source, 11, 14, query).try(&.contents.as(LSP::MarkupContent).value).to_s.should contain("Log::Emitter#emit")
+      Navigation::Hover.hover(source, 11, 14, query).try(&.contents.as(LSP::MarkupContent).value).to_s.should contain("Log::Emitter#emit")
     end
   end
 end

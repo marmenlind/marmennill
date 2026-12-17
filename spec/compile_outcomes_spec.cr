@@ -17,7 +17,7 @@ end
 
 class Crystal::Program
   def visit_class_vars_initializers(node)
-    raise "injected semantic fault" if filename == "/v640-injected-fault.cr"
+    raise "injected semantic fault" if filename == "/outcome-injected-fault.cr"
     previous_def
   end
 end
@@ -198,11 +198,11 @@ describe Marmennill::CompileOutcome do
   it "distinguishes clean analysis, source errors, top-level only, and internal semantic faults" do
     server = quick_server(false)
     {
-      {"/v640.cr", "puts 1", false, Marmennill::CompileOutcome::CompleteSemantic},
-      {"/v640.cr", "lib ProbeLib\n  fun probe(flag : Int32)\nend\nProbeLib.probe(true)", false, Marmennill::CompileOutcome::CompleteSemantic},
-      {"/v640.cr", "1.no_such_method", false, Marmennill::CompileOutcome::RecoverableSourceErrors},
-      {"/v640.cr", "puts 1", true, Marmennill::CompileOutcome::IncompleteAnalysis},
-      {"/v640-injected-fault.cr", "puts 1", false, Marmennill::CompileOutcome::InternalFailure},
+      {"/outcome.cr", "puts 1", false, Marmennill::CompileOutcome::CompleteSemantic},
+      {"/outcome.cr", "lib ProbeLib\n  fun probe(flag : Int32)\nend\nProbeLib.probe(true)", false, Marmennill::CompileOutcome::CompleteSemantic},
+      {"/outcome.cr", "1.no_such_method", false, Marmennill::CompileOutcome::RecoverableSourceErrors},
+      {"/outcome.cr", "puts 1", true, Marmennill::CompileOutcome::IncompleteAnalysis},
+      {"/outcome-injected-fault.cr", "puts 1", false, Marmennill::CompileOutcome::InternalFailure},
     }.each do |path, text, top_level, outcome|
       diagnostics = Marmennill::Diagnostics.new
       source = Crystal::Compiler::Source.new(path, text)
@@ -287,7 +287,7 @@ describe Marmennill::Workspace do
   end
 
   it "never skips on source errors or partial analysis" do
-    with_quick_project("1.unknown_v640_method\n") do |workspace, server, uri, params, root|
+    with_quick_project("1.unknown_outcome_method\n") do |workspace, server, uri, params, root|
       project = workspace.projects.first
       workspace.compile(server, uri)
       project.compile_fingerprint.not_nil!.outcome.should eq(Marmennill::CompileOutcome::RecoverableSourceErrors)

@@ -2,7 +2,7 @@ require "spec"
 require "file_utils"
 require "../src/marmennill/main"
 
-private def stage12_worker(source, files = {} of String => String, &)
+private def diagnostics_fixture_worker(source, files = {} of String => String, &)
   root = File.tempname("marmennill-worker-")
   Dir.mkdir(root)
   path = File.join(root, "main.cr")
@@ -19,9 +19,9 @@ ensure
   FileUtils.rm_rf(root) if root
 end
 
-describe "Stage 1.2 worker diagnostics" do
+describe "worker diagnostics" do
   it "analyzes offsetof inside an instantiated method in a full semantic snapshot" do
-    stage12_worker("struct CmdHdr; @len = 0_u32; end; module Layout; def self.sizes; {h: sizeof(CmdHdr), o: offsetof(CmdHdr, @len)}; end; end; pp Layout.sizes") do |result|
+    diagnostics_fixture_worker("struct CmdHdr; @len = 0_u32; end; module Layout; def self.sizes; {h: sizeof(CmdHdr), o: offsetof(CmdHdr, @len)}; end; end; pp Layout.sizes") do |result|
       result.outcome.should eq(Marmennill::CompileOutcome::CompleteSemantic)
       result.diagnostics.values.flatten.should be_empty
       result.snapshot.should_not be_nil
@@ -29,7 +29,7 @@ describe "Stage 1.2 worker diagnostics" do
   end
 
   it "locates synthetic allocation errors at the user call" do
-    stage12_worker("abstract class Plugin; end\nPlugin.new\n") do |result, uri|
+    diagnostics_fixture_worker("abstract class Plugin; end\nPlugin.new\n") do |result, uri|
       result.diagnostics.has_key?("file://").should be_false
       report = result.diagnostics[uri].first
       report.message.should contain("abstract class Plugin")
@@ -40,7 +40,7 @@ describe "Stage 1.2 worker diagnostics" do
 
   it "reports the typo without leaking expression nesting into later files" do
     files = {"bad.cr" => "puts 1.upcase", "good.cr" => "module Good; end\nalias GoodNum = Int32"}
-    stage12_worker(%(require "./bad"\nrequire "./good"\n), files) do |result|
+    diagnostics_fixture_worker(%(require "./bad"\nrequire "./good"\n), files) do |result|
       reports = result.diagnostics.values.flatten
       reports.size.should eq(1)
       reports.first.message.should contain("upcase")
@@ -48,7 +48,7 @@ describe "Stage 1.2 worker diagnostics" do
   end
 
   it "uses a physical macro invocation over an empty class span and normalizes CRLF" do
-    path = File.join(Dir.tempdir, "stage12_macro.cr")
+    path = File.join(Dir.tempdir, "diagnostics_fixture_macro.cr")
     source = "class Foo\r\n  setting ready? : Bool\r\nend\r\n"
     message = "bad option\r\ncheck the setting"
     inner = Crystal::MacroRaiseException.new(message, 1, 7, path, 0)
@@ -64,14 +64,14 @@ describe "Stage 1.2 worker diagnostics" do
   end
 
   it "maps a literal macro body to its physical line" do
-    stage12_worker(%({% unless flag?(:x) %}\n  p "abc".upcasse\n{% end %}\n)) do |result, uri|
+    diagnostics_fixture_worker(%({% unless flag?(:x) %}\n  p "abc".upcasse\n{% end %}\n)) do |result, uri|
       start = result.diagnostics[uri].first.range.start
       {start.line, start.character}.should eq({1, 10})
     end
   end
 end
 
-private class Stage12Workspace
+private class DiagnosticsWorkspace
   getter server : LSP::Server
   getter controller : Marmennill::Controller
   getter output = IO::Memory.new
@@ -170,11 +170,11 @@ private class Stage12Workspace
   end
 end
 
-private def with_stage12(files, options = JSON.parse("{}"), &)
-  root = File.tempname("marmennill-stage12-")
+private def with_diagnostics_fixture(files, options = JSON.parse("{}"), &)
+  root = File.tempname("marmennill-diagnostics_fixture-")
   old = ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"]?
   ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = File.join(root, ".snapshots")
-  app = Stage12Workspace.new(root, files, options)
+  app = DiagnosticsWorkspace.new(root, files, options)
   yield app
 ensure
   app.try(&.controller.on_shutdown)
@@ -182,24 +182,24 @@ ensure
   FileUtils.rm_rf(root) if root
 end
 
-describe "Stage 1.2 saved diagnostics" do
+describe "saved diagnostics" do
   it "accepts a stable dirty sibling, clears a repaired file and publishes a new caller error" do
     main = "src/app.cr"
     other = "src/other.cr"
     api = "src/api.cr"
     clean = %(require "./other"\nrequire "./api"\ngreet(42)\n)
-    with_stage12({"shard.yml" => "name: app\n", main => clean + "missing_stage12\n",
+    with_diagnostics_fixture({"shard.yml" => "name: app\n", main => clean + "missing_diagnostics_fixture\n",
                   other => "OTHER = 1\n", api => "def greet(value : Int32); end\n"}) do |app|
       [main, other, api].each { |name| app.open(name) }
       app.workspace.recalculate_dependencies(app.server, app.workspace.projects.first)
       app.compile(main)
-      app.reports(main).last.to_s.should contain("missing_stage12")
+      app.reports(main).last.to_s.should contain("missing_diagnostics_fixture")
       app.change(other, "OTHER = 2\n")
       app.change(main, clean)
       app.output.clear
       app.save(main).not_nil!.committed.should be_true
       app.reports(main).last.should be_empty
-      app.output.to_s.should_not contain("missing_stage12")
+      app.output.to_s.should_not contain("missing_diagnostics_fixture")
       app.workspace.opened_documents[app.uri(other)].unsaved?.should be_true
 
       app.change(api, "def greet(value : String); end\n")
@@ -214,11 +214,11 @@ describe "Stage 1.2 saved diagnostics" do
   it "never resurrects an error on a fixed line if a sibling edit supersedes the worker" do
     main = "src/app.cr"
     other = "src/other.cr"
-    with_stage12({"shard.yml" => "name: app\n", main => %(require "./other"\nunknown_stage12\n), other => "OTHER = 1\n"}) do |app|
+    with_diagnostics_fixture({"shard.yml" => "name: app\n", main => %(require "./other"\nunknown_diagnostics_fixture\n), other => "OTHER = 1\n"}) do |app|
       app.open(main)
       app.open(other)
       app.compile(main)
-      app.reports(main).last.to_s.should contain("unknown_stage12")
+      app.reports(main).last.to_s.should contain("unknown_diagnostics_fixture")
       app.change(other, "OTHER = 2\n")
       app.change(main, %(require "./other"\nputs OTHER\n))
       dispatch = app.prepare(main)
@@ -232,14 +232,14 @@ describe "Stage 1.2 saved diagnostics" do
   it "clears a dropped require, retains saved syntax on close and discards dirty syntax" do
     main = "src/app.cr"
     broken = "src/broken.cr"
-    with_stage12({"shard.yml" => "name: app\n", main => %(require "./broken"\n), broken => "missing_stage12\n", "README.md" => "# docs\nhello: world\n"}) do |app|
+    with_diagnostics_fixture({"shard.yml" => "name: app\n", main => %(require "./broken"\n), broken => "missing_diagnostics_fixture\n", "README.md" => "# docs\nhello: world\n"}) do |app|
       app.open("shard.yml", "yaml")
       app.open("README.md", "markdown")
       app.workspace.opened_documents.should be_empty
       app.output.size.should eq(0)
       app.open(main)
       app.compile(main)
-      app.reports(broken).last.to_s.should contain("missing_stage12")
+      app.reports(broken).last.to_s.should contain("missing_diagnostics_fixture")
       app.change(main, "puts 1\n")
       app.save(main).not_nil!.committed.should be_true
       app.reports(broken).last.should be_empty
@@ -257,7 +257,7 @@ describe "Stage 1.2 saved diagnostics" do
   end
 end
 
-describe "Stage 1.2 targets and settings" do
+describe "targets and settings" do
   it "selects a differently named executable, analyzes a secondary entry and falls back to standalone sources" do
     manifest = <<-YAML
       name: example
@@ -272,7 +272,7 @@ describe "Stage 1.2 targets and settings" do
     main = "src/app.cr"
     command = "src/ctl/command.cr"
     extra = "src/extra.cr"
-    with_stage12({"shard.yml" => manifest, main => "class Primary; end\n",
+    with_diagnostics_fixture({"shard.yml" => manifest, main => "class Primary; end\n",
                   "src/ctl.cr" => %(require "./ctl/command"\nrun_command\n),
                   command => "def run_command; missing_secondary; end\n",
                   extra => "missing_standalone\n"}) do |app|
@@ -305,7 +305,7 @@ describe "Stage 1.2 targets and settings" do
     main = "src/app.cr"
     spec = "spec/metrics_spec.cr"
     helper = "src/options.cr"
-    with_stage12({"shard.yml" => "name: app\n", main => %(require "./options"\n),
+    with_diagnostics_fixture({"shard.yml" => "name: app\n", main => %(require "./options"\n),
                   helper => "class Options; def collect; missing_collector; end; end\n",
                   spec => %(require "../src/app"\nOptions.new.collect\n)}) do |app|
       app.compile(main).not_nil!.committed.should be_true
@@ -346,7 +346,7 @@ describe "Stage 1.2 targets and settings" do
       CRYSTAL
     files = {"shard.yml" => manifest, "src/app.cr" => body, "src/tool.cr" => body,
              ".marmennill.yml" => "target: tool\nflags: [custom_m651_flag]\n"}
-    with_stage12(files) do |app|
+    with_diagnostics_fixture(files) do |app|
       project = app.workspace.projects.first
       project.flags.should eq(["custom_m651_flag"])
       project.entry_point?.to_s.should eq(app.uri("src/tool.cr"))
@@ -377,13 +377,13 @@ describe "Stage 1.2 targets and settings" do
       File.read(app.path("shard.yml")).should eq(manifest)
     end
     files[".marmennill.yml"] = "main: src/tool.cr\nflags: [local]\n"
-    with_stage12(files, JSON.parse(%({"marmennill":{"flags":["custom_m651_flag"],"main":"src/app.cr"}}))) do |app|
+    with_diagnostics_fixture(files, JSON.parse(%({"marmennill":{"flags":["custom_m651_flag"],"main":"src/app.cr"}}))) do |app|
       project = app.workspace.projects.first
       project.entry_point?.to_s.should eq(app.uri("src/app.cr"))
       app.compile("src/app.cr").not_nil!.committed.should be_true
       project.snapshot.not_nil!.index.types.has_key?("FlagEnabled").should be_true
     end
-    with_stage12({"shard.yml" => "name: example\ntargets:\n  different:\n    main: src/app.cr\n", "src/app.cr" => body},
+    with_diagnostics_fixture({"shard.yml" => "name: example\ntargets:\n  different:\n    main: src/app.cr\n", "src/app.cr" => body},
       JSON.parse(%({"flags":["custom_m651_flag"]}))) do |app|
       project = app.workspace.projects.first
       project.entry_point?.to_s.should eq(app.uri("src/app.cr"))
@@ -392,7 +392,7 @@ describe "Stage 1.2 targets and settings" do
   end
 end
 
-describe "Stage 1.2 project isolation" do
+describe "project isolation" do
   it "keeps sibling snapshots, definitions, symbols and error publications separate" do
     files = {} of String => String
     %w(alpha beta).each do |name|
@@ -403,7 +403,7 @@ describe "Stage 1.2 project isolation" do
     %w(lib .hidden .git vendor node_modules too/deep/for/discovery).each do |dir|
       files["#{dir}/unused/shard.yml"] = "name: unused\n"
     end
-    with_stage12(files) do |app|
+    with_diagnostics_fixture(files) do |app|
       projects = app.workspace.projects
       projects.map(&.root_path).sort.should eq([app.path("apps/alpha"), app.path("apps/beta")])
       alpha = "apps/alpha/src/alpha.cr"
@@ -439,7 +439,7 @@ describe "Stage 1.2 project isolation" do
   it "selects the nearest child even under a parent manifest and respects explicit project globs" do
     files = {"shard.yml" => "name: root\n", "src/root.cr" => "class Parent; end\n",
              "src/kid/shard.yml" => "name: kid\n", "src/kid/src/kid.cr" => "class Child; end\n"}
-    with_stage12(files) do |app|
+    with_diagnostics_fixture(files) do |app|
       child = "src/kid/src/kid.cr"
       app.open(child)
       app.workspace.opened_documents[app.uri(child)].project?.not_nil!.root_path.should eq(app.path("src/kid"))
@@ -454,11 +454,11 @@ describe "Stage 1.2 project isolation" do
   end
 end
 
-describe "Stage 1.2 half-open formatting" do
+describe "half-open formatting" do
   it "formats complete lines in method context and preserves adjacent lines and EOF" do
     source = "def double(n)\n      a=n+n\n      puts a\nend\ndouble(2)\n"
     expected = "def double(n)\n  a = n + n\n  puts a\nend\ndouble(2)\n"
-    with_stage12({"shard.yml" => "name: app\n", "src/app.cr" => source}) do |app|
+    with_diagnostics_fixture({"shard.yml" => "name: app\n", "src/app.cr" => source}) do |app|
       main = "src/app.cr"
       app.open(main)
       app.formatted(main, {0, 0}, {4, 0}).should eq(expected)

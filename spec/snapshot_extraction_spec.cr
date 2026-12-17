@@ -5,7 +5,7 @@ require "../src/marmennill/main"
 module Marmennill::Lightweight
   # Use the compiler and the one-name projection directly for the reference
   # build. No identity or spelling cache participates in the expected bytes.
-  private class Gate0DirectExtraction < SnapshotExtraction
+  private class DirectExtraction < SnapshotExtraction
     def display(type : Crystal::Type) : String
       type.to_s
     end
@@ -23,12 +23,12 @@ module Marmennill::Lightweight
     end
   end
 
-  private module Gate0
+  private module ExtractionFixture
     extend self
 
     def with_project(&)
       Marmennill::EnvironmentConfig.run(preserve_cache_dir: true)
-      root = File.tempname("marmennill-gate0-")
+      root = File.tempname("marmennill-extraction-")
       Dir.mkdir(root)
       yield root, File.join(root, "main.cr")
     ensure
@@ -56,7 +56,7 @@ module Marmennill::Lightweight
       digest = Digest::SHA256.hexdigest(paths.to_a.sort.join('\0') + "\0")
       generation = AnalysisGeneration.new(target, request.flags, digest, {target => 42}, Crystal::VERSION,
         request.project_epoch, mode, program.source_digests)
-      direct = Gate0DirectExtraction.new
+      direct = DirectExtraction.new
       index = Index.from_program(program, extraction: direct)
       summary = Summary.from_result(result, extraction: direct)
       if mode.full_semantic?
@@ -83,12 +83,12 @@ module Marmennill::Lightweight
     def build_value(root, path, literal)
       mode = SnapshotMode::FullSemantic
       result = compile(path, <<-SRC, mode)
-        class GateValue
+        class SampleValue
           def value
             #{literal}
           end
         end
-        GateValue.new.value
+        SampleValue.new.value
         SRC
       ProjectSnapshot.build(result, root, dispatch(path), mode, prepare_parent_caches: false)
     end
@@ -108,17 +108,17 @@ module Marmennill::Lightweight
 
     SnapshotMode.each do |mode|
       it "matches direct extraction and round-trips every #{mode} table" do
-        Gate0.with_project do |root, path|
+        ExtractionFixture.with_project do |root, path|
           File.write(File.join(root, "types.cr"), <<-SRC)
-            lib LibGate
+            lib LibSample
               type Token = UInt32
-              fun gate_read(token : Token) : Int32
+              fun sample_read(token : Token) : Int32
             end
-            class GateBase
+            class SampleBase
             end
-            class GateChild < GateBase
+            class SampleChild < SampleBase
             end
-            class GateBox(T)
+            class SampleBox(T)
               getter value : T
               def initialize(@value : T)
               end
@@ -131,29 +131,29 @@ module Marmennill::Lightweight
               end
               readers
             end
-            alias GateInt = GateBox(Int32)
+            alias SampleInt = SampleBox(Int32)
             SRC
           source = <<-SRC
             require "./types"
-            GATE_COUNT = 1
-            def gate_choose(flag)
-              flag ? GateChild.new : GateBase.new
+            SAMPLE_COUNT = 1
+            def sample_choose(flag)
+              flag ? SampleChild.new : SampleBase.new
             end
-            gate_choose(true)
-            GateInt.new(GATE_COUNT).first
-            GateBox(String).new("🍎").second
+            sample_choose(true)
+            SampleInt.new(SAMPLE_COUNT).first
+            SampleBox(String).new("🍎").second
             SRC
-          result = Gate0.compile(path, source, mode)
-          request = Gate0.dispatch(path)
+          result = ExtractionFixture.compile(path, source, mode)
+          request = ExtractionFixture.dispatch(path)
           actual = ProjectSnapshot.build(result, root, request, mode, prepare_parent_caches: false)
-          expected = Gate0.reference(result, root, request, mode)
-          bytes = Gate0.bytes(actual)
+          expected = ExtractionFixture.reference(result, root, request, mode)
+          bytes = ExtractionFixture.bytes(actual)
           # Full wire equality covers private fields too, including caller
           # diagnostics, string offsets, scopes, type facts and resolutions.
-          bytes.should eq(Gate0.bytes(expected))
+          bytes.should eq(ExtractionFixture.bytes(expected))
           {false, true}.each do |deferred|
             copy = ProjectSnapshot.deserialize(IO::Memory.new(bytes), defer_tables: deferred)
-            Gate0.bytes(copy).should eq(bytes)
+            ExtractionFixture.bytes(copy).should eq(bytes)
             copy.dependencies.should eq(expected.dependencies)
             copy.compiled_requires.should eq(expected.compiled_requires)
             copy.@resolutions.should eq(expected.@resolutions)
@@ -161,14 +161,14 @@ module Marmennill::Lightweight
             copy.detached_snapshot.symbols.should eq(expected.detached_snapshot.symbols)
             copy.detached_snapshot.resolved_edges.should eq(expected.detached_snapshot.resolved_edges)
             copy.compiled_edges.try(&.source_digests).should eq(expected.compiled_edges.try(&.source_digests))
-            copy.index.types["GateInt"].kind.alias?.should be_true
-            copy.index.types["GATE_COUNT"].kind.constant?.should be_true
-            copy.index.types["LibGate"].methods_named("gate_read").should_not be_empty
-            copy.index.types["GateBox(T)"].methods_named("second").first.macro_origin.should_not be_nil
+            copy.index.types["SampleInt"].kind.alias?.should be_true
+            copy.index.types["SAMPLE_COUNT"].kind.constant?.should be_true
+            copy.index.types["LibSample"].methods_named("sample_read").should_not be_empty
+            copy.index.types["SampleBox(T)"].methods_named("second").first.macro_origin.should_not be_nil
             if mode.full_semantic?
-              copy.summary.types["GateBox(Int32)"].methods_named("first").first.return_type.should eq("Int32")
-              copy.summary.types["GateBox(String)"].methods_named("second").first.return_type.should eq("String")
-              copy.compiled_sites.@strings.values.should contain("GateBase+")
+              copy.summary.types["SampleBox(Int32)"].methods_named("first").first.return_type.should eq("Int32")
+              copy.summary.types["SampleBox(String)"].methods_named("second").first.return_type.should eq("String")
+              copy.compiled_sites.@strings.values.should contain("SampleBase+")
               copy.compiled_sites.@strings.values.should contain("<Program>(flag : Bool)")
               copy.compiled_sites.@types.any?(&.written_alias).should be_true
               copy.compiled_edges.not_nil!.edges.should_not be_empty
@@ -177,24 +177,24 @@ module Marmennill::Lightweight
               copy.compiled_edges.should be_nil
               copy.detached_snapshot.symbols.should be_empty
             end
-            live = source + "\n123.__gate_missing\n"
+            live = source + "\n123.__sample_missing\n"
             ast = Crystal::Parser.new(live).tap { |parser| parser.filename = path }.parse
             reports = copy.call_diagnostics.check(path, ast, source, [] of {String, String, String?}, source: live).not_nil!
-            reports.diagnostics.map(&.message).any?(&.includes?("__gate_missing")).should be_true
+            reports.diagnostics.map(&.message).any?(&.includes?("__sample_missing")).should be_true
           end
         end
       end
     end
 
     it "isolates type names across programs after GC while the first snapshot is still live" do
-      Gate0.with_project do |root, path|
-        first = Gate0.build_value(root, path, "42")
+      ExtractionFixture.with_project do |root, path|
+        first = ExtractionFixture.build_value(root, path, "42")
         GC.collect
-        second = Gate0.build_value(root, path, %("changed"))
-        first.index.types["GateValue"].name.should_not be(second.index.types["GateValue"].name)
+        second = ExtractionFixture.build_value(root, path, %("changed"))
+        first.index.types["SampleValue"].name.should_not be(second.index.types["SampleValue"].name)
         { {first, "Int32"}, {second, "String"} }.each do |snapshot, expected|
-          snapshot.index.types["GateValue"].name.should be(snapshot.summary.types["GateValue"].name)
-          snapshot.summary.types["GateValue"].methods_named("value").first.return_type.should eq(expected)
+          snapshot.index.types["SampleValue"].name.should be(snapshot.summary.types["SampleValue"].name)
+          snapshot.summary.types["SampleValue"].methods_named("value").first.return_type.should eq(expected)
           snapshot.compiled_sites.lookup(path, 5, 14).not_nil!.type_names.should eq([expected])
         end
       end

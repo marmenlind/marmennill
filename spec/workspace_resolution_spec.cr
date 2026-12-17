@@ -2,9 +2,9 @@ require "spec"
 require "file_utils"
 require "../src/marmennill/main"
 
-private alias Stage14 = Marmennill::Lightweight
+private alias Resolution = Marmennill::Lightweight
 
-private class Stage14Workspace
+private class ResolutionWorkspace
   getter server : LSP::Server
   getter workspace : Marmennill::Workspace
   getter output = IO::Memory.new
@@ -93,11 +93,11 @@ private class Stage14Workspace
   end
 end
 
-private def with_stage14(main = "puts 42\n", &)
-  dir = File.tempname("marmennill-stage14-")
+private def with_resolution(main = "puts 42\n", &)
+  dir = File.tempname("marmennill-resolution-")
   old = ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"]?
   ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = File.join(dir, "cache")
-  app = Stage14Workspace.new(File.join(dir, "project"), main)
+  app = ResolutionWorkspace.new(File.join(dir, "project"), main)
   yield app
 ensure
   app.try(&.workspace.shutdown)
@@ -105,9 +105,9 @@ ensure
   FileUtils.rm_rf(dir) if dir
 end
 
-describe "v6.5.1 Stage 1.4" do
+describe "workspace resolution" do
   it "emits a status barrier even when didOpen ignores a manifest" do
-    with_stage14 do |app|
+    with_resolution do |app|
       app.open("shard.yml", language: "yaml", diagnostics: true)
       app.workspace.opened_documents.should be_empty
       app.messages("marmennill/projectStatus").map(&.["seq"].as_i).should eq([1])
@@ -115,7 +115,7 @@ describe "v6.5.1 Stage 1.4" do
   end
 
   it "follows transitive relative imports from a secondary target, including globs, cycles and editor-only files" do
-    with_stage14("module Net; end\n") do |app|
+    with_resolution("module Net; end\n") do |app|
       app.compile.not_nil!.committed.should be_true
       app.write("src/other.cr", <<-SRC)
         require "./other/*"
@@ -140,7 +140,7 @@ describe "v6.5.1 Stage 1.4" do
   end
 
   it "expands new relative requires from a dirty snapshot file and a standalone spec" do
-    with_stage14 do |app|
+    with_resolution do |app|
       app.compile.not_nil!.committed.should be_true
       app.write("src/helper.cr", "class UnwiredHelper; end\n")
       target = app.open("src/main.cr")
@@ -153,7 +153,7 @@ describe "v6.5.1 Stage 1.4" do
   end
 
   it "compiles a standalone spec against the same unsaved rename as its provider" do
-    with_stage14("module DB; def self.read; 1; end; end\n") do |app|
+    with_resolution("module DB; def self.read; 1; end; end\n") do |app|
       app.write("spec/db_spec.cr", %(require "../src/main"\nDB.read\n))
       app.open("src/main.cr")
       spec = app.open("spec/db_spec.cr")
@@ -172,7 +172,7 @@ describe "v6.5.1 Stage 1.4" do
   end
 
   it "rejects queued standalone diagnostics after a sibling override changes" do
-    with_stage14 do |app|
+    with_resolution do |app|
       app.open("src/main.cr", "module DB; end\n")
       spec = app.open("spec/db_spec.cr", %(require "../src/main"\nDB.fetch\n))
       app.workspace.scheduler.pause_slot_for_test do
@@ -189,7 +189,7 @@ describe "v6.5.1 Stage 1.4" do
   end
 
   it "skips unseen external clears but still withdraws a previous external error" do
-    with_stage14(%(require "../../external"\n)) do |app|
+    with_resolution(%(require "../../external"\n)) do |app|
       app.write("../external.cr", "puts 1\n")
       app.compile.not_nil!.committed.should be_true
       app.diagnostics.map(&.["uri"].as_s).uniq.should eq([app.uri("src/main.cr").to_s])
@@ -204,14 +204,14 @@ describe "v6.5.1 Stage 1.4" do
   end
 
   it "keeps explicit namespace misses empty, root lookups global and compiler constants hidden" do
-    index = Stage14::Index.from_source("class Foo; end\nmodule Scope; VALUE = 1; end").not_nil!
-    index.types["$Slice:0"] = Stage14::TypeInfo.new("$Slice:0", :constant)
-    index.types["Scope::$Generated"] = Stage14::TypeInfo.new("Scope::$Generated", :constant)
+    index = Resolution::Index.from_source("class Foo; end\nmodule Scope; VALUE = 1; end").not_nil!
+    index.types["$Slice:0"] = Resolution::TypeInfo.new("$Slice:0", :constant)
+    index.types["Scope::$Generated"] = Resolution::TypeInfo.new("Scope::$Generated", :constant)
     index.types["Scope"].subtypes.concat(["Scope::$Generated", "$Hidden"])
-    query = Stage14::Query.new(index)
+    query = Resolution::Query.new(index)
     labels = ->(source : String) do
       context = Marmennill::CompletionContext.detect(source, source.size, nil).not_nil!
-      Stage14::Completion.complete(Marmennill::BrokenSourceFixer.fix(source), 0, context, query).not_nil!.map(&.label)
+      Resolution::Completion.complete(Marmennill::BrokenSourceFixer.fix(source), 0, context, query).not_nil!.map(&.label)
     end
     labels.call("UnknownNamespace::").should be_empty
     labels.call("Scope::Missing::Fo").should be_empty
@@ -237,7 +237,7 @@ describe "v6.5.1 Stage 1.4" do
       slice = Bytes.new(4)
       IO::ByteFormat::NetworkEndian.decode(UInt32, slice)
       SRC
-    with_stage14(main) do |app|
+    with_resolution(main) do |app|
       target = app.open("src/main.cr")
       app.compile.not_nil!.committed.should be_true
       app.signature(target, 9, "true").should eq("box(val : T)")
@@ -250,13 +250,13 @@ describe "v6.5.1 Stage 1.4" do
 
   it "leaves the active parameter unset for a misspelled keyword" do
     source = %(def connect(host : String, port = 80, fragment = nil); end\nconnect(hsot: "localhost"))
-    query = Stage14::Query.new(Stage14::Index.from_source(source).not_nil!)
-    help = Stage14::SignatureHelp.help(source, 1, "connect(hsot: ".size, query).not_nil!
+    query = Resolution::Query.new(Resolution::Index.from_source(source).not_nil!)
+    help = Resolution::SignatureHelp.help(source, 1, "connect(hsot: ".size, query).not_nil!
     help.active_parameter.should be_nil
   end
 
   it "retains document and workspace symbol locations after unmatched closers, including cached disk and open sources" do
-    with_stage14 do |app|
+    with_resolution do |app|
       file = "src/watched.cr"
       body = "# heading\nclass WatchProbe\n  def check; end\nend\n"
       app.write(file, body + "value = )\n")
@@ -276,7 +276,7 @@ describe "v6.5.1 Stage 1.4" do
   end
 
   it "resolves a record method from the header and both shorthand and explicit calls" do
-    with_stage14 do |app|
+    with_resolution do |app|
       target = app.open("src/main.cr", <<-SRC)
         module Queueing
           record Job, id : Int32 do
@@ -298,7 +298,7 @@ describe "v6.5.1 Stage 1.4" do
   end
 
   it "binds out arguments and navigates typed struct and union fields in a dirty buffer" do
-    with_stage14 do |app|
+    with_resolution do |app|
       target = app.open("src/main.cr", <<-SRC)
         lib LibWire
           struct Header
@@ -345,8 +345,8 @@ describe "v6.5.1 Stage 1.4" do
       copy(1, out number)
       result
       SRC
-    query = Stage14::Query.new(Stage14::Index.from_source(source).not_nil!)
-    inference = Stage14::Inference.for(source, source.lines.size, 1, query).not_nil!
+    query = Resolution::Query.new(Resolution::Index.from_source(source).not_nil!)
+    inference = Resolution::Inference.for(source, source.lines.size, 1, query).not_nil!
     inference.types_for("result").should eq(["Probe::Result"])
     inference.types_for("number").should eq(["Int32"])
     inference.types_for("bad").should be_empty
