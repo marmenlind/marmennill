@@ -25,12 +25,12 @@ private class QueryProject
     )
   end
 
-  def run(*options : String, code = 0, monitor = false)
+  def run(*options : String, code = 0, monitor = false, chdir = File.join(root, "src"))
     env = {"MARMENNILL_WORKER_BIN" => nil, "MARMENNILL_SNAPSHOT_CACHE" => "1",
            "MARMENNILL_SNAPSHOT_CACHE_DIR" => cache, "MARMENNILL_LOG_LEVEL" => "debug"}
     output = IO::Memory.new
     error = IO::Memory.new
-    process = Process.new(BINARY, ["query"] + options.to_a, chdir: File.join(root, "src"),
+    process = Process.new(BINARY, ["query"] + options.to_a, chdir: chdir,
       output: output, error: error, env: env)
     {% unless flag?(:win32) %}
       workers = Set(Int64).new
@@ -98,6 +98,23 @@ describe "marmennill query" do
       project.run("definition", "missing.cr:1:1", code: 1).should contain("File not found")
       project.run("status", "--wait", "--timeout-ms", "100", monitor: true).should contain("Workspace")
       project.run("hover", "main.cr:9", "--symbol", "result", monitor: true).should contain("src/main.cr:9:6")
+    end
+  end
+
+  it "runs analyzer macros from the project root when invoked outside the workspace" do
+    with_query_project do |project|
+      File.write(File.join(project.root, "marker.txt"), "present\n")
+      File.write(File.join(project.root, "src/main.cr"), <<-'SRC')
+        {% if file_exists?("marker.txt") %}
+          MARKER = "ok"
+        {% else %}
+          {% raise "marker.txt missing from cwd" %}
+        {% end %}
+        puts MARKER
+        SRC
+      status = project.run("status", "--workspace", project.root, "--wait", "--timeout-ms", "40000", chdir: Dir.tempdir)
+      status.should contain("ready"), status
+      status.should contain("0 errors"), status
     end
   end
 end

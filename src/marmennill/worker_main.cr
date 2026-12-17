@@ -20,6 +20,7 @@ module Marmennill::WorkerMain
     unless File.expand_path(Crystal::CacheDir.instance.dir) == File.expand_path(req.cache_dir)
       raise "Worker cache directory mismatch"
     end
+    Dir.cd(req.project_root) if !req.operation.prelude? && !req.project_root.empty? && Dir.exists?(req.project_root)
     reply = execute_request(req, ->(reports : Diagnostics) {
       tx.write_message(:provisional_diagnostics_chunk, reports)
       nil
