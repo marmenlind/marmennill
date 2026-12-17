@@ -745,6 +745,12 @@ end
 
 describe "Restored library calls" do
   it "rechecks nested receivers and nonlocal block returns against live sources" do
+    Marmennill::Lightweight::PreludeIndex.ensure_loaded
+    prelude_deadline = Time.instant + 60.seconds
+    until (prelude = Marmennill::Lightweight::PreludeIndex.get) && prelude.types.has_key?("Crystal::Token")
+      raise "Timed out waiting for full PreludeIndex" if Time.instant >= prelude_deadline
+      sleep 20.milliseconds
+    end
     helper = <<-'CRYSTAL'
       class Receipt
       end
