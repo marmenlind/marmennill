@@ -689,7 +689,8 @@ class Marmennill::Workspace
           next "Superseded." unless committed
           if project && snapshot
             snapshot_installed(server, project, snapshot)
-            if !top_level && outcome.complete_semantic? && snapshot.generation.mode.full_semantic? && config && (data = result.fingerprint_data)
+            if !top_level && outcome.complete_semantic? && snapshot.generation.mode.full_semantic? && config && (data = result.fingerprint_data) &&
+               Lightweight::SnapshotCache.enabled? && Lightweight::SnapshotCache.store_dir
               schedule_snapshot_save(project, config, outcome, snapshot, data, result.snapshot_bytes, result.body_seeds)
             end
           elsif project && diagnostics.completed?

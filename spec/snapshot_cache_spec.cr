@@ -630,6 +630,23 @@ describe Marmennill::Lightweight::SnapshotCache do
       load.call.restored.should be_nil
       File.exists?(path).should be_false
 
+      # Hostile 54-byte headers declaring huge lengths must fail before allocating,
+      # stay untouched under read_only (--doctor), and be removed on normal loads.
+      { {64_u32, UInt64::MAX}, {UInt32::MAX, 1024_u64}, {1024_u32, 100_u64 * 1024 * 1024} }.each do |meta_len, snap_len|
+        header = IO::Memory.new(SnapCache::HEADER_SIZE)
+        header << SnapCache::MAGIC
+        header.write_bytes(SnapCache::FORMAT_VERSION, SnapCache::FORMAT)
+        header.write_bytes(meta_len, SnapCache::FORMAT)
+        header.write_bytes(snap_len, SnapCache::FORMAT)
+        header.write(Bytes.new(36, 0_u8))
+        raw = header.to_slice
+        File.write(path, raw)
+        SnapCache.load(root, config, epoch: 0_u64, read_only: true).status.should eq("corrupt")
+        File.read(path).to_slice.should eq(raw)
+        load.call.status.should eq("corrupt")
+        File.exists?(path).should be_false
+      end
+
       SnapCache.save(root, config, :recoverable_source_errors, snapshot, meta.fingerprint_data, snapshot_bytes: blob).status.should eq("skipped")
       SnapCache.save(root, config, :complete_semantic, snapshot, meta.fingerprint_data, snapshot_bytes: blob, current: -> { false }).status.should eq("superseded")
       ENV["MARMENNILL_SNAPSHOT_CACHE"] = "0"

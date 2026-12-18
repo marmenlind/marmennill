@@ -32,7 +32,7 @@ private class McpClient
   @id = 0
   @closed = false
 
-  def initialize(@root, explicit = true, log = false)
+  def initialize(@root, explicit = true, log = false, extra_env : Hash(String, String?)? = nil)
     Dir.mkdir_p(File.join(root, "src"))
     File.write(File.join(root, "shard.yml"), "name: example\ntargets:\n  example:\n    main: src/main.cr\n")
     File.write(File.join(root, ".marmennill.yml"), "flags: [demo]\n")
@@ -43,6 +43,7 @@ private class McpClient
     args.concat(["--log-file", File.join(root, "server.log"), "--log-level", "debug"]) if log
     env = {"MARMENNILL_WORKER_BIN" => nil, "MARMENNILL_LOG_FILE" => nil,
            "MARMENNILL_SNAPSHOT_CACHE_DIR" => File.join(root, "snapshots")}
+    extra_env.try &.each { |k, v| env[k] = v }
     @process = Process.new(BINARY, args, input: :pipe, output: :pipe, error: :pipe, env: env)
     @process.output.read_timeout = 75.seconds
   end
@@ -113,10 +114,10 @@ private class McpClient
   end
 end
 
-private def with_mcp(*, explicit = true, log = false, &)
+private def with_mcp(*, explicit = true, log = false, extra_env : Hash(String, String?)? = nil, &)
   root = File.join(Dir.tempdir, "marmennill mcp #{Random::Secure.hex(6)}")
   begin
-    client = McpClient.new(root, explicit, log)
+    client = McpClient.new(root, explicit, log, extra_env)
     yield client
   ensure
     begin
@@ -566,5 +567,29 @@ describe "Bounded Crystal queries" do
       live.should_not contain("answer : Int32")
       client.call("hover", args.merge(wait_for_compile: true)).should contain("answer : String")
     end
+  end
+
+  it "does not requeue a failed snapshot compile on repeated status calls" do
+    {% unless flag?(:win32) %}
+      count_file = File.join(Dir.tempdir, "marmennill-mcp-spawns-#{Random::Secure.hex(6)}")
+      wrapper = File.join(Dir.tempdir, "marmennill-mcp-wrap-#{Random::Secure.hex(6)}")
+      File.write(wrapper, "#!/bin/sh\necho x >> '#{count_file}'\nexec '#{McpClient::BINARY}' \"$@\"\n")
+      File.chmod(wrapper, 0o755)
+      begin
+        with_mcp(log: true, extra_env: {"MARMENNILL_MAX_SNAPSHOT_MB" => "1", "MARMENNILL_WORKER_BIN" => wrapper}) do |client|
+          first = client.call("project_status", {wait_for_compile: true})
+          first.should contain("degraded")
+          first.should contain("Last failure: snapshot_too_large")
+          spawns_after_first = File.read_lines(count_file).size
+          second = client.call("project_status", {wait_for_compile: true})
+          second.should contain("Last failure: snapshot_too_large")
+          File.read_lines(count_file).size.should eq(spawns_after_first)
+          File.read(File.join(client.root, "server.log")).should contain("snapshot_too_large")
+        end
+      ensure
+        File.delete?(count_file)
+        File.delete?(wrapper)
+      end
+    {% end %}
   end
 end

@@ -301,7 +301,7 @@ class Marmennill::Project
       keys.each do |key|
         next unless item = map[key]?
         next if item.raw.nil? && source == "editor"
-        if mb = SnapshotLimits.parse(item.raw)
+        if mb = SnapshotLimits.parse(item.raw, allow_string: false)
           return settings.copy_with(max_snapshot_mb: mb, limit_source: source)
         end
         settings.invalid_sources << source

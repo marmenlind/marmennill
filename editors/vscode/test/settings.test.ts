@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
 import type { WorkspaceConfiguration } from "vscode";
 import { initializationOptions } from "../src/settings";
@@ -28,4 +30,15 @@ test("only explicit snapshot limits are sent, with folder settings first", () =>
   assert.equal(options({ globalValue: 42 }).maxSnapshotMB, 42);
   assert.equal(options({ globalValue: 42, workspaceValue: 60 }).maxSnapshotMB, 60);
   assert.equal(options({ globalValue: 42, workspaceValue: 60, workspaceFolderValue: 1 }).maxSnapshotMB, 1);
+});
+
+test("package.json contributes marmennill.maxSnapshotMB without a client default", () => {
+  const pkg = JSON.parse(readFileSync(resolve(__dirname, "../../package.json"), "utf8"));
+  const prop = pkg.contributes.configuration.properties["marmennill.maxSnapshotMB"];
+  assert.equal(prop.type, "integer");
+  assert.equal(prop.minimum, 1);
+  assert.equal(prop.maximum, 512);
+  assert.equal(prop.scope, "resource");
+  assert.equal("default" in prop, false);
+  assert.match(String(prop.description), /256/);
 });

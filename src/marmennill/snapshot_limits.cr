@@ -14,8 +14,8 @@ module Marmennill
       @metadata_bytes = Math.max(16_i64 * MIB, @snapshot_bytes // 4)
     end
 
-    def self.parse(value) : Int32?
-      return unless value.is_a?(Int) || (value.is_a?(String) && value.matches?(/\A[+-]?\d+\z/))
+    def self.parse(value, *, allow_string = true) : Int32?
+      return unless value.is_a?(Int) || (allow_string && value.is_a?(String) && value.matches?(/\A[+-]?\d+\z/))
       n = value.to_s.to_i? || return
       n if RANGE.includes?(n)
     end

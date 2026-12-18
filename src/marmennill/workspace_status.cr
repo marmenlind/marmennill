@@ -146,7 +146,11 @@ class Marmennill::Project
     @warnings.clear
     path = Lightweight::SnapshotCache.cache_path(root_path, configuration)
     save = if result.snapshot && result.outcome.complete_semantic?
-             CacheStatus.new("pending", "Waiting for snapshot save.", path)
+             if Lightweight::SnapshotCache.enabled? && Lightweight::SnapshotCache.store_dir
+               CacheStatus.new("pending", "Waiting for snapshot save.", path)
+             else
+               CacheStatus.new("disabled", "Snapshot cache disabled.", path)
+             end
            else
              CacheStatus.new("skipped", "No complete semantic snapshot.", path)
            end

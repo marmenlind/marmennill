@@ -29,6 +29,7 @@ module Marmennill
       text = text.scrub.gsub(/[[:cntrl:]]/, " ")
       return text if text.bytesize <= limit
       marker = "...[truncated]"
+      return marker.byte_slice(0, Math.max(0, limit)) if limit < marker.bytesize
       n = limit - marker.bytesize
       while (text.byte_at(n) & 0xc0) == 0x80
         n -= 1

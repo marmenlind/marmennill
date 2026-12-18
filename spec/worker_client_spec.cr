@@ -477,5 +477,77 @@ end
         end
       end
     end
+
+    it "rejects oversized BeginSnapshot frames before allocating and drains stderr on EOF" do
+      with_worker_client("", requires_worker: false) do |client, req|
+        stub_src = File.join(req.project_root, "stub.cr")
+        stub_bin = File.join(req.project_root, "stub")
+        ready = Wire.encode(Wire::WorkerReady.new(0_i64, 0_i64))
+        prefix = ready[0, 9].to_a.join(", ")
+        File.write(stub_src, <<-CR)
+          lib StubC
+            fun setpgid(pid : Int32, pgid : Int32) : Int32
+          end
+          StubC.setpgid(0, 0)
+          gen = ARGV[ARGV.index!("--analyze") + 1].to_u64
+          mode = ENV["STUB_MODE"]
+          fmt = IO::ByteFormat::LittleEndian
+          def frame(kind, gen, seq, payload, fmt)
+            STDOUT << "MARW"
+            STDOUT.write_bytes(3_u16, fmt)
+            STDOUT.write_bytes(kind.to_u16, fmt)
+            STDOUT.write_bytes(gen, fmt)
+            STDOUT.write_bytes(seq.to_u32, fmt)
+            STDOUT.write_bytes(payload.size.to_u32, fmt)
+            STDOUT.write(payload)
+            STDOUT.flush
+          end
+          ready_io = IO::Memory.new
+          ready_io.write(Bytes[#{prefix}])
+          ready_io.write_bytes(Process.pid.to_i64, fmt)
+          ready_io.write_bytes(Process.pid.to_i64, fmt)
+          frame(1, gen, 0, ready_io.to_slice, fmt)
+          hdr = Bytes.new(24)
+          STDIN.read_fully(hdr)
+          STDIN.skip(fmt.decode(UInt32, hdr[20, 4]))
+          case mode
+          when "oversize", "u64max"
+            declared = mode == "oversize" ? (11_u64 * 1_048_576_u64) : UInt64::MAX
+            buf = Bytes.new(8)
+            fmt.encode(declared, buf)
+            frame(8, gen, 1, buf, fmt)
+          when "stderr"
+            STDERR.puts("worker_stderr_drain_canary_771")
+            STDERR.flush
+            STDOUT.close
+            exit 1
+          end
+          CR
+        Process.run("crystal", ["build", "--no-debug", "-o", stub_bin, stub_src]).success?.should be_true
+        old_bin = ENV["MARMENNILL_WORKER_BIN"]?
+        old_mode = ENV["STUB_MODE"]?
+        begin
+          ENV["MARMENNILL_WORKER_BIN"] = stub_bin
+          ENV["STUB_MODE"] = "oversize"
+          over = client.run(req.copy_with(max_snapshot_mb: 1, limit_source: "env")).issue.not_nil!
+          over.code.should eq("snapshot_too_large")
+          over.observed_bytes.should eq(11_i64 * 1_048_576_i64)
+          over.allowed_bytes.should eq(1_048_576_i64)
+
+          ENV["STUB_MODE"] = "u64max"
+          huge = client.run(req.copy_with(max_snapshot_mb: 1, limit_source: "env")).issue.not_nil!
+          huge.code.should eq("snapshot_too_large")
+          huge.observed_bytes.should be_nil
+
+          ENV["STUB_MODE"] = "stderr"
+          died = client.run(req.copy_with(max_snapshot_mb: 1, limit_source: "env")).issue.not_nil!
+          died.code.should eq("worker_exited")
+          died.message.should contain("worker_stderr_drain_canary_771")
+        ensure
+          ENV["MARMENNILL_WORKER_BIN"] = old_bin
+          ENV["STUB_MODE"] = old_mode
+        end
+      end
+    end
   end
 {% end %}
