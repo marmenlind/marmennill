@@ -37,7 +37,7 @@ args = ["--mcp", "--workspace", "/path/to/repo"]
 
 | Tool | Purpose |
 | :--- | :--- |
-| `crystal_project_status` | Report targets, flags, snapshot state, and diagnostic counts (`wait_for_compile` optional). |
+| `crystal_project_status` | Report targets, flags, snapshot limit, body-seed coverage, cache state, last failure, and diagnostic counts (`wait_for_compile` optional; also waits for pending snapshot saves). |
 | `crystal_hover` | Return type, signature, or documentation at a position. |
 | `crystal_definition` | Find declarations (pass `"kind": "type_definition"` for value types). |
 | `crystal_references` | List uses with source lines (`limit` defaults to 50, max 500). |
@@ -68,4 +68,4 @@ marmennill query inspect src/app.cr:40-55
 
 Commands locate the workspace root from the target file or current directory; pass `--workspace DIR` to override. `diagnostics` waits for analysis by default (`--no-wait` disables it); other commands return immediately unless given `--wait`.
 
-Pass `--json` to print `{"ok": ..., "output": ...}` to stdout. Exit code `0` means the query completed (even when diagnostics are present), `1` indicates a tool error, and `2` indicates a usage error.
+Pass `--json` to print `{"ok": ..., "output": ...}` to stdout. Exit code `0` means the query completed (including when diagnostics are present or full analysis is degraded), `1` indicates a tool error, and `2` indicates a usage error. When the latest full analysis failed, `diagnostics` prepends a notice explaining that results may be incomplete.
