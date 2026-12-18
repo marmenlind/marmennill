@@ -1,4 +1,8 @@
-<img src="assets/marmennill.jpg" width="160" align="right" alt="Marmennill woodcut">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/logo-light.svg">
+  <img alt="Marmennill logo" src="./assets/logo-light.svg" width="160" align="right">
+</picture>
 
 # Marmennill 0.21.0
 

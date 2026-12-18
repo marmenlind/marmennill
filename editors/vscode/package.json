@@ -5,6 +5,7 @@
   "publisher": "marmenlind",
   "description": "Crystal diagnostics, completion, navigation and refactoring with Marmennill.",
   "license": "MIT",
+  "icon": "icon.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/marmenlind/marmennill.git",
