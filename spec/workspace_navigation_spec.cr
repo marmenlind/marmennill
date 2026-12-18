@@ -1130,6 +1130,17 @@ describe Marmennill::Workspace do
     end
   end
 
+  it "discards entry diagnostics after a trailing non-comment first open during startup" do
+    source = "def broken\n  1.counterfactual_missing\nend\nbroken\n"
+    with_workspace_document(source) do |server, workspace, uri, output|
+      during_startup_compile(server, workspace, uri) do
+        opened = source + "struct Int32\n  def counterfactual_missing\n    42\n  end\nend\n"
+        open_diagnostics_document(server, workspace, uri.to_s, opened)
+      end
+      diagnostic_reports(output, uri.to_s).flatten.should be_empty
+    end
+  end
+
   it "reconciles compiler diagnostics with a buffer opened during startup" do
     source = "def broken\n  1.counterfactual_missing\nend\nbroken\n"
     with_workspace_document(source) do |server, workspace, uri, output|

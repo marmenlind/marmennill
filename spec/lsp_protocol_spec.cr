@@ -88,12 +88,14 @@ describe "LSP frame handling" do
       protocol_initialize(1, "1e20"),
       %({"jsonrpc":"2.0","params":{"query":99999999999999999999,"id":123},"method":"workspace/symbol","id":"symbol"}),
       %({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{}}),
+      %({"jsonrpc":"2.0","id":"bad-type","method":"textDocument/hover","params":"not-an-object"}),
+      %({"jsonrpc":"2.0","id":99,"method":"workspace/symbol"}),
+      %({"jsonrpc":"2.0","id":-1,"method":"workspace/symbol","params":{"query":99999999999999999999}}),
       %({"jsonrpc":"2.0","id":3,"method":"workspace/symbol","params":{"query":"ok"}}),
     )
-    replies.map(&.["id"].raw).should eq([1, "symbol", 2, 3])
+    replies.map(&.["id"].raw).should eq([1, "symbol", 2, "bad-type", 99, -1, 3])
     replies.first["result"]["capabilities"].as_h.should_not be_empty
-    replies[1]["error"]["code"].should eq(-32602)
-    replies[2]["error"]["code"].should eq(-32602)
+    replies[1..5].each { |reply| reply["error"]["code"].should eq(-32602) }
     replies.last["result"].raw.should be_nil
   end
 
