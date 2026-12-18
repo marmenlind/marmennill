@@ -22,6 +22,10 @@ module LSP
     property context : ReferenceContext = ReferenceContext.new
   end
 
+  class MalformedRequest < RequestMessage(Nil)
+    getter parse_error : String
+  end
+
   class ReferencesRequest < RequestMessage(Array(Location)?)
     @method = "textDocument/references"
     property params : ReferenceParams

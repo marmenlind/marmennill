@@ -1,4 +1,5 @@
 require "spec"
+require "log/spec"
 require "../src/marmennill/requires"
 require "../src/marmennill/main"
 
@@ -43,5 +44,69 @@ describe "LSP protocol extensions and cancellation" do
       ctrl.on_request(req)
     end
     ex.code.should eq(LSP::ErrorCodes::RequestCancelled)
+  end
+end
+
+private def protocol_exchange(*bodies : String)
+  input = IO::Memory.new
+  bodies.each { |body| input << "Content-Length: #{body.bytesize}\r\n\r\n#{body}" }
+  output = IO::Memory.new
+  server = LSP::Server.new(input.rewind, output)
+  logs = Log.capture(LSP::Log.source, :warn) { server.start(nil) }
+  output.rewind
+  replies = [] of JSON::Any
+  while header = output.gets
+    output.gets.should eq("")
+    frame = JSON.parse(output.read_string(header.split(':').last.to_i))
+    replies << frame unless frame["method"]?
+  end
+  {replies, logs}
+end
+
+private def protocol_initialize(id, number)
+  %({"jsonrpc":"2.0","params":{"capabilities":{},"initializationOptions":{"maxSnapshotMB":#{number}}},"method":"initialize","id":#{id.to_json}})
+end
+
+describe "LSP frame handling" do
+  it "replies to oversized integers in initialize and accepts a valid retry" do
+    replies, _ = protocol_exchange(
+      protocol_initialize(1, "99999999999999999999"),
+      protocol_initialize(2, "9223372036854775808"),
+      protocol_initialize("init-1", "99999999999999999999"),
+      protocol_initialize(3, "9223372036854775807"),
+    )
+    replies.map(&.["id"].raw).should eq([1, 2, "init-1", 3])
+    replies.first(3).each do |reply|
+      reply["error"]["code"].should eq(-32602)
+      reply["error"]["message"].as_s.should contain("Invalid Int64")
+    end
+    replies.last["result"]["capabilities"].as_h.should_not be_empty
+  end
+
+  it "rejects malformed requests after initialization and continues serving valid requests" do
+    replies, _ = protocol_exchange(
+      protocol_initialize(1, "1e20"),
+      %({"jsonrpc":"2.0","params":{"query":99999999999999999999,"id":123},"method":"workspace/symbol","id":"symbol"}),
+      %({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{}}),
+      %({"jsonrpc":"2.0","id":3,"method":"workspace/symbol","params":{"query":"ok"}}),
+    )
+    replies.map(&.["id"].raw).should eq([1, "symbol", 2, 3])
+    replies.first["result"]["capabilities"].as_h.should_not be_empty
+    replies[1]["error"]["code"].should eq(-32602)
+    replies[2]["error"]["code"].should eq(-32602)
+    replies.last["result"].raw.should be_nil
+  end
+
+  it "warns without replying to a malformed notification and accepts subsequent frames" do
+    replies, logs = protocol_exchange(
+      protocol_initialize(1, "128"),
+      %({"jsonrpc":"2.0","method":"workspace/didChangeConfiguration","params":{"settings":{"id":9,"maxSnapshotMB":99999999999999999999}}}),
+      %({"jsonrpc":"2.0","method":"custom/unknown"}),
+      %({"jsonrpc":"2.0","id":42,"result":{"method":"initialize"}}),
+      %({"jsonrpc":"2.0","id":2,"method":"shutdown"}),
+    )
+    logs.check(:warn, /workspace\/didChangeConfiguration.*Invalid Int64/)
+    replies.map(&.["id"].raw).should eq([1, 2])
+    replies.last["result"].raw.should be_nil
   end
 end
