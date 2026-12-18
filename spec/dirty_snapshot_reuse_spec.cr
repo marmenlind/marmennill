@@ -19,8 +19,8 @@ class Marmennill::Workspace
     request_state(@opened_documents[uri.to_s]).compiled
   end
 
-  def dirty_read_mixed_read(uri, &)
-    with_read_view(uri, :hover) { |_, _, _| yield }
+  def dirty_read_mixed_read(uri, provenance = nil, *, cancelled = nil, &)
+    with_read_view(uri, :hover, provenance, cancelled: cancelled) { |_, state, _| yield state.snapshot }
   end
 end
 
@@ -275,7 +275,86 @@ ensure
   FileUtils.rm_rf(dir) if dir
 end
 
+private def replace_read_snapshot(project)
+  old = project.snapshot.not_nil!
+  replacement = DirtyRead::ProjectSnapshot.new(old.generation, old.dependencies, old.compiled_requires,
+    old.index, old.summary, old.call_diagnostics, old.detached_snapshot, old.compiled_edges,
+    compiled_sites: old.compiled_sites, search_paths: old.search_paths, doc_versions: old.doc_versions)
+  project.install_snapshot(replacement, project.epoch).should be_true
+end
+
 describe "read views" do
+  it "retries once with clean provenance when only the snapshot changes" do
+    with_dirty_read do |_, ws, main|
+      project = ws.projects.first
+      provenance = DirtyRead::ReadProvenance.new
+      calls = 0
+      result = ws.dirty_read_mixed_read(main, provenance) do |snapshot|
+        calls += 1
+        if calls == 1
+          provenance.source = :compiler_seeded_body
+          provenance.stale = true
+          replace_read_snapshot(project)
+        else
+          provenance.source.should eq(:lightweight_fallback)
+          provenance.stale?.should be_false
+        end
+        snapshot
+      end
+      calls.should eq(2)
+      result.should be(project.snapshot)
+      provenance.seeded?.should be_false
+    end
+  end
+
+  it "expires after two consecutive snapshot changes" do
+    with_dirty_read do |_, ws, main|
+      calls = 0
+      error = expect_raises(LSP::Exception, "Read view expired") do
+        ws.dirty_read_mixed_read(main) do
+          calls += 1
+          replace_read_snapshot(ws.projects.first)
+        end
+      end
+      error.code.should eq(LSP::ErrorCodes::RequestCancelled)
+      calls.should eq(2)
+    end
+  end
+
+  it "expires without retrying when buffer stamps or the epoch change" do
+    with_dirty_read do |app, ws, main, provider|
+      [:buffer, :epoch].each do |change|
+        calls = 0
+        error = expect_raises(LSP::Exception, "Read view expired") do
+          ws.dirty_read_mixed_read(main) do
+            calls += 1
+            if change == :buffer
+              app.open(provider, DirtyReadWorkspace::PROVIDER)
+            else
+              ws.projects.first.epoch += 1_u64
+            end
+          end
+        end
+        error.code.should eq(LSP::ErrorCodes::RequestCancelled)
+        calls.should eq(1)
+      end
+    end
+  end
+
+  it "honors cancellation before retrying a snapshot change" do
+    with_dirty_read do |_, ws, main|
+      calls = 0
+      error = expect_raises(LSP::Exception, "Request cancelled") do
+        ws.dirty_read_mixed_read(main, cancelled: -> { calls > 0 }) do
+          calls += 1
+          replace_read_snapshot(ws.projects.first)
+        end
+      end
+      error.code.should eq(LSP::ErrorCodes::RequestCancelled)
+      calls.should eq(1)
+    end
+  end
+
   it "maps virtual types, same-file and cross-file targets, links and entire hint viewports" do
     with_dirty_read do |app, ws, main, provider|
       baseline = app.hints(main)

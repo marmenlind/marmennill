@@ -7,39 +7,54 @@ class Marmennill::Workspace
     @opened_documents.values.map { |doc| Lightweight::BufferStamp.capture(doc) }.sort_by! { |s| {s.path, s.open_token} }
   end
 
-  private def with_read_view(uri, operation, provenance = nil, &)
-    started = Time.instant
+  private def with_read_view(uri, operation, provenance = nil, *, cancelled : (-> Bool)? = nil, &)
     document, stamps = @documents_mutex.synchronize do
       doc = @opened_documents[uri.to_s]? || return
       {doc, buffer_stamps_locked}
     end
     project = document.project? || project_for_file(uri, require_dependency: false)
+    epoch = project.try(&.epoch)
     snapshot = project.try(&.snapshot)
-    view = Lightweight::ReadView.new(operation, snapshot.try(&.id), project.try(&.epoch), stamps)
-    view.provenance = provenance
-    view.veto(:ambiguous_path) if stamps.uniq(&.path).size != stamps.size
-    state = request_state(document, project, snapshot, view: view)
-    prepared = Time.instant
-    result = yield document, state, view
-    valid = @documents_mutex.synchronize do
-      view.stamps == buffer_stamps_locked && view.epoch == project.try(&.epoch) &&
-        view.snapshot_id == project.try(&.snapshot).try(&.id)
-    end
-    unless valid
-      view.veto(:expired)
-      raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Read view expired")
-    end
-    if provenance
-      provenance.source = view.dirty? ? :dirty_snapshot_reused : :compiled_snapshot if view.hits > 0 && !provenance.seeded?
-      provenance.stale = view.vetoes.any? { |reason| reason.in?(:disk, :epoch, :inputs, :macro_input, :require_closure) }
-    end
-    result
-  ensure
-    if view && prepared && started
-      LSP::Log.debug do
-        "[read-view] op=#{operation} snapshot=#{view.snapshot_id} epoch=#{view.epoch} version=#{document.try(&.version?)} " \
-        "class=#{view.classification} reason=#{view.reason || (view.hits > 0 ? :site : :no_anchor)} vetoes=#{view.vetoes.join(',')} sites=#{view.hits} " \
-        "proof_us=#{view.proof_us} prepare_us=#{(prepared - started).total_microseconds.to_i64} read_us=#{(Time.instant - prepared).total_microseconds.to_i64}"
+    attempt = 0
+    loop do
+      started = Time.instant
+      view = Lightweight::ReadView.new(operation, snapshot.try(&.id), epoch, stamps)
+      view.provenance = provenance
+      view.veto(:ambiguous_path) if stamps.uniq(&.path).size != stamps.size
+      state = request_state(document, project, snapshot, view: view)
+      prepared = Time.instant
+      result = yield document, state, view
+      current_stamps, current_epoch, current_snapshot = @documents_mutex.synchronize do
+        {buffer_stamps_locked, project.try(&.epoch), project.try(&.snapshot)}
+      end
+      current_snapshot_id = current_snapshot.try(&.id)
+      inputs_unchanged = current_stamps == view.stamps && current_epoch == view.epoch
+      unless inputs_unchanged && current_snapshot_id == view.snapshot_id
+        view.veto(:expired)
+        if attempt == 0 && inputs_unchanged
+          raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
+          if provenance
+            provenance.source = :lightweight_fallback
+            provenance.stale = false
+          end
+          snapshot = current_snapshot
+          attempt += 1
+          next
+        end
+        raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Read view expired")
+      end
+      if provenance
+        provenance.source = view.dirty? ? :dirty_snapshot_reused : :compiled_snapshot if view.hits > 0 && !provenance.seeded?
+        provenance.stale = view.vetoes.any? { |reason| reason.in?(:disk, :epoch, :inputs, :macro_input, :require_closure) }
+      end
+      return result
+    ensure
+      if view && prepared && started
+        LSP::Log.debug do
+          "[read-view] op=#{operation} snapshot=#{view.snapshot_id} epoch=#{view.epoch} version=#{document.try(&.version?)} " \
+          "class=#{view.classification} reason=#{view.reason || (view.hits > 0 ? :site : :no_anchor)} vetoes=#{view.vetoes.join(',')} sites=#{view.hits} " \
+          "proof_us=#{view.proof_us} prepare_us=#{(prepared - started).total_microseconds.to_i64} read_us=#{(Time.instant - prepared).total_microseconds.to_i64}"
+        end
       end
     end
   end

@@ -1449,7 +1449,7 @@ class Marmennill::Workspace
 
   def type_definitions(server : LSP::Server, file_uri : URI, position : LSP::Position, *, cancelled : (-> Bool)? = nil, provenance : Lightweight::ReadProvenance? = nil)
     raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
-    result = with_read_view(file_uri, :type_definition, provenance) do |text_document, state, view|
+    result = with_read_view(file_uri, :type_definition, provenance, cancelled: cancelled) do |text_document, state, view|
       _, token, excluded = cursor_facts(text_document, position, view)
       next if excluded
       if targets = view.lookup(text_document.path, position.line, position.character, token).try(&.type_definitions)
