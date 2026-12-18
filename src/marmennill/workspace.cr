@@ -686,7 +686,13 @@ class Marmennill::Workspace
             @compile_invalidations.delete(key) if outcome.complete_semantic?
             true
           end
-          next "Superseded." unless committed
+          unless committed
+            if !top_level && priority.startup? && outcome.recoverable_source_errors? && !ignore_diagnostics &&
+               project && config && inputs && reconcile_startup_reports(project, generation, config, inputs, diagnostics, coalesce_key, cancel, progress)
+              refresh_project_call_diagnostics(server, project, force_publish: true)
+            end
+            next "Superseded."
+          end
           if project && snapshot
             snapshot_installed(server, project, snapshot)
             if !top_level && outcome.complete_semantic? && snapshot.generation.mode.full_semantic? && config && (data = result.fingerprint_data) &&
@@ -882,6 +888,42 @@ class Marmennill::Workspace
         end
         return false if inputs && (!inputs.inputs_current? || !inputs.macro_inputs_match?)
         yield
+      end
+    end
+  end
+
+  # A first open can invalidate the disk snapshot while leaving every
+  # reported location in the entry point intact. Keep only those reports.
+  private def reconcile_startup_reports(project, dispatch, config, inputs, diagnostics, owner, cancel, progress) : Bool
+    @documents_mutex.synchronize do
+      project.synchronize do
+        return false unless project.epoch == dispatch.project_epoch && project.configuration == config
+        return false unless entry = config.entry_point
+        path = Utils.uri_to_path(entry)
+        key = Utils.path_to_uri(path)
+        return false unless path == dispatch.entry_point && config.flags == dispatch.flags
+        return false if dispatch.doc_versions.has_key?(key) || @diagnostic_store.has_syntax?(key)
+        return false unless diagnostic_owned?(key, project) && (reports = diagnostics[key]?) && !reports.empty?
+        return false unless document = @opened_documents.each_value.find { |doc| doc.path == path }
+        return false if document.dirty? || !document.unsaved? || document.syntax_error? || document.disk_overlay?
+        return false unless (saved = document.saved_contents) && document.saved_sha256 == inputs.digests[path]?
+        contents = document.contents
+        return false unless saved.ends_with?('\n') && contents.starts_with?(saved) && contents.ends_with?('\n')
+        contents.byte_slice(saved.bytesize..).each_line do |line|
+          return false unless line.blank? || line.lstrip.starts_with?('#')
+        end
+
+        docs = current_doc_versions_locked
+        inputs.dependencies.each do |dependency|
+          next if dependency == path
+          uri = Utils.path_to_uri(dependency)
+          current = docs[uri]?
+          return false if current.try(&.unsaved) || current != dispatch.doc_versions[uri]?
+        end
+        return false unless project.read_configuration == config && inputs.inputs_current? && inputs.macro_inputs_match?
+        return false if cancel.closed? || progress.cancelled? || @scheduler.superseded?(owner, dispatch.id)
+        @diagnostic_store.set_saved_compiler(key, reports, owner, saved)
+        true
       end
     end
   end

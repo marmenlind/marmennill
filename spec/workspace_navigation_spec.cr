@@ -1,5 +1,26 @@
 require "./workspace_helpers"
 
+private def during_startup_compile(server, workspace, uri, &)
+  workspace.opened_documents.delete(uri.to_s)
+  scheduler = workspace.scheduler
+  done = Channel(Nil).new
+  scheduler.pause_slot_for_test do
+    spawn do
+      begin
+        workspace.compile(server, uri, priority: :startup, ignore_diagnostics: false)
+      ensure
+        done.close
+      end
+    end
+    until scheduler.pending_count > 0 || done.closed?
+      Fiber.yield
+    end
+    scheduler.pending_count.should eq(1)
+    yield
+  end
+  done.receive?
+end
+
 private def apply_formatting(source : String, from : {Int32, Int32}? = nil, to : {Int32, Int32}? = nil)
   server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
   controller = Marmennill::Controller.new(server, start: false)
@@ -1064,6 +1085,48 @@ describe Marmennill::Workspace do
       reports = diagnostic_reports(output, file_uri)
       reports.size.should eq(3)
       reports.last.map(&.to_json).should eq([semantic.to_json])
+    end
+  end
+
+  it "publishes and tracks entry diagnostics after a commented first open during startup" do
+    source = "def broken\n  1.counterfactual_missing\nend\nbroken\n"
+    with_workspace_document(source) do |server, workspace, uri, output|
+      file_uri = uri.to_s
+      opened = source + " \t\n  # trailing comment\n\n"
+      during_startup_compile(server, workspace, uri) do
+        open_diagnostics_document(server, workspace, file_uri, opened)
+        diagnostic_notifications(output, file_uri).should be_empty
+      end
+      workspace.projects.first.snapshot.should be_nil
+      report = diagnostic_notifications(output, file_uri).last
+      report.version.should eq(1)
+      report.diagnostics.size.should eq(1)
+      error = report.diagnostics.first
+      error.message.should contain("counterfactual_missing")
+      {error.range.start.line, error.range.start.character}.should eq({1, 4})
+
+      moved = "\n" + opened
+      change_diagnostics_document(server, workspace, file_uri, moved, 2)
+      report = diagnostic_notifications(output, file_uri).last
+      report.version.should eq(2)
+      report.diagnostics.first.range.start.line.should eq(2)
+
+      change_diagnostics_document(server, workspace, file_uri, moved.sub("counterfactual_missing", "to_i"), 3)
+      report = diagnostic_notifications(output, file_uri).last
+      report.version.should eq(3)
+      report.diagnostics.should be_empty
+    end
+  end
+
+  it "discards entry diagnostics after an edit during startup" do
+    source = "def broken\n  1.counterfactual_missing\nend\nbroken\n"
+    with_workspace_document(source) do |server, workspace, uri, output|
+      during_startup_compile(server, workspace, uri) do
+        opened = source + "# trailing comment\n"
+        open_diagnostics_document(server, workspace, uri.to_s, opened)
+        change_diagnostics_document(server, workspace, uri.to_s, opened.sub("counterfactual_missing", "to_i"), 2)
+      end
+      diagnostic_reports(output, uri.to_s).flatten.should be_empty
     end
   end
 
