@@ -13,59 +13,63 @@ import sys
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE / "assets"
 
-FONT_SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif"
-FONT_MONO = "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace"
+FONT_SANS = "'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
+FONT_MONO = "'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace"
 
 THEMES = {
     "light": {
         "bg": "#FFFFFF",
-        "panel_bg": "#F6F8FA",
-        "border": "#D0D7DE",
-        "grid": "#E6EAEF",
-        "group_rule": "#C8D1DA",
-        "text": "#1F2328",
-        "muted": "#59636E",
-        "subtle": "#6E7781",
-        "accent_fill": "#DDF0FF",
-        "accent_text": "#0A3069",
-        "accent_border": "#218BFF",
-        "accent_header": "#EEF7FF",
-        "peer_win_fill": "#EAECEF",
-        "peer_win_text": "#1F2328",
-        "bar_track": "#EEF1F4",
-        "bar_primary": "#0969DA",
-        "bar_primary_peak": "#54AEFF",
-        "bar_primary_stroke": "#0969DA",
-        "bar_peer": "#8C959F",
-        "bar_peer_alt": "#ADB5BD",
-        "bar_peer_peak": "#C4CBD2",
-        "warn": "#B35900",
-        "danger": "#CF222E",
+        "panel_bg": "#F7F5EF",
+        "border": "#D4CFC4",
+        "grid": "#E7E3DA",
+        "group_rule": "#C8C2B6",
+        "text": "#171513",
+        "muted": "#5C564E",
+        "subtle": "#736C63",
+        "accent_fill": "#F3E7B0",
+        "accent_text": "#171513",
+        "accent_border": "#171513",
+        "accent_divider": "#B8B09E",
+        "accent_header": "#F7F5EF",
+        "peer_win_fill": "#ECE8DF",
+        "peer_win_text": "#171513",
+        "bar_track": "#E7E3D8",
+        "bar_primary": "#171513",
+        "bar_secondary": "#666057",
+        "bar_primary_peak": "#8A8377",
+        "bar_primary_stroke": "#3D3933",
+        "bar_peer": "#ADA79C",
+        "bar_peer_alt": "#C2BDB3",
+        "bar_peer_peak": "#C4BFB4",
+        "warn": "#9A5B13",
+        "danger": "#9E2A2B",
     },
     "dark": {
-        "bg": "#0D1117",
-        "panel_bg": "#161B22",
-        "border": "#30363D",
-        "grid": "#21262D",
-        "group_rule": "#373E47",
-        "text": "#E6EDF3",
-        "muted": "#8B949E",
-        "subtle": "#7D8590",
-        "accent_fill": "#132D4A",
-        "accent_text": "#CAE8FF",
-        "accent_border": "#388BFD",
-        "accent_header": "#112238",
-        "peer_win_fill": "#262C36",
-        "peer_win_text": "#F0F6FC",
-        "bar_track": "#1C2128",
-        "bar_primary": "#2F81F7",
-        "bar_primary_peak": "#388BFD",
-        "bar_primary_stroke": "#58A6FF",
-        "bar_peer": "#6E7681",
-        "bar_peer_alt": "#545D68",
-        "bar_peer_peak": "#8B949E",
-        "warn": "#F0883E",
-        "danger": "#F85149",
+        "bg": "#171513",
+        "panel_bg": "#1F1C19",
+        "border": "#36312B",
+        "grid": "#2A2621",
+        "group_rule": "#453F38",
+        "text": "#F7F5EF",
+        "muted": "#B8B1A6",
+        "subtle": "#8F887D",
+        "accent_fill": "#383016",
+        "accent_text": "#EFE09A",
+        "accent_border": "#C9BA74",
+        "accent_divider": "#635B3A",
+        "accent_header": "#24201A",
+        "peer_win_fill": "#292520",
+        "peer_win_text": "#F7F5EF",
+        "bar_track": "#2C2823",
+        "bar_primary": "#F7F5EF",
+        "bar_secondary": "#A39C90",
+        "bar_primary_peak": "#A8A196",
+        "bar_primary_stroke": "#E0DAD0",
+        "bar_peer": "#686259",
+        "bar_peer_alt": "#544F47",
+        "bar_peer_peak": "#7A736A",
+        "warn": "#E0A458",
+        "danger": "#E06C65",
     },
 }
 
@@ -89,7 +93,7 @@ class SvgBuilder:
         self.height = height
         self.t = THEMES[theme_name]
         self.els = []
-        self.rect(0.5, 0.5, width - 1, height - 1, fill=self.t["bg"], stroke=self.t["border"], rx=10)
+        self.rect(0.5, 0.5, width - 1, height - 1, fill=self.t["bg"], stroke=self.t["border"], rx=2)
 
     def add(self, raw):
         self.els.append(raw)
@@ -149,7 +153,7 @@ def best_indices(values, higher_is_better=True):
 
 
 def draw_legend_pill(svg, x, y, fill, border, label):
-    svg.rect(x, y - 9, 11, 11, fill=fill, stroke=border, stroke_width=1, rx=2.5)
+    svg.rect(x, y - 9, 11, 11, fill=fill, stroke=border, stroke_width=1, rx=1)
     svg.text(x + 16, y, label, size=11, fill=svg.t["muted"])
 
 
@@ -226,9 +230,9 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
             ("definition", "Definition", "35 probes"),
             ("typeDefinition", "Type definition", "25 probes"),
             ("hover", "Hover", "35 probes"),
-            ("references", "References", "10 cross · 10 local"),
+            ("references", "References", "10 cross, 10 local"),
             ("completion", "Completion", "25 probes"),
-            ("rename", "Rename", "8 cross · 7 local"),
+            ("rename", "Rename", "8 cross, 7 local"),
             ("inlayHint", "Inlay hints", "15 probes"),
             ("dirty", "Unsaved edits", "20 compiled edits"),
         )
@@ -244,7 +248,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
         feature_list = (
             ("definition", "Definition", "35 probes"),
             ("hover", "Hover", "35 probes"),
-            ("references", "References", "10 cross · 10 local"),
+            ("references", "References", "10 cross, 10 local"),
             ("dirty", "Unsaved edits", "20 compiled edits"),
         )
         # 8 rows per project = 32 + 3 LavinMQ lifecycle rows placed directly under LavinMQ = 35
@@ -256,22 +260,22 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
 
     # Title & Legend
     if only_lavinmq:
-        svg.text(24, 32, "Crystal LSP Comparison · LavinMQ (33.4k LOC)", size=16.5, weight="700")
-        svg.text(24, 51, "190 v1 probes randomly sampled from Crystal's typed AST (seed 20261217) · 3 Marmennill modes vs. 4 peer servers", size=11.1, fill=t["muted"])
+        svg.text(24, 32, "Crystal LSP Comparison — LavinMQ (33.4k LOC)", size=16.5, weight="700")
+        svg.text(24, 51, "190 v1 probes randomly sampled from Crystal's typed AST (seed 20261217); 3 Marmennill modes vs. 4 peer servers", size=11.1, fill=t["muted"])
     else:
-        svg.text(24, 32, "Crystal LSP Comparison · All 4 Projects (760 Probes)", size=16.5, weight="700")
-        svg.text(24, 51, "760 v1 probes randomly sampled from Crystal's typed AST (190 × 4, seed 20261217) · 3 Marmennill modes vs. 4 peers", size=11.1, fill=t["muted"])
+        svg.text(24, 32, "Crystal LSP Comparison — All 4 Projects (760 Probes)", size=16.5, weight="700")
+        svg.text(24, 51, "760 v1 probes randomly sampled from Crystal's typed AST (190 × 4, seed 20261217); 3 Marmennill modes vs. 4 peers", size=11.1, fill=t["muted"])
     draw_legend_pill(svg, 676, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
     draw_legend_pill(svg, 798, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
 
     # Top Scale Panels
-    svg.rect(24, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=8)
-    svg.rect(468, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=8)
+    svg.rect(24, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
+    svg.rect(468, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
 
     svg.text(38, panel_y + 22, "Steady queries answered correctly in < 200 ms", size=12.5, weight="600")
     svg.text(38, panel_y + 37, "All 170 steady probes across 8 LSP features (higher is better)", size=10.5, fill=t["muted"])
 
-    bar_secondary = "#369EFF" if theme_name == "light" else "#58A6FF"
+    bar_secondary = t["bar_secondary"]
     server_order = [
         ("marmennill (cold compile)", "marmennill (compiled)"),
         ("marmennill (lightweight)", "marmennill (AST)"),
@@ -300,11 +304,11 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
             bar_max = 172
             svg.text(154, ry + bh - 1, disp, size=9.5 if only_lavinmq else 9.2, fill=t["text"] if is_m else t["muted"],
                      weight="600" if is_m else "400", anchor="end")
-            svg.rect(bar_x, ry, bar_max, bh, fill=t["bar_track"], rx=2)
+            svg.rect(bar_x, ry, bar_max, bh, fill=t["bar_track"], rx=1)
             bw = bar_max * (pct / 100.0)
             if bw > 0:
                 bfill = bar_secondary if is_lw else (t["bar_primary"] if is_m else t["bar_peer"])
-                svg.rect(bar_x, ry, max(2.0, bw), bh, fill=bfill, rx=2)
+                svg.rect(bar_x, ry, max(2.0, bw), bh, fill=bfill, rx=1)
             fail = short_failure(r)
             tag = f"{pct:.1f}%".replace(".0%", "%")
             if fail and pct == 0:
@@ -317,7 +321,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
 
     # Right Panel: Memory (Steady Parent solid + Transient Peak Tree translucent)
     svg.text(482, panel_y + 22, "Memory: Steady parent vs. Peak process tree (GB)", size=12.5, weight="600")
-    svg.text(482, panel_y + 37, "Solid = resident parent after queries · Shaded = transient compile peak", size=10.5, fill=t["muted"])
+    svg.text(482, panel_y + 37, "Solid: resident parent after queries. Shaded: transient compile peak.", size=10.5, fill=t["muted"])
 
     max_mb = 2400.0 if only_lavinmq else 4700.0
     mem_servers = [
@@ -348,17 +352,17 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
             bar_max = 174
             svg.text(596, ry + bh - 1, disp, size=9.5 if only_lavinmq else 9.2, fill=t["text"] if is_m else t["muted"],
                      weight="600" if is_m else "400", anchor="end")
-            svg.rect(bar_x, ry, bar_max, bh, fill=t["bar_track"], rx=2)
+            svg.rect(bar_x, ry, bar_max, bh, fill=t["bar_track"], rx=1)
             peak_w = bar_max * min(1.0, peak / max_mb)
             parent_w = bar_max * min(1.0, parent / max_mb)
             if peak_w > 0:
                 svg.rect(bar_x, ry, max(2.0, peak_w), bh,
                          fill=t["bar_primary_peak"] if is_m else t["bar_peer_peak"],
                          stroke=t["bar_primary_stroke"] if is_m else t["bar_peer"],
-                         stroke_width=0.75, rx=2, opacity=0.34)
+                         stroke_width=0.75, rx=1, opacity=0.34)
             if parent_w > 0:
                 pfill = bar_secondary if is_lw else (t["bar_primary"] if is_m else t["bar_peer"])
-                svg.rect(bar_x, ry, max(2.0, parent_w), bh, fill=pfill, rx=2)
+                svg.rect(bar_x, ry, max(2.0, parent_w), bh, fill=pfill, rx=1)
             p_txt = f"{parent / 1000:.2f}" if parent else "—"
             k_txt = f"{peak / 1000:.2f} GB"
             fail = short_failure(r)
@@ -369,7 +373,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
 
     # Scorecard table: 3 Marmennill modes + 4 peers
     col_labels = [
-        ("marmennill (lightweight)", "marmennill", "lightweight", "AST · no compile"),
+        ("marmennill (lightweight)", "marmennill", "lightweight", "AST, no compile"),
         ("marmennill (cold compile)", "marmennill", "cold compile", "1st full build"),
         ("marmennill (disk cache)", "marmennill", "disk cache", "cached reopen"),
         ("crystalline", "crystalline", "0.20.0", "cold build"),
@@ -386,7 +390,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
     header_y = table_top
     header_h = 48
     table_bottom = header_y + header_h + num_rows * row_h
-    svg.rect(data_x, header_y, col_w * 3, header_h, fill=t["accent_header"], rx=6)
+    svg.rect(data_x, header_y, col_w * 3, header_h, fill=t["accent_header"], rx=2)
 
     svg.text(left_x + cat_w, header_y + 28, "Project / Metric", size=11.5, weight="600", fill=t["muted"])
     for c_idx, (_, title, mode_lbl, sub_lbl) in enumerate(col_labels):
@@ -452,7 +456,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
             if q["hits"] and q["p50"] is not None:
                 vals.append(q["p50"] if not fail else None)
                 texts.append(f'{q["p50"]:,.2f} ms')
-                subs.append(f'{fail} · {q["hits"]} hits' if fail else f'{q["hits"]}/{q["total"]} hits')
+                subs.append(f'{fail}, {q["hits"]} hits' if fail else f'{q["hits"]}/{q["total"]} hits')
             else:
                 vals.append(None)
                 texts.append("—")
@@ -519,14 +523,14 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
                 svg.text(cx, ry + 21, txt, size=11, weight="700" if win else "400", fill=txt_fill, anchor="middle", mono=not muted_txt)
 
     svg.line(left_x, table_bottom, data_x + col_w * 7, table_bottom, stroke=t["group_rule"], stroke_width=1.2)
-    svg.line(data_x + col_w, header_y, data_x + col_w, table_bottom, stroke=t["accent_border"], stroke_width=0.75, stroke_dasharray="3,3")
-    svg.line(data_x + col_w * 2, header_y, data_x + col_w * 2, table_bottom, stroke=t["accent_border"], stroke_width=0.75, stroke_dasharray="3,3")
-    svg.rect(data_x, header_y, col_w * 3, table_bottom - header_y, fill="none", stroke=t["accent_border"], stroke_width=1.8, rx=6)
+    svg.line(data_x + col_w, header_y, data_x + col_w, table_bottom, stroke=t["accent_divider"], stroke_width=0.75, stroke_dasharray="3,3")
+    svg.line(data_x + col_w * 2, header_y, data_x + col_w * 2, table_bottom, stroke=t["accent_divider"], stroke_width=0.75, stroke_dasharray="3,3")
+    svg.rect(data_x, header_y, col_w * 3, table_bottom - header_y, fill="none", stroke=t["accent_border"], stroke_width=1.5, rx=2)
 
     svg.text(
         24,
         table_bottom + 24,
-        "Marmennill modes: lightweight = pure AST before compilation · cold compile = 1st build from empty cache · disk cache = cached reopen.",
+        "Marmennill modes: lightweight = pure AST before compilation; cold compile = 1st build from empty cache; disk cache = cached reopen.",
         size=10.2,
         fill=t["muted"],
     )
@@ -546,7 +550,7 @@ def render_cross_language_scorecard(xlang_report, theme_name):
     t = svg.t
 
     svg.text(24, 32, "Cross-Language LSP Benchmark (25k–44k LOC)", size=16.5, weight="700")
-    svg.text(24, 51, "7 workloads across 6 languages · Offline seccomp sandbox · Verified-only latency & whole-tree Linux /proc RSS", size=11.2, fill=t["muted"])
+    svg.text(24, 51, "7 workloads across 6 languages — offline seccomp sandbox, verified-only latency, whole-tree Linux /proc RSS", size=11.2, fill=t["muted"])
     draw_legend_pill(svg, 676, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
     draw_legend_pill(svg, 798, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
 
@@ -562,8 +566,8 @@ def render_cross_language_scorecard(xlang_report, theme_name):
     p_data = [xlang_report["projects"][k] for k, _, _ in workloads]
 
     # Two top horizontal scale panels: Left = Cold First Navigation (s), Right = Steady vs Peak Tree RAM (GB)
-    svg.rect(24, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=8)
-    svg.rect(468, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=8)
+    svg.rect(24, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
+    svg.rect(468, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
 
     svg.text(38, panel_y + 22, "Cold first cross-file navigation (seconds)", size=12.5, weight="600")
     svg.text(38, panel_y + 37, "Process launch to first verified cross-file definition (lower is better)", size=10.5, fill=t["muted"])
@@ -578,15 +582,15 @@ def render_cross_language_scorecard(xlang_report, theme_name):
                  weight="600" if is_m else "400", anchor="end")
         bar_x = 162
         bar_max = 216
-        svg.rect(bar_x, ry, bar_max, 11, fill=t["bar_track"], rx=2.5)
+        svg.rect(bar_x, ry, bar_max, 11, fill=t["bar_track"], rx=1.5)
         bw = bar_max * min(1.0, ms / max_nav_ms)
-        svg.rect(bar_x, ry, max(2.5, bw), 11, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=2.5)
+        svg.rect(bar_x, ry, max(2.5, bw), 11, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1.5)
         val_txt = f"{ms:.0f} ms" if ms < 1000 else f"{ms / 1000:.2f} s"
         svg.text(bar_x + bar_max + 7, ry + 9.5, val_txt, size=10,
                  fill=t["text"] if is_m else t["muted"], weight="700" if idx == 0 else ("600" if is_m else "400"), mono=True)
 
     svg.text(482, panel_y + 22, "Process-tree memory: Steady vs. Peak (GB)", size=12.5, weight="600")
-    svg.text(482, panel_y + 37, "Solid = steady tree RSS after workload · Shaded = peak tree RSS", size=10.5, fill=t["muted"])
+    svg.text(482, panel_y + 37, "Solid: steady tree RSS after workload. Shaded: peak tree RSS.", size=10.5, fill=t["muted"])
 
     max_tree_mb = 3900.0
     for idx, ((key, srv, proj), d) in enumerate(zip(workloads, p_data)):
@@ -599,14 +603,14 @@ def render_cross_language_scorecard(xlang_report, theme_name):
                  weight="600" if is_m else "400", anchor="end")
         bar_x = 606
         bar_max = 186
-        svg.rect(bar_x, ry, bar_max, 11, fill=t["bar_track"], rx=2.5)
+        svg.rect(bar_x, ry, bar_max, 11, fill=t["bar_track"], rx=1.5)
         pw = bar_max * min(1.0, peak_mb / max_tree_mb)
         sw = bar_max * min(1.0, steady_mb / max_tree_mb)
         svg.rect(bar_x, ry, max(2.5, pw), 11,
                  fill=t["bar_primary_peak"] if is_m else t["bar_peer_peak"],
                  stroke=t["bar_primary_stroke"] if is_m else t["bar_peer"],
-                 stroke_width=0.75, rx=2.5, opacity=0.34)
-        svg.rect(bar_x, ry, max(2.5, sw), 11, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=2.5)
+                 stroke_width=0.75, rx=1.5, opacity=0.34)
+        svg.rect(bar_x, ry, max(2.5, sw), 11, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1.5)
         svg.text(bar_x + bar_max + 7, ry + 9.5, f"{steady_mb / 1000:.2f} / {peak_mb / 1000:.2f} GB", size=9.8,
                  fill=t["text"] if is_m else t["muted"], weight="600" if is_m else "400", mono=True)
 
@@ -620,7 +624,7 @@ def render_cross_language_scorecard(xlang_report, theme_name):
     header_h = 46
     table_bottom = header_y + header_h + num_rows * row_h
 
-    svg.rect(data_x, header_y, col_w * 2, header_h, fill=t["accent_header"], rx=6)
+    svg.rect(data_x, header_y, col_w * 2, header_h, fill=t["accent_header"], rx=2)
     svg.text(left_x + cat_w, header_y + 27, "Metric", size=11.5, weight="600", fill=t["muted"])
 
     for c_idx, ((_, srv, proj), d) in enumerate(zip(workloads, p_data)):
@@ -726,13 +730,13 @@ def render_cross_language_scorecard(xlang_report, theme_name):
                 svg.text(cx, ry + 21, txt, size=11, weight="700" if win else "400", fill=txt_fill, anchor="middle", mono=not muted_txt)
 
     svg.line(left_x, table_bottom, data_x + col_w * 7, table_bottom, stroke=t["group_rule"], stroke_width=1.2)
-    svg.line(data_x + col_w, header_y, data_x + col_w, table_bottom, stroke=t["accent_border"], stroke_width=0.75, stroke_dasharray="3,3")
-    svg.rect(data_x, header_y, col_w * 2, table_bottom - header_y, fill="none", stroke=t["accent_border"], stroke_width=1.8, rx=6)
+    svg.line(data_x + col_w, header_y, data_x + col_w, table_bottom, stroke=t["accent_divider"], stroke_width=0.75, stroke_dasharray="3,3")
+    svg.rect(data_x, header_y, col_w * 2, table_bottom - header_y, fill="none", stroke=t["accent_border"], stroke_width=1.5, rx=2)
 
     svg.text(
         24,
         table_bottom + 24,
-        "Methodology & caveats: benchmarks/CROSS_LANGUAGE.md · Readiness signals and semantic engines differ across ecosystems.",
+        "Methodology & caveats: benchmarks/CROSS_LANGUAGE.md — readiness signals and semantic engines differ across ecosystems.",
         size=10.5,
         fill=t["muted"],
     )
@@ -746,16 +750,16 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
     svg = SvgBuilder(width, height, theme_name)
     t = svg.t
 
-    svg.text(24, 30, "Marmennill 0.21.0 · Benchmark Overview", size=16.5, weight="700")
-    svg.text(24, 48, "Left: 5 Crystal LSPs on 760 randomly sampled v1 probes · Right: 6-language startup & process-tree memory (25k–44k LOC)", size=11.1, fill=t["muted"])
+    svg.text(24, 30, "Marmennill 0.21.0 — Benchmark Overview", size=16.5, weight="700")
+    svg.text(24, 48, "Left: 5 Crystal LSPs on 760 randomly sampled v1 probes. Right: 6-language startup & process-tree memory (25k–44k LOC).", size=11.1, fill=t["muted"])
 
     panel_y = 62
     panel_h = 282
-    svg.rect(24, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=8)
-    svg.rect(468, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=8)
+    svg.rect(24, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
+    svg.rect(468, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
 
     # Left: All 4 Crystal repos — Marmennill vs Best Peer vs 2nd Peer on Steady <200ms %
-    svg.text(38, panel_y + 22, "Crystal LSPs · Steady correct < 200 ms (%)", size=12.5, weight="600")
+    svg.text(38, panel_y + 22, "Crystal LSPs — Steady correct < 200 ms (%)", size=12.5, weight="600")
     svg.text(38, panel_y + 37, "170 steady requests across 8 features per project", size=10.5, fill=t["muted"])
 
     projs = [
@@ -764,7 +768,7 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
         ("kemal", "library"),
         ("crystal-db", "library"),
     ]
-    bar_secondary = "#369EFF" if theme_name == "light" else "#58A6FF"
+    bar_secondary = t["bar_secondary"]
     for p_idx, (proj, p_tag) in enumerate(projs):
         gy = panel_y + 54 + p_idx * 56
         sessions = {r["label"]: r for r in crystal_report["projects"][proj]}
@@ -792,17 +796,17 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
         ]
         for e_idx, (ename, epct, efill, is_m, is_top) in enumerate(entries):
             ry = gy + e_idx * 13
-            svg.rect(bar_x, ry, bar_max, 9.5, fill=t["bar_track"], rx=2)
+            svg.rect(bar_x, ry, bar_max, 9.5, fill=t["bar_track"], rx=1)
             if epct > 0:
-                svg.rect(bar_x, ry, max(2.0, bar_max * epct / 100.0), 9.5, fill=efill, rx=2)
+                svg.rect(bar_x, ry, max(2.0, bar_max * epct / 100.0), 9.5, fill=efill, rx=1)
             pct_s = f"{epct:.1f}%".replace(".0%", "%")
             lbl = f"{pct_s} {ename}"
             svg.text(bar_x + bar_max + 6, ry + 8.5, lbl, size=9.2,
                      fill=t["text"] if is_m else t["muted"], weight="700" if is_top else ("600" if is_m else "400"), mono=is_top)
 
     # Right: Cross-language Cold First Navigation (top) + Steady/Peak Memory (bottom)
-    svg.text(482, panel_y + 22, "Cross-language · Cold 1st nav & Memory", size=12.5, weight="600")
-    svg.text(482, panel_y + 37, "Top: launch to 1st cross-file def · Bottom: steady / peak tree RAM", size=10.5, fill=t["muted"])
+    svg.text(482, panel_y + 22, "Cross-language — Cold 1st nav & Memory", size=12.5, weight="600")
+    svg.text(482, panel_y + 37, "Top: launch to 1st cross-file def. Bottom: steady / peak tree RAM.", size=10.5, fill=t["muted"])
 
     x_items = [
         ("crystal", "marmennill (lavinmq)"),
@@ -823,8 +827,8 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
                  weight="600" if is_m else "400", anchor="end")
         bx = 618
         bm = 194
-        svg.rect(bx, ry, bm, 9, fill=t["bar_track"], rx=2)
-        svg.rect(bx, ry, max(2.0, bm * min(1.0, ms / 13000.0)), 9, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=2)
+        svg.rect(bx, ry, bm, 9, fill=t["bar_track"], rx=1)
+        svg.rect(bx, ry, max(2.0, bm * min(1.0, ms / 13000.0)), 9, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1)
         vtxt = f"{ms:.0f} ms" if ms < 1000 else f"{ms / 1000:.2f} s"
         svg.text(bx + bm + 6, ry + 8.5, vtxt, size=9.3, fill=t["text"] if is_m else t["muted"],
                  weight="700" if idx == 0 else "400", mono=True)
@@ -850,16 +854,16 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
                  weight="600" if is_m else "400", anchor="end")
         bx = 618
         bm = 176
-        svg.rect(bx, ry, bm, 9, fill=t["bar_track"], rx=2)
+        svg.rect(bx, ry, bm, 9, fill=t["bar_track"], rx=1)
         svg.rect(bx, ry, max(2.0, bm * min(1.0, pk / 3900.0)), 9,
                  fill=t["bar_primary_peak"] if is_m else t["bar_peer_peak"],
                  stroke=t["bar_primary_stroke"] if is_m else t["bar_peer"],
-                 stroke_width=0.7, rx=2, opacity=0.34)
-        svg.rect(bx, ry, max(2.0, bm * min(1.0, st / 3900.0)), 9, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=2)
+                 stroke_width=0.7, rx=1, opacity=0.34)
+        svg.rect(bx, ry, max(2.0, bm * min(1.0, st / 3900.0)), 9, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1)
         svg.text(bx + bm + 6, ry + 8.5, f"{st / 1000:.2f}/{pk / 1000:.2f}G", size=9.1,
                  fill=t["text"] if is_m else t["muted"], weight="600" if is_m else "400", mono=True)
 
-    svg.text(24, height - 12, "Full tables, methodology & raw JSON traces: benchmarks/RESULTS.md · benchmarks/CROSS_LANGUAGE.md", size=10.2, fill=t["muted"])
+    svg.text(24, height - 12, "Full tables, methodology & raw JSON traces: benchmarks/RESULTS.md and benchmarks/CROSS_LANGUAGE.md", size=10.2, fill=t["muted"])
     return svg.finish()
 
 
