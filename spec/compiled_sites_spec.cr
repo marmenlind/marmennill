@@ -441,7 +441,6 @@ describe SiteTable do
         workspace.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.should eq(value)
         lines = value.split("```")[1].lines.skip(1)
         lines.shift.should eq("#{name} : #{match.type_names.join(" | ")}") if types.size > 1
-        # Compiler target order can vary. Keep each owner paired with its declaration.
         lines.each_slice(2).to_a.sort
       end
 

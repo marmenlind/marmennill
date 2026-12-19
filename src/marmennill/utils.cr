@@ -222,7 +222,6 @@ module Marmennill::Utils
     str << ')'
   end
 
-  # Format a method definition or macro as valid Crystal declaration syntax.
   def self.format_def(d : Crystal::Def | Crystal::Macro)
     String.build { |str|
       case d.visibility

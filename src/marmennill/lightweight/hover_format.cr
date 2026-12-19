@@ -1,7 +1,4 @@
 module Marmennill::Lightweight
-  # Format a method or macro as valid Crystal declaration syntax so fenced
-  # ```crystal hover blocks highlight every token instead of treating `#`
-  # in `Owner#method` as a line comment.
   def self.format_hover_method(name : String, parameters : String, *, class_method : Bool = false,
                                is_macro : Bool = false, return_type : String? = nil,
                                free_vars : String? = nil) : String
@@ -18,9 +15,6 @@ module Marmennill::Lightweight
     end
   end
 
-  # Deduplicate `{owner, signature}` entries before emitting `# Owner` comment
-  # headers so union calls with identical signatures on different owners keep
-  # every owner's declaration.
   def self.format_hover_entries(entries : Array({String?, String})) : Array(String)
     lines = [] of String
     last_owner = nil

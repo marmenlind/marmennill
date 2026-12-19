@@ -154,8 +154,6 @@ module Marmennill::Lightweight
           if variant.role.call? && (owner = string(variant.owner)) && name
             if aggregate_call
               entries << {nil, "#{name} : #{result}"}
-              # record_call can store the whole call's union on every target.
-              # Only a single variant type identifies an individual result.
               types = variant_types(variant)
               result = types.size == 1 ? types.first : nil
             end
