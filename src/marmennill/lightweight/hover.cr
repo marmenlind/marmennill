@@ -233,7 +233,7 @@ module Marmennill::Lightweight
       build_method_hover(matches, call_result) || SPECIAL_METHOD_HOVERS[method_name]?.try { |signature| build_hover([signature], nil) }
     end
 
-    private class PathContext < Crystal::Visitor
+    class PathContext < Crystal::Visitor
       getter? found = false
       getter value_position : Bool? = nil
       getter namespace : String? = nil

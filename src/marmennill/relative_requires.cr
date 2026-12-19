@@ -6,12 +6,16 @@ class Marmennill::RelativeRequires
   def initialize(@opened_sources : Hash(String, String), @snapshot : Project::SourceIndex? = nil)
   end
 
-  def indexes(root : String)
+  def indexes(root : String, extra_roots : Array(String)? = nil)
     disk = [@snapshot.try(&.index)].compact
     overlay = [] of Lightweight::Index
-    walk([root]) do |path, contents, requires|
+    roots = [root]
+    roots.concat(extra_roots) if extra_roots
+    walk(roots) do |path, contents, requires|
       if index = index_source(contents, path, requires)
         (@opened_sources.has_key?(path) ? overlay : disk) << index
+      elsif extra_roots.try(&.includes?(path))
+        overlay << Lightweight::Index.new.tap(&.source_files.add(path))
       end
     end
     {merge(disk), merge(overlay)}

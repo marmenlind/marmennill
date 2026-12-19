@@ -12,6 +12,7 @@ require "./lightweight/code_actions"
 require "./lightweight/completion"
 require "./lightweight/hover"
 require "./lightweight/definitions"
+require "./lightweight/implementation"
 require "./lightweight/inlay_hints"
 require "./lightweight/rename"
 require "./lightweight/snapshot_cache"
@@ -1152,7 +1153,7 @@ class Marmennill::Workspace
 
   private def lightweight_query_for(document : TextDocument, completion_source : String? = nil, *, cache : Bool = true, parsed_ast : Crystal::ASTNode? = nil,
                                     project = document.project? || project_for_file(document.uri, require_dependency: false),
-                                    snap = project.try(&.snapshot), external = {} of String => String) : Lightweight::Query?
+                                    snap = project.try(&.snapshot), external = {} of String => String, extra_roots = nil) : Lightweight::Query?
     cache_document = cache && completion_source.nil? && external.empty?
     cache_key = document.uri.to_s
     version = document.version_number
@@ -1194,7 +1195,7 @@ class Marmennill::Workspace
                   base_hierarchy: hierarchy, replaced_files: replaced, completion_overlay: !!completion_source)
               end
             else
-              base, overlay = relative_require_indexes(document, completion_source, project.try(&.source_snapshot))
+              base, overlay = relative_require_indexes(document, completion_source, project.try(&.source_snapshot), extra_roots)
               if base
                 Lightweight::Query.new(base, overlay: overlay, secondary: prelude, base_hierarchy: hierarchy)
               elsif overlay || prelude
@@ -1368,16 +1369,16 @@ class Marmennill::Workspace
     end
   end
 
-  private def relative_require_indexes(document : TextDocument, completion_source : String?, snapshot : Project::SourceIndex?)
+  private def relative_require_indexes(document : TextDocument, completion_source : String?, snapshot : Project::SourceIndex?, extra_roots)
     root = File.expand_path(document.path)
     opened_sources = open_buffer_sources
     opened_sources[root] = completion_source || document.contents
-    RelativeRequires.new(opened_sources, snapshot).indexes(root)
+    RelativeRequires.new(opened_sources, snapshot).indexes(root, extra_roots)
   end
 
-  private def request_query(document, state, completion_source = nil, *, parsed_ast = nil, cache = true)
+  private def request_query(document, state, completion_source = nil, *, parsed_ast = nil, cache = true, extra_roots = nil)
     query = lightweight_query_for(document, completion_source, cache: cache, parsed_ast: parsed_ast,
-      project: state.project, snap: state.snapshot, external: state.external)
+      project: state.project, snap: state.snapshot, external: state.external, extra_roots: extra_roots)
     # Keep read-specific permissions out of shared query caches.
     return query unless query && (seed = state.seed) && !completion_source
     query.dup.tap do |copy|
@@ -1478,6 +1479,38 @@ class Marmennill::Workspace
       nil
     end
 
+    raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
+    result || [] of LSP::Location
+  rescue ex : LSP::Exception
+    raise ex
+  rescue
+    [] of LSP::Location
+  end
+
+  def implementations(server : LSP::Server, file_uri : URI, position : LSP::Position, *, cancelled : (-> Bool)? = nil, provenance : Lightweight::ReadProvenance? = nil)
+    raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
+    result = with_read_view(file_uri, :implementation, provenance, cancelled: cancelled) do |document, state, view|
+      _, token, excluded = cursor_facts(document, position, view)
+      next if excluded || !token || position.character >= token.span.end_utf16
+      if match = view.lookup(document.path, position.line, position.character, token)
+        receivers = state.snapshot.try(&.compiled_sites).try(&.call_receivers(match))
+      end
+      # Implementers can live outside the requesting file's require closure.
+      if project = state.project
+        changed_dependencies(project, state.snapshot, include_uncompiled: true).each do |opened|
+          next if state.snapshot.try(&.includes?(opened.path))
+          state.external[opened.path] = opened.contents
+        end
+      end
+      source = document.contents
+      unless ast = document.parsed_ast
+        source, ast = fix_source_with_ast(source, filename: document.path)
+      end
+      extra_roots = state.external.keys unless state.snapshot
+      next unless ast && (query = request_query(document, state, parsed_ast: ast, extra_roots: extra_roots))
+      Lightweight::Implementation.implementations(source, file_uri, position.line, position.character, query,
+        filename: body_filename(file_uri, query, state), read_source: ->hover_source(String), ast: ast, token: token, receivers: receivers)
+    end
     raise LSP::Exception.new(code: LSP::ErrorCodes::RequestCancelled, message: "Request cancelled") if cancelled.try(&.call)
     result || [] of LSP::Location
   rescue ex : LSP::Exception

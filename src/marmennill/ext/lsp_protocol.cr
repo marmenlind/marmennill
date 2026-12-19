@@ -36,6 +36,11 @@ module LSP
     property params : DefinitionParams
   end
 
+  class ImplementationRequest < RequestMessage(Array(Location))
+    @method = "textDocument/implementation"
+    property params : DefinitionParams
+  end
+
   # Reopen LSP::RequestMessage(Result) because lib/lsp's json_discriminator
   # expands statically at load time. Peek "method" from raw JSON to construct
   # additional request types without modifying lib/lsp/.
@@ -66,6 +71,8 @@ module LSP
         ReferencesRequest.from_json(raw)
       when "textDocument/typeDefinition"
         TypeDefinitionRequest.from_json(raw)
+      when "textDocument/implementation"
+        ImplementationRequest.from_json(raw)
       else
         previous_def(::JSON::PullParser.new(raw))
       end

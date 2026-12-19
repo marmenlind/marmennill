@@ -188,6 +188,21 @@ module Marmennill::Lightweight
       end
     end
 
+    def call_receivers(match : Match) : Array(Receiver)
+      result = [] of Receiver
+      match.variants.each do |variant|
+        next unless variant.role.call?
+        if variant.receiver.zero?
+          if owner = string(variant.owner)
+            result << Receiver.new(owner, variant.class_method, variant.receiver_exact)
+          end
+        else
+          result.concat(receivers(variant.receiver))
+        end
+      end
+      result.uniq!
+    end
+
     def context(file : String, facts : DocumentFacts, line : Int32, context : CompletionContext) : Context?
       return unless id = @files[file]?
       col = facts.text_span(line, context.analysis_column, context.analysis_column).start_utf16
