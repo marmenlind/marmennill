@@ -125,7 +125,7 @@ describe "source navigation" do
       end
       CR
     probe.target(10, "widget").should eq([{1, 6, 12}])
-    probe.hover(10, "widget").should contain("Builder#widget")
+    probe.hover(10, "widget").should contain("# Builder\ndef widget")
     [1, 10].each { |row| probe.refs(row, "widget").should eq([1, 10]) }
     context = Marmennill::CompletionContext.detect(probe.source.lines[10], 5, nil).not_nil!
     Navigation::Completion.complete(probe.source, 10, context, probe.query).not_nil!.map(&.filter_text).should contain("widget")
@@ -168,7 +168,7 @@ describe "source navigation" do
       CR
     probe.target(8, "create").should eq([{1, 8, 14}])
     probe.target(9, "define_flag").should eq([{5, 6, 17}])
-    probe.hover(8, "create").should contain("macro Features.create")
+    probe.hover(8, "create").should contain("# Features\nmacro create")
     probe.hover(9, "define_flag").should contain("macro define_flag")
     probe.refs(1, "create").should eq([1, 8])
     probe.refs(5, "define_flag").should eq([5, 9])
@@ -411,7 +411,7 @@ describe "reference symmetry" do
       index = "text" =~ /re/
       CR
     probe.hover(2, "item").lines.should contain("item : String")
-    probe.hover(5, "=~").should contain("String#=~")
+    probe.hover(5, "=~").should contain("# String\ndef =~")
   end
 end
 
@@ -577,7 +577,7 @@ describe "workspace navigation" do
         sites.lookup(path, row, col).try(&.definitions.try(&.map(&.range.start.line))).should eq([5])
         snapshot.compiled_edges.not_nil!.targets_at(path, row, col).try(&.map(&.name)).should eq(["jobs"])
       end
-      Navigation::Hover.hover(source, 11, 14, query).try(&.contents.as(LSP::MarkupContent).value).to_s.should contain("Log::Emitter#emit")
+      Navigation::Hover.hover(source, 11, 14, query).try(&.contents.as(LSP::MarkupContent).value).to_s.should contain("# Log::Emitter\ndef emit")
     end
   end
 end

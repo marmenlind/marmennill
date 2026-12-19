@@ -247,14 +247,14 @@ describe Marmennill::Workspace do
           {"{@typed_queue,", "@@shared", "@@shared : Queue+"},
           {"{@typed_queue,", "@mailbox", "@mailbox : Mailbox(String) | Nil"},
           {"{@typed_queue,", "@signals", "@signals : Mailbox(Nil)+ | Nil"},
-          {"reader.typed_queue", "typed_queue", "Reader#typed_queue() : Queue+"},
-          {"reader.exact_queue", "exact_queue", "Reader#exact_queue() : Queue"},
-          {"unack.queue", "queue", "Unack#queue() : Queue+"},
+          {"reader.typed_queue", "typed_queue", "# Reader\ndef typed_queue() : Queue+"},
+          {"reader.exact_queue", "exact_queue", "# Reader\ndef exact_queue() : Queue"},
+          {"unack.queue", "queue", "# Unack\ndef queue() : Queue+"},
         }.each do |fragment, name, signature|
           row = lines.index!(&.includes?(fragment))
           position = LSP::Position.new(line: row, character: lines[row].index!(name))
           hover = workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent)
-          actual = hover.value.lines[1]
+          actual = hover.value.split("```")[1].lines.skip(1).join("\n")
           actual.should eq(signature), "Expected #{signature.inspect} in the #{phase} query, got #{actual.inspect}"
         end
       end
@@ -460,7 +460,7 @@ describe Marmennill::Workspace do
 
     with_workspace_document(source, library: true) do |server, workspace, uri|
       call = LSP::Position.new(line: 11, character: "Worker.new.".size)
-      workspace.hover(server, uri, call).not_nil!.contents.as(LSP::MarkupContent).value.lines[1].should end_with(" : Fiber | Nil")
+      workspace.hover(server, uri, call).not_nil!.contents.as(LSP::MarkupContent).value.lines[2].should end_with(" : Fiber | Nil")
       workspace.type_definitions(server, uri, call).any?(&.uri.ends_with?("/fiber.cr")).should be_true
 
       shadowed = source.sub("class Worker\n", "class Worker\n  macro spawn(call, *, name = nil)\n    :other\n  end\n")
@@ -629,21 +629,21 @@ describe Marmennill::Workspace do
       File.write(path, provider)
       hover_at = ->(line : Int32) do
         position = LSP::Position.new(line: line, character: "catalog.".size)
-        workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
+        workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.split("```")[1].lines.skip(1).join("\n")
       end
-      hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label = \"default\") : NamedTuple(item: String, label: String, stats: NamedTuple(counts: UInt64, pending: UInt64))")
-      hover_at.call(4).should eq("Catalog(String)#describe(page : Int32, *, label = \"default\") : NamedTuple(item: String, label: Symbol, stats: NamedTuple(counts: UInt64, pending: UInt64))")
-      hover_at.call(5).should eq("Catalog(String)#check(available : Bool) : Nil")
-      hover_at.call(6).should eq("Catalog(String)#unresolved(available : Bool) : Int32 | Nil")
-      hover_at.call(7).should eq("Catalog(String)#truly_unresolved(available : Bool)")
-      hover_at.call(8).should eq("Catalog(String)#forward(&transform : String -> _) : NamedTuple(original: String, mapped: String)")
+      hover_at.call(3).should eq("# Catalog(String)\ndef describe(page : Int32, *, label = \"default\") : NamedTuple(item: String, label: String, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+      hover_at.call(4).should eq("# Catalog(String)\ndef describe(page : Int32, *, label = \"default\") : NamedTuple(item: String, label: Symbol, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+      hover_at.call(5).should eq("# Catalog(String)\ndef check(available : Bool) : Nil")
+      hover_at.call(6).should eq("# Catalog(String)\ndef unresolved(available : Bool) : Int32 | Nil")
+      hover_at.call(7).should eq("# Catalog(String)\ndef truly_unresolved(available : Bool)")
+      hover_at.call(8).should eq("# Catalog(String)\ndef forward(&transform : String -> _) : NamedTuple(original: String, mapped: String)")
       targets = workspace.definitions(server, uri, LSP::Position.new(line: 3, character: "catalog.".size)).as(Array(LSP::Location))
       targets.map { |target| {target.uri, target.range.start.line} }.should eq([{provider_uri, 4}])
 
       open_diagnostics_document(server, workspace, provider_uri, provider)
       edited = provider.sub("label = \"default\"", "label = 1.5")
       change_diagnostics_document(server, workspace, provider_uri, edited, 2)
-      hover_at.call(3).should eq("Catalog(String)#describe(page : Int32, *, label = 1.5) : NamedTuple(item: String, label: Float64, stats: NamedTuple(counts: UInt64, pending: UInt64))")
+      hover_at.call(3).should eq("# Catalog(String)\ndef describe(page : Int32, *, label = 1.5) : NamedTuple(item: String, label: Float64, stats: NamedTuple(counts: UInt64, pending: UInt64))")
     end
   end
 
@@ -712,7 +712,7 @@ describe Marmennill::Workspace do
       workspace.hover(server, router_uri, LSP::Position.new(line: 14, character: 4)).should be_nil
       {2 => "String", 3 => "Int32"}.each do |line, type|
         call = LSP::Position.new(line: line, character: caller.lines[line].index!("identity"))
-        workspace.hover(server, caller_uri, call).not_nil!.contents.as(LSP::MarkupContent).value.lines[1].should end_with(" : #{type}")
+        workspace.hover(server, caller_uri, call).not_nil!.contents.as(LSP::MarkupContent).value.lines[2].should end_with(" : #{type}")
       end
     end
   end
@@ -814,7 +814,7 @@ describe Marmennill::Workspace do
       cases = [{3, "sum", "UInt64"}, {4, "reduce", "UInt64"}, {5, "reduce", nil}, {6, "reduce", "Int32"}]
       cases.each do |line, token, result_type|
         position = LSP::Position.new(line: line, character: lines[line].index!(token))
-        hover = workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
+        hover = workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[2]
         targets = workspace.type_definitions(server, uri, position)
         if result_type
           hover.should end_with(" : #{result_type}")
@@ -823,7 +823,7 @@ describe Marmennill::Workspace do
             File.basename(path) == "int.cr" && File.read_lines(path)[location.range.start.line].includes?("struct #{result_type}")
           end.should be_true
         else
-          hover.should end_with("#reduce(memo, &)")
+          hover.should eq("def reduce(memo, &)")
           targets.should be_empty
         end
       end
@@ -863,7 +863,7 @@ describe Marmennill::Workspace do
         lines = source.lines
         line = lines.index!(&.starts_with?("directory.names.#{token}"))
         position = LSP::Position.new(line: line, character: lines[line].index!(token))
-        hover = workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
+        hover = workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.lines[2]
         hover.should end_with(" : #{result_type}")
         targets = workspace.type_definitions(server, uri, position)
         targets.any? { |location| location.uri.ends_with?(suffix) }.should be_true

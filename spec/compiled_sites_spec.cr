@@ -458,4 +458,52 @@ describe SiteTable do
       end
     end
   end
+
+  it "formats compiled call hovers as valid Crystal defs grouped by owner" do
+    strings = {
+       1_u32 => "/file.cr",
+       2_u32 => "Dog",
+       3_u32 => "Cat",
+       4_u32 => "::",
+       5_u32 => "speak",
+       6_u32 => "build",
+       7_u32 => "helper",
+       8_u32 => "()",
+       9_u32 => "(name : String)",
+      10_u32 => "String",
+      11_u32 => "Int32",
+    }
+    types = [
+      SiteTable::TypeFact.new(10_u32, 0_u32, [] of SiteTable::Span, false),
+      SiteTable::TypeFact.new(2_u32, 0_u32, [] of SiteTable::Span, false),
+      SiteTable::TypeFact.new(11_u32, 0_u32, [] of SiteTable::Span, false),
+    ]
+    union_span = SiteTable::Span.new(1_u32, 0_u32, 0_u32, 0_u32, 5_u32)
+    class_span = SiteTable::Span.new(1_u32, 1_u32, 0_u32, 1_u32, 5_u32)
+    top_span = SiteTable::Span.new(1_u32, 2_u32, 0_u32, 2_u32, 6_u32)
+    variants = [
+      SiteTable::Variant.new(:call, 5_u32, 1_u32, 2_u32, false, 0_u32, 8_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
+      SiteTable::Variant.new(:call, 5_u32, 1_u32, 2_u32, false, 0_u32, 8_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
+      SiteTable::Variant.new(:call, 5_u32, 1_u32, 3_u32, false, 0_u32, 8_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
+      SiteTable::Variant.new(:call, 6_u32, 2_u32, 2_u32, true, 0_u32, 9_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
+      SiteTable::Variant.new(:call, 7_u32, 3_u32, 4_u32, false, 0_u32, 8_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
+    ]
+    sites = {
+      1_u32 => [
+        SiteTable::Site.new(union_span, 0_u32, 3_u32),
+        SiteTable::Site.new(class_span, 3_u32, 1_u32),
+        SiteTable::Site.new(top_span, 4_u32, 1_u32),
+      ],
+    }
+    table = SiteTable.new(strings: strings, files: {"/file.cr" => 1_u32}, types: types, sites: sites, variants: variants)
+
+    hover_lines = ->(row : Int32) do
+      match = table.lookup("/file.cr", row, 0).not_nil!
+      table.hover(match).not_nil!.contents.as(LSP::MarkupContent).value.split("```")[1].lines.skip(1)
+    end
+
+    hover_lines.call(0).should eq(["# Dog", "def speak() : String", "# Cat", "def speak() : String"])
+    hover_lines.call(1).should eq(["# Dog", "def self.build(name : String) : Dog"])
+    hover_lines.call(2).should eq(["def helper() : Int32"])
+  end
 end

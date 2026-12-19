@@ -862,7 +862,7 @@ describe "Restored library calls" do
       dep = open_snap_doc(ws, File.expand_path("src/helper.cr", root))
       probe = ->(row : Int32, token : String) {
         pos = LSP::Position.new(line: row, character: source.lines[row].rindex(token).not_nil!)
-        signature = ws.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.lines[1]
+        signature = ws.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.lines[2]
         targets = ws.type_definitions(server, uri, pos).map { |location| {File.basename(location.uri), location.range.start.line} }
         {signature, targets}
       }

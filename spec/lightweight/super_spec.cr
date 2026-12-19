@@ -205,11 +205,11 @@ describe "super dispatch" do
       types.each do |prefix, expected|
         line, column = super_position(prefix)
         hover = Marmennill::Lightweight::Hover.hover(SUPER_SOURCE, line, column, query).should_not be_nil
-        hover.contents.as(LSP::MarkupContent).value.lines[1].should end_with(") : #{expected}")
+        hover.contents.as(LSP::MarkupContent).value.lines[2].should end_with(") : #{expected}")
       end
       line, column = super_position("details =")
       hover = Marmennill::Lightweight::Hover.hover(SUPER_SOURCE, line, column, query).should_not be_nil
-      hover.contents.as(LSP::MarkupContent).value.lines[1].should eq("Routing::Parent#details(value : Int32)")
+      hover.contents.as(LSP::MarkupContent).value.lines[1..2].should eq(["# Routing::Parent", "def details(value : Int32)"])
       line = SUPER_SOURCE.lines.index!(&.includes?("{forwarded, empty, changed}"))
       {"forwarded" => "String", "empty" => "Symbol", "changed" => "Int64"}.each do |name, expected|
         column = SUPER_SOURCE.lines[line].index!(name)
@@ -218,7 +218,7 @@ describe "super dispatch" do
       end
       line = SUPER_SOURCE.lines.size - 1
       hover = Marmennill::Lightweight::Hover.hover(SUPER_SOURCE, line, SUPER_SOURCE.lines.last.index!("echo"), query).should_not be_nil
-      hover.contents.as(LSP::MarkupContent).value.lines[1].should eq("Routing::Parent#echo(value : Int32) : String")
+      hover.contents.as(LSP::MarkupContent).value.lines[1..2].should eq(["# Routing::Parent", "def echo(value : Int32) : String"])
     end
   end
 
@@ -264,9 +264,9 @@ describe "super dispatch" do
     signatures = [] of String
     super_queries(source, top_level: false) do |query, _|
       hover = Marmennill::Lightweight::Hover.hover(source, line, column, query).should_not be_nil
-      signatures << hover.contents.as(LSP::MarkupContent).value.lines[1]
+      signatures << hover.contents.as(LSP::MarkupContent).value.lines[1..2].join("\n")
     end
-    signature = "Routing::Parent#details(value : Int32)"
+    signature = "# Routing::Parent\ndef details(value : Int32)"
     signatures.should eq([signature, "#{signature} : Array(Int32)"])
   end
 
@@ -278,6 +278,6 @@ describe "super dispatch" do
     query = Marmennill::Lightweight::Query.new(saved, overlay: edited)
     line, column = super_position("forwarded =")
     hover = Marmennill::Lightweight::Hover.hover(source, line, column, query).should_not be_nil
-    hover.contents.as(LSP::MarkupContent).value.lines[1].should eq("Routing::Parent#echo(value : Int32) : Int64")
+    hover.contents.as(LSP::MarkupContent).value.lines[1..2].should eq(["# Routing::Parent", "def echo(value : Int32) : Int64"])
   end
 end

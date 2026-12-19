@@ -172,7 +172,7 @@ private def with_library_results(source : String, &)
       col = lines[row].index!(token)
       hover = Marmennill::Lightweight::Hover.hover(source, row, col, query, filename: path)
       targets = Marmennill::Lightweight::TypeDefinition.type_definitions(source, uri, row, col, query, filename: path)
-      signature = hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]?)
+      signature = hover.try(&.contents.as(LSP::MarkupContent).value.split("```")[1].lines.skip(1).join("\n"))
       files = targets.try(&.map { |target| File.basename(target.uri) }) || [] of String
       {signature, files}
     }
@@ -236,24 +236,24 @@ describe "Source library call results" do
       CRYSTAL
     with_library_results(source) do |probe|
       signature, targets = probe.call("Labels.decode(text, false)", "decode")
-      signature.should eq("Labels.decode(text, fallback) : Bool")
+      signature.should eq("# Labels\ndef self.decode(text, fallback) : Bool")
       targets.should contain("bool.cr")
       signature, targets = probe.call("Labels.saved(text)", "saved")
-      signature.should eq("Labels.saved(text) : Bool | String | Nil")
+      signature.should eq("# Labels\ndef self.saved(text) : Bool | String | Nil")
       targets.should contain("bool.cr")
       targets.should contain("string.cr")
       signature, targets = probe.call("Labels.partial", "partial")
-      signature.should eq("Labels.partial(text) : Int32 | Nil")
+      signature.should eq("# Labels\ndef self.partial(text) : Int32 | Nil")
       targets.should contain("int.cr")
       signature, targets = probe.call("Labels.early(text)", "early")
-      signature.should eq("Labels.early(text) : Bool | String | Int32")
+      signature.should eq("# Labels\ndef self.early(text) : Bool | String | Int32")
       targets.should contain("bool.cr")
       targets.should contain("string.cr")
       targets.should contain("int.cr")
       # The subject is unknown, but every returning branch is Bool when
       # the fallback is true. An unknown fallback still blocks inference.
       signature, targets = probe.call("Labels.decode(missing, true)", "decode")
-      signature.should eq("Labels.decode(text, fallback) : Bool")
+      signature.should eq("# Labels\ndef self.decode(text, fallback) : Bool")
       targets.should contain("bool.cr")
       {"Labels.decode(text, missing)", "Labels.decode(text, flag", "Labels.pattern(text)"}.each do |call|
         token = call.partition('.').last.partition('(').first
@@ -389,10 +389,10 @@ describe "Source library call results" do
       CRYSTAL
     with_library_results(source) do |probe|
       signature, targets = probe.call("sender.close", "close")
-      signature.should eq("Sender#close() : Bool | Nil")
+      signature.should eq("# Sender\ndef close() : Bool | Nil")
       targets.should contain("bool.cr")
       signature, targets = probe.call("sender.forward(1)", "forward")
-      signature.should eq("Sender#forward(value) : String")
+      signature.should eq("# Sender\ndef forward(value) : String")
       targets.should contain("string.cr")
       signature, targets = probe.call("sender.select_result(sender.mark(1))", "select_result")
       signature.not_nil!.should end_with(" : Int32")
@@ -539,7 +539,7 @@ describe "Guarded tuple factories" do
       inference.types_for("more").should eq(more), caller
       if more == ["Nil"]
         hover = Marmennill::Lightweight::Hover.hover(source, 2, 5, query, filename: path).not_nil!
-        hover.contents.as(LSP::MarkupContent).value.lines[1].should end_with(" : #{items.first}")
+        hover.contents.as(LSP::MarkupContent).value.lines[2].should end_with(" : #{items.first}")
       end
     end
   end
@@ -1008,12 +1008,12 @@ describe "Class-valued library receivers" do
       receiver = selected == "Adapter" ? "Registry::Adapter+" : "Registry::Replacement"
       catalog = source.lines.index!(&.includes?("catalog[key]"))
       hover = Marmennill::Lightweight::Hover.hover(source, catalog, source.lines[catalog].index!("catalog"), query, filename: dep)
-      hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should eq("Registry.catalog() : Hash(String, Registry::#{selected}.class)")
+      hover.try(&.contents.as(LSP::MarkupContent).value.lines[1..2]).should eq(["# Registry", "def self.catalog() : Hash(String, Registry::#{selected}.class)"])
       {"item" => receiver, "fetch" => "#{receiver}.class", "new" => receiver, "result" => "Registry::#{result}"}.each do |token, type|
         line = consumer.lines.index!(&.includes?(token))
         col = consumer.lines[line].index!(token)
         hover = Marmennill::Lightweight::Hover.hover_and_reason(consumer, line, col, query, filename: path, read_source: read)[0]
-        (hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]) || "").should end_with(" : #{type}"), token
+        (hover.try(&.contents.as(LSP::MarkupContent).value.split("```")[1].lines.skip(1).join("\n")) || "").should end_with(" : #{type}"), token
       end
       {"item.settings", "direct.settings"}.each do |fragment|
         line = consumer.lines.index!(&.includes?(fragment))

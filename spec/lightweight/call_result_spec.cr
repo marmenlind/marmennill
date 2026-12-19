@@ -47,7 +47,8 @@ private class CallResultFixture
   def check_string(name)
     text = "#{name}.upcase"
     hover(text, name).lines[1].should eq("#{name} : String")
-    hover(text, "upcase").lines[1].should start_with("String#upcase(")
+    hover(text, "upcase").lines[1].should eq("# String")
+    hover(text, "upcase").lines[2].should start_with("def upcase(")
     locations(text, "upcase").map { |loc| {File.basename(loc.uri), loc.range.start.line} }.should eq([{"string.cr", 1415}])
   end
 
@@ -328,7 +329,7 @@ describe "Call expression results" do
       end
     CRYSTAL
     fixture.definitions("resource.finish", "finish").should eq([fixture.line("def finish : Bool?")])
-    fixture.hover("resource.finish", "finish").lines[1].should end_with(" : Bool | Nil")
+    fixture.hover("resource.finish", "finish").lines[2].should end_with(" : Bool | Nil")
     fixture.hover("input", "input").lines[1].should eq("input : String | Int32")
   end
 
@@ -396,7 +397,7 @@ describe "Call expression results" do
     CRYSTAL
     text = "rows.visit { return rows }"
     fixture.definitions(text, "visit").should eq([fixture.line("def visit(&)")])
-    fixture.hover(text, "visit").lines[1].should end_with(" : Nil")
+    fixture.hover(text, "visit").lines[2].should end_with(" : Nil")
   end
 
   it "does not pick an overload or a shadowed method when forwarding an unknown rest tuple" do
@@ -468,7 +469,7 @@ describe "Call expression results" do
       end
     CRYSTAL
     fixture.hover("label.empty?", "label").lines[1].should eq("label : String")
-    fixture.hover("label.empty?", "empty?").lines[1].should end_with(" : Bool")
+    fixture.hover("label.empty?", "empty?").lines[2].should end_with(" : Bool")
   end
 
   it "uses the selected generic indexer through a guarded yield" do
@@ -480,7 +481,7 @@ describe "Call expression results" do
         end
       end
     CRYSTAL
-    fixture.hover("entries[i].key == desired", "==").lines[1].should eq("UInt64#==(other : UInt64) : Bool")
+    fixture.hover("entries[i].key == desired", "==").lines[1..2].should eq(["# UInt64", "def ==(other : UInt64) : Bool"])
   end
 
   it "follows a field initialized from a typed argument through a yielded receiver" do
@@ -497,7 +498,7 @@ describe "Call expression results" do
     CRYSTAL
     text = "peers.any? { |peer| peer.endpoint.address == address }"
     fixture = CallResultFixture.new(source)
-    fixture.hover(text, "==").lines[1].should eq("String#==(other : self) : Bool")
+    fixture.hover(text, "==").lines[1..2].should eq(["# String", "def ==(other : self) : Bool"])
     conflict = CallResultFixture.new(source, ["class Peer; def reset; @endpoint = nil; end; end"])
     conflict.definitions(text, "==").should be_empty
     shadow = CallResultFixture.new(source, ["class Peer; def endpoint; unknown; end; end"])
@@ -577,7 +578,7 @@ describe "Call expression results" do
       end
     CRYSTAL
     fixture = CallResultFixture.new(source)
-    fixture.hover("store.items", "items").lines[1].should eq("Store#items()")
+    fixture.hover("store.items", "items").lines[1..2].should eq(["# Store", "def items()"])
   end
 
   it "does not use a predicate as the result of an untyped search" do
@@ -613,9 +614,9 @@ describe "Call expression results" do
         end
       end
     CRYSTAL
-    fixture.hover("client.owner = self", "owner").lines[1].should eq("Client#owner=(value : Context) : Customer")
+    fixture.hover("client.owner = self", "owner").lines[1..2].should eq(["# Client", "def owner=(value : Context) : Customer"])
     fixture.types("client.owner = self", "owner").should eq([fixture.line("class Customer")])
-    fixture.hover("client.owner", "owner").lines[1].should eq("Client#owner() : Context")
+    fixture.hover("client.owner", "owner").lines[1..2].should eq(["# Client", "def owner() : Context"])
     fixture.types("client.owner", "owner").should eq([fixture.line("module Context")])
   end
 
@@ -643,7 +644,7 @@ describe "Call expression results" do
         end
       end
     CRYSTAL
-    fixture.hover("1_u32 + stats[:count]", "+").lines[1].should eq("UInt32#+(other : UInt32) : UInt32")
+    fixture.hover("1_u32 + stats[:count]", "+").lines[1..2].should eq(["# UInt32", "def +(other : UInt32) : UInt32"])
   end
 
   it "keeps the contracts of handwritten setters and unverified inputs" do
@@ -668,10 +669,10 @@ describe "Call expression results" do
         end
       end
     CRYSTAL
-    fixture.hover("client.handler = self", "handler").lines[1].should eq("Client#handler=(value : Context) : Bool")
-    fixture.hover("client.owner = other", "owner").lines[1].should end_with(" : Context")
-    fixture.hover("client.owner = flag ? self : other", "owner").lines[1].should end_with(" : Context")
-    fixture.hover("client.owner = 1", "owner").lines[1].should end_with(" : Context")
+    fixture.hover("client.handler = self", "handler").lines[1..2].should eq(["# Client", "def handler=(value : Context) : Bool"])
+    fixture.hover("client.owner = other", "owner").lines[2].should end_with(" : Context")
+    fixture.hover("client.owner = flag ? self : other", "owner").lines[2].should end_with(" : Context")
+    fixture.hover("client.owner = 1", "owner").lines[2].should end_with(" : Context")
   end
 
   it "combines early returns and every live arm of an unknown case subject" do
@@ -707,10 +708,10 @@ describe "Call expression results" do
         end
       end
     CRYSTAL
-    fixture.hover(%(label(input, "empty")), "label").lines[1].should eq("Parser#label(input, fallback : String) : String")
-    fixture.hover("optional(input)", "optional").lines[1].should eq("Parser#optional(input) : String | Int32 | Nil")
-    fixture.hover("unresolved(input)", "unresolved").lines[1].should eq("Parser#unresolved(input)")
-    fixture.hover("def label(input, fallback : String)", "label").lines[1].should eq("Parser#label(input, fallback : String)")
+    fixture.hover(%(label(input, "empty")), "label").lines[1..2].should eq(["# Parser", "def label(input, fallback : String) : String"])
+    fixture.hover("optional(input)", "optional").lines[1..2].should eq(["# Parser", "def optional(input) : String | Int32 | Nil"])
+    fixture.hover("unresolved(input)", "unresolved").lines[1..2].should eq(["# Parser", "def unresolved(input)"])
+    fixture.hover("def label(input, fallback : String)", "label").lines[1..2].should eq(["# Parser", "def label(input, fallback : String)"])
   end
 
   it "keeps fallthrough Nil through helper calls and preserves writes to captured locals" do
@@ -745,7 +746,7 @@ describe "Call expression results" do
         end
       end
     CRYSTAL
-    fixture.hover("guard(flag)", "guard").lines[1].should eq("Routes#guard(allowed : Bool) : Nil")
+    fixture.hover("guard(flag)", "guard").lines[1..2].should eq(["# Routes", "def guard(allowed : Bool) : Nil"])
     fixture.hover("captured", "captured").lines[1].should eq("captured : Int32 | String")
   end
 
@@ -780,8 +781,8 @@ describe "Call expression results" do
         end
       end
     CRYSTAL
-    fixture.hover("values.dup", "dup").lines[1].should eq("Slice(UInt8)#dup() : Slice(UInt8)")
-    fixture.hover("self.dup", "dup").lines[1].should eq("Wrapper#dup() : String")
+    fixture.hover("values.dup", "dup").lines[1..2].should eq(["# Slice(UInt8)", "def dup() : Slice(UInt8)"])
+    fixture.hover("self.dup", "dup").lines[1..2].should eq(["# Wrapper", "def dup() : String"])
   end
 
   it "retains operator alternatives when the argument is ambiguous" do
@@ -801,8 +802,9 @@ describe "Call expression results" do
       end
     CRYSTAL
     signatures = fixture.hover("self + other", "+").lines
-    signatures.should contain("Measure#+(other : Int32) : Int32")
-    signatures.should contain("Measure#+(other : String) : String")
+    signatures.should contain("# Measure")
+    signatures.should contain("def +(other : Int32) : Int32")
+    signatures.should contain("def +(other : String) : String")
   end
 
   it "uses a shared result from two views of one definition only when they agree" do
@@ -832,8 +834,8 @@ describe "Call expression results" do
       args = [Marmennill::Lightweight::ArgInfo.new("mode", "Sensor::Mode")]
       sensor.methods << original.copy_with(args: args, return_type: result, original_owner: "Sensor")
       sensor.prepare_method_lookup
-      expected = result == "UInt32" ? "Sensor#read() : UInt32" : "Sensor#read()"
-      fixture.hover("read", "read").lines[1].should eq(expected)
+      expected = result == "UInt32" ? ["# Sensor", "def read() : UInt32"] : ["# Sensor", "def read()"]
+      fixture.hover("read", "read").lines[1..2].should eq(expected)
     end
   end
 
@@ -855,7 +857,7 @@ describe "Call expression results" do
         end
       end
     CRYSTAL
-    fixture.hover("content(input)", "content").lines[1].should end_with(" : Int32 | String")
+    fixture.hover("content(input)", "content").lines[2].should end_with(" : Int32 | String")
   end
 
   it "does not narrow a mixed overload result to just its annotated alternative" do
@@ -884,7 +886,8 @@ describe "Call expression results" do
       end
     CRYSTAL
     signatures = fixture.hover("self + value", "+").lines
-    signatures.should contain("Converter#+(value : Bool) : String")
-    signatures.should contain("Converter#+(value : Int32) : Int32")
+    signatures.should contain("# Converter")
+    signatures.should contain("def +(value : Bool) : String")
+    signatures.should contain("def +(value : Int32) : Int32")
   end
 end
