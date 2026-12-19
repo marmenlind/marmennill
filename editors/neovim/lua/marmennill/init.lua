@@ -5,7 +5,6 @@ local markers = { ".marmennill.yml", "shard.yml", ".git" }
 local projects = {}
 local scheduled_roots = {}
 
--- Include exactly one trailing slash so directory prefixes end at a path boundary.
 local function dir_prefix(path)
   return vim.fs.normalize(path):gsub("/+$", "") .. "/"
 end
@@ -22,7 +21,6 @@ local function root_for(file, buf)
 
   local function consider(root, is_alternate)
     local prefix = dir_prefix(root)
-    -- A shard under lib/ can have its own markers. Prefer the closest owning workspace.
     if path and #prefix > lib_length and vim.startswith(path, prefix .. "lib/") then
       lib_root, lib_length = root, #prefix
     end
@@ -179,7 +177,6 @@ function M.setup(opts)
     config.root_dir = function(buf, on_dir)
       local root = buffer_root(buf)
       on_dir(root)
-      -- on_dir queues vim.lsp.start. Keep the root visible to other FileType events until then.
       scheduled_roots[#scheduled_roots + 1] = { buf = buf, root = root }
       vim.schedule(function() table.remove(scheduled_roots, 1) end)
     end
@@ -195,7 +192,6 @@ function M.setup(opts)
     config.root_dir = root_for
     config.on_new_config = configure
     configs.marmennill = { default_config = config }
-    -- lspconfig 1.8 reuses clients across roots. Let vim.lsp.start match by root.
     require("lspconfig").marmennill.setup({ autostart = false })
     make_config = configs.marmennill.make_config
   end

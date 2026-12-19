@@ -55,7 +55,6 @@ local function run()
   local server = require("marmennill")
   server.setup({ cmd = { binary, "--stdio" }, lspconfig = vim.env.NVIM_LSPCONFIG ~= nil })
 
-  -- Restore a session without waiting for the first client to initialize.
   vim.cmd.edit(vim.fn.fnameescape(file))
   local main = api.nvim_get_current_buf()
   local dep = edit_file(root .. "/lib/dep/src/dep.cr")
