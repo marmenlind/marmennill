@@ -14,7 +14,6 @@ export function routeDocument(
   if (folders?.length) {
     const owner = workspace.getWorkspaceFolder(doc.uri);
     if (owner) return { folder: owner, useClient: true, statusPath: doc.fileName };
-    // Multi-root clients only match their own files. Keep the first root for status and Doctor.
     const folder = folders[0];
     return { folder, useClient: folders.length === 1, statusPath: folder.uri.fsPath };
   }
