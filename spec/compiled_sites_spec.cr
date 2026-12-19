@@ -356,6 +356,49 @@ describe Marmennill::Lightweight::ProjectSnapshot do
       ws.compiled_site_sites(uri).should be_nil
     end
   end
+
+  it "detects same-size same-mtime rewrites and new glob files after the stat cache warms" do
+    source = "require \"./mods/*\"\nvalue = Mods.read\nvalue\n"
+    provider = "module Mods; def self.read; 123; end; end"
+    root = File.join(Dir.tempdir, "marmennill-stat-cache-#{Random::Secure.hex(6)}")
+    Dir.mkdir_p(File.join(root, "src", "mods"))
+    File.write(File.join(root, "shard.yml"), "name: sample\ntargets:\n  sample:\n    main: src/main.cr\n")
+    main = File.join(root, "src", "main.cr")
+    mod = File.join(root, "src", "mods", "a.cr")
+    File.write(main, source)
+    File.write(mod, provider)
+    # Wait past the 2-second POSIX racy-timestamp margin so stat caching activates.
+    sleep 2.2.seconds
+    Marmennill::EnvironmentConfig.run
+    server = LSP::Server.new(IO::Memory.new, IO::Memory.new)
+    ws = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+    uri = Marmennill::Utils.parse_file_uri(main)
+    ws.open_document(LSP::DidOpenTextDocumentParams.new(
+      text_document: LSP::TextDocumentItem.new(uri: uri.to_s, language_id: "crystal", version: 1, text: source)))
+    ws.compile(server, uri, wants_doc: true).not_nil!
+    snap = ws.projects.first.snapshot.not_nil!
+    project = ws.projects.first
+    project.editor_snapshot?(snap) { true }.should be_true
+    project.editor_snapshot?(snap) { true }.should be_true
+
+    {% unless flag?(:win32) %}
+      mtime = File.info(mod).modification_time
+      File.write(mod, provider.sub("123", "456"))
+      File.touch(mod, mtime)
+      snap.changed_inputs(nil).should be_true
+      File.write(mod, provider)
+      snap.changed_inputs(nil).should be_false
+      project.editor_snapshot?(snap) { true }.should be_true
+    {% end %}
+
+    extra = File.join(root, "src", "mods", "b.cr")
+    File.write(extra, "EXTRA = 1\n")
+    snap.inputs_match?(project.configuration.lib_path).should be_false
+    File.delete(extra)
+    snap.inputs_match?(project.configuration.lib_path).should be_true
+  ensure
+    FileUtils.rm_rf(root) if root
+  end
 end
 
 private alias SiteTable = Marmennill::Lightweight::CompiledSiteIndex

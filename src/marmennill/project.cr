@@ -109,7 +109,7 @@ class Marmennill::Project
     return false unless config.entry_point && config == read_configuration && snapshot.inputs_match?(config.lib_path)
     @lock.synchronize do
       installed?(snapshot) && @configuration == config && @snapshot_configuration == config &&
-        @dependencies == snapshot.dependencies && macro_inputs_match?(snapshot)
+        snapshot.dependencies_equal?(@dependencies) && macro_inputs_match?(snapshot)
     end
   end
 
