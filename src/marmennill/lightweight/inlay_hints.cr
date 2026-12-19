@@ -21,6 +21,8 @@ module LSP
     property position : Position
     property label : String
     property kind : Int32
+    @[JSON::Field(emit_null: false)]
+    property tooltip : String? = nil
     @[JSON::Field(key: "paddingLeft")]
     property padding_left : Bool = false
     @[JSON::Field(key: "paddingRight")]
@@ -37,7 +39,7 @@ module Marmennill::Lightweight
   class InlayHints
     record Context, query : Query?, filename : String?, sites : CompiledSiteIndex? = nil, overlay : Project::OverlayState? = nil, view : ReadView? = nil
 
-    private record Binding, var : Crystal::Var, value : Crystal::ASTNode?, scope : Crystal::Location?
+    private record Binding, var : Crystal::Var, value : Crystal::ASTNode?, scope : Crystal::Location?, namespace : String? = nil
     private record Argument, call : Crystal::Call, index : Int32, scope : Crystal::Location?
     private record Anchor, line : Int32, column : Int32, target : Binding | Argument do
       def key
@@ -99,6 +101,7 @@ module Marmennill::Lightweight
       getter anchors = [] of Anchor
       @declared = Set(String).new
       @scope : Crystal::Location?
+      @namespace : String?
 
       def initialize(document : TextDocument)
         @path = document.path
@@ -118,12 +121,22 @@ module Marmennill::Lightweight
         case node
         when Crystal::Macro, Crystal::MacroExpression, Crystal::MacroIf, Crystal::MacroFor, Crystal::Annotation
           return false
-        when Crystal::Def, Crystal::ClassDef, Crystal::ModuleDef
-          scope = node.name_location if node.is_a?(Crystal::Def)
-          with_scope(scope, Set(String).new) do
-            if node.is_a?(Crystal::Def)
-              node.args.each { |arg| @declared << arg.name if arg.restriction }
+        when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::LibDef
+          parent = @namespace
+          name = node.name.names.join("::")
+          @namespace = parent && !node.name.global? ? "#{parent}::#{name}" : name
+          with_scope(nil, Set(String).new) do
+            if node.is_a?(Crystal::EnumDef)
+              node.members.each &.accept(self)
+            else
+              node.body.accept(self)
             end
+          end
+          @namespace = parent
+          return false
+        when Crystal::Def
+          with_scope(node.name_location, Set(String).new) do
+            node.args.each { |arg| @declared << arg.name if arg.restriction }
             node.body.accept(self)
           end
           return false
@@ -165,7 +178,7 @@ module Marmennill::Lightweight
         return unless @facts.lines[row]?.try(&.[start, name.size]?) == name
         span = @facts.text_span(row, start, start + name.size)
         scope = @scope if independent?(value)
-        @anchors << Anchor.new(row, span.end_utf16, Binding.new(var, value, scope))
+        @anchors << Anchor.new(row, span.end_utf16, Binding.new(var, value, scope, @namespace))
       end
 
       # Literal-only calls do not need a replay of every earlier assignment.
@@ -235,7 +248,8 @@ module Marmennill::Lightweight
         case target = anchor.target
         when Binding
           if type = type_label(target)
-            LSP::InlayHint.new(position: position, label: ": #{type}", kind: 1)
+            label, tooltip = type
+            LSP::InlayHint.new(position: position, label: ": #{label}", kind: 1, tooltip: tooltip)
           end
         when Argument
           if name = parameter_name(target)
@@ -290,26 +304,74 @@ module Marmennill::Lightweight
         end
         return if names.empty?
         types = names.map { |name| TypeUtils.lookup_name(name.lchop("::")) }.uniq
-        label = types.join(" | ")
-        return if label.size + ": ".size > 60 || label.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
+        full = types.join(" | ")
+        return if full.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
         return unless types.all? { |type| clean_type?(type) }
 
         if value.is_a?(Crystal::Call) && value.name == "new" && (obj = value.obj).is_a?(Crystal::Path | Crystal::Generic)
           head = obj.to_s.partition('(').first.lchop("::")
-          actual = label.partition('(').first
+          actual = full.partition('(').first
           return if actual == head || actual.ends_with?("::#{head}")
         end
-        label
+        label, shortened = format_union(types, binding.namespace)
+        return if label.size + ": ".size > 60
+        {label, shortened ? full : nil}
+      end
+
+      private def shorten(path, namespace)
+        return path unless namespace && path.includes?("::")
+        prefix = namespace
+        until prefix.empty?
+          if path.starts_with?("#{prefix}::")
+            candidate = path[(prefix.size + 2)..]
+            resolved = @query.resolve_type_name(candidate, namespace)
+            # Reserve bare Nil for the root type, even inside a namespace defining Nil.
+            return candidate if candidate != "Nil" && resolved.try(&.partition('(').first) == path
+          end
+          prefix = prefix.rpartition("::").first
+        end
+        path
+      end
+
+      private def format_union(types, namespace) : {String, Bool}
+        nilable = types.size == 2 && types.includes?("Nil")
+        arms = nilable ? types.reject("Nil") : types
+        shortened = false
+        label = arms.join(" | ") do |type|
+          base = type.partition('(').first
+          path = shorten(base, namespace)
+          shortened ||= path != base
+          next path if type == base
+          args = TypeUtils.generic_type_arguments(type, base, nil) || next type
+          formatted = args.join(", ") do |arg|
+            field, value = field_value(base, arg)
+            parts = TypeUtils.expand_type_names(value).map(&.lchop("::")).uniq
+            nested, stripped = format_union(parts, namespace)
+            shortened ||= stripped
+            field + nested
+          end
+          "#{path}(#{formatted})"
+        end
+        {nilable ? "#{label}?" : label, shortened}
+      end
+
+      private def field_value(base, arg)
+        if base == "NamedTuple" && (match = arg.match(/\A(\w+:)(?!:) *(.+)\z/))
+          return {"#{match[1]} ", match[2]}
+        end
+        {"", arg}
       end
 
       private def clean_type?(type) : Bool
         return !!@query.find_type(type) if type.size == 1
         return true if Resolver.type_name?(type)
         return false unless Resolver.generic_type_name?(type)
-        args = TypeUtils.generic_type_arguments(type, type.partition('(').first, nil)
+        base = type.partition('(').first.lchop("::")
+        args = TypeUtils.generic_type_arguments(type, base, nil)
         return false unless args && !args.empty?
         args.all? do |arg|
-          arg.matches?(/\A\d+\z/) || TypeUtils.expand_type_names(arg).all? { |part| clean_type?(part) }
+          _, value = field_value(base, arg)
+          value.matches?(/\A\d+\z/) || TypeUtils.expand_type_names(value).all? { |part| clean_type?(part) }
         end
       end
 

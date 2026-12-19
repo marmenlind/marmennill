@@ -152,6 +152,53 @@ class ProbeTest(unittest.TestCase):
         hint["position"]["character"] -= 1
         self.assertFalse(matches(self.root, probe, [hint]))
 
+    def test_inlay_paths_are_relative_to_the_binding(self):
+        source = """module DB
+  def previous
+    items.each do |item|
+      range = item || begin
+        span(start: "end", # end
+             end: 42)
+      end
+    end
+  end
+  db = connect
+  class Pool::Worker
+    class Options; end
+    db = connect
+  end
+  class ::Other
+    db = connect
+  end
+end
+db = connect
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "db.cr").write_text(source)
+
+            def check(line, got, expected="DB::Pool::Options", tooltip=None):
+                pos = position(source, line, "db")
+                probe = dict(method="inlayHint", file="db.cr", symbol="db", pos=pos, expect=expected)
+                hint = dict(position=dict(pos, character=pos["character"] + 2), label=": " + got)
+                if tooltip:
+                    hint["tooltip"] = tooltip
+                return matches(root, probe, [hint])
+
+            self.assertTrue(check(10, "Pool::Options"))
+            self.assertTrue(check(10, "Array(Connection?)", "Array(DB::Connection | Nil)"))
+            self.assertTrue(check(10, "Hash(Connection, DB::Pool::Options)", "Hash(DB::Connection, DB::Pool::Options)"))
+            self.assertFalse(check(10, "Other::Options"))
+            self.assertFalse(check(10, "Pool::Wrong", tooltip="DB::Pool::Options"))
+            self.assertFalse(check(10, "Options"))
+            self.assertFalse(check(10, "Array(Connection)", "Array(DB::Connection | Nil)"))
+            self.assertFalse(check(10, "Connection?", "DB::Connection | DB::Nil"))
+            self.assertTrue(check(13, "Worker", "DB::Pool::Worker"))
+            self.assertFalse(check(13, "Options"))
+            self.assertFalse(check(16, "Pool::Options"))
+            self.assertFalse(check(19, "Pool::Options"))
+            self.assertTrue(check(19, "DB::Pool::Options"))
+
     def test_exact_project_ranges(self):
         a, b = self.root / "src/a.cr", self.root / "src/b.cr"
         span = {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 6}}

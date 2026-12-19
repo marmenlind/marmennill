@@ -36,14 +36,112 @@ describe Marmennill::Lightweight::InlayHints do
     inlay_hints(source).map(&.label).should eq([": Entry", ": String", ": Int32"])
   end
 
-  it "preserves clean generic results and short unions" do
+  it "abbreviates only two-arm nilable unions without adding a tooltip" do
     source = <<-CRYSTAL
       def entries : Array(String); ["item"]; end
       def maybe : String | Nil; nil; end
+      def mixed : String | Int32 | Nil; nil; end
+      def nested : Tuple(Array(Nil | UInt32), String | Int32 | Nil); end
       items = entries
       value = maybe
+      other = mixed
+      pair = nested
       CRYSTAL
-    inlay_hints(source).map(&.label).should eq([": Array(String)", ": String | Nil"])
+    hints = inlay_hints(source)
+    hints.map(&.label).should eq([": Array(String)", ": String?", ": String | Int32 | Nil", ": Tuple(Array(UInt32?), String | Int32 | Nil)"])
+    hints.each do |hint|
+      hint.tooltip.should be_nil
+      JSON.parse(hint.to_json).as_h.has_key?("tooltip").should be_false
+    end
+  end
+
+  it "shortens enclosing paths throughout a type and retains the full spelling in the tooltip" do
+    source = <<-CRYSTAL
+      module A::B
+        struct CursorToken; end
+        class C
+          struct Scope; end
+          class Box(T); end
+          def scope : A::B::C::Scope; end
+          def scopes : Array(A::B::C::Scope); end
+          def boxed : A::B::C::Box(A::B::C::Scope | Nil); end
+          def token : A::B::CursorToken | Nil; end
+          def owner : A::B::C; end
+          def table : Hash(A::B::C::Scope, NamedTuple(item: Array(A::B::CursorToken | Nil))); end
+          def run
+            current = scope
+            all = scopes
+            box = boxed
+            cursor = token
+            parent = owner
+            data = table
+            explicit = A::B::C::Scope.new
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map { |hint| {hint.label, hint.tooltip} }.should eq([
+      {": Scope", "A::B::C::Scope"},
+      {": Array(Scope)", "Array(A::B::C::Scope)"},
+      {": Box(Scope?)", "A::B::C::Box(A::B::C::Scope | Nil)"},
+      {": CursorToken?", "A::B::CursorToken | Nil"},
+      {": C", "A::B::C"},
+      {": Hash(Scope, NamedTuple(item: Array(CursorToken?)))", "Hash(A::B::C::Scope, NamedTuple(item: Array(A::B::CursorToken | Nil)))"},
+    ])
+  end
+
+  it "keeps shadowed paths distinct and tests nilability before shortening" do
+    source = <<-CRYSTAL
+      module Shadow
+        class Item; end
+        class Nil; end
+        class Inner
+          class Item; end
+          def outer : Shadow::Item; end
+          def local_nil : String | Shadow::Nil; end
+          def root_nil : String | ::Nil; end
+          def run
+            item = outer
+            local = local_nil
+            root = root_nil
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map { |hint| {hint.label, hint.tooltip} }.should eq([
+      {": Shadow::Item", nil},
+      {": String | Shadow::Nil", nil},
+      {": String?", nil},
+    ])
+  end
+
+  it "extends relative headers, resets global paths and restores the enclosing namespace" do
+    source = <<-CRYSTAL
+      class Outer::Middle::Inner::Item; end
+      class Top::Item; end
+      def nested_item : Outer::Middle::Inner::Item; end
+      def top_item : Top::Item; end
+      module Outer
+        struct Middle::Inner
+          def run
+            nested = nested_item
+          end
+        end
+        class ::Top
+          def run
+            top = top_item
+          end
+        end
+        enum State
+          On
+          def run
+            restored = nested_item
+          end
+        end
+      end
+      outside = nested_item
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": Item", ": Item", ": Middle::Inner::Item", ": Outer::Middle::Inner::Item"])
   end
 
   it "uses a separate cursor context at each reassignment" do
@@ -372,6 +470,13 @@ describe "textDocument/inlayHint" do
       end
       "🍒"; answer = describe_pair(true, 12)
       [1, 2].each { |item| puts item }
+      module Example
+        struct Scope; end
+        def self.run
+          current = [Scope.new].first
+        end
+      end
+      Example.run
       CRYSTAL
     File.write(path, source)
     Marmennill::EnvironmentConfig.run
@@ -403,9 +508,14 @@ describe "textDocument/inlayHint" do
       clean.map(&.["label"].as_s).should eq([": String", "active:", "count:"])
       clean.first.should eq(JSON.parse(%({"position":{"line":3,"character":12},"label":": String","kind":1,"paddingLeft":false,"paddingRight":false})))
       clean[1].should eq(JSON.parse(%({"position":{"line":3,"character":29},"label":"active:","kind":2,"paddingLeft":false,"paddingRight":true})))
-      block_request = {textDocument: {uri: uri}, range: hint_range(4, 0)}
+      block_request = {textDocument: {uri: uri}, range: hint_range(4, 0, 5, 0)}
       block_hints = inlay_request(writer, reader, 4, "textDocument/inlayHint", block_request).as_a
       block_hints.map(&.["label"].as_s).should eq([": Int32"])
+      sites.lookup(path, 8, 4).not_nil!.type_names.should eq(["Example::Scope"])
+      scoped_request = {textDocument: {uri: uri}, range: hint_range(8, 0, 9, 0)}
+      scoped = inlay_request(writer, reader, 10, "textDocument/inlayHint", scoped_request).as_a
+      scoped.map(&.["label"].as_s).should eq([": Scope"])
+      scoped.first["tooltip"].as_s.should eq("Example::Scope")
 
       changed = source.sub("active, count)", "enabled, amount) : Int32").sub("count.to_s", "amount")
       {changed, changed + "\ndef broken(", changed}.each_with_index do |text, i|

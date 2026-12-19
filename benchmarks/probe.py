@@ -136,6 +136,66 @@ def type_key(text):
     return text
 
 
+TYPE_PATH = r"[A-Z]\w*(?:::[A-Z]\w*)*"
+
+
+def lexical_namespace(source, pos):
+    # Balance non-type blocks too, so a method's end doesn't close its class.
+    stack = []
+    namespace = ""
+    declared = set()
+    for row, line in enumerate(source.splitlines()):
+        if row == pos["line"]:
+            line = line.encode("utf-16-le")[:2 * pos["character"]].decode("utf-16-le")
+        line = re.sub(r''' "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' | \#.* ''', "", line, flags=re.X)
+        for statement in line.split(";"):
+            statement = statement.strip()
+            header = re.match(r"(?:(?:private|abstract)\s+)*(?:module|class|struct|enum|lib)\s+"
+                              rf"((?:::)?{TYPE_PATH})", statement)
+            if header:
+                stack.append(namespace)
+                name = header[1]
+                if namespace and not name.startswith("::"):
+                    name = namespace + "::" + name
+                namespace = name.removeprefix("::")
+                declared.add(namespace)
+            elif re.match(r"end\b(?!:)", statement):
+                if stack:
+                    namespace = stack.pop()
+            elif (re.match(r"(?:(?:private|protected)\s+)?(?:def|macro|annotation)\b", statement)
+                  or re.search(r"(?:^|(?:=|\|\||&&)\s*)(?:if|unless|case|select|begin|while|until)\b(?!:)"
+                               r"|(?:^|\s)do\b(?!:)", statement)):
+                stack.append(namespace)
+        if row == pos["line"]:
+            break
+    return namespace, declared
+
+
+def relative_type_matches(got, expected, namespace, declared):
+    # Compare paths independently, keeping punctuation, fields and argument order exact.
+    pattern = rf"(?<![\w:])({TYPE_PATH})"
+    actual, wanted = re.split(pattern, got), re.split(pattern, expected)
+    if actual[::2] != wanted[::2]:
+        return False
+    for short, full in zip(actual[1::2], wanted[1::2]):
+        if short == full:
+            continue
+        # A question mark expands to root Nil, never a namespaced Nil.
+        if short == "Nil":
+            return False
+        prefix = namespace
+        while prefix:
+            candidate = prefix + "::" + short
+            if candidate == full:
+                break
+            if candidate in declared:
+                return False
+            prefix = prefix.rpartition("::")[0]
+        else:
+            return False
+    return True
+
+
 def matches(root, p, result):
     if not result:
         return False
@@ -171,8 +231,18 @@ def matches(root, p, result):
     symbol = p["symbol"]
     if method == "inlayHint":
         end = dict(p["pos"], character=p["pos"]["character"] + len(symbol))
-        return any(h["position"] == end and label(h).strip().startswith(": ") and
-                   type_key(label(h).strip()[2:]) == type_key(expected) for h in result)
+        expected = type_key(expected)
+        labels = (label(h).strip() for h in result if h["position"] == end)
+        types = [type_key(text[2:]) for text in labels if text.startswith(": ")]
+        if expected in types:
+            return True
+        if not types or "file" not in p:
+            return False
+        source = (root / p["file"]).read_text()
+        if "edit" in p:
+            source = edited(source, p["edit"])
+        namespace, declared = lexical_namespace(source, p["pos"])
+        return any(relative_type_matches(got, expected, namespace, declared) for got in types)
     if method == "references":
         edits = [(item["uri"], item) for item in result]
     elif method == "rename":
