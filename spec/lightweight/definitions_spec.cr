@@ -1903,4 +1903,31 @@ describe "indexed call dispatch" do
     empty_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, empty_line, lines[empty_line].index!("empty?"), query).not_nil!
     empty_locs.first.uri.should end_with("/string.cr")
   end
+
+  it "distinguishes a method call from a same-named parameter on the same line" do
+    source = <<-CRYSTAL
+      class Server
+        def start(controller)
+        end
+      end
+
+      class Controller
+        def initialize(@server : Server, *, start : Bool = true)
+          @server.start(self) if start
+        end
+      end
+    CRYSTAL
+    uri = URI.parse("file:///tmp/dup_ident.cr")
+    path = Marmennill::Utils.uri_to_path(uri)
+    index = Marmennill::Lightweight::Index.from_source(source, path).not_nil!
+    query = Marmennill::Lightweight::Query.new(index)
+    lines = source.lines
+    call_line = lines.index!(&.includes?("@server.start(self) if start"))
+    method_col = lines[call_line].index!("start")
+    param_col = lines[call_line].rindex!("start")
+    method_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, call_line, method_col, query).not_nil!
+    method_locs.map(&.range.start.line).should eq([lines.index!(&.includes?("def start"))])
+    param_locs = Marmennill::Lightweight::Definitions.definitions(source, uri, call_line, param_col, query).not_nil!
+    param_locs.map(&.range.start.line).should eq([lines.index!(&.includes?("def initialize"))])
+  end
 end

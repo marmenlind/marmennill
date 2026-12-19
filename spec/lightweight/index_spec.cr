@@ -703,4 +703,22 @@ describe "Marmennill::Lightweight::Index merge" do
     merged_query.methods_for("Service").find(&.name.==("host")).not_nil!.return_type.should eq("String")
     merged_query.methods_for("Service", class_method: true).find(&.name.==("extra_cvar")).not_nil!.return_type.should eq("Float64")
   end
+
+  it "skips invalid UTF-8 string literals when collecting MemberSources type references" do
+    source = <<-'CRYSTAL'
+      class ValidHolder
+        BAD_SURROGATE = "\xed\xa0\x80SkippedType"
+        BAD_BYTE = "\xffOtherSkipped"
+        GOOD = "KeptType"
+      end
+    CRYSTAL
+    members = Marmennill::Lightweight::MemberSources.new
+    index = Marmennill::Lightweight::Index.from_source(source, "/tmp/utf8_member_sources.cr", members: members).not_nil!
+    index.types.has_key?("ValidHolder").should be_true
+    names = members.files["/tmp/utf8_member_sources.cr"].names
+    names.should contain("ValidHolder")
+    names.should contain("KeptType")
+    names.should_not contain("SkippedType")
+    names.should_not contain("OtherSkipped")
+  end
 end

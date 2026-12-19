@@ -53,7 +53,9 @@ module Marmennill::Lightweight
       end
 
       def visit(node : Crystal::MacroLiteral | Crystal::StringLiteral)
-        node.value.scan(/\b[A-Z]\w*/) { |match| names << match[0] }
+        value = node.value
+        return false unless value.valid_encoding?
+        value.scan(/\b[A-Z]\w*/) { |match| names << match[0] }
         false
       end
 
@@ -61,6 +63,5 @@ module Marmennill::Lightweight
         true
       end
     end
-
   end
 end
