@@ -1,6 +1,7 @@
 -- From the repository root, run nvim --headless -u NONE -l editors/neovim/test/headless.lua
 local api = vim.api
-local root = vim.fn.tempname()
+local tmp = vim.fn.tempname()
+local root = tmp .. "/project"
 local binary = vim.fn.fnamemodify("bin/marmennill", ":p")
 vim.opt.runtimepath:prepend(vim.fn.fnamemodify("editors/neovim", ":p"))
 if vim.env.NVIM_LSPCONFIG then vim.opt.runtimepath:prepend(vim.env.NVIM_LSPCONFIG) end
@@ -8,6 +9,23 @@ vim.cmd("filetype on")
 
 local function client()
   return vim.lsp.get_clients({ name = "marmennill", bufnr = 0 })[1]
+end
+
+local function clients()
+  return vim.lsp.get_clients({ name = "marmennill" })
+end
+
+local function shutdown()
+  vim.lsp.stop_client(clients())
+  return vim.wait(10000, function() return #clients() == 0 end)
+end
+
+local function open_file(file)
+  vim.fn.mkdir(vim.fs.dirname(file), "p")
+  vim.fn.writefile({ "puts 1" }, file)
+  vim.cmd.edit(vim.fn.fnameescape(file))
+  assert(vim.wait(15000, function() return client() ~= nil end), "no client for " .. file)
+  return api.nvim_get_current_buf()
 end
 
 local function run()
@@ -58,15 +76,51 @@ local function run()
     return vim.fn.execute("messages"):find(file, 1, true) ~= nil
   end), "doctor did not report the main file")
 
+  local main = api.nvim_get_current_buf()
+  vim.fn.mkdir(root .. "/lib/dep", "p")
+  vim.fn.writefile({ "name: dep", "version: 0.1.0" }, root .. "/lib/dep/shard.yml")
+  local buffers = {}
+  for _, path in ipairs({
+    root .. "/lib/dep/src/dep.cr",
+    tmp .. "/stdlib/http/client.cr",
+    tmp .. "/stdlib/json/parser.cr",
+  }) do
+    buffers[#buffers + 1] = open_file(path)
+    assert(client().id == id and client().config.root_dir == root, "wrong client for " .. path)
+    assert(#clients() == 1, "extra client for " .. path)
+  end
+
+  api.nvim_set_current_buf(main)
   vim.cmd.MarmennillRestart()
   assert(vim.wait(15000, function()
     return client() and client().id ~= id and server.status() ~= nil
   end), "restart failed")
+  local restarted = client()
+  assert(restarted.config.root_dir == root and #clients() == 1)
+  for _, buf in ipairs(buffers) do
+    assert(restarted.attached_buffers[buf], "restart lost " .. api.nvim_buf_get_name(buf))
+  end
+
+  local other = tmp .. "/other"
+  vim.fn.mkdir(other, "p")
+  vim.fn.writefile({ "name: other", "version: 0.1.0" }, other .. "/shard.yml")
+  open_file(other .. "/src/other.cr")
+  assert(client().id ~= restarted.id and client().config.root_dir == other)
+  assert(#clients() == 2)
+
+  local other_id = client().id
+  open_file(tmp .. "/stdlib/io/file.cr")
+  assert(client().id == other_id and #clients() == 2, "did not reuse the alternate buffer's client")
+
+  assert(shutdown(), "shutdown timed out")
+  local standalone = tmp .. "/scratch/standalone.cr"
+  open_file(standalone)
+  assert(client().config.root_dir == vim.fs.dirname(standalone) and #clients() == 1)
 end
 
 local ok, err = xpcall(run, debug.traceback)
-vim.lsp.stop_client(vim.lsp.get_clients({ name = "marmennill" }))
-assert(vim.wait(10000, function() return not client() end), "shutdown timed out")
-vim.fn.delete(root, "rf")
+local stopped = shutdown()
+vim.fn.delete(tmp, "rf")
+assert(stopped, "shutdown timed out")
 assert(ok, err)
 vim.cmd("qa!")

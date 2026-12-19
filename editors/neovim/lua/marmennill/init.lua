@@ -4,8 +4,39 @@ local name = "marmennill"
 local markers = { ".marmennill.yml", "shard.yml", ".git" }
 local projects = {}
 
+-- Include exactly one trailing slash so directory prefixes end at a path boundary.
+local function dir_prefix(path)
+  return vim.fs.normalize(path):gsub("/+$", "") .. "/"
+end
+
 local function root_for(file)
-  return vim.fs.root(file, markers) or vim.fs.dirname(file)
+  local path = file and file ~= "" and vim.fs.normalize(file) or nil
+  local clients = vim.lsp.get_clients({ name = name })
+  table.sort(clients, function(a, b) return a.id < b.id end)
+  local alternate = vim.fn.bufnr("#")
+  if alternate <= 0 or not api.nvim_buf_is_valid(alternate) then alternate = nil end
+  local cwd = dir_prefix(vim.fn.getcwd())
+  local lib_root, lib_length = nil, 0
+  local alternate_root, cwd_root, first_root
+
+  for _, client in ipairs(clients) do
+    local root = client.config and client.config.root_dir
+    if type(root) == "string" and root ~= "" and not (client.is_stopped and client.is_stopped(client)) then
+      local prefix = dir_prefix(root)
+      -- A shard under lib/ can have its own markers. Prefer the closest owning workspace.
+      if path and #prefix > lib_length and vim.startswith(path, prefix .. "lib/") then
+        lib_root, lib_length = root, #prefix
+      end
+      if alternate and client.attached_buffers[alternate] then
+        alternate_root = alternate_root or root
+      end
+      if vim.startswith(cwd, prefix) then cwd_root = cwd_root or root end
+      first_root = first_root or root
+    end
+  end
+
+  return lib_root or (path and vim.fs.root(file, markers))
+    or alternate_root or cwd_root or first_root or (path and vim.fs.dirname(file))
 end
 
 local function buffer_root(buf)
@@ -71,14 +102,14 @@ function M.setup(opts)
     on_attach = publish,
     on_exit = function(_, _, id)
       projects[id] = nil
-      local buffers = restart[id]
-      if not buffers then return end
+      local pending = restart[id]
+      if not pending then return end
       restart[id] = nil
       -- Neovim 0.10 removes the old client after running its exit callbacks.
       local function reattach()
         if vim.lsp.get_client_by_id(id) then return vim.schedule(reattach) end
-        for _, buf in ipairs(buffers) do
-          if api.nvim_buf_is_loaded(buf) then start(buf) end
+        for _, buf in ipairs(pending.buffers) do
+          if api.nvim_buf_is_loaded(buf) then start(buf, pending.root) end
         end
       end
       vim.schedule(reattach)
@@ -90,12 +121,15 @@ function M.setup(opts)
     client_config.cmd_cwd = root
   end
 
-  start = function(buf)
-    local root = buffer_root(buf)
+  local function make_config(root)
     local client_config = vim.deepcopy(config)
     client_config.root_dir = root
     configure(client_config, root)
-    vim.lsp.start(client_config, { bufnr = buf })
+    return client_config
+  end
+
+  start = function(buf, root)
+    vim.lsp.start(make_config(root or buffer_root(buf)), { bufnr = buf })
   end
 
   api.nvim_create_autocmd("LspDetach", {
@@ -126,7 +160,7 @@ function M.setup(opts)
     local clients = vim.lsp.get_clients({ name = name, bufnr = 0 })
     if #clients == 0 then return start(api.nvim_get_current_buf()) end
     for _, client in ipairs(clients) do
-      restart[client.id] = vim.tbl_keys(client.attached_buffers)
+      restart[client.id] = { root = client.config.root_dir, buffers = vim.tbl_keys(client.attached_buffers) }
       if native then client:stop() else client.stop() end
     end
   end, {})
@@ -145,16 +179,17 @@ function M.setup(opts)
     config.root_dir = root_for
     config.on_new_config = configure
     configs.marmennill = { default_config = config }
-    require("lspconfig").marmennill.setup({})
-    start = function(buf) configs.marmennill.manager:try_add(buf) end
-  else
+    -- lspconfig 1.8 reuses clients across roots. Let vim.lsp.start match by root.
+    require("lspconfig").marmennill.setup({ autostart = false })
+    make_config = configs.marmennill.make_config
+  end
+
+  if not native then
     api.nvim_create_autocmd("FileType", {
       group = group, pattern = "crystal", callback = function(event) start(event.buf) end,
     })
-  end
 
-  -- A plugin manager may load this module during the first FileType event.
-  if not native then
+    -- A plugin manager may load this module during the first FileType event.
     for _, buf in ipairs(api.nvim_list_bufs()) do
       if api.nvim_buf_is_loaded(buf) and vim.bo[buf].filetype == "crystal" then start(buf) end
     end
