@@ -134,7 +134,7 @@ module Marmennill::Lightweight
 
     def hover(match : Match) : LSP::Hover?
       names = match.type_names
-      ambiguous = match.ambiguous?
+      aggregate_call = names.size > 1 && match.variants.size > 1
       entries = [] of {String?, String}
       docs = [] of String
       match.variants.each do |variant|
@@ -151,13 +151,15 @@ module Marmennill::Lightweight
           entries << {nil, expansion}
         elsif !names.empty?
           result = names.join(" | ")
-          if variant.role.call? && !ambiguous && (owner = string(variant.owner)) && name
-            args = string(variant.parameters) || "()"
-            free_vars = signature.try(&.match(/ forall ([\w, ]+)\z/)).try(&.[1])
-            formatted = Lightweight.format_hover_method(
-              name, args, class_method: variant.class_method, return_type: result, free_vars: free_vars
-            )
-            entries << {owner == "::" ? nil : owner, formatted}
+          if variant.role.call? && (owner = string(variant.owner)) && name
+            if aggregate_call
+              entries << {nil, "#{name} : #{result}"}
+              # record_call can store the whole call's union on every target.
+              # Only a single variant type identifies an individual result.
+              types = variant_types(variant)
+              result = types.size == 1 ? types.first : nil
+            end
+            entries << {owner == "::" ? nil : owner, call_signature(variant, name, signature, result)}
           elsif variant.role.parameter? && name
             # Present declarations as writable Crystal type restrictions.
             # Keep virtual dispatch information on the same hover as well
@@ -184,6 +186,15 @@ module Marmennill::Lightweight
       text = "```crystal\n#{Lightweight.format_hover_entries(entries).join('\n')}\n```"
       text += "\n----------\n#{docs.uniq.join("\n\n")}" unless docs.empty?
       LSP::Hover.new(contents: LSP::MarkupContent.new(kind: LSP::MarkupKind::MarkDown, value: text))
+    end
+
+    private def call_signature(variant, name, signature, result)
+      return signature if !result && signature
+      args = string(variant.parameters) || "()"
+      free_vars = signature.try(&.match(/ forall ([\w, ]+)\z/)).try(&.[1])
+      Lightweight.format_hover_method(
+        name, args, class_method: variant.class_method, return_type: result, free_vars: free_vars
+      )
     end
 
     private def receivers(type_id)

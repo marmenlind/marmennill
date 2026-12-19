@@ -412,6 +412,45 @@ private def site_decode(bytes, deferred)
 end
 
 describe SiteTable do
+  it "shows the compiled targets of union calls with distinct definitions" do
+    source = <<-CRYSTAL
+      class Dog
+        def speak : String; "woof"; end
+        def sound : String; "woof"; end
+        def noise; "woof"; end
+      end
+      class Cat
+        def speak : String; "meow"; end
+        def sound : Int32; 1; end
+        def noise; 1; end
+      end
+      pet = ARGV.empty? ? Dog.new : Cat.new
+      pet.speak
+      pet.sound
+      pet.noise
+      CRYSTAL
+    with_compiled_site(source) do |server, workspace, uri, snapshot, _|
+      table = snapshot.compiled_sites
+      declarations = ->(name : String, types : Array(String)) do
+        pos = compiled_site_position(source, source.lines.index!("pet.#{name}"), name)
+        match = table.lookup(Marmennill::Utils.uri_to_path(uri), pos.line, pos.character).not_nil!
+        match.ambiguous?.should be_true
+        match.definitions.not_nil!.map(&.range.start.line).uniq.size.should eq(2)
+        match.type_names.sort.should eq(types)
+        value = table.hover(match).not_nil!.contents.as(LSP::MarkupContent).value
+        workspace.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.should eq(value)
+        lines = value.split("```")[1].lines.skip(1)
+        lines.shift.should eq("#{name} : #{match.type_names.join(" | ")}") if types.size > 1
+        # Compiler target order can vary. Keep each owner paired with its declaration.
+        lines.each_slice(2).to_a.sort
+      end
+
+      declarations.call("speak", ["String"]).should eq([["# Cat", "def speak() : String"], ["# Dog", "def speak() : String"]])
+      declarations.call("sound", %w(Int32 String)).should eq([["# Cat", "def sound : Int32"], ["# Dog", "def sound : String"]])
+      declarations.call("noise", %w(Int32 String)).should eq([["# Cat", "def noise"], ["# Dog", "def noise"]])
+    end
+  end
+
   it "interns ordered definition lists and isolates mutable lookup results" do
     a = SiteTable::Span.new(1_u32, 0_u32, 0_u32, 0_u32, 1_u32)
     b = a.copy_with(start_line: 2_u32, end_line: 2_u32)
@@ -481,10 +520,12 @@ describe SiteTable do
     union_span = SiteTable::Span.new(1_u32, 0_u32, 0_u32, 0_u32, 5_u32)
     class_span = SiteTable::Span.new(1_u32, 1_u32, 0_u32, 1_u32, 5_u32)
     top_span = SiteTable::Span.new(1_u32, 2_u32, 0_u32, 2_u32, 6_u32)
+    dog_def = union_span.copy_with(start_line: 3_u32, end_line: 3_u32)
+    cat_def = union_span.copy_with(start_line: 4_u32, end_line: 4_u32)
+    dog = SiteTable::Variant.new(:call, 5_u32, 1_u32, 2_u32, false, 0_u32, 8_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, [dog_def])
+    cat = dog.copy_with(owner: 3_u32, type_id: 3_u32, definitions: [cat_def])
     variants = [
-      SiteTable::Variant.new(:call, 5_u32, 1_u32, 2_u32, false, 0_u32, 8_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
-      SiteTable::Variant.new(:call, 5_u32, 1_u32, 2_u32, false, 0_u32, 8_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
-      SiteTable::Variant.new(:call, 5_u32, 1_u32, 3_u32, false, 0_u32, 8_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
+      dog, dog, cat,
       SiteTable::Variant.new(:call, 6_u32, 2_u32, 2_u32, true, 0_u32, 9_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
       SiteTable::Variant.new(:call, 7_u32, 3_u32, 4_u32, false, 0_u32, 8_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
     ]
@@ -502,7 +543,7 @@ describe SiteTable do
       table.hover(match).not_nil!.contents.as(LSP::MarkupContent).value.split("```")[1].lines.skip(1)
     end
 
-    hover_lines.call(0).should eq(["# Dog", "def speak() : String", "# Cat", "def speak() : String"])
+    hover_lines.call(0).should eq(["speak : String | Int32", "# Dog", "def speak() : String", "# Cat", "def speak() : Int32"])
     hover_lines.call(1).should eq(["# Dog", "def self.build(name : String) : Dog"])
     hover_lines.call(2).should eq(["def helper() : Int32"])
   end
