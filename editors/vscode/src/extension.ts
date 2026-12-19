@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { basename, dirname } from "node:path";
 import * as vscode from "vscode";
 import {
   CloseAction, ErrorAction, InitializeParams, LanguageClient, RevealOutputChannelOn, State,
@@ -9,6 +8,7 @@ import { initializationOptions } from "./settings";
 import { install } from "./installer";
 import { createStatusItem, ProjectStatus, ProjectStatuses } from "./status";
 import { InlayHintsCache } from "./inlayHintsCache";
+import { documentSelector, routeDocument } from "./workspaceRouting";
 
 class MarmennillClient extends LanguageClient {
   protected override fillInitializeParams(params: InitializeParams) {
@@ -19,11 +19,8 @@ class MarmennillClient extends LanguageClient {
   }
 }
 
-function folderFor(doc?: vscode.TextDocument): vscode.WorkspaceFolder | undefined {
-  if (!doc || doc.uri.scheme !== "file") return vscode.workspace.workspaceFolders?.[0];
-  const directory = dirname(doc.fileName);
-  return vscode.workspace.getWorkspaceFolder(doc.uri)
-    ?? { uri: vscode.Uri.file(directory), name: basename(directory), index: 0 };
+function route(doc?: vscode.TextDocument) {
+  return routeDocument(doc, vscode.workspace, vscode.Uri.file);
 }
 
 type Session = { statuses: ProjectStatuses; client?: LanguageClient; disposables: vscode.Disposable[] };
@@ -32,7 +29,7 @@ let shutdown: (() => Promise<void>) | undefined;
 export function activate(context: vscode.ExtensionContext) {
   const output = vscode.window.createOutputChannel("Marmennill", { log: true });
   const sessions = new Map<string, Session>();
-  const active = () => folderFor(vscode.window.activeTextEditor?.document);
+  const active = () => route(vscode.window.activeTextEditor?.document).folder;
   const status = createStatusItem(vscode, () => sessions.get(active()?.uri.fsPath ?? "")?.statuses);
   const version = context.extension.packageJSON.version as string;
 
@@ -79,9 +76,7 @@ export function activate(context: vscode.ExtensionContext) {
         ...server, options: { cwd: root },
       }, {
         workspaceFolder: folder,
-        documentSelector: [{
-          scheme: "file", language: "crystal", pattern: { baseUri: folder.uri.toString(), pattern: "**/*.cr" },
-        }],
+        documentSelector: documentSelector(folder, vscode.workspace.workspaceFolders),
         outputChannel: output,
         revealOutputChannelOn: RevealOutputChannelOn.Never,
         initializationOptions: initializationOptions(config),
@@ -148,9 +143,9 @@ export function activate(context: vscode.ExtensionContext) {
   shutdown = () => enqueue(stopAll);
 
   function open(doc: vscode.TextDocument) {
-    if (doc.languageId !== "crystal" || doc.uri.scheme !== "file") return;
-    const folder = folderFor(doc)!;
-    return enqueue(() => start(folder));
+    if (doc.languageId !== "crystal") return;
+    const { folder, useClient } = route(doc);
+    if (folder && useClient) return enqueue(() => start(folder));
   }
 
   function restart() {
