@@ -506,4 +506,75 @@ describe SiteTable do
     hover_lines.call(1).should eq(["# Dog", "def self.build(name : String) : Dog"])
     hover_lines.call(2).should eq(["def helper() : Int32"])
   end
+
+  it "formats compiled def and macro declaration hovers as valid Crystal syntax with owner headers" do
+    parsed = Crystal::Parser.parse(<<-CR).as(Crystal::Expressions)
+      def open(x : Int32) : String
+        x.to_s
+      end
+      private def secret(a : Bool = false) : Nil
+      end
+      protected def guarded : Int32
+        1
+      end
+      abstract def run(n : Int32) : Bool
+      def self.build(name : String) : Int32
+        name.size
+      end
+      macro tag(name)
+      end
+    CR
+    formatted = parsed.expressions.map do |node|
+      if node.is_a?(Crystal::VisibilityModifier)
+        inner = node.exp
+        inner.visibility = node.modifier
+        node = inner
+      end
+      case node
+      when Crystal::Def, Crystal::Macro
+        Marmennill::Utils.format_def(node)
+      else
+        raise "unexpected #{node.class}"
+      end
+    end
+    formatted.should eq([
+      "def open(x : Int32) : String",
+      "private def secret(a : Bool = false) : Nil",
+      "protected def guarded : Int32",
+      "abstract def run(n : Int32) : Bool",
+      "def self.build(name : String) : Int32",
+      "macro tag(name)",
+    ])
+
+    strings = {
+      1_u32 => "/file.cr",
+      2_u32 => "Marmennill::CompletionContext",
+      3_u32 => "::",
+      4_u32 => formatted[0],
+      5_u32 => formatted[5],
+    }
+    def_span = SiteTable::Span.new(1_u32, 0_u32, 0_u32, 0_u32, 4_u32)
+    macro_span = SiteTable::Span.new(1_u32, 1_u32, 0_u32, 1_u32, 3_u32)
+    top_span = SiteTable::Span.new(1_u32, 2_u32, 0_u32, 2_u32, 4_u32)
+    variants = [
+      SiteTable::Variant.new(:def, 0_u32, 0_u32, 2_u32, false, 4_u32, 0_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
+      SiteTable::Variant.new(:macro, 0_u32, 0_u32, 2_u32, false, 5_u32, 0_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
+      SiteTable::Variant.new(:def, 0_u32, 0_u32, 3_u32, false, 4_u32, 0_u32, 0_u32, 0_u32, true, nil, 0_u32, 0_u32, nil),
+    ]
+    sites = {
+      1_u32 => [
+        SiteTable::Site.new(def_span, 0_u32, 1_u32),
+        SiteTable::Site.new(macro_span, 1_u32, 1_u32),
+        SiteTable::Site.new(top_span, 2_u32, 1_u32),
+      ],
+    }
+    table = SiteTable.new(strings: strings, files: {"/file.cr" => 1_u32}, sites: sites, variants: variants)
+    hover_lines = ->(row : Int32) do
+      match = table.lookup("/file.cr", row, 0).not_nil!
+      table.hover(match).not_nil!.contents.as(LSP::MarkupContent).value.split("```")[1].lines.skip(1)
+    end
+    hover_lines.call(0).should eq(["# Marmennill::CompletionContext", "def open(x : Int32) : String"])
+    hover_lines.call(1).should eq(["# Marmennill::CompletionContext", "macro tag(name)"])
+    hover_lines.call(2).should eq(["def open(x : Int32) : String"])
+  end
 end

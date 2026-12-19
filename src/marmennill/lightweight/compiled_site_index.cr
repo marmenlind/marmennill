@@ -143,7 +143,10 @@ module Marmennill::Lightweight
         # Written aliases have separate type and value position rules in Hover.
         return if variant.role.path? && !variant.type_id.zero? && @types[variant.type_id - 1].written_alias
         if variant.role.def? || variant.role.macro?
-          entries << {nil, signature} if signature
+          if signature
+            owner = string(variant.owner)
+            entries << {owner && owner != "::" ? owner : nil, signature}
+          end
         elsif expansion = string(variant.expanded)
           entries << {nil, expansion}
         elsif !names.empty?
@@ -168,7 +171,8 @@ module Marmennill::Lightweight
             entries << {nil, "#{name} : #{result}"}
           end
         elsif variant.role.call? && signature
-          entries << {nil, signature}
+          owner = string(variant.owner)
+          entries << {owner && owner != "::" ? owner : nil, signature}
         end
         doc = string(variant.doc)
         if !doc && !variant.type_id.zero? && variant.role.path?
