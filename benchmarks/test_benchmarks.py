@@ -10,8 +10,8 @@ from unittest.mock import Mock, patch
 
 from probe import HERE, coordinate, edited, fixture, load, matches, params, position, read_suite
 from projects import PINS, PROJECTS, discover_main
-from run_benchmarks import (FEATURES, SERVERS, cursor, markdown, measure, percentile, response,
-                            schedule, score, summarize, time_command)
+from run_benchmarks import (FEATURES, MICROLITE_CONFIGS, SERVERS, cursor, markdown, measure, percentile,
+                            response, schedule, score, summarize, time_command)
 from sample_probes import sample, write_suite
 
 
@@ -119,9 +119,25 @@ class ProbeTest(unittest.TestCase):
         probe = {"method": "hover", "symbol": "conn", "expect": "DB::Connection"}
         for label, ok in [("conn : DB::Connection+", True), ("DB::Connection", True),
                           ("DB::Session#conn() : DB::Connection", True), ("other : DB::Connection", False),
-                          ("conn : DB::Connection | Nil", False), ("conn : DB::ConnectionBuilder", False)]:
+                          ("conn : DB::Connection | Nil", False), ("conn : DB::ConnectionBuilder", False),
+                          ("conn : ~DB::Connection", False)]:
             reply = {"contents": {"kind": "markdown", "value": f"```crystal\n{label}\n```"}}
             self.assertEqual(matches(self.root, probe, reply), ok, label)
+        for mod in ("private", "protected", "abstract"):
+            p_mod = {"method": "hover", "symbol": "move_next", "expect": "Bool"}
+            self.assertTrue(matches(self.root, p_mod, {"contents": {"value": f"{mod} def move_next : Bool"}}), mod)
+        self.assertTrue(matches(self.root, {"method": "hover", "symbol": "x", "expect": "Hash(Tuple(String, String), Array(String))"},
+                                {"contents": {"value": "x : Hash({String, String}, Array(String))"}}))
+        self.assertTrue(matches(self.root, {"method": "hover", "symbol": "x", "expect": "Array(Tuple(A::B, C | Nil))"},
+                                {"contents": {"value": "x : Array({A::B, C?})"}}))
+        self.assertFalse(matches(self.root, {"method": "hover", "symbol": "x", "expect": "Tuple(a: Int32)"},
+                                 {"contents": {"value": "x : {a: Int32}"}}))
+        for raw, exp, ok in [("Mutex", "Sync::Mutex", True), ("::Mutex", "Sync::Mutex", True),
+                             ("Array(Mutex?)", "Array(Sync::Mutex | Nil)", True), ("Foo::Mutex", "Sync::Mutex", False),
+                             ("HTTP::Params", "URI::Params", True), ("Foo::HTTP::Params", "URI::Params", False),
+                             ("~String", "String", False)]:
+            self.assertEqual(matches(self.root, {"method": "hover", "symbol": "x", "expect": exp},
+                                     {"contents": {"value": f"x : {raw}"}}), ok, raw)
         probe = {"method": "completion", "symbol": "run"}
         self.assertTrue(matches(self.root, probe, {"items": [{"label": "run(x)"}]}))
         self.assertFalse(matches(self.root, probe, [{"label": "runner"}]))
@@ -241,6 +257,21 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(client.token, "workspace/compile/2")
         self.assertEqual(client.end_message, "Completed successfully.")
 
+        idx_msgs = [
+            {"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "microlite/indexing", "value": {"kind": "begin", "title": "Indexing"}}},
+            {"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "microlite/indexing", "value": {"kind": "end", "message": "2200 files"}}},
+        ]
+        idx_raw = b"".join(f"Content-Length: {len(b)}\r\n\r\n".encode() + b for b in (json.dumps(m).encode() for m in idx_msgs))
+        idx_client = Client.__new__(Client)
+        idx_client.inbox = __import__("queue").Queue()
+        idx_client.begin = idx_client.end = idx_client.restore = None
+        idx_client.state = idx_client.token = idx_client.end_message = None
+        idx_client.proc = Mock(stdout=io.BytesIO(idx_raw))
+        idx_client.read()
+        self.assertIsNotNone(idx_client.begin)
+        self.assertIsNotNone(idx_client.end)
+        self.assertEqual(idx_client.token, "microlite/indexing")
+
     def test_partial_session_denominator(self):
         probes = [{"method": "hover"}] * 35
         samples = schedule(probes)
@@ -269,7 +300,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(r["suite_version"], "v1")
         self.assertEqual(r["seed"], 20261217)
         self.assertEqual(tuple(r["projects"]), ("lavinmq", "marmennill", "kemal", "crystal-db"))
-        self.assertEqual(tuple(r["sha256"]), ("marmennill", "crystalline", "crystalino", "lattice", "cr-analyzer"))
+        self.assertEqual(tuple(r["sha256"]), ("marmennill", "microlite", "crystalline"))
         self.assertEqual(tuple(r["sha256"]), SERVERS)
         self.assertEqual(set(r["fixture_sha256"]), {"db_example.cr", "kemal_example.cr", "kemal.lock"})
         for file, sha in r["fixture_sha256"].items():
@@ -316,7 +347,11 @@ class ReportTest(unittest.TestCase):
     def test_every_session(self):
         for project, sessions in self.report["projects"].items():
             probes = read_suite(fixture(project))["probes"]
-            self.assertEqual([r["label"] for r in sessions], [*self.MARMENNILL_LABELS, *SERVERS[1:]])
+            expected_labels = [*self.MARMENNILL_LABELS, "microlite"]
+            if project in MICROLITE_CONFIGS:
+                expected_labels.append(MICROLITE_CONFIGS[project][0])
+            expected_labels.append("crystalline")
+            self.assertEqual([r["label"] for r in sessions], expected_labels)
             steady = [i for i, p in enumerate(probes, 1) if "edit" not in p]
             dirty = [i for i, p in enumerate(probes, 1) if "edit" in p]
             cold = [i for m in ("definition", "hover") for i in [j for j in steady if probes[j-1]["method"] == m][:10]]
@@ -359,7 +394,7 @@ class ReportTest(unittest.TestCase):
         self.assertGreater(fresh["analysis_s"], 0)
         self.assertGreater(reopened["reopen_ms"], 0)
         cli = self.report["cli"]["marmennill"]
-        self.assertIn(cli["cache"], ("ExactHit", "WarmStale"))
+        self.assertIn(cli["cache"], ("exact", "warm_stale"))
         self.assertIn("compiled_snapshot", cli["hover_source"])
 
     def test_all_published_cells_in_order(self):
@@ -368,14 +403,17 @@ class ReportTest(unittest.TestCase):
         self.assertIn(generated.strip(), published)
         rows = [line.strip("|").split(" | ") for line in published.splitlines() if line.startswith("|")]
         rows = [[cell.strip().removeprefix("**").removesuffix("**") for cell in row] for row in rows]
-        self.assertEqual(len(rows), 4 * 2 * (7 + 2) + 6)
+        total_rows = sum(2 * (len(s) + 2) for s in self.report["projects"].values()) + 6
+        self.assertEqual(len(rows), total_rows)
 
         def percent(n, total):
             return f"{100 * n / total:.1f}".removesuffix(".0") + "%"
 
-        for i, sessions in enumerate(self.report["projects"].values()):
-            self.assertEqual(rows[18*i + 1], [":---", *(["---:"] * len(FEATURES))])
-            self.assertEqual(rows[18*i + 10], [":---", *(["---:"] * 14), ":---"])
+        base = 0
+        for sessions in self.report["projects"].values():
+            n = len(sessions)
+            self.assertEqual(rows[base + 1], [":---", *(["---:"] * len(FEATURES))])
+            self.assertEqual(rows[base + n + 3], [":---", *(["---:"] * 14), ":---"])
             for j, r in enumerate(sessions):
                 accuracy = r["accuracy"]
                 cells = [r["label"]]
@@ -384,7 +422,7 @@ class ReportTest(unittest.TestCase):
                         cells.append(percent(accuracy[feature]["hits"], accuracy[feature]["total"]))
                     else:
                         cells.append("—")
-                self.assertEqual(rows[18*i + 2 + j], cells)
+                self.assertEqual(rows[base + 2 + j], cells)
 
                 ana = f'{r["analysis_s"]:,.3f}' if r.get("analysis_s") is not None else "—"
                 reopen = f'{r["reopen_ms"]:,.2f}' if r.get("reopen_ms") is not None else "—"
@@ -399,7 +437,8 @@ class ReportTest(unittest.TestCase):
                 cells.extend([parent_s, f'{r["peak_tree_mb"]:,.1f}', str(r["errors"]), str(r["timeouts"])])
                 status = r.get("failure", "complete")
                 cells.append(status + (", shutdown timeout" if r.get("shutdown_timeout") else ""))
-                self.assertEqual(rows[18*i + 11 + j], cells)
+                self.assertEqual(rows[base + n + 4 + j], cells)
+            base += 2 * (n + 2)
 
         self.assertEqual(tuple(self.report["cli"]), PROJECTS)
         self.assertEqual(rows[-5], [":---", ":---", ":---", "---:", "---:", "---:"])

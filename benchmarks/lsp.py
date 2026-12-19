@@ -135,7 +135,7 @@ class Client:
                     self.send(id=message["id"], result=result)
                 elif method == "$/progress":
                     kind = params["value"].get("kind")
-                    if kind == "begin" and str(params["token"]).startswith("workspace/compile") and not self.end:
+                    if kind == "begin" and str(params["token"]).startswith(("workspace/compile", "microlite/indexing")) and not self.end:
                         if self.begin is None:
                             self.begin = now
                         self.token = params["token"]

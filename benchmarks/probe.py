@@ -120,12 +120,19 @@ def label(item):
 
 
 def type_key(text):
-    # Ignore virtual dispatch markers and normalize a top-level nilable.
+    # Ignore virtual dispatch markers, normalize tuple shorthand, nilables,
+    # and Crystal 1.22 stdlib type aliases. Keep partial unknowns (~T) strict.
     text = re.sub(r"(?<=[\w)])\+", "", text)
+    while True:
+        updated = re.sub(r"\{(?=[^{}]*\S)([^{}:]*(?:::[^{}:]*)*)\}", r"Tuple(\1)", text)
+        if updated == text:
+            break
+        text = updated
+    text = re.sub(r"(?<=[\w)])\?", " | Nil", text)
     if text.startswith("(") and text.endswith(")") and " | " in text:
         text = text[1:-1]
-    if text.endswith("?"):
-        text = text[:-1] + " | Nil"
+    text = re.sub(r"(?<![\w:])(?:::)?Mutex\b", "Sync::Mutex", text)
+    text = re.sub(r"(?<![\w:])(?:::)?HTTP::Params\b", "URI::Params", text)
     return text
 
 
@@ -156,7 +163,7 @@ def matches(root, p, result):
             for line in value.splitlines():
                 line = line.strip(" \t`*")
                 signature = re.fullmatch(
-                    r"(?:\(variable\) |def )?(?:[\w:(), +]+[#.])?" + re.escape(p["symbol"]) +
+                    r"(?:(?:private|protected|abstract)\s+)?(?:\(variable\) |def )?(?:[\w:(), +]+[#.])?" + re.escape(p["symbol"]) +
                     r"(?:\(.*\))?\s*:\s*(.+)", line)
                 if type_key(signature[1] if signature else line) == type_key(expected):
                     return True

@@ -204,7 +204,7 @@ def lavinmq_lifecycle_rows(crystal_report, col_labels):
         else:
             texts.append("—")
             subs.append(fail)
-    rows.append((None, None, "Compiler build time", "launch to compile end", vals, False, texts, subs, False))
+    rows.append((None, None, "Initial index / build", "launch to ready end", vals, False, texts, subs, False))
 
     vals, texts, subs = [], [], []
     for r in lav_ord:
@@ -221,7 +221,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
     """Render DeepMind/Anthropic-style Crystal scorecard + scale bars (LavinMQ-only or all 4 repos)."""
     width = 920
     panel_y = 66
-    panel_h = 160 if only_lavinmq else 228
+    panel_h = 138 if only_lavinmq else 202
     table_top = panel_y + panel_h + 22
     row_h = 34
     if only_lavinmq:
@@ -254,17 +254,18 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
         # 8 rows per project = 32 + 3 LavinMQ lifecycle rows placed directly under LavinMQ = 35
         num_rows = 35
 
-    height = table_top + 52 + num_rows * row_h + 46
+    footer_h = 46 if only_lavinmq else 60
+    height = table_top + 52 + num_rows * row_h + footer_h
     svg = SvgBuilder(width, height, theme_name)
     t = svg.t
 
     # Title & Legend
     if only_lavinmq:
         svg.text(24, 32, "Crystal LSP Comparison — LavinMQ (33.4k LOC)", size=16.5, weight="700")
-        svg.text(24, 51, "190 v1 probes randomly sampled from Crystal's typed AST (seed 20261217); 3 Marmennill modes vs. 4 peer servers", size=11.1, fill=t["muted"])
+        svg.text(24, 51, "190 v1 probes randomly sampled from Crystal's typed AST (seed 20261217); 3 Marmennill modes vs. Microlite & Crystalline", size=11.1, fill=t["muted"])
     else:
         svg.text(24, 32, "Crystal LSP Comparison — All 4 Projects (760 Probes)", size=16.5, weight="700")
-        svg.text(24, 51, "760 v1 probes randomly sampled from Crystal's typed AST (190 × 4, seed 20261217); 3 Marmennill modes vs. 4 peers", size=11.1, fill=t["muted"])
+        svg.text(24, 51, "760 v1 probes randomly sampled from Crystal's typed AST (190 × 4, seed 20261217); 3 Marmennill modes vs. Microlite & Crystalline", size=11.1, fill=t["muted"])
     draw_legend_pill(svg, 676, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
     draw_legend_pill(svg, 798, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
 
@@ -279,19 +280,17 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
     server_order = [
         ("marmennill (cold compile)", "marmennill (compiled)"),
         ("marmennill (lightweight)", "marmennill (AST)"),
+        ("microlite", "microlite"),
         ("crystalline", "crystalline"),
-        ("lattice", "lattice"),
-        ("crystalino", "crystalino"),
-        ("cr-analyzer", "cr-analyzer"),
     ]
     bar_projects = ("lavinmq",) if only_lavinmq else ("lavinmq", "marmennill")
     for idx_p, proj in enumerate(bar_projects):
-        gy = (panel_y + 48) if only_lavinmq else (panel_y + 52 + idx_p * 86)
+        gy = (panel_y + 48) if only_lavinmq else (panel_y + 50 + idx_p * 74)
         if not only_lavinmq:
             svg.text(38, gy + 8, proj, size=11, weight="700")
         by_label = {r["label"]: r for r in crystal_report["projects"][proj]}
-        pitch = 16.0 if only_lavinmq else 11.0
-        bh = 10.5 if only_lavinmq else 8.0
+        pitch = 20.0 if only_lavinmq else 14.5
+        bh = 13.0 if only_lavinmq else 10.0
         y0 = gy + (4 if only_lavinmq else 13)
         for s_idx, (key, disp) in enumerate(server_order):
             ry = y0 + s_idx * pitch
@@ -327,20 +326,17 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
     mem_servers = [
         ("marmennill (cold compile)", "marmennill (compiled)"),
         ("marmennill (lightweight)", "marmennill (AST)"),
+        ("microlite", "microlite"),
         ("crystalline", "crystalline"),
-        ("crystalino", "crystalino"),
-        ("lattice", "lattice"),
     ]
-    if only_lavinmq:
-        mem_servers.append(("cr-analyzer", "cr-analyzer"))
     for idx_p, proj in enumerate(bar_projects):
-        gy = (panel_y + 48) if only_lavinmq else (panel_y + 52 + idx_p * 86)
+        gy = (panel_y + 48) if only_lavinmq else (panel_y + 50 + idx_p * 74)
         if not only_lavinmq:
             svg.text(482, gy + 8, proj, size=11, weight="700")
         by_label = {r["label"]: r for r in crystal_report["projects"][proj]}
-        pitch = 16.0 if only_lavinmq else 12.8
-        bh = 10.5 if only_lavinmq else 8.5
-        y0 = gy + (4 if only_lavinmq else 14)
+        pitch = 20.0 if only_lavinmq else 14.5
+        bh = 13.0 if only_lavinmq else 10.0
+        y0 = gy + (4 if only_lavinmq else 13)
         for s_idx, (key, disp) in enumerate(mem_servers):
             ry = y0 + s_idx * pitch
             r = by_label[key]
@@ -371,21 +367,20 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
                      fill=t["warn"] if fail else (t["text"] if is_m else t["muted"]),
                      weight="700" if key == "marmennill (cold compile)" else ("600" if is_lw else "400"), mono=True)
 
-    # Scorecard table: 3 Marmennill modes + 4 peers
+    # Scorecard table: 3 Marmennill modes + 2 peers
     col_labels = [
         ("marmennill (lightweight)", "marmennill", "lightweight", "AST, no compile"),
         ("marmennill (cold compile)", "marmennill", "cold compile", "1st full build"),
         ("marmennill (disk cache)", "marmennill", "disk cache", "cached reopen"),
+        ("microlite", "microlite", "0.42.3", "static Rust index"),
         ("crystalline", "crystalline", "0.20.0", "cold build"),
-        ("crystalino", "crystalino", "0.20.0", "cold build"),
-        ("lattice", "lattice", "0.9.3", "cold index"),
-        ("cr-analyzer", "cr-analyzer", "0.1.0", "cold index"),
     ]
+    n_cols = len(col_labels)
     left_x = 24
     cat_w = 96
     metric_w = 138
     data_x = left_x + cat_w + metric_w  # 258
-    col_w = 91.0  # 7 * 91 = 637 -> right edge = 895
+    col_w = 637.0 / n_cols  # 5 * 127.4 = 637 -> right edge = 895
 
     header_y = table_top
     header_h = 48
@@ -401,12 +396,14 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
                  fill=t["accent_text"] if c_idx < 3 else t["muted"], anchor="middle")
         svg.text(cx, header_y + 41, sub_lbl, size=8.6, fill=t["subtle"], anchor="middle")
 
-    svg.line(left_x, header_y + header_h, data_x + col_w * 7, header_y + header_h, stroke=t["group_rule"], stroke_width=1.2)
+    svg.line(left_x, header_y + header_h, data_x + col_w * n_cols, header_y + header_h, stroke=t["group_rule"], stroke_width=1.2)
 
     rows_spec = []
     for proj, proj_sub in projects_meta:
         sessions = {r["label"]: r for r in crystal_report["projects"][proj]}
-        ordered = [sessions[k] for k, _, _, _ in col_labels]
+        raw_micro = sessions.get("microlite")
+        cfg_micro = sessions.get("microlite (src/db.cr)")
+        ordered = [cfg_micro if (k == "microlite" and cfg_micro) else sessions[k] for k, _, _, _ in col_labels]
 
         # 1. Opening <200ms % (20 startup queries before compilation finishes)
         vals, texts, subs = [], [], []
@@ -418,6 +415,9 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
             texts.append(fmt_pct(q["under_200"], q["total"]))
             if fail and q["hits"] == 0:
                 subs.append(fail)
+            elif r is cfg_micro and raw_micro:
+                rq = raw_micro["latency_ms"]["cold"]
+                subs.append(f'cfg; {fmt_pct(rq["under_200"], rq["total"])} default')
             else:
                 subs.append(f'{q["under_200"]}/{q["total"]} <200ms')
         rows_spec.append((proj, proj_sub, "Opening < 200 ms", "20 startup queries", vals, True, texts, subs, True))
@@ -430,7 +430,13 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
             pct = (100.0 * q["under_200"] / q["total"]) if not fail else None
             vals.append(pct)
             texts.append(fmt_pct(q["under_200"], q["total"]))
-            subs.append(fail if fail else f'{q["under_200"]}/{q["total"]} <200ms')
+            if fail:
+                subs.append(fail)
+            elif r is cfg_micro and raw_micro:
+                rq = raw_micro["latency_ms"]["steady"]
+                subs.append(f'cfg; {fmt_pct(rq["under_200"], rq["total"])} default')
+            else:
+                subs.append(f'{q["under_200"]}/{q["total"]} <200ms')
         rows_spec.append((None, None, "Steady < 200 ms", "all 8 features", vals, True, texts, subs, False))
 
         # Feature accuracies
@@ -441,7 +447,11 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
                 if acc:
                     vals.append(100.0 * acc["hits"] / acc["total"])
                     texts.append(fmt_pct(acc["hits"], acc["total"]))
-                    subs.append(f'{acc["hits"]}/{acc["total"]}')
+                    if r is cfg_micro and raw_micro and feat_key in raw_micro["accuracy"]:
+                        racc = raw_micro["accuracy"][feat_key]
+                        subs.append(f'cfg; {fmt_pct(racc["hits"], racc["total"])} default')
+                    else:
+                        subs.append(f'{acc["hits"]}/{acc["total"]}')
                 else:
                     vals.append(None)
                     texts.append("—")
@@ -456,7 +466,12 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
             if q["hits"] and q["p50"] is not None:
                 vals.append(q["p50"] if not fail else None)
                 texts.append(f'{q["p50"]:,.2f} ms')
-                subs.append(f'{fail}, {q["hits"]} hits' if fail else f'{q["hits"]}/{q["total"]} hits')
+                if fail:
+                    subs.append(f'{fail}, {q["hits"]} hits')
+                elif r is cfg_micro and raw_micro and raw_micro["latency_ms"]["steady"]["p50"] is not None:
+                    subs.append(f'cfg; {raw_micro["latency_ms"]["steady"]["p50"]:,.1f} ms def')
+                else:
+                    subs.append(f'{q["hits"]}/{q["total"]} hits')
             else:
                 vals.append(None)
                 texts.append("—")
@@ -471,7 +486,12 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
             if q["hits"] and q["p95"] is not None:
                 vals.append(q["p95"] if not fail else None)
                 texts.append(f'{q["p95"]:,.2f} ms')
-                subs.append(fail if fail else None)
+                if fail:
+                    subs.append(fail)
+                elif r is cfg_micro and raw_micro and raw_micro["latency_ms"]["steady"]["p95"] is not None:
+                    subs.append(f'cfg; {raw_micro["latency_ms"]["steady"]["p95"]:,.0f} ms def')
+                else:
+                    subs.append(None)
             else:
                 vals.append(None)
                 texts.append("—")
@@ -488,13 +508,13 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
             svg.line(
                 left_x if is_group_start else left_x + cat_w,
                 ry,
-                data_x + col_w * 7,
+                data_x + col_w * n_cols,
                 ry,
                 stroke=t["group_rule"] if is_group_start else t["grid"],
                 stroke_width=1.15 if is_group_start else 1,
             )
         winners = best_indices(vals, higher_is_better=hib)
-        for c_idx in range(7):
+        for c_idx in range(n_cols):
             if c_idx in winners:
                 fill = t["accent_fill"] if c_idx < 3 else t["peer_win_fill"]
                 svg.rect(data_x + c_idx * col_w + 0.5, ry + 0.5, col_w - 1, row_h - 1, fill=fill)
@@ -508,7 +528,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
         if m_sub:
             svg.text(left_x + cat_w + 2, ry + 28, m_sub, size=9.2, fill=t["subtle"])
 
-        for c_idx in range(7):
+        for c_idx in range(n_cols):
             cx = data_x + c_idx * col_w + col_w / 2
             win = c_idx in winners
             txt = texts[c_idx]
@@ -522,7 +542,7 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
             else:
                 svg.text(cx, ry + 21, txt, size=11, weight="700" if win else "400", fill=txt_fill, anchor="middle", mono=not muted_txt)
 
-    svg.line(left_x, table_bottom, data_x + col_w * 7, table_bottom, stroke=t["group_rule"], stroke_width=1.2)
+    svg.line(left_x, table_bottom, data_x + col_w * n_cols, table_bottom, stroke=t["group_rule"], stroke_width=1.2)
     svg.line(data_x + col_w, header_y, data_x + col_w, table_bottom, stroke=t["accent_divider"], stroke_width=0.75, stroke_dasharray="3,3")
     svg.line(data_x + col_w * 2, header_y, data_x + col_w * 2, table_bottom, stroke=t["accent_divider"], stroke_width=0.75, stroke_dasharray="3,3")
     svg.rect(data_x, header_y, col_w * 3, table_bottom - header_y, fill="none", stroke=t["accent_border"], stroke_width=1.5, rx=2)
@@ -534,6 +554,14 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
         size=10.2,
         fill=t["muted"],
     )
+    if not only_lavinmq:
+        svg.text(
+            24,
+            table_bottom + 40,
+            "crystal-db Microlite column shows .microlite.json (src/db.cr) with default folder-name discovery noted; both full rows are in RESULTS.md.",
+            size=10.0,
+            fill=t["subtle"],
+        )
     return svg.finish()
 
 
@@ -572,7 +600,7 @@ def render_cross_language_scorecard(xlang_report, theme_name):
     svg.text(38, panel_y + 22, "Cold first cross-file navigation (seconds)", size=12.5, weight="600")
     svg.text(38, panel_y + 37, "Process launch to first verified cross-file definition (lower is better)", size=10.5, fill=t["muted"])
 
-    max_nav_ms = 13000.0
+    max_nav_ms = 16000.0
     for idx, ((key, srv, proj), d) in enumerate(zip(workloads, p_data)):
         ry = panel_y + 52 + idx * 18.5
         is_m = idx < 2
@@ -615,6 +643,7 @@ def render_cross_language_scorecard(xlang_report, theme_name):
                  fill=t["text"] if is_m else t["muted"], weight="600" if is_m else "400", mono=True)
 
     # Bottom 7-column Scorecard Table
+    n_cols = len(workloads)
     left_x = 24
     cat_w = 88
     metric_w = 142
@@ -699,13 +728,13 @@ def render_cross_language_scorecard(xlang_report, theme_name):
             svg.line(
                 left_x if is_group_start else left_x + cat_w,
                 ry,
-                data_x + col_w * 7,
+                data_x + col_w * n_cols,
                 ry,
                 stroke=t["group_rule"] if is_group_start else t["grid"],
                 stroke_width=1.15 if is_group_start else 1,
             )
         winners = best_indices(vals, higher_is_better=hib)
-        for c_idx in range(7):
+        for c_idx in range(n_cols):
             if c_idx in winners:
                 fill = t["accent_fill"] if c_idx < 2 else t["peer_win_fill"]
                 svg.rect(data_x + c_idx * col_w + 0.5, ry + 0.5, col_w - 1, row_h - 1, fill=fill)
@@ -751,7 +780,7 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
     t = svg.t
 
     svg.text(24, 30, "Marmennill 0.21.0 — Benchmark Overview", size=16.5, weight="700")
-    svg.text(24, 48, "Left: 5 Crystal LSPs on 760 randomly sampled v1 probes. Right: 6-language startup & process-tree memory (25k–44k LOC).", size=11.1, fill=t["muted"])
+    svg.text(24, 48, "Left: 3 Crystal LSPs on 760 randomly sampled v1 probes. Right: 6-language startup & process-tree memory (25k–44k LOC).", size=11.1, fill=t["muted"])
 
     panel_y = 62
     panel_h = 282
@@ -776,19 +805,21 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
         m_pct = 100.0 * m_r["latency_ms"]["steady"]["under_200"] / m_r["latency_ms"]["steady"]["total"]
         lw_r = sessions["marmennill (lightweight)"]
         lw_pct = 100.0 * lw_r["latency_ms"]["steady"]["under_200"] / lw_r["latency_ms"]["steady"]["total"]
-        peers = sorted(
-            ((k, sessions[k]) for k in ("crystalline", "crystalino", "lattice", "cr-analyzer")),
+        peer_keys = [
+            ("microlite (src/db.cr)", "microlite (cfg)") if "microlite (src/db.cr)" in sessions else ("microlite", "microlite"),
+            ("crystalline", "crystalline"),
+        ]
+        best_peer_name, best_peer = max(
+            ((disp, sessions[k]) for k, disp in peer_keys),
             key=lambda kv: kv[1]["latency_ms"]["steady"]["under_200"],
-            reverse=True,
         )
-        best_peer_name, best_peer = peers[0]
         bp_pct = 100.0 * best_peer["latency_ms"]["steady"]["under_200"] / best_peer["latency_ms"]["steady"]["total"]
 
         svg.text(38, gy + 11, proj, size=11, weight="700")
         svg.text(38, gy + 24, p_tag, size=9.3, fill=t["subtle"])
 
         bar_x = 128
-        bar_max = 192
+        bar_max = 176
         entries = [
             ("compiled", m_pct, t["bar_primary"], True, True),
             ("lightweight", lw_pct, bar_secondary, True, False),
@@ -828,7 +859,7 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
         bx = 618
         bm = 194
         svg.rect(bx, ry, bm, 9, fill=t["bar_track"], rx=1)
-        svg.rect(bx, ry, max(2.0, bm * min(1.0, ms / 13000.0)), 9, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1)
+        svg.rect(bx, ry, max(2.0, bm * min(1.0, ms / 16000.0)), 9, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1)
         vtxt = f"{ms:.0f} ms" if ms < 1000 else f"{ms / 1000:.2f} s"
         svg.text(bx + bm + 6, ry + 8.5, vtxt, size=9.3, fill=t["text"] if is_m else t["muted"],
                  weight="700" if idx == 0 else "400", mono=True)
@@ -863,7 +894,7 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
         svg.text(bx + bm + 6, ry + 8.5, f"{st / 1000:.2f}/{pk / 1000:.2f}G", size=9.1,
                  fill=t["text"] if is_m else t["muted"], weight="600" if is_m else "400", mono=True)
 
-    svg.text(24, height - 12, "Full tables, methodology & raw JSON traces: benchmarks/RESULTS.md and benchmarks/CROSS_LANGUAGE.md", size=10.2, fill=t["muted"])
+    svg.text(24, height - 12, "crystal-db microlite (cfg) uses src/db.cr (default in RESULTS.md). Full tables & raw JSON traces: RESULTS.md and CROSS_LANGUAGE.md.", size=10.0, fill=t["muted"])
     return svg.finish()
 
 

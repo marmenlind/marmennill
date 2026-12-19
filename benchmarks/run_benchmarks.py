@@ -20,7 +20,10 @@ from lsp import Client, clock
 from probe import HERE, edited, load, matches, params, read_suite, stdlib
 from projects import CORPORA, PROJECTS, SEED, project_arguments, projects
 
-SERVERS = ("marmennill", "crystalline", "crystalino", "lattice", "cr-analyzer")
+SERVERS = ("marmennill", "microlite", "crystalline")
+MICROLITE_CONFIGS = {
+    "crystal-db": ("microlite (src/db.cr)", {"entrypoints": [{"path": "src/db.cr"}]}),
+}
 FEATURES = ("definition", "typeDefinition", "hover", "references", "completion", "rename", "inlayHint", "dirty")
 
 
@@ -124,7 +127,7 @@ def measure(client, root, probes, files, stats, args):
 
     if stats.get("mode") != "lightweight":
         stats["phase"] = "analysis"
-        deadline = clock() + (args.startup_timeout if stats["server"] == "marmennill" else 3)
+        deadline = clock() + (args.startup_timeout if stats["server"] == "marmennill" or stats["server"].startswith("microlite") else 3)
         while not client.end and client.state != "ready":
             if client.proc.poll() is not None:
                 raise ConnectionError("Server exited")
@@ -287,6 +290,13 @@ def compare(name, binary, project, args):
         if name == "marmennill" and not cold.get("failure"):
             yield run(name, binary, root, project, env, True, args,
                       label="marmennill (disk cache)", mode="disk_cache")
+    if name == "microlite" and project.pinned and project.name in MICROLITE_CONFIGS:
+        cfg_label, cfg_body = MICROLITE_CONFIGS[project.name]
+        with tempfile.TemporaryDirectory() as cfg_temp:
+            cfg_root = project.server_workspace(Path(cfg_temp) / project.source.name)
+            (cfg_root / ".microlite.json").write_text(json.dumps(cfg_body, indent=2) + "\n")
+            yield run(name, binary, cfg_root, project, environment(cfg_temp), False, args,
+                      label=cfg_label, mode="configured")
 
 
 def cli_comparison(binary, project):
