@@ -8,6 +8,7 @@ import { DevboxMode, resolveBinary, resolveCommand } from "./commandResolver";
 import { initializationOptions } from "./settings";
 import { install } from "./installer";
 import { createStatusItem, ProjectStatus, ProjectStatuses } from "./status";
+import { InlayHintsCache } from "./inlayHintsCache";
 
 class MarmennillClient extends LanguageClient {
   protected override fillInitializeParams(params: InitializeParams) {
@@ -66,7 +67,15 @@ export function activate(context: vscode.ExtensionContext) {
         glob => vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, glob)),
       );
       session.disposables.push(...fileEvents);
-      const client = new MarmennillClient("marmennill", "Marmennill", {
+      const inlayCache = new InlayHintsCache<vscode.InlayHint>((hint, line, character) => {
+        const copy = new vscode.InlayHint(new vscode.Position(line, character), hint.label, hint.kind);
+        copy.paddingLeft = hint.paddingLeft;
+        copy.paddingRight = hint.paddingRight;
+        copy.tooltip = hint.tooltip;
+        copy.textEdits = hint.textEdits;
+        return copy;
+      });
+      const client: LanguageClient = new MarmennillClient("marmennill", "Marmennill", {
         ...server, options: { cwd: root },
       }, {
         workspaceFolder: folder,
@@ -77,6 +86,16 @@ export function activate(context: vscode.ExtensionContext) {
         revealOutputChannelOn: RevealOutputChannelOn.Never,
         initializationOptions: initializationOptions(config),
         synchronize: { fileEvents },
+        middleware: {
+          provideInlayHints: async (document, viewPort, token, next) => {
+            const version = document.version;
+            const hints = await next(document, viewPort, token);
+            if (token.isCancellationRequested || document.version !== version) return hints;
+            const hasError = document.isDirty &&
+              (client.diagnostics?.get(document.uri) ?? []).some(d => d.severity === vscode.DiagnosticSeverity.Error);
+            return inlayCache.reconcile(document.uri.toString(), viewPort, hints, hasError);
+          },
+        },
         errorHandler: {
           error: () => ({ action: ErrorAction.Continue, handled: true }),
           closed: () => ({ action: CloseAction.DoNotRestart, handled: true }),
@@ -84,6 +103,13 @@ export function activate(context: vscode.ExtensionContext) {
       });
       session.client = client;
       session.disposables.push(
+        { dispose: () => inlayCache.clear() },
+        vscode.workspace.onDidChangeTextDocument(event => {
+          if (event.document.languageId === "crystal") {
+            inlayCache.applyChanges(event.document.uri.toString(), event.contentChanges);
+          }
+        }),
+        vscode.workspace.onDidCloseTextDocument(doc => inlayCache.delete(doc.uri.toString())),
         client.onNotification("marmennill/projectStatus", (event: ProjectStatus) => {
           statuses.update(event);
           status.render();

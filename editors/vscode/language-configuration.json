@@ -1,10 +1,41 @@
 {
-  "comments": { "lineComment": "#" },
-  "brackets": [["{", "}"], ["[", "]"], ["(", ")"]],
+  "comments": {
+    "lineComment": "#"
+  },
+  "brackets": [
+    ["{{", "}}"],
+    ["{%", "%}"],
+    ["{", "}"],
+    ["[", "]"],
+    ["(", ")"]
+  ],
+  "colorizedBracketPairs": [
+    ["{", "}"],
+    ["[", "]"],
+    ["(", ")"]
+  ],
   "autoClosingPairs": [
-    ["{", "}"], ["[", "]"], ["(", ")"],
+    { "open": "{{", "close": "}}" },
+    { "open": "{%", "close": "%}" },
+    { "open": "{", "close": "}" },
+    { "open": "[", "close": "]" },
+    { "open": "(", "close": ")" },
     { "open": "\"", "close": "\"", "notIn": ["string"] },
     { "open": "'", "close": "'", "notIn": ["string"] }
   ],
-  "surroundingPairs": [["{", "}"], ["[", "]"], ["(", ")"], ["\"", "\""], ["'", "'"]]
+  "surroundingPairs": [
+    ["{{", "}}"],
+    ["{%", "%}"],
+    ["{", "}"],
+    ["[", "]"],
+    ["(", ")"],
+    ["|", "|"],
+    ["\"", "\""],
+    ["'", "'"]
+  ],
+  "wordPattern": "(@@?[a-zA-Z_][a-zA-Z0-9_]*|[a-z_][a-zA-Z0-9_]*[!?]?|[A-Z][a-zA-Z0-9_]*|\\d+(?:_\\d+)*(?:\\.\\d+(?:_\\d+)*)?)",
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*((?:(?:private|protected|abstract)\\s+)*(?:def|class|module|struct|enum|lib|macro)\\b(?!.*\\bend\\b)|(?:if|unless|elsif|else|case|when|while|until|begin|rescue|ensure|for|select)\\b(?!.*\\bend\\b)|.*\\bdo\\b(?:\\s*\\|[^|]*\\|)?\\s*(?:#.*)?$|.*[\\{\\[\\(]\\s*(?:#.*)?$|\\{%-?\\s*(?:if|unless|elsif|else|for|begin)\\b.*%-?\\}\\s*$)",
+    "decreaseIndentPattern": "^\\s*(?:(?:end|else|elsif|rescue|ensure|when)\\b|[\\}\\]\\)]|\\{%-?\\s*(?:end|else|elsif)\\b)"
+  }
 }

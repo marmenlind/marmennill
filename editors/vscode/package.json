@@ -41,6 +41,43 @@
           ".cr"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "ecr",
+        "aliases": [
+          "Embedded Crystal",
+          "ECR",
+          "ecr"
+        ],
+        "extensions": [
+          ".ecr"
+        ],
+        "configuration": "./ecr-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "crystal",
+        "scopeName": "source.crystal",
+        "path": "./syntaxes/crystal.json"
+      },
+      {
+        "language": "ecr",
+        "scopeName": "text.ecr",
+        "path": "./syntaxes/ecr.json",
+        "embeddedLanguages": {
+          "source.crystal": "crystal"
+        }
+      },
+      {
+        "scopeName": "markdown.crystal.codeblock",
+        "path": "./syntaxes/codeblock.json",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.block.crystal": "crystal"
+        }
       }
     ],
     "commands": [
