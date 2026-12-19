@@ -3,15 +3,16 @@ local api = vim.api
 local name = "marmennill"
 local markers = { ".marmennill.yml", "shard.yml", ".git" }
 local projects = {}
+local scheduled_roots = {}
 
 -- Include exactly one trailing slash so directory prefixes end at a path boundary.
 local function dir_prefix(path)
   return vim.fs.normalize(path):gsub("/+$", "") .. "/"
 end
 
-local function root_for(file)
+local function root_for(file, buf)
   local path = file and file ~= "" and vim.fs.normalize(file) or nil
-  local clients = vim.lsp.get_clients({ name = name })
+  local clients = vim.lsp.get_clients({ name = name, _uninitialized = true })
   table.sort(clients, function(a, b) return a.id < b.id end)
   local alternate = vim.fn.bufnr("#")
   if alternate <= 0 or not api.nvim_buf_is_valid(alternate) then alternate = nil end
@@ -19,20 +20,27 @@ local function root_for(file)
   local lib_root, lib_length = nil, 0
   local alternate_root, cwd_root, first_root
 
+  local function consider(root, is_alternate)
+    local prefix = dir_prefix(root)
+    -- A shard under lib/ can have its own markers. Prefer the closest owning workspace.
+    if path and #prefix > lib_length and vim.startswith(path, prefix .. "lib/") then
+      lib_root, lib_length = root, #prefix
+    end
+    if is_alternate then alternate_root = alternate_root or root end
+    if vim.startswith(cwd, prefix) then cwd_root = cwd_root or root end
+    first_root = first_root or root
+  end
+
   for _, client in ipairs(clients) do
     local root = client.config and client.config.root_dir
     if type(root) == "string" and root ~= "" and not (client.is_stopped and client.is_stopped(client)) then
-      local prefix = dir_prefix(root)
-      -- A shard under lib/ can have its own markers. Prefer the closest owning workspace.
-      if path and #prefix > lib_length and vim.startswith(path, prefix .. "lib/") then
-        lib_root, lib_length = root, #prefix
-      end
-      if alternate and client.attached_buffers[alternate] then
-        alternate_root = alternate_root or root
-      end
-      if vim.startswith(cwd, prefix) then cwd_root = cwd_root or root end
-      first_root = first_root or root
+      if client.attached_buffers[buf] then return root end
+      consider(root, client.attached_buffers[alternate])
     end
+  end
+  for _, entry in ipairs(scheduled_roots) do
+    if entry.buf == buf then return entry.root end
+    consider(entry.root, entry.buf == alternate)
   end
 
   return lib_root or (path and vim.fs.root(file, markers))
@@ -40,7 +48,8 @@ local function root_for(file)
 end
 
 local function buffer_root(buf)
-  return root_for(api.nvim_buf_get_name(buf)) or vim.fn.getcwd()
+  if buf == 0 then buf = api.nvim_get_current_buf() end
+  return root_for(api.nvim_buf_get_name(buf), buf) or vim.fn.getcwd()
 end
 
 local function command(opts, root, doctor)
@@ -60,13 +69,14 @@ end
 
 local function publish(client, buf)
   local file = vim.fs.normalize(api.nvim_buf_get_name(buf))
+  local roots = projects[client.id] or {}
   local closest
-  for root, status in pairs(projects[client.id] or {}) do
+  for root, status in pairs(roots) do
     if (root == "" or vim.startswith(file, root .. "/")) and (not closest or #root > #closest.root) then
       closest = status
     end
   end
-  vim.b[buf].marmennill_status = closest
+  vim.b[buf].marmennill_status = closest or roots[vim.fs.normalize(client.config.root_dir)]
 end
 
 local function on_status(err, status, ctx)
@@ -166,7 +176,13 @@ function M.setup(opts)
   end, {})
 
   if native then
-    config.root_dir = function(buf, on_dir) on_dir(buffer_root(buf)) end
+    config.root_dir = function(buf, on_dir)
+      local root = buffer_root(buf)
+      on_dir(root)
+      -- on_dir queues vim.lsp.start. Keep the root visible to other FileType events until then.
+      scheduled_roots[#scheduled_roots + 1] = { buf = buf, root = root }
+      vim.schedule(function() table.remove(scheduled_roots, 1) end)
+    end
     config.cmd = function(dispatchers, client_config)
       -- Neovim 0.11.0 to 0.11.2 pass only dispatchers.
       local root = client_config and client_config.root_dir or buffer_root(0)
