@@ -74,7 +74,7 @@ test("the native item follows unsaved documents even outside the active tab", ()
   const listen = (callback: () => void) => { refresh = callback; };
   const host = {
     languages: { createLanguageStatusItem: () => item },
-    window: { activeTextEditor: { document: { fileName: file } }, onDidChangeActiveTextEditor: listen },
+    window: { onDidChangeActiveTextEditor: listen },
     workspace: {
       textDocuments: docs, onDidOpenTextDocument: listen, onDidChangeTextDocument: listen,
       onDidSaveTextDocument: listen, onDidCloseTextDocument: listen,
@@ -82,7 +82,7 @@ test("the native item follows unsaved documents even outside the active tab", ()
     LanguageStatusSeverity: { Information: 0, Warning: 1, Error: 2 },
     Disposable: { from: () => ({ dispose() {} }) },
   } as unknown as typeof import("vscode");
-  const status = createStatusItem(host, () => statuses);
+  const status = createStatusItem(host, dirty => statuses.describe(file, dirty));
   status.render();
   assert.equal(item.command?.command, "marmennill.showMenu");
   assert.equal(item.text, "$(check) Crystal");

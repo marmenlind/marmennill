@@ -7,14 +7,20 @@ export function routeDocument(
   fileUri: (path: string) => vscode.Uri,
 ) {
   const folders = workspace.workspaceFolders;
-  if (!doc || doc.uri.scheme !== "file") return { folder: folders?.[0], useClient: false };
+  if (!doc || doc.uri.scheme !== "file") {
+    const folder = folders?.[0];
+    return { folder, useClient: false, statusPath: folder?.uri.fsPath ?? "" };
+  }
   if (folders?.length) {
     const owner = workspace.getWorkspaceFolder(doc.uri);
+    if (owner) return { folder: owner, useClient: true, statusPath: doc.fileName };
     // Multi-root clients only match their own files. Keep the first root for status and Doctor.
-    return { folder: owner ?? folders[0], useClient: !!owner || folders.length === 1 };
+    const folder = folders[0];
+    return { folder, useClient: folders.length === 1, statusPath: folder.uri.fsPath };
   }
   const directory = dirname(doc.fileName);
-  return { folder: { uri: fileUri(directory), name: basename(directory), index: 0 }, useClient: true };
+  const folder = { uri: fileUri(directory), name: basename(directory), index: 0 };
+  return { folder, useClient: true, statusPath: doc.fileName };
 }
 
 export function documentSelector(folder: vscode.WorkspaceFolder, folders: readonly vscode.WorkspaceFolder[] | undefined) {

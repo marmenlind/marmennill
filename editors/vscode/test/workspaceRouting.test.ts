@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Uri, WorkspaceFolder } from "vscode";
+import { ProjectStatuses } from "../src/status";
 import { documentSelector, routeDocument } from "../src/workspaceRouting";
 
 const fileUri = (path: string) => ({ scheme: "file", fsPath: path, toString: () => `file://${path}` } as Uri);
@@ -23,6 +24,7 @@ function scopedSelector(baseUri: string) {
 test("a workspace file uses its owning folder even when it is not the first root", () => {
   const route = routeDocument(doc("/lib/src/main.cr"), workspace([app, lib]), fileUri);
   assert.equal(route.folder, lib);
+  assert.equal(route.statusPath, "/lib/src/main.cr");
   assert.equal(route.useClient, true);
 });
 
@@ -36,6 +38,22 @@ test("one workspace client handles Crystal files across stdlib directories", () 
   assert.deepEqual(documentSelector(app, folders), [{ scheme: "file", language: "crystal" }]);
 });
 
+test("a stdlib file shows the ready status of its selected workspace", () => {
+  const statuses = new ProjectStatuses();
+  statuses.transition("running");
+  statuses.update({ root: "/app", seq: 1, dirtyDocs: 0, activeCompiles: 0, epoch: 1, state: "ready" });
+  const sessions = new Map([["/app", statuses]]);
+
+  for (const folders of [[app], [app, lib]]) {
+    const route = routeDocument(stdlib, workspace(folders), fileUri);
+    assert.ok(route.folder);
+    const selected = sessions.get(route.folder.uri.fsPath);
+    assert.ok(selected);
+    const status = selected.describe(route.statusPath, false);
+    assert.deepEqual({ text: status.text, busy: status.busy }, { text: "$(check) Crystal", busy: false });
+  }
+});
+
 test("multi-root clients stay scoped and external files select the first root without starting a server", () => {
   const folders = [app, lib];
   const route = routeDocument(stdlib, workspace(folders), fileUri);
@@ -47,9 +65,10 @@ test("multi-root clients stay scoped and external files select the first root wi
 
 test("single-file mode scopes the client to the document directory", () => {
   for (const folders of [undefined, []]) {
-    const { folder, useClient } = routeDocument(doc("/tmp/project/main.cr"), workspace(folders), fileUri);
+    const { folder, useClient, statusPath } = routeDocument(doc("/tmp/project/main.cr"), workspace(folders), fileUri);
     assert.ok(folder);
     assert.equal(useClient, true);
+    assert.equal(statusPath, "/tmp/project/main.cr");
     assert.equal(folder.uri.fsPath, "/tmp/project");
     assert.equal(folder.name, "project");
     assert.equal(folder.index, 0);
@@ -62,6 +81,7 @@ test("non-file and missing documents use the first workspace folder if available
   for (const file of [untitled, undefined]) {
     const route = routeDocument(file, workspace([app, lib]), fileUri);
     assert.equal(route.folder, app);
+    assert.equal(route.statusPath, "/app");
     assert.equal(route.useClient, false);
     assert.equal(routeDocument(file, workspace(undefined), fileUri).folder, undefined);
   }

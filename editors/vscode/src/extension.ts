@@ -29,8 +29,11 @@ let shutdown: (() => Promise<void>) | undefined;
 export function activate(context: vscode.ExtensionContext) {
   const output = vscode.window.createOutputChannel("Marmennill", { log: true });
   const sessions = new Map<string, Session>();
-  const active = () => route(vscode.window.activeTextEditor?.document).folder;
-  const status = createStatusItem(vscode, () => sessions.get(active()?.uri.fsPath ?? "")?.statuses);
+  const active = () => route(vscode.window.activeTextEditor?.document);
+  const status = createStatusItem(vscode, dirty => {
+    const { folder, statusPath } = active();
+    return folder && sessions.get(folder.uri.fsPath)?.statuses.describe(statusPath, dirty);
+  });
   const version = context.extension.packageJSON.version as string;
 
   async function command(root: string, config: vscode.WorkspaceConfiguration, args: string[]) {
@@ -156,7 +159,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   async function doctor() {
     output.show(true);
-    const folder = active();
+    const { folder } = active();
     const root = folder?.uri.fsPath ?? process.cwd();
     try {
       const config = vscode.workspace.getConfiguration("marmennill", folder?.uri);

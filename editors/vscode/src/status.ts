@@ -105,15 +105,17 @@ export class ProjectStatuses {
   }
 }
 
-export function createStatusItem(vscode: typeof import("vscode"), current: () => ProjectStatuses | undefined) {
+export function createStatusItem(
+  vscode: typeof import("vscode"),
+  describe: (dirty: boolean) => ReturnType<typeof view> | undefined,
+) {
   const item = vscode.languages.createLanguageStatusItem("marmennill.status", { language: "crystal" });
   item.name = "Marmennill";
   item.command = { command: "marmennill.showMenu", title: "Marmennill actions" };
 
   function render() {
-    const file = vscode.window.activeTextEditor?.document.fileName ?? "";
     const dirty = vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.fileName.endsWith(".cr"));
-    const status = current()?.describe(file, dirty) ?? views.stopped;
+    const status = describe(dirty) ?? views.stopped;
     item.text = status.text;
     item.detail = status.detail;
     item.busy = status.busy;
