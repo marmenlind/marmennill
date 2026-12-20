@@ -233,6 +233,73 @@ local function check_restart_roots()
   check_pair(tmp .. "/subdir/src/main.cr", tmp .. "/subdir/src/sub/helper.cr")
 end
 
+local function check_open_during_restart(command)
+  assert(shutdown(), "shutdown timed out")
+  local workspace = tmp .. "/during_" .. command
+  write_shard(workspace)
+  write_shard(workspace .. "/lib/dep", "dep")
+  local main = open_file(workspace .. "/src/main.cr")
+  local original = client()
+  vim.cmd(command)
+  if command == "LspRestart" then vim.wait(100) end
+  local stdlib = edit_file(tmp .. "/stdlib/during_" .. command .. ".cr")
+  local dep = edit_file(workspace .. "/lib/dep/src/dep.cr")
+  local attached = original.attached_buffers[dep] or original.attached_buffers[stdlib]
+  for _, active in ipairs(clients()) do
+    assert(active.config.root_dir == workspace, command .. " started a client at " .. active.config.root_dir)
+  end
+  assert(vim.wait(15000, function()
+    return client(main) and client(main).id ~= original.id
+  end), command .. " did not replace the client")
+  local replacement = client(main)
+  assert(not attached, command .. " attached a new buffer to the stopping client")
+  assert(#clients() == 1 and replacement.config.root_dir == workspace, command .. " duplicated the server")
+  assert(client(dep) == replacement and client(stdlib) == replacement, command .. " lost new buffers")
+  if managed then
+    local active = require("lspconfig.util").get_managed_clients()
+    assert(#active == 1 and active[1] == replacement, command .. " lost management")
+  end
+end
+
+local function check_new_project(command, keep_open)
+  assert(shutdown(), "shutdown timed out")
+  local dir = tmp .. "/" .. command .. (keep_open and "_split" or "_move")
+  local project, workspace = dir .. "/projB", dir .. "/wsA"
+  write_shard(project)
+  local main = open_file(project .. "/src/b.cr")
+  local original = client()
+  local dep, stdlib
+  if keep_open then
+    write_shard(project .. "/lib/dep", "dep")
+    dep = open_file(project .. "/lib/dep/src/dep.cr")
+    stdlib = open_file(dir .. "/stdlib/uri.cr")
+  end
+  local standalone = open_file(workspace .. "/src/a.cr")
+  assert(client(standalone) == original)
+  write_shard(workspace)
+  write_shard(workspace .. "/lib/dep", "dep")
+  if not keep_open then vim.cmd.bdelete(main) end
+  vim.cmd(command)
+  local added = edit_file(workspace .. "/lib/dep/src/new.cr")
+  assert(vim.wait(15000, function()
+    return client(standalone) and client(standalone) ~= original and (not keep_open or client(main))
+  end), command .. " did not reattach the project buffers")
+  local promoted = client(standalone)
+  assert(promoted.config.root_dir == workspace, command .. " kept " .. promoted.config.root_dir)
+  assert(client(added) == promoted, command .. " lost the new project's dependency")
+  assert(#clients() == (keep_open and 2 or 1))
+  if keep_open then
+    local previous = client(main)
+    assert(previous.config.root_dir == project and previous ~= original)
+    assert(client(dep) == previous and client(stdlib) == previous)
+    api.nvim_set_current_buf(stdlib)
+    vim.cmd.MarmennillRestart()
+    assert(vim.wait(15000, function() return client(main) and client(main) ~= previous end))
+    assert(client(main).config.root_dir == project and client(dep) == client(main) and client(stdlib) == client(main))
+    assert(#clients() == 2 and client(standalone) == promoted and client(added) == promoted)
+  end
+end
+
 local function check_restart_timing(scenario)
   assert(shutdown(), "shutdown timed out")
   local workspace = tmp .. "/" .. scenario
@@ -426,6 +493,11 @@ local function run()
   end
   check_external_restart()
   check_restart_roots()
+  for _, command in ipairs(managed and { "MarmennillRestart", "LspRestart" } or { "MarmennillRestart" }) do
+    check_open_during_restart(command)
+    check_new_project(command, false)
+    check_new_project(command, true)
+  end
   for _, scenario in ipairs({ "initializing", "stopping", "rapid" }) do check_restart_timing(scenario) end
   if native then check_restart_timing("queued") end
 end

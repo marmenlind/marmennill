@@ -5,6 +5,7 @@ local markers = { ".marmennill.yml", "shard.yml", ".git" }
 local projects = {}
 local external_status = { state = "external" }
 local scheduled_roots = {}
+local restart = {}
 
 local function dir_prefix(path)
   return vim.fs.normalize(path):gsub("/+$", "") .. "/"
@@ -32,10 +33,15 @@ local function root_for(file, buf)
 
   for _, client in ipairs(clients) do
     local root = client.config and client.config.root_dir
-    if type(root) == "string" and root ~= "" and not (client.is_stopped and client.is_stopped(client)) then
+    local stopping = restart[client.id] or (client.is_stopped and client.is_stopped(client))
+    if type(root) == "string" and root ~= "" and not stopping then
       if client.attached_buffers[buf] then return root end
       consider(root, client.attached_buffers[alternate])
     end
+  end
+  for _, pending in pairs(restart) do
+    if pending.roots[buf] then return pending.roots[buf] end
+    for target, root in pairs(pending.roots) do consider(root, target == alternate) end
   end
   for _, entry in ipairs(scheduled_roots) do
     if entry.buf == buf then return entry.root end
@@ -51,30 +57,43 @@ local function buffer_root(buf)
   return root_for(api.nvim_buf_get_name(buf), buf) or vim.fn.getcwd()
 end
 
-local function restart_root(root, buffers, current)
+local function restart_roots(root, buffers, current)
   local prefix = dir_prefix(root)
   local workspace = vim.fs.root(root, markers)
   local lib = workspace and dir_prefix(workspace) .. "lib/"
   local function priority(buf) return buf == current and 0 or buf end
   table.sort(buffers, function(a, b) return priority(a) < priority(b) end)
-  local saved, outside_project, parent
+  local roots = {}
+  local inside, saved, outside_project, parent
   for _, buf in ipairs(buffers) do
     local file = api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf))
     if file and file ~= "" and not (lib and vim.startswith(file, lib)) then
       local project = vim.fs.root(file, markers)
       local dir = vim.fs.dirname(file)
       if vim.startswith(file, prefix) then
-        if not (project and vim.startswith(project, prefix .. "lib/")) then return project or root end
+        if not (project and vim.startswith(project, prefix .. "lib/")) then inside = inside or project or root end
       elseif vim.b[buf].marmennill_source_root == root then
         saved = saved or project or dir
       elseif project then
+        roots[buf] = project
         outside_project = outside_project or project
       elseif dir == vim.fs.dirname(root) then
         parent = dir
       end
     end
   end
-  return saved or workspace or outside_project or parent or root
+  local fallback = inside or saved or workspace or outside_project or parent or root
+  for _, buf in ipairs(buffers) do roots[buf] = roots[buf] or fallback end
+  return roots
+end
+
+local function prepare_restart(client, current, via_lspconfig)
+  local root = client.config.root_dir
+  restart[client.id] = {
+    root = root,
+    roots = restart_roots(root, vim.tbl_keys(client.attached_buffers), current),
+    via_lspconfig = via_lspconfig,
+  }
 end
 
 local function command(opts, root, doctor)
@@ -129,7 +148,6 @@ function M.setup(opts)
   opts = opts or {}
   local native = vim.fn.has("nvim-0.11") == 1
   local group = api.nvim_create_augroup("Marmennill", { clear = true })
-  local restart = {}
   local start
   local config = {
     name = name,
@@ -147,11 +165,14 @@ function M.setup(opts)
       projects[id] = nil
       local pending = restart[id]
       if not pending then return end
+      if pending.via_lspconfig then
+        vim.defer_fn(function() restart[id] = nil end, 1000)
+        return
+      end
       local function reattach()
         if vim.lsp.get_client_by_id(id) then return vim.schedule(reattach) end
         restart[id] = nil
-        local root = restart_root(pending.root, pending.buffers, pending.current)
-        for _, buf in ipairs(pending.buffers) do
+        for buf, root in pairs(pending.roots) do
           if api.nvim_buf_is_loaded(buf) then start(buf, root) end
         end
       end
@@ -164,8 +185,22 @@ function M.setup(opts)
     client_config.cmd_cwd = root
   end
 
+  local function start_root(buf)
+    local root = buffer_root(buf)
+    for _, pending in pairs(restart) do
+      if not pending.via_lspconfig and vim.tbl_contains(pending.roots, root) then
+        pending.roots[buf] = root
+        return
+      end
+    end
+    return root
+  end
+
+  local manager
   start = function(buf, root)
-    root = root or buffer_root(buf)
+    root = root or start_root(buf)
+    if not root then return end
+    if manager then return manager:try_add_wrapper(buf, root) end
     local client_config = vim.deepcopy(config)
     client_config.root_dir = root
     configure(client_config, root)
@@ -202,19 +237,15 @@ function M.setup(opts)
       return vim.schedule(function() restart_buffer(buf) end)
     end
     for _, pending in pairs(restart) do
-      if vim.tbl_contains(pending.buffers, buf) then
-        pending.current = buf
+      if pending.roots[buf] then
+        pending.roots = restart_roots(pending.root, vim.tbl_keys(pending.roots), buf)
         return
       end
     end
     local clients = vim.lsp.get_clients({ name = name, bufnr = buf, _uninitialized = true })
     if #clients == 0 then return start(buf) end
     for _, client in ipairs(clients) do
-      restart[client.id] = {
-        root = client.config.root_dir,
-        buffers = vim.tbl_keys(client.attached_buffers),
-        current = buf,
-      }
+      prepare_restart(client, buf)
       if native then client:stop() else client.stop() end
     end
   end
@@ -226,7 +257,8 @@ function M.setup(opts)
 
   if native then
     config.root_dir = function(buf, on_dir)
-      local root = buffer_root(buf)
+      local root = start_root(buf)
+      if not root then return end
       on_dir(root)
       scheduled_roots[#scheduled_roots + 1] = { buf = buf, root = root }
       vim.schedule(function() table.remove(scheduled_roots, 1) end)
@@ -243,10 +275,9 @@ function M.setup(opts)
     config.on_new_config = configure
     configs.marmennill = { default_config = config }
     require("lspconfig").marmennill.setup({ autostart = false, single_file_support = true })
-    local manager = configs.marmennill.manager
+    manager = configs.marmennill.manager
     function manager:add(root, single_file, buf, silent)
       root = vim.fs.normalize(root)
-      vim.b[buf].marmennill_restart_root = nil
       local client = (self._clients[root] or {})[name]
       if client and not (client.is_stopped and client.is_stopped(client)) then
         return vim.lsp.buf_attach_client(buf, client.id)
@@ -260,21 +291,22 @@ function M.setup(opts)
         local stop = created.stop
         created.stop = function(...)
           cache[name] = nil
-          if not restart[created.id] then
-            local buffers = vim.tbl_keys(created.attached_buffers)
-            local replacement = restart_root(root, buffers, api.nvim_get_current_buf())
-            for _, target in ipairs(buffers) do
-              if api.nvim_buf_is_loaded(target) then vim.b[target].marmennill_restart_root = replacement end
-            end
+          if not restart[created.id] and select("#", ...) == 0 then
+            prepare_restart(created, api.nvim_get_current_buf(), true)
           end
           return stop(...)
         end
       end
     end
-    start = function(buf, root) manager:try_add_wrapper(buf, root or buffer_root(buf)) end
     configs.marmennill.launch = function(buf)
       local target = buf or api.nvim_get_current_buf()
-      if api.nvim_buf_is_loaded(target) then start(target, buf and vim.b[buf].marmennill_restart_root) end
+      if api.nvim_buf_is_loaded(target) then start(target) end
+      for id, pending in pairs(restart) do
+        if pending.via_lspconfig then
+          pending.roots[target] = nil
+          if not next(pending.roots) then restart[id] = nil end
+        end
+      end
     end
   end
 
