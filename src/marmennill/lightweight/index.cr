@@ -1041,7 +1041,7 @@ module Marmennill::Lightweight
       name = receiver.to_s
       type = find_source_type(name, namespace)
       return type if type
-      owner = receiver.global? ? name.lchop("::") : qualify_type_name(name, namespace)
+      owner = name.includes?("::") ? name.lchop("::") : qualify_type_name(name, namespace)
       @types[owner] ||= TypeInfo.new(owner, TypeKind::Unknown)
     end
 

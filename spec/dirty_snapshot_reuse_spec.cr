@@ -225,6 +225,9 @@ private class DirtyReadWorkspace
     @workspace = Marmennill::Workspace.new(@server, Marmennill::Utils.path_to_uri(@root))
     open(@main, source)
     open(@provider, PROVIDER)
+  end
+
+  def compile
     @workspace.compile(@server, @main, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
     @workspace.dirty_read_clean?(@main).should be_true
   end
@@ -257,17 +260,26 @@ private class DirtyReadWorkspace
     @workspace.hover(@server, uri, at(uri, fragment, name)).not_nil!.contents.as(LSP::MarkupContent).value
   end
 
+  def check_call(fragment, method, target, declaration, signature, result)
+    pos = at(@main, fragment, method)
+    locations = @workspace.definitions(@server, @main, pos).as?(Array(LSP::Location))
+    locations.try(&.map { |loc| {loc.uri, loc.range.start.line} }).should eq([{target.to_s, at(target, declaration, method).line}])
+    hover(@main, fragment, method).should contain("#{signature}() : #{result}")
+    hints(@main).find { |h| h.position.line == pos.line }.try(&.label).should eq(": #{result}")
+  end
+
   def hints(uri)
     @workspace.inlay_hints(uri, LSP::Range.new(start: dirty_read_pos(0, 0), end: dirty_read_pos(60, 0)))
   end
 end
 
-private def with_dirty_read(extra = "", &)
+private def with_dirty_read(extra = "", *, compile = true, &)
   Marmennill::EnvironmentConfig.run(preserve_cache_dir: true)
   dir = File.tempname("marmennill-dirty_read-")
   old = ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"]?
   ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = File.join(dir, "cache")
   app = DirtyReadWorkspace.new(File.join(dir, "project"), extra)
+  app.compile if compile
   yield app, app.workspace, app.main, app.provider
 ensure
   app.try(&.workspace.shutdown)
@@ -284,6 +296,96 @@ private def replace_read_snapshot(project)
 end
 
 describe "read views" do
+  it "keeps qualified class methods on receivers declared in another file before compilation and after edits" do
+    methods = <<-CRYSTAL
+      module HTTP
+        def HTTP::Client.quick_get : String; "OK"; end
+      end
+      module Outer
+        def App::Service.hello : String; "hello"; end
+        module Middle; end
+        class Middle::Inner
+          def self.nested : Int32; 1; end
+        end
+      end
+      CRYSTAL
+    source = <<-CRYSTAL
+      class HTTP::Client; end
+      module App::Service; end
+      require "./methods"
+      resp = HTTP::Client.quick_get
+      greeting = App::Service.hello
+      inside = Outer::Middle::Inner.nested
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      file = app.write("methods.cr", methods)
+      app.open(file, methods)
+      app.check_call("resp =", "quick_get", file, "def HTTP::Client", "HTTP::Client.quick_get", "String")
+      app.check_call("greeting =", "hello", file, "def App::Service", "App::Service.hello", "String")
+      app.check_call("inside =", "nested", file, "def self.nested", "Outer::Middle::Inner.nested", "Int32")
+
+      app.compile
+      edited = methods.sub("module HTTP", "module HTTP\n  def HTTP::Client.quick_post : Int32; 201; end").sub(".hello", ".welcome")
+      app.change(file, edited)
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + source.sub(".hello", ".welcome") + "\nposted = HTTP::Client.quick_post")
+      app.check_call("posted =", "quick_post", file, "def HTTP::Client.quick_post", "HTTP::Client.quick_post", "Int32")
+      app.check_call("greeting =", "welcome", file, "def App::Service", "App::Service.welcome", "String")
+    end
+  end
+
+  it "dispatches typed constants in their declaration namespace before compilation and after edits" do
+    source = <<-CRYSTAL
+      struct Item
+        def common_m : Int32; 1; end
+      end
+      module App
+        struct Item
+          def common_m : String; "app"; end
+        end
+        TYPED_APP : Item = Item.new
+        TYPED_ROOT : ::Item = ::Item.new
+        def self.run
+          r_typed = TYPED_APP.common_m
+          r_root = TYPED_ROOT.common_m
+        end
+      end
+      App.run
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      check = -> {
+        app.check_call("r_typed =", "common_m", main, "def common_m : String", "App::Item#common_m", "String")
+        app.check_call("r_root =", "common_m", main, "def common_m : Int32", "Item#common_m", "Int32")
+      }
+      check.call
+      app.compile
+      edited = source.gsub("TYPED_APP", "TYPED_NEW").gsub("TYPED_ROOT", "NEW_ROOT")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + edited)
+      check.call
+    end
+  end
+
+  it "uses resolved named tuple fields for newly added proc bodies" do
+    source = <<-CRYSTAL
+      struct Item; end
+      module App
+        struct Item; end
+        def self.run
+          nil
+        end
+      end
+      App.run
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      edited = source.sub("nil", "local = ->(v : {a: Item, b: ::Item}) { v[:a] }\n    root = ->(v : {a: Item, b: ::Item}) { v[:b] }")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + edited)
+      row = app.at(main, "local =", "local").line
+      app.hints(main).select { |h| h.position.line >= row }.map { |h| {h.label, h.tooltip} }.should eq([
+        {": Proc(NamedTuple(a: Item, b: ::Item), Item)", "Proc(NamedTuple(a: App::Item, b: ::Item), App::Item)"},
+        {": Proc(NamedTuple(a: Item, b: ::Item), ::Item)", "Proc(NamedTuple(a: App::Item, b: ::Item), ::Item)"},
+      ])
+    end
+  end
+
   it "distinguishes a bound forall parameter from roots in an edited method" do
     source = <<-CRYSTAL
       class Payload; end

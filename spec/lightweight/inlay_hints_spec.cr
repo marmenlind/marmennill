@@ -778,6 +778,27 @@ describe Marmennill::Lightweight::InlayHints do
     ])
   end
 
+  it "infers proc results from the resolved named tuple parameter without a prelude" do
+    source = <<-CRYSTAL
+      struct Item; end
+      module App
+        struct Item; end
+        def self.run
+          named = ->(v : NamedTuple(a: Item)) { v[:a] }
+          short = ->(v : {a: Item}) { v[:a] }
+          local = ->(v : {a: Item, b: ::Item}) { v[:a] }
+          root = ->(v : {a: Item, b: ::Item}) { v[:b] }
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map { |h| {h.label, h.tooltip} }.should eq([
+      {": Proc(NamedTuple(a: Item), Item)", "Proc(NamedTuple(a: App::Item), App::Item)"},
+      {": Proc(NamedTuple(a: Item), Item)", "Proc(NamedTuple(a: App::Item), App::Item)"},
+      {": Proc(NamedTuple(a: Item, b: ::Item), Item)", "Proc(NamedTuple(a: App::Item, b: ::Item), App::Item)"},
+      {": Proc(NamedTuple(a: Item, b: ::Item), ::Item)", "Proc(NamedTuple(a: App::Item, b: ::Item), ::Item)"},
+    ])
+  end
+
   it "respects forward declarations after a return case expression" do
     ["alias Options = String", "class Options; end", "Options = 1"].each do |decl|
       source = <<-CRYSTAL

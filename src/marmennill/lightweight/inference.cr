@@ -482,7 +482,7 @@ module Marmennill::Lightweight
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
         proc_def = node.def
-        seed_declared_arg_types(proc_def)
+        seed_proc_parameters(proc_def)
         process_node(proc_def.body, apply_cursor_bounds: apply_cursor_bounds)
       when Crystal::UninitializedVar
         if var = node.var.as?(Crystal::Var)
@@ -538,12 +538,11 @@ module Marmennill::Lightweight
         # names the proc type, so proc-typed locals resolve. The params
         # and body are proc-local: derive the body's value on a saved
         # state so nothing leaks into the enclosing scope.
-        proc_def = node.def
-        inputs = proc_def.args.compact_map do |arg|
-          arg.restriction.try { |restriction| proc_parameter_type(restriction) }
+        with_saved_state do
+          inputs = seed_proc_parameters(node.def)
+          output = infer_expression_result_types(node.def.body).first? || "Nil"
+          ["Proc(#{inputs.join(", ")}, #{output})"]
         end
-        output = proc_literal_output_types(node).first? || "Nil"
-        ["Proc(#{inputs.join(", ")}, #{output})"]
       when Crystal::ProcPointer
         # `x.try &->URI.parse(String)` — the `&->` form passes a proc
         # pointer (not a block): its value is the pointed-to method's
@@ -591,11 +590,7 @@ module Marmennill::Lightweight
         end
         if type_name = @query.resolve_type_name(node.to_s, namespace: @current_type_name, free_vars: @current_def.try(&.free_vars))
           if (type = @query.find_type_info(type_name)) && type.kind == TypeKind::Constant
-            if values = @query.constant_types(type_name)
-              resolve_type_names(values, type_name.rpartition("::").first?)
-            else
-              types_for(node.to_s)
-            end
+            @query.constant_types(type_name) || types_for(node.to_s)
           else
             [type_name]
           end
@@ -708,15 +703,12 @@ module Marmennill::Lightweight
       body_type_names(node.to_s).join(" | ")
     end
 
-    # The value a proc literal produces when called — its body's last
-    # expression on a saved state (the params and body are proc-local and
-    # must not leak into the enclosing scope). Used by the `Proc(...)`
-    # literal typing and by `x.try &->...` call sites, which yield the
-    # proc's result rather than the proc itself.
-    private def proc_literal_output_types(node : Crystal::ProcLiteral) : Array(String)
-      with_saved_state do
-        seed_declared_arg_types(node.def)
-        infer_expression_result_types(node.def.body)
+    private def seed_proc_parameters(definition : Crystal::Def) : Array(String)
+      definition.args.compact_map do |arg|
+        next unless restriction = arg.restriction
+        type = proc_parameter_type(restriction)
+        set_local_types(arg.name, normalized_types([type]))
+        type
       end
     end
 
