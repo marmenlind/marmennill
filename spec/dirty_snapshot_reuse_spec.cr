@@ -391,22 +391,44 @@ describe "read views" do
       App.run
       CRYSTAL
     with_dirty_read(source, compile: false) do |app, _, main|
-      check = -> {
+      check = ->(compiled : Bool) {
         row = app.at(main, "n1 =", "n1").line
         named = {": NamedTuple(a: Item, b: ::Item)", "NamedTuple(a: App::Item, b: ::Item)"}
+        item = {": Item", "App::Item"}
         app.hints(main).select { |h| h.position.line >= row }.map { |h| {h.label, h.tooltip} }.should eq([
           named, named, named, {": String", nil}, {": Int32", nil},
-          {": Item?", "App::Item | Nil"}, {": Item | String", "App::Item | String"},
+          compiled ? item : {": Item?", "App::Item | Nil"}, compiled ? item : {": Item | String", "App::Item | String"},
         ])
         app.check_call("v_a =", "common_m", main, "def common_m : String", "App::Item#common_m", "String")
         app.check_call("v_b =", "common_m", main, "def common_m : Int32", "Item#common_m", "Int32")
       }
-      check.call
+      check.call(false)
       app.compile
-      check.call
+      check.call(true)
       edited = source.sub("def self.run", "def self.sibling; 1; end\n  def self.run")
       app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + edited)
-      check.call
+      check.call(false)
+    end
+  end
+
+  it "resolves named tuple constant hovers at the dirty declaration and a new reference" do
+    source = <<-CRYSTAL
+      struct RootItem; end
+      module App
+        struct RootItem; end
+        C_NAMED : NamedTuple(a: RootItem, b: ::RootItem) = {a: RootItem.new, b: ::RootItem.new}
+      end
+      def check
+        nil
+      end
+      check
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      edited = source.sub("  C_NAMED", "  EXTRA = 1\n  C_NAMED").sub("  nil", "  val2 = App::C_NAMED")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + edited)
+      ["C_NAMED :", "val2 ="].map { |line| app.hover(main, line, "C_NAMED") }.each do |hover|
+        hover.should contain("\nNamedTuple(a: App::RootItem, b: RootItem)\n")
+      end
     end
   end
 

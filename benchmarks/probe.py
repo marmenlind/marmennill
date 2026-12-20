@@ -133,6 +133,7 @@ def type_key(text, *, inlay=False):
             break
         text = updated
     text = re.sub(r"(?<=[\w)])\?", " | ::Nil" if inlay else " | Nil", text)
+    text = re.sub(r"(?<!\w)\(([^(),]* \| [^(),]*)\)(?!\.)", r"\1", text)
     if text.startswith("(") and text.endswith(")") and " | " in text:
         text = text[1:-1]
     if inlay:
@@ -205,23 +206,21 @@ def relative_type_matches(got, expected, namespace, declared, type_vars=()):
                 return False
             continue
         full = full.removeprefix("::")
-        if short.startswith("::"):
-            bare = short.removeprefix("::")
-            if type_key(bare) != full or (bare in type_vars and bare not in declared):
-                return False
-            continue
+        bare = short.removeprefix("::")
+        if short != bare and bare in type_vars and bare not in declared:
+            return False
         if short == "Nil" and full != "Nil":
             return False
-        prefix = namespace
+        prefix = namespace if short == bare else ""
         while prefix:
             candidate = prefix + "::" + short
-            if candidate == full:
+            if type_key(candidate) == full:
                 break
             if candidate in declared or (prefix + "::" + head) in declared:
                 return False
             prefix = prefix.rpartition("::")[0]
         else:
-            if type_key(short) != full:
+            if type_key(bare) != full:
                 return False
     return True
 

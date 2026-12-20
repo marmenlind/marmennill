@@ -177,6 +177,7 @@ class ProbeTest(unittest.TestCase):
         path = "DB::Pool::Options"
         self.check_inlay(source, "db", path, "Pool::Options", "Other::Options", "Pool::Wrong", "Options")
         self.check_inlay(source, "db", "Hash(DB::Connection, DB::Pool::Options)", "Hash(Connection, DB::Pool::Options)")
+        self.check_inlay(source, "db", "Proc(DB::Connection?, Int32)", "Proc((DB::Connection | Nil), Int32)")
         self.check_inlay(source, "db", "Array(DB::Connection | Nil)", "Array(Connection?)", "Array(Connection)")
         self.check_inlay(source, "worker", "DB::Pool::Worker", "Worker")
         self.check_inlay(source, "worker", path, path, "Options")
@@ -195,13 +196,16 @@ class ProbeTest(unittest.TestCase):
         self.check_inlay(source, "db", "DB::Item | Item", "Item | ::Item", "Item | Item")
         self.check_inlay(source, "db", "Tuple(DB::Item, Item)", "Tuple(Item, ::Item)", "Tuple(Item, Item)")
 
-    def test_inlay_bare_root_expectations_require_unshadowed_labels(self):
+    def test_inlay_root_shadowing_and_relative_aliases(self):
         source = "class Payload; end; class Box(Payload); found = fetch; end"
         self.check_inlay(source, "found", "Payload", "::Payload", "Payload")
         source = "class Item; end; module DB; class Item; end; found = fetch; alias Token = String; class Mutex; end; end"
         for name in ("Item", "Token", "Mutex"):
             self.check_inlay(source, "found", name, "::" + name, name)
         self.check_inlay(source, "found", "Array(Item)", "Array(::Item)", "Array(Item)")
+        for expected in ("HTTP::Params", "URI::Params"):
+            self.check_inlay("module HTTP; alias Params = URI::Params; p = make_p; end", "p", expected, "Params", "::Params")
+        self.check_inlay("module Sync; class Mutex; end; m = make_m; end", "m", "Sync::Mutex", "Mutex")
 
     def test_inlay_uninstantiated_parameter(self):
         source = "class Box(T); def run(x : T); found = [x]; end; end"
@@ -222,13 +226,16 @@ class ProbeTest(unittest.TestCase):
             self.check_inlay(source, "found", name, "::" + name, name,
                              other="class Redis; end", other_file="lib/redis/src/redis.cr")
 
-    def test_inlay_nil_first(self):
+    def test_inlay_nil_first_and_grouped_unions(self):
         source = "module DB; class Nil; end; class Connection; end; found = maybe; end"
-        for pattern in ("{}", "Array({})", "Hash(String, {})"):
-            self.check_inlay(source, "found", pattern.format("Nil | DB::Connection"),
-                             pattern.format("Connection?"), pattern.format("Nil | Connection"))
+        for pattern in ("{}", "Array({})", "Hash(String, {})", "Proc({}, Int32)", "Proc(Int32, {})"):
+            wrap = pattern.format
+            self.check_inlay(source, "found", wrap("Nil | DB::Connection"), wrap("Connection?"), wrap("Nil | Connection"))
+            self.check_inlay(source, "found", wrap("(DB::Connection | Nil)"), wrap("Connection?"), wrap("Connection"))
+            self.check_inlay(source, "found", wrap("(DB::Connection | String)"), wrap("Connection | String"))
             for union in ("DB::Nil | DB::Connection", "DB::Connection | DB::Nil"):
-                self.check_inlay(source, "found", pattern.format(union), pattern.format(union), pattern.format("Connection?"))
+                self.check_inlay(source, "found", wrap(union), wrap(union), wrap("Connection?"))
+        self.check_inlay(source, "found", "DB::Connection | String | Nil", "(Connection | String)?")
 
     def test_inlay_default_argument_type_does_not_declare_a_constant(self):
         source = "module DB; found = connect; def format(text : String = name); end; end"

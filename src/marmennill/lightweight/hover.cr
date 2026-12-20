@@ -569,6 +569,7 @@ module Marmennill::Lightweight
       if (open = normalized.index('(')) && normalized.ends_with?(')')
         base = normalized[0, open]
         resolved_base = (resolve_non_constant_type(base, namespace) || base.lchop("::")).partition('(').first
+        return @query.resolve_type_name_deep(normalized, namespace) if resolved_base == "NamedTuple"
         resolved_args = TypeUtils.split_top_level(normalized[open + 1...-1], ',').map do |arg|
           resolve_type_expression(arg, namespace)
         end

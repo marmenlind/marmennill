@@ -391,6 +391,41 @@ describe Marmennill::Lightweight::InlayHints do
     ])
   end
 
+  it "uses compiled types for union constants regardless of declaration file or scope" do
+    other = <<-CRYSTAL
+      module ConstCase
+        struct Item; end
+        OTHER_UNION : Item | String = Item.new
+        OTHER_NIL : Item? = Item.new
+      end
+      CRYSTAL
+    source = <<-CRYSTAL
+      require "./other"
+      TOP_UNION : ConstCase::Item | String = ConstCase::Item.new
+      module ConstCase
+        SAME_UNION : Item | String = Item.new
+        SAME_NIL : Item? = Item.new
+        def self.run
+          a = SAME_UNION
+          b = SAME_NIL
+          c = OTHER_UNION
+          d = OTHER_NIL
+          e = TOP_UNION
+          f = [SAME_UNION].first
+        end
+      end
+      ConstCase.run
+      CRYSTAL
+    with_workspace_document(source) do |server, workspace, uri|
+      File.write(File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "other.cr"), other)
+      workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
+      hints = workspace.inlay_hints(uri, hint_range)
+      hints.map { |h| {h.label, h.tooltip} }.should eq([{": Item", "ConstCase::Item"}] * 6)
+    ensure
+      workspace.shutdown
+    end
+  end
+
   it "keeps unbound class and forall parameters bare when they shadow an enclosing type" do
     source = <<-CRYSTAL
       module App

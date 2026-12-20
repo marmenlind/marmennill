@@ -99,7 +99,6 @@ module Marmennill::Lightweight
       getter path : String
       getter facts : DocumentFacts
       getter anchors = [] of Anchor
-      getter constant_unions = {} of String => String
       @params = {} of String => Array(String)
       @declared = Set(String).new
       @scope : Crystal::Location?
@@ -140,8 +139,6 @@ module Marmennill::Lightweight
         when Crystal::TypeDeclaration
           if var = node.var.as?(Crystal::Var)
             @declared << var.name
-          elsif (path = node.var.as?(Crystal::Path)) && node.declared_type.is_a?(Crystal::Union)
-            @constant_unions[Lightweight.qualify_type_name(path.to_s, @namespace)] = node.declared_type.to_s
           end
         when Crystal::Assign
           if (var = node.target.as?(Crystal::Var)) && !@declared.includes?(var.name) && !obvious?(node.value)
@@ -304,11 +301,6 @@ module Marmennill::Lightweight
         vars = effective_type_vars(binding)
         names = compiled(loc, var.name).try(&.type_names)
         value = binding.value
-        if names && value.is_a?(Crystal::Path) && !@syntax.constant_unions.empty? &&
-           (path = @query.resolve_type_name(value.to_s, binding.namespace, free_vars: vars)) &&
-           (declared = @syntax.constant_unions[path]?)
-          names = TypeUtils.expand_type_names(@query.resolve_type_name_deep(declared, path.rpartition("::").first))
-        end
         if (!names || names.empty?) && value.is_a?(Crystal::Call) && (name_loc = value.name_location)
           names = compiled(name_loc, value.name).try(&.type_names)
         end
