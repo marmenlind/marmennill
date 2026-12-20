@@ -1,10 +1,12 @@
 """One-based source anchors in the fixture, UTF-16 positions on the wire."""
 import functools
+import hashlib
 import json
 import os
 import subprocess
 import re
-from bisect import bisect_right
+import tempfile
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -120,7 +122,7 @@ def label(item):
     return value if isinstance(value, str) else "".join(part["value"] for part in value)
 
 
-def type_key(text, *, aliases=True):
+def type_key(text, *, inlay=False):
     # Ignore virtual dispatch markers, normalize tuple shorthand, nilables,
     # and Crystal 1.22 stdlib type aliases. Keep partial unknowns (~T) strict.
     text = re.sub(r"(?<=[\w)])\+", "", text)
@@ -129,10 +131,10 @@ def type_key(text, *, aliases=True):
         if updated == text:
             break
         text = updated
-    text = re.sub(r"(?<=[\w)])\?", " | Nil", text)
+    text = re.sub(r"(?<=[\w)])\?", " | ::Nil" if inlay else " | Nil", text)
     if text.startswith("(") and text.endswith(")") and " | " in text:
         text = text[1:-1]
-    if not aliases:
+    if inlay:
         return text
     text = re.sub(r"(?<![\w:])(?:::)?Mutex\b", "Sync::Mutex", text)
     text = re.sub(r"(?<![\w:])(?:::)?HTTP::Params\b", "URI::Params", text)
@@ -142,236 +144,74 @@ def type_key(text, *, aliases=True):
 TYPE_PATH = r"[A-Z]\w*(?:::[A-Z]\w*)*"
 
 
-def add_declared(declared, namespace, name):
-    current = "" if name.startswith("::") else namespace
-    for segment in name.removeprefix("::").split("::"):
-        current = f"{current}::{segment}" if current else segment
-        declared.add(current)
-    return current
+@functools.lru_cache(maxsize=1)
+def _scope_binary():
+    source = HERE / "scope_info.cr"
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    cache = Path(tempfile.gettempdir()) / ("marmennill-scope-" + str(os.getuid() if os.name != "nt" else "win"))
+    cache.mkdir(mode=0o700, exist_ok=True)
+    if os.name != "nt" and (cache.lstat().st_uid != os.getuid() or cache.lstat().st_mode & 0o077):
+        raise PermissionError(cache)
+    binary = cache / (digest + (".exe" if os.name == "nt" else ""))
+    if not binary.exists():
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            output = Path(tmp) / binary.name
+            subprocess.run(["crystal", "build", source, "--no-debug", "-o", output], check=True)
+            with suppress(FileExistsError):
+                output.rename(binary)
+    return binary
 
 
-TOKEN = re.compile(
-    r"(?P<comment>#[^\n]*)|\{%[\s\S]*?%\}|(?P<expr>\{\{[\s\S]*?\}\})"
-    r"|<<-'?(?P<doc>\w+)'?|(?P<quote>[\"'`]|%[qQwWrix][^\w\s)\]}>]|%[(\[{<|])"
-    rf"|(?:::)?{TYPE_PATH}|[.@]?\w+[!?]?|\]\?|::|=>|==|=~|/=|//|&&|\|\||\n|\S"
-)
-PATH_TOKEN = re.compile(rf"(?:::)?{TYPE_PATH}")
-METHOD_NAME = re.compile(rf"(?:(?:self|{PATH_TOKEN.pattern})\.)?(?:\w+[!?=]?|\[\][=?]?|[-+*/%<>=!&|^~`]+)")
-NAMESPACES = {"module", "class", "struct", "enum", "lib", "annotation"}
-DELIMITERS = {"(": ")", "[": "]", "{": "}", "<": ">"}
-MODIFIERS = {"if", "unless", "while", "until"}
-TRANSFERS = {"return", "next", "break", "yield"}
-
-
-def _literal_end(source, start, opener):
-    left = opener[-1]
-    right = DELIMITERS.get(left, left)
-    interpolate = opener != "'" and not opener.startswith(("%q", "%w", "%i"))
-    depth = 1
-    i = start
-    while i < len(source):
-        c = source[i]
-        i += 1
-        if c == "\\":
-            i += 1
-        elif c == right:
-            depth -= 1
-            if not depth:
-                return i
-        elif c == left:
-            depth += 1
-        elif interpolate and c == "#" and source.startswith("{", i):
-            i = _literal_end(source, i + 1, "{")
-        elif opener == "{" and c in "\"'`":
-            i = _literal_end(source, i, c)
-    return i
-
-
-def _operand_expected(prev):
-    return prev in MODIFIERS or prev in ("then", "else", "when", "elsif", "in", "case", "begin", "do",
-                                         "with", "rescue", "ensure", "?", "!") or not (
-        prev[-1].isalnum() or prev[-1] in "_?!)]}")
-
-
-def _tokens(source):
-    docs = []
-    i, prev = 0, "\n"
-    while m := TOKEN.search(source, i):
-        word, i = m[0], m.end()
-        if m["comment"] or (prev == "." and word == "\n"):
-            continue
-        if prev in ("def", "fun", "macro", ".") and (name := METHOD_NAME.match(source, m.start())):
-            word, i = "name", name.end()
-        elif word == ":" and (symbol := METHOD_NAME.match(source, i)):
-            word, i = "0", symbol.end()
-        elif m["doc"]:
-            docs.append(m["doc"])
-            word = "0"
-        elif word == "\n" and docs:
-            for doc in docs:
-                while i < len(source):
-                    end = source.find("\n", i)
-                    if end < 0:
-                        return
-                    line, i = source[i:end], end + 1
-                    if line.strip() == doc:
-                        break
-            docs.clear()
-        elif m["expr"]:
-            word = "0"
-        elif m["quote"] or (word == "/" and (_operand_expected(prev) or prev in TRANSFERS | MODIFIERS
-                                             or (source[m.start() - 1].isspace() and not source[i:i+1].isspace()))):
-            i = _literal_end(source, i, word)
-            word = "0"
-        yield m.start(), word
-        prev = word
-
-
-def _record_block(tokens, start):
-    depth, prev = 0, ""
-    for i in range(start, len(tokens)):
-        word = tokens[i][1]
-        if word == "\n" and (depth or prev == ","):
-            continue
-        if not depth and word in (";", "\n"):
-            break
-        if not depth and word == "do" and (i + 1 == len(tokens) or tokens[i + 1][1] != ":"):
-            return i
-        depth += (word in "([{") - (word in (")", "]", "]?", "}"))
-        prev = word
-
-
-def _parameters(tokens, start):
-    names = set()
-    for i in range(start, len(tokens)):
-        word = tokens[i][1]
-        if word in ("*", ",", "\n"):
-            continue
-        if not word[0].isupper():
-            break
-        names.add(word)
-        if i + 1 == len(tokens) or tokens[i + 1][1] != ",":
-            break
-    return names
-
-
-@functools.lru_cache(maxsize=8)
-def _scope_index(source):
-    tokens = list(_tokens(source))
-    stack, macros, declared, defaults = [], [], set(), {}
-    namespace, params, free = "", {}, set()
-    records, branches, macro_depth = {}, [], 0
-    states = [(0, namespace, params, free)]
-    for i, (offset, word) in enumerate(tokens):
-        prev = tokens[i - 1][1] if i else "\n"
-        after = tokens[i + 1][1] if i + 1 < len(tokens) else ""
-        if after == ":":
-            if offset + len(word) == tokens[i + 1][0]:
-                continue
-            if not PATH_TOKEN.fullmatch(word) and (word != "end" or prev in (",", "(", "getter", "property")):
-                continue
-        if word == "select":
-            j = i + 1
-            while j < len(tokens) and tokens[j][1] in (";", "\n"):
-                j += 1
-            if j == len(tokens) or tokens[j][1] != "when":
-                continue
-        opens = (word in ("macro", "do", "case", "begin", "select") or (word == "def" and prev != "abstract")
-                 or (word in MODIFIERS and _operand_expected(prev)))
-        if word.startswith("{%"):
-            tag = next(iter(word[2:-2].split()), "")
-            control = tag in ("for", "if", "unless", "begin", "verbatim")
-            if macro_depth:
-                if control:
-                    branches.append(macro_depth)
-                elif branches and tag in ("else", "elsif"):
-                    macro_depth = branches[-1]
-                elif branches and tag == "end":
-                    branches.pop()
-            elif control:
-                macros.append((namespace, params, free, stack))
-                stack = []
-            elif macros and tag in ("else", "elsif", "end"):
-                namespace, params, free, stack = macros[-1]
-                if tag == "end":
-                    macros.pop()
-                else:
-                    stack = []
-        elif macro_depth or word == "macro":
-            macro_depth += (opens or word in NAMESPACES) - (word == "end")
-            if not macro_depth:
-                branches.clear()
-        elif word in NAMESPACES or word == "record" or (word == "union" and stack and stack[-1][0] == "lib"):
-            if not PATH_TOKEN.fullmatch(after):
-                if word in NAMESPACES:
-                    stack.append((word, namespace, params, free))
-                continue
-            name = add_declared(declared, namespace, after)
-            bindings = {} if after.startswith("::") else params
-            if i + 2 < len(tokens) and tokens[i + 2][1] == "(":
-                own = _parameters(tokens, i + 3)
-                defaults.setdefault(name, own)
-                bindings = {**bindings, name: own}
-            if word == "record":
-                if (block := _record_block(tokens, i + 2)) is not None:
-                    records[block] = name, bindings
-                continue
-            stack.append((word, namespace, params, free))
-            namespace, params = name, bindings
-        elif word in ("alias", "type") and PATH_TOKEN.fullmatch(after):
-            add_declared(declared, namespace, after)
-        elif prev in (";", "\n", "private") and PATH_TOKEN.fullmatch(word):
-            if after in ("=", ":") or (stack and stack[-1][0] == "enum"):
-                add_declared(declared, namespace, word)
-        elif word == "end" and stack:
-            _, namespace, params, free = stack.pop()
-        elif word == "forall" and stack and stack[-1][0] == "def":
-            free = free | _parameters(tokens, i + 1)
-        elif opens:
-            stack.append((word, namespace, params, free))
-            if i in records:
-                namespace, params = records[i]
-        if (namespace, params, free) != states[-1][1:]:
-            states.append((offset + len(word), namespace, params, free))
-    return states, declared, defaults
+@functools.lru_cache(maxsize=128)
+def _scope_info(source, line, character):
+    result = json.loads(subprocess.check_output([_scope_binary(), str(line), str(character)], input=source.encode()))
+    return result["namespace"], frozenset(result["declared"]), frozenset(result["type_vars"])
 
 
 def _analyze_scope(source, pos):
-    lines = source.splitlines(keepends=True)
-    row = pos["line"]
-    line = lines[row] if row < len(lines) else ""
-    offset = sum(map(len, lines[:row])) + len(line.encode("utf-16-le")[:2 * pos["character"]].decode("utf-16-le"))
-    states, declared, defaults = _scope_index(source)
-    _, namespace, params, free = states[bisect_right(states, offset, key=lambda state: state[0]) - 1]
-    active = free.copy()
-    scope = namespace
-    while scope:
-        active.update(params.get(scope, defaults.get(scope, ())))
-        scope = scope.rpartition("::")[0]
-    return namespace, declared, active
+    return _scope_info(source, pos["line"], pos["character"])
 
 
 def lexical_namespace(source, pos):
-    namespace, declared, _ = _analyze_scope(source, pos)
-    return namespace, declared
+    return _analyze_scope(source, pos)[:2]
+
+
+def _root_declared(root, file, name):
+    files = (*root.glob("*.cr"), *(root / "src").rglob("*.cr"))
+    return any(name in _scope_info(source, 0, 0)[1] for path in files if path != file
+               and re.search(rf"\b{name}\b", source := path.read_text()))
+
+
+def _nil_last(text):
+    for match in reversed(list(re.finditer(r"(?:^|(?<=\()|(?<=, )|(?<=: ))((?:::)?Nil) \| ", text))):
+        depth = 0
+        end = match.end()
+        while end < len(text) and (depth or text[end] not in ",)|"):
+            depth += (text[end] == "(") - (text[end] == ")")
+            end += 1
+        if not text.startswith("|", end):
+            text = text[:match.start()] + text[match.end():end] + " | " + match[1] + text[end:]
+    return text
 
 
 def relative_type_matches(got, expected, namespace, declared, type_vars=()):
     pattern = rf"(?<![\w:])((?:::)?{TYPE_PATH})(?!\w|:(?!:))"
-    actual, wanted = re.split(pattern, got), re.split(pattern, expected)
+    actual, wanted = re.split(pattern, _nil_last(got)), re.split(pattern, _nil_last(expected))
     if actual[::2] != wanted[::2]:
         return False
     for short, full in zip(actual[1::2], wanted[1::2]):
+        head = short.partition("::")[0]
+        if head in type_vars:
+            if short != full or short != head or head in declared:
+                return False
+            continue
         full = full.removeprefix("::")
+        if short == "Nil" and full != "Nil":
+            return False
         if short.startswith("::"):
             if type_key(short).removeprefix("::") != full:
                 return False
             continue
-        if short == "Nil" and full != "Nil":
-            return False
-        head = short.partition("::")[0]
-        if head in type_vars:
-            return False
         prefix = namespace
         while prefix:
             candidate = prefix + "::" + short
@@ -420,18 +260,19 @@ def matches(root, p, result):
         return False
     symbol = p["symbol"]
     if method == "inlayHint":
-        end = dict(p["pos"], character=p["pos"]["character"] + len(symbol))
+        end = dict(p["pos"], character=p["pos"]["character"] + len(symbol.encode("utf-16-le")) // 2)
         expected = type_key(expected)
         raw_types = [text[2:] for text in (label(h).strip() for h in result if h["position"] == end)
                      if text.startswith(": ")]
         if not raw_types or "file" not in p:
-            return any(type_key(t) == expected for t in raw_types)
+            return any(_nil_last(type_key(t)) == _nil_last(expected) for t in raw_types)
         source = (root / p["file"]).read_text()
         if "edit" in p:
             source = edited(source, p["edit"])
         namespace, declared, type_vars = _analyze_scope(source, p["pos"])
-        expanded = (type_key(re.sub(r"(?<=[\w)])\?", " | ::Nil", t), aliases=False) for t in raw_types)
-        return any(relative_type_matches(got, expected, namespace, declared, type_vars) for got in expanded)
+        candidates = type_vars.intersection(re.findall(TYPE_PATH, expected)) - declared
+        declared = declared.union(name for name in candidates if _root_declared(root, root / p["file"], name))
+        return any(relative_type_matches(type_key(t, inlay=True), expected, namespace, declared, type_vars) for t in raw_types)
     if method == "references":
         edits = [(item["uri"], item) for item in result]
     elif method == "rename":

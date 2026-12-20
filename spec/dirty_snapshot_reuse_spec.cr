@@ -315,6 +315,37 @@ describe "read views" do
     end
   end
 
+  it "qualifies compiled argument and return types after replacing a call in a generic body" do
+    extra = <<-'SRC'
+      class Payload; end
+      module App
+        class Payload; end
+        def self.root_only : ::Payload; ::Payload.new; end
+        def self.unannotated_consume(p : ::Payload); {App::Payload.new, p}; end
+        class Box(Payload)
+          def check(root_arg : ::Payload, own : Payload)
+            a = root_arg
+            r = App.root_only
+            u = App.unannotated_consume(r)
+            {a, own, r, u}
+          end
+        end
+      end
+      App::Box(Int32).new.check(::Payload.new, 42)
+      SRC
+    with_dirty_read(extra) do |app, ws, main|
+      first = app.at(main, "a = root_arg", "a").line
+      labels = -> { app.hints(main).select { |h| h.position.line.in?(first..first + 2) }.map(&.label) }
+      expected = [": ::Payload", ": ::Payload", ": Tuple(App::Payload, ::Payload)"]
+      labels.call.should eq(expected)
+      changed = extra.sub("a = root_arg", "a2 = root_arg").sub("r = App.root_only", "r2 = [App.root_only].first")
+        .sub("u = App.unannotated_consume(r)", "u2 = App.unannotated_consume(r2)").sub("{a, own, r, u}", "{a2, own, r2, u2}")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      ws.dirty_read_clean?(main).should be_false
+      labels.call.should eq(expected)
+    end
+  end
+
   it "retries once with clean provenance when only the snapshot changes" do
     with_dirty_read do |_, ws, main|
       project = ws.projects.first

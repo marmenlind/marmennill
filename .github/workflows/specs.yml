@@ -21,10 +21,10 @@ jobs:
     steps:
       - name: Download source
         uses: actions/checkout@v6.0.2
-      - name: Check benchmark scoring and published results
-        run: python3 -m unittest discover -s benchmarks
       - name: Install Crystal
         uses: crystal-lang/install-crystal@v1.10.0
+      - name: Check benchmark scoring and published results
+        run: python3 -m unittest discover -s benchmarks
       - name: Install LLVM (Linux)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends llvm-dev
       - name: Install dependencies

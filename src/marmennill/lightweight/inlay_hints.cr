@@ -125,13 +125,7 @@ module Marmennill::Lightweight
           return false
         when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::LibDef
           own_vars = node.type_vars if node.is_a?(Crystal::ClassDef | Crystal::ModuleDef)
-          with_namespace(node.name, own_vars) do
-            if node.is_a?(Crystal::EnumDef)
-              node.members.each &.accept(self)
-            else
-              node.body.accept(self)
-            end
-          end
+          with_namespace(node.name, own_vars) { node.accept_children(self) }
           return false
         when Crystal::Def
           outer_vars = @free_vars
@@ -304,8 +298,7 @@ module Marmennill::Lightweight
       private def type_label(binding)
         var = binding.var
         loc = var.location || return
-        params = effective_type_vars(binding)
-        vars = binding.free_vars.try { |free| params ? params | free : free } || params
+        vars = effective_type_vars(binding)
         names = compiled(loc, var.name).try(&.type_names)
         value = binding.value
         if (!names || names.empty?) && value.is_a?(Crystal::Call) && (name_loc = value.name_location)
@@ -338,11 +331,11 @@ module Marmennill::Lightweight
       end
 
       private def effective_type_vars(binding) : Array(String)?
-        scope = binding.namespace || return
-        vars = nil
+        vars = binding.free_vars
+        scope = binding.namespace || return vars
         until scope.empty?
           if params = binding.params[scope]? || @query.generic_parameters(scope)
-            vars = vars ? (vars + params).uniq : params
+            vars = vars ? vars | params : params
           end
           scope = scope.rpartition("::").first
         end
@@ -350,19 +343,17 @@ module Marmennill::Lightweight
       end
 
       private def shorten(path, namespace, free_vars, full)
-        if namespace && path.includes?("::")
-          prefix = namespace
-          until prefix.empty?
-            if path.starts_with?("#{prefix}::")
-              candidate = path[(prefix.size + 2)..]
-              if candidate != "Nil" &&
-                 !shadowed_in_scope?(candidate, namespace, free_vars, prefix) &&
-                 @query.resolve_type_name(candidate, namespace, free_vars: free_vars).try(&.partition('(').first) == path
-                return candidate
-              end
+        return full unless namespace && path.includes?("::")
+        prefix = namespace
+        until prefix.empty?
+          if path.starts_with?("#{prefix}::")
+            candidate = path[(prefix.size + 2)..]
+            if candidate != "Nil" && !shadowed_in_scope?(candidate, namespace, free_vars, prefix) &&
+               @query.resolve_type_name(candidate, namespace, free_vars: free_vars).try(&.partition('(').first) == path
+              return candidate
             end
-            prefix = prefix.rpartition("::").first
           end
+          prefix = prefix.rpartition("::").first
         end
         full
       end
@@ -377,20 +368,13 @@ module Marmennill::Lightweight
         return true if free_vars.try(&.includes?(head))
         return false unless namespace
         scope = namespace
-        lookup_self = true
         target_head = stop_prefix.empty? ? head : "#{stop_prefix}::#{head}"
-        target_path = stop_prefix.empty? ? path : "#{stop_prefix}::#{path}"
         while !scope.empty? && scope != stop_prefix
-          if found = @query.reference_path_item(head, scope, lexical: false, lookup_self: lookup_self)
+          if found = @query.reference_path_item(head, scope, lexical: false, lookup_self: scope == namespace)
             return true if found.partition('(').first != target_head
           end
-          if "#{scope}::#{head}" != target_head && @query.resolve_type_name("::#{scope}::#{head}")
-            return true
-          end
-          if path != head && "#{scope}::#{path}" != target_path && @query.resolve_type_name("::#{scope}::#{path}")
-            return true
-          end
-          lookup_self = false
+          return true if @query.resolve_type_name("::#{scope}::#{head}")
+          return true if path != head && @query.resolve_type_name("::#{scope}::#{path}")
           scope = scope.rpartition("::").first
         end
         false
@@ -404,7 +388,7 @@ module Marmennill::Lightweight
         full_arms = [] of String
         types.each do |type|
           base = type.partition('(').first.lchop("::")
-          parameter = !from_compiled && !type.starts_with?("::") && free_vars.try(&.includes?(base.partition("::").first))
+          parameter = !from_compiled && !type.starts_with?("::") && free_vars.try(&.includes?(base))
           full = parameter ? base : qualify_root(base, namespace, free_vars)
           short = shorten(base, namespace, free_vars, full)
           shortened ||= short != full

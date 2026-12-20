@@ -241,7 +241,12 @@ module Marmennill::Lightweight
     end
 
     private def shadowed_root?(name)
-      type_parameter?(name) || @current_type_name.try { |owner| @query.generic_parameters(owner).try(&.includes?(name)) }
+      head = name.partition("::").first
+      type_parameter?(head) || @current_type_name.try { |owner| @query.generic_parameters(owner).try(&.includes?(head)) }
+    end
+
+    private def qualify_compiled_type(type)
+      type.gsub(/(?<![\w:])[A-Z]\w*(?!\w|:(?!:))/) { |name| shadowed_root?(name) ? "::#{name}" : name }
     end
 
     def class_receiver?(node : Crystal::ASTNode?) : Bool
@@ -657,6 +662,7 @@ module Marmennill::Lightweight
         if base
           resolved = @query.resolve_type_name(base, namespace: @current_type_name) || @query.find_type(base).try(&.name)
           if resolved
+            resolved = "::#{resolved}" if base.starts_with?("::") && shadowed_root?(resolved)
             nilable = node.is_a?(Crystal::NilableCast) || target_name.includes?("::Nil")
             return nilable ? ["#{resolved} | Nil"] : [resolved]
           end
@@ -871,9 +877,7 @@ module Marmennill::Lightweight
     def method_return_types(method : MethodInfo, call : Crystal::Call, receiver : String, *, single_method = true, returns : Array(String)? = nil) : Array(String)
       if @compiler_seed && single_method && !returns
         if result = @query.compiler_return(method, call, receiver) { |arg| normalized_types(argument_value_types(arg)) }
-          return result.map! do |type|
-            type.gsub(/(?<![\w:])[A-Z]\w*(?!\w|:(?!:))/) { |name| shadowed_root?(name) ? "::#{name}" : name }
-          end
+          return result.map! { |type| qualify_compiled_type(type) }
         end
       end
       if primitive = primitive_return_type(method, receiver)
@@ -910,17 +914,18 @@ module Marmennill::Lightweight
     end
 
     private def bind_shadowed_roots(type, receiver, namespace, bindings = nil)
-      params = @current_type_name.try { |owner| @query.generic_parameters(owner) }
-      free = @current_def.try(&.free_vars)
-      params = params ? params | free : free if free
-      params.try &.each do |name|
-        next unless type.includes?(name)
-        root = "::#{name}"
+      return bindings unless @current_def.try(&.free_vars) || @current_type_name.try { |owner| @query.generic_parameters(owner) }
+      type.scan(/(?<![\w:])(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*/) do |match|
+        path = match[0]
+        head = path.lchop("::").partition("::").first
+        next unless shadowed_root?(head)
         bindings ||= {} of String => String
-        bindings[root] = root
-        next if @query.type_parameter?(name, @query.generic_template_name(receiver) || receiver)
-        next if @query.generic_bindings_for(receiver).has_value?(name)
-        bindings[name] ||= root if @query.resolve_type_name(name, namespace) == name
+        if path.starts_with?("::")
+          bindings[path] = path
+        elsif !@query.type_parameter?(head, @query.generic_template_name(receiver) || receiver) &&
+              !@query.generic_bindings_for(receiver).has_value?(head) && @query.resolve_type_name(path, namespace) == path
+          bindings[path] ||= "::#{path}"
+        end
       end
       bindings
     end
@@ -1113,7 +1118,7 @@ module Marmennill::Lightweight
         if targets
           constructors = targets.flat_map { |target| constructor_types(target, node) }.uniq
           if object.is_a?(Crystal::Path) && object.global? && shadowed_root?(object.names.first)
-            constructors.map! { |type| type == object.names.first ? object.to_s : type }
+            constructors.map! { |type| type == object.names.join("::") ? object.to_s : type }
           end
           return constructors unless constructors.empty?
         end
@@ -1603,6 +1608,7 @@ module Marmennill::Lightweight
             if contains_cursor?(current.body)
               @current_type_name = qualified_name
               @current_type_body = current.body
+              @class_method_context = true
             end
             walker.call(current.body, qualified_name, current.body)
           end
@@ -1611,6 +1617,7 @@ module Marmennill::Lightweight
             qualified_name = Inference.qualify_type_name(current.args.first.to_s, type_name)
             @current_type_name = qualified_name
             @current_type_body = block.body
+            @class_method_context = true
             walker.call(block.body, qualified_name, block.body)
           end
         when Crystal::EnumDef

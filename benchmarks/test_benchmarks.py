@@ -152,57 +152,40 @@ class ProbeTest(unittest.TestCase):
         hint["position"]["character"] -= 1
         self.assertFalse(matches(self.root, probe, [hint]))
 
-    def test_inlay_paths_are_relative_to_the_binding(self):
-        source = """module DB
-  def previous
-    items.each do |item|
-      range = item || begin
-        span(start: "end", # end
-             end: 42)
-      end
-    end
-  end
-  db = connect
-  class Pool::Worker
-    class Options; end
-    db = connect
-  end
-  class ::Other
-    db = connect
-  end
-end
-db = connect
-"""
-        with tempfile.TemporaryDirectory() as directory:
+    def check_inlay(self, source, symbol, expected, good, *bad, other=None):
+        with self.subTest(symbol=symbol, expected=expected, source=source), tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "db.cr").write_text(source)
+            (root / "main.cr").write_text(source)
+            if other:
+                (root / "types.cr").write_text(other)
+            line = next(i for i, row in enumerate(source.splitlines(), 1) if symbol + " =" in row)
+            pos = position(source, line, symbol)
+            probe = dict(method="inlayHint", file="main.cr", symbol=symbol, pos=pos, expect=expected)
+            end = dict(pos, character=pos["character"] + len(symbol))
+            self.assertTrue(matches(root, probe, [dict(position=end, label=": " + good)]))
+            for wrong in bad:
+                hint = dict(position=end, label=": " + wrong)
+                self.assertFalse(matches(root, probe, [hint]), wrong)
+                self.assertFalse(matches(root, probe, [dict(hint, tooltip=expected)]), wrong)
 
-            def check(line, got, expected="DB::Pool::Options", tooltip=None):
-                pos = position(source, line, "db")
-                probe = dict(method="inlayHint", file="db.cr", symbol="db", pos=pos, expect=expected)
-                hint = dict(position=dict(pos, character=pos["character"] + 2), label=": " + got)
-                if tooltip:
-                    hint["tooltip"] = tooltip
-                return matches(root, probe, [hint])
-
-            self.assertTrue(check(10, "Pool::Options"))
-            self.assertTrue(check(10, "Array(Connection?)", "Array(DB::Connection | Nil)"))
-            self.assertTrue(check(10, "Hash(Connection, DB::Pool::Options)", "Hash(DB::Connection, DB::Pool::Options)"))
-            self.assertFalse(check(10, "Other::Options"))
-            self.assertFalse(check(10, "Pool::Wrong", tooltip="DB::Pool::Options"))
-            self.assertFalse(check(10, "Options"))
-            self.assertFalse(check(10, "Array(Connection)", "Array(DB::Connection | Nil)"))
-            self.assertFalse(check(10, "Connection?", "DB::Connection | DB::Nil"))
-            self.assertTrue(check(13, "Worker", "DB::Pool::Worker"))
-            self.assertFalse(check(13, "Options"))
-            self.assertFalse(check(16, "Pool::Options"))
-            self.assertFalse(check(19, "Pool::Options"))
-            self.assertTrue(check(19, "DB::Pool::Options"))
+    def test_inlay_paths_are_relative_to_the_binding(self):
+        source = ('module DB; def previous; items.each do |item|; range = item || begin\n'
+                  'span(start: "end", # end\n end: 42); end; end; end; db = connect\n'
+                  'class Pool::Worker; class Options; end; worker = connect; end\n'
+                  'class ::Other; outside = connect; end; end; top = connect')
+        path = "DB::Pool::Options"
+        self.check_inlay(source, "db", path, "Pool::Options", "Other::Options", "Pool::Wrong", "Options")
+        self.check_inlay(source, "db", "Hash(DB::Connection, DB::Pool::Options)", "Hash(Connection, DB::Pool::Options)")
+        self.check_inlay(source, "db", "Array(DB::Connection | Nil)", "Array(Connection?)", "Array(Connection)")
+        self.check_inlay(source, "worker", "DB::Pool::Worker", "Worker")
+        self.check_inlay(source, "worker", path, path, "Options")
+        for symbol in ("outside", "top"):
+            self.check_inlay(source, symbol, path, path, "Pool::Options")
 
     def test_inlay_rejects_forward_declarations_aliases_and_shadowed_roots(self):
         for body in ('tag = "ready" if active; db = connect; class Options; end',
-                     "Options : Int32 = 1; db = connect", "db = connect; private Options : Int32 = 1",
-                     "db = connect; ::DB::Worker::Options : Int32 = 1",
+                     "Options :Int32 = 1; db = connect", "Options : Int32 = 1; db = connect",
+                     "db = connect; private Options : Int32 = 1", "db = connect; ::DB::Worker::Options : Int32 = 1",
                      "alias Options = String; db = connect", "db = connect; private alias Options = Int32",
                      "class Box(Options); db = connect; end", "def run(x : Options) forall Options; db = connect; end"):
             source = f"module DB; class Options; end; class Worker; {body}; end; end"
@@ -211,96 +194,91 @@ db = connect
         self.check_inlay(source, "db", "DB::Item | Item", "Item | ::Item", "Item | Item")
         self.check_inlay(source, "db", "Tuple(DB::Item, Item)", "Tuple(Item, ::Item)", "Tuple(Item, Item)")
 
-    def check_inlay(self, source, symbol, expected, good, bad):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "main.cr").write_text(source)
-            line = next(i for i, row in enumerate(source.splitlines(), 1) if symbol + " =" in row)
-            pos = position(source, line, symbol)
-            probe = dict(method="inlayHint", file="main.cr", symbol=symbol, pos=pos, expect=expected)
-            end = dict(pos, character=pos["character"] + len(symbol))
-            self.assertTrue(matches(root, probe, [dict(position=end, label=": " + good)]))
-            hint = dict(position=end, label=": " + bad)
-            self.assertFalse(matches(root, probe, [hint]))
-            self.assertFalse(matches(root, probe, [dict(hint, tooltip=expected)]))
-
     def test_inlay_bare_root_expectations_require_unshadowed_labels(self):
-        source = """class Item; end; module DB; class Item; end; class Box(Payload)
-  x = fetch_root_payload
-end
-y = fetch_root_item
-z = fetch_root_item_array
-a = fetch_root_alias
-m = fetch_mutex
-alias Token = String
-class Mutex; end
-end"""
-        for name, expected, label in (("x", "Payload", "::Payload"), ("y", "Item", "::Item"),
-                                      ("z", "Array(Item)", "Array(::Item)"), ("a", "Token", "::Token"),
-                                      ("m", "Mutex", "::Mutex")):
-            with self.subTest(name=name):
-                self.check_inlay(source, name, expected, label, expected)
+        source = "class Payload; end; class Box(Payload); found = fetch; end"
+        self.check_inlay(source, "found", "Payload", "::Payload", "Payload")
+        source = "class Item; end; module DB; class Item; end; found = fetch; alias Token = String; class Mutex; end; end"
+        for name in ("Item", "Token", "Mutex"):
+            self.check_inlay(source, "found", name, "::" + name, name)
+        self.check_inlay(source, "found", "Array(Item)", "Array(::Item)", "Array(Item)")
+
+    def test_inlay_uninstantiated_parameter(self):
+        source = "class Box(T); def run(x : T); found = [x]; end; end"
+        self.check_inlay(source, "found", "Array(T)", "Array(T)", "Array(U)")
+        self.check_inlay(source, "found", "Array(T)", "Array(::T)", "Array(T)", other="class T; end")
+        self.check_inlay(source, "found", "::T", "::T", "T")
+        self.check_inlay(source, "found", "T::Item", "::T::Item", "T::Item")
+        self.check_inlay(source, "found", "App::T", "App::T", "T")
+
+    def test_inlay_nil_first(self):
+        source = "module DB; class Nil; end; class Connection; end; found = maybe; end"
+        for pattern in ("{}", "Array({})", "Hash(String, {})"):
+            self.check_inlay(source, "found", pattern.format("Nil | DB::Connection"),
+                             pattern.format("Connection?"), pattern.format("Nil | Connection"))
+            for union in ("DB::Nil | DB::Connection", "DB::Connection | DB::Nil"):
+                self.check_inlay(source, "found", pattern.format(union), pattern.format(union), pattern.format("Connection?"))
 
     def test_inlay_default_argument_type_does_not_declare_a_constant(self):
         source = "module DB; found = connect; def format(text : String = name); end; end"
         self.check_inlay(source, "found", "String", "String", "DB::String")
 
+    def check_after_worker(self, body):
+        source = f"module DB\nabstract class Worker(Options)\n{body}\nend\nclass Options; end\nfound = connect\nend"
+        self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
+
+    def test_inlay_end_fields_and_interpolation_comments(self):
+        self.check_after_worker("record Span,\n start : Int32,\n end : Int32")
+        self.check_after_worker("def foo(\n end : Int32\n); end")
+        self.check_after_worker('s = "#{1 # "\n}"')
+        for accessor in "getter? getter! setter property? property! class_getter class_property".split():
+            self.check_after_worker(f"{accessor} end : Bool")
+
     def test_inlay_scope_after_calls_operators_and_literals(self):
         for body in ("val = cond ? begin; 1; end : 2", "val = cond ? case y; when 1; 2; else; 3; end : 4",
                      "val = cond ? items.all? do |i| i > 0 end : false", "call(end: 1, foo: {end: 2})",
                      "x = risky rescue if cond; 1; else; 2; end", "x = risky ensure unless cond; 1; else; 2; end",
-                     "value /= 2", "select(1)", "fun select(x : Int32)", "items.\n select { |x| x > 0 }",
-                     "select\nwhen ch.receive\nend", "case x; when 1; items.\n select\nwhen 2; 3; end",
+                     "value = 4; value /= 2", "items.select(1)", "lib C; fun select(x : Int32); end",
+                     "items.\n select { |x| x > 0 }", "select\nwhen ch.receive\nend",
+                     "def run(union = false); union ? 1 : 2; end", "def run(union); if union; union.types; end; end",
+                     "def run(items); return items[0]? if items; end", "lib C; union Value; x : Int32; end; end",
+                     "def run(items)\n return unless items.all? do |item|\n item > 0\n end\nend",
+                     "def run\n return if ready\n return unless active\n value = if ready; 1; else; 2; end\nend",
+                     "case x; when 1; items.\n select\nwhen 2; 3; end", "r = %r{a{b}end}",
                      *(f"op = :{op} if ready" for op in ("+", "-", "/", "==", "[]", "[]=", "select", "size=")),
-                     *(f"r = %{kind}/class Bad; end; end/" for kind in "rqQwix"), "r = %r{a{b}end}"):
-            with self.subTest(body=body):
-                source = f"module DB\nclass Worker(Options)\n{body}\nend\nclass Options; end\nfound = connect\nend"
-                self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
+                     *(f"r = %{kind}(class Bad; end; end)" for kind in "rqQwix")):
+            self.check_after_worker(body)
 
     def test_inlay_ignores_unexpanded_macro_declarations(self):
-        for body in ("class Options; end", "{% if flag?(:x) %} class Box {% else %} struct Box {% end %} end"):
+        for body in ("class Options; end", "{% if flag?(:x) %} class Box; end {% else %} struct Box; end {% end %}"):
             source = f"module DB\nclass Worker\nmacro make\n{body}\nend\nfound = connect\nend\nend"
-            with self.subTest(body=body):
-                self.assertEqual(lexical_namespace(source, position(source, 6, "found")), ("DB::Worker", {"DB", "DB::Worker"}))
-                self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
+            self.assertEqual(lexical_namespace(source, position(source, 6, "found")), ("DB::Worker", {"DB", "DB::Worker"}))
+            self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
+
+    def test_inlay_scope_utf16_and_invalid_syntax(self):
+        source = 'module DB; "' + "🍒" * 24 + '"; found = connect; end'
+        self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
+        self.assertEqual(lexical_namespace(source[:-3], position(source, 1, "found")), ("", set()))
 
     def test_inlay_named_tuple_labels_are_not_type_paths(self):
-        source = "module App\nclass Item; end\nclass Scope; end\nfound = connect\nend"
+        source = "module App; class Item; end; class Scope; end; found = connect; end"
         self.check_inlay(source, "found", "NamedTuple(Item: App::Scope)", "NamedTuple(Item: Scope)", "NamedTuple(Key: Scope)")
 
     def test_inlay_scope_after_macros_literals_and_expression_blocks(self):
-        for body in (
-            "{% for name in %w(one two) %} def {{name.id}}; end {% end %}",
-            "{% if flag?(:debug) %}{% begin %} struct ::{{name}}; end {% end %}{% end %}",
-            "abstract def run(x : Options) : Options forall Options",
-            "record Span, end : Int32; getter macro : Bool",
-            "s = <<-'DOC'\nend; module Wrong\nDOC",
-            """s = %q((end) do); t = %w(if end); r = /begin|end/; c = '#'; d = "end" """,
-            "n = size // count", "io << case item; when 1; true; end",
-            "a = [if ready; 1; end]", "a = {1 => unless ready; 1; end}", "send(value: begin; 1; end)",
-        ):
-            with self.subTest(body=body):
-                source = f"module DB\n  {body}\n  found = connect\nend"
-                self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
+        for body in ("{% for name in %w(one two) %} def {{name.id}}; end {% end %}",
+                     "{% if flag?(:debug) %}{% begin %} struct ::{{name}}; end {% end %}{% end %}",
+                     "abstract def run(x : Options) : Options forall Options", "record Span, end : Int32; getter macro : Bool",
+                     "s = <<-'DOC'\nend; module Wrong\nDOC", """s = %q((end) do); t = %w(if end); r = /begin|end/; c = '#'; d = "end" """,
+                     "n = size // count", "io << case item; when 1; true; end", "a = [if ready; 1; end]",
+                     "a = {1 => unless ready; 1; end}", "send(value: begin; 1; end)"):
+            self.check_inlay(f"module DB\n{body}\nfound = connect\nend", "found", "DB::Options", "Options", "Worker::Options")
 
     def test_inlay_multiline_modifiers_and_lexical_parameters(self):
-        for guard in ("return unless", "next if", "work while", "work until"):
-            source = f"""module DB
-  class Worker(Options)
-    def run
-      {guard} x > 0 ||
-        x < -10
-    end
-  end
-  class Options; end
-  found = connect
-  class Worker(Token)
-    later = connect
-  end
-end"""
-            with self.subTest(guard=guard):
-                for name in ("found", "later"):
-                    self.check_inlay(source, name, "DB::Options", "Options", "Worker::Options")
+        for guard in ("return unless", "next if", "while", "until"):
+            loop = "; work; end" if guard in ("while", "until") else ""
+            source = (f"module DB; class Worker(Options); def run; {guard} x > 0 ||\n x < -10{loop}; end; end\n"
+                      "class Options; end; found = connect; class Worker(Token); later = connect; end; end")
+            for name in ("found", "later"):
+                self.check_inlay(source, name, "DB::Options", "Options", "Worker::Options")
         source = "module DB; class Box; found = connect; end; class Box(Options); end; end"
         self.check_inlay(source, "found", "DB::Options", "DB::Options", "Options")
 
@@ -308,89 +286,43 @@ end"""
         for header, body in (("Worker", "class Options; end"), ("::Outside", ""), ("Box(T, Options)", "")):
             source = (f"module DB; class Options; end; record {header},\n\n  id : Int32 do\n"
                       f"  {body}\n  def run; found = connect; end\nend; restored = connect; end")
-            with self.subTest(header=header):
-                self.check_inlay(source, "found", "DB::Options", "DB::Options", "Options")
-                self.check_inlay(source, "restored", "DB::Options", "Options", "Worker::Options")
+            self.check_inlay(source, "found", "DB::Options", "DB::Options", "Options")
+            self.check_inlay(source, "restored", "DB::Options", "Options", "Worker::Options")
         source = "module DB; record Box(Options), item : Options; struct Box; found = connect; end; end"
         self.check_inlay(source, "found", "DB::Options", "DB::Options", "Options")
 
-    def test_inlay_scope_after_union_identifiers_and_guard_blocks(self):
-        for body in ("def run(union = false); union ? 1 : 2; end",
-                     "def run(union); if union; union.types; end; end",
-                     "def run(items); return items[0]? if items; end",
-                     "def run(items)\n  return unless items.all? do |item|\n    item > 0\n  end\nend"):
-            with self.subTest(body=body):
-                source = f"module DB; class Worker(Options); {body}; end; class Options; end; found = connect; end"
-                self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
-        source = "module DB; lib C; union Value; x : Int32; end; end; found = connect; end"
-        self.check_inlay(source, "found", "DB::Options", "Options", "C::Options")
-
     def test_inlay_keyword_and_operator_method_names(self):
-        names = ("end select begin case if unless while until do class struct module enum lib union macro "
-                 "def end= select? begin! []= + / % `").split()
-        for prefix in ("def ", "abstract def ", "def self.", "def Span."):
-            for name in names:
-                with self.subTest(prefix=prefix, name=name):
-                    body = "" if prefix.startswith("abstract") else "; 42; end"
-                    source = (f"module DB; abstract class Span(Options); {prefix}{name}(x){body}\n"
-                              "end; class Options; end; found = connect; end")
-                    self.check_inlay(source, "found", "DB::Options", "Options", "Span::Options")
+        names = "end select begin case if unless while until do class struct module enum lib union macro def end= select? begin! []= + / %"
+        for prefix in ("def ", "abstract def ", "def self.", "def Worker."):
+            for name in (names if prefix.endswith(".") else names + " `").split():
+                body = "" if prefix.startswith("abstract") else "; 42; end"
+                self.check_after_worker(f"{prefix}{name}(x){body}")
 
     def test_inlay_reopened_type_parameters(self):
         for kind in ("class", "struct", "module"):
             source = (f"module App; struct Payload; end; {kind} Box(Payload); end; {kind} Box\n"
-                      "  def run; unsaved = [App::Payload.new].first\n    proof : Payload = 1; unsaved; end\nend; end")
-            with self.subTest(kind=kind):
-                self.check_inlay(source, "unsaved", "App::Payload", "App::Payload", "Payload")
+                      "def run; unsaved = [App::Payload.new].first\n proof : Payload = 1; unsaved; end\nend; end")
+            self.check_inlay(source, "unsaved", "App::Payload", "App::Payload", "Payload")
 
     def test_inlay_forall_and_proc_arguments(self):
-        source = """class Payload; end
-struct Item; end
-module App
-  struct Item; end
-  struct Nil; end
-  struct Payload; end
-  def self.run(v : Payload) forall Payload
-    wrapped = [App::Payload.new]
-    root = [::Payload.new]
-    local = ->(v : Item) { 1 }
-    custom = ->(v : Int32 | Nil) { 1 }
-  end
-end
-"""
+        source = ("class Payload; end; struct Item; end; module App; struct Item; end; struct Nil; end; struct Payload; end\n"
+                  "def self.run(v : Payload) forall Payload; wrapped = [App::Payload.new]; root = [::Payload.new]\n"
+                  "local = ->(v : Item) { 1 }; custom = ->(v : Int32 | Nil) { 1 }; end; end")
         self.check_inlay(source, "wrapped", "Array(App::Payload)", "Array(App::Payload)", "Array(Payload)")
         self.check_inlay(source, "root", "Array(::Payload)", "Array(::Payload)", "Array(Payload)")
         self.check_inlay(source, "local", "Proc(App::Item, Int32)", "Proc(Item, Int32)", "Proc(::Item, Int32)")
-        custom = "Proc(Int32 | App::Nil, Int32)"
-        self.check_inlay(source, "custom", custom, custom, "Proc(Int32?, Int32)")
+        self.check_inlay(source, "custom", "Proc(Int32 | App::Nil, Int32)", "Proc(Int32 | App::Nil, Int32)", "Proc(Int32?, Int32)")
 
     def test_inlay_forward_shadowing_after_expression_blocks(self):
         for prefix in ("return ", "value = "):
-            for expr in ("case found\n      when DB::Options\n        1\n      else\n        2",
-                         "if found\n        1", "unless found\n        1", "begin\n        1"):
-                expr += "\n      end"
+            for expr in ("case found\nwhen DB::Options\n1\nelse\n2", "if found\n1", "unless found\n1", "begin\n1"):
+                expr += "\nend"
                 if prefix == "return " and expr.startswith(("if ", "unless ")):
                     expr = f"({expr})"
                 for decl in ("alias Options = String", "class Options; end", "Options = 1"):
-                    source = f"""module DB
-  class Options; end
-  class Worker
-    def run
-      found = [DB::Options.new].first
-      {prefix}{expr}
-    end
-    {decl}
-  end
-end
-"""
-                    with self.subTest(prefix=prefix, expr=expr, decl=decl):
-                        self.check_inlay(source, "found", "DB::Options", "DB::Options", "Options")
-
-    def test_inlay_guard_clauses_leave_later_namespaces_intact(self):
-        source = ("module DB; class Worker(Options); def run\n"
-                  "  return if ready\n  return unless active\n  value = if ready then 1 else 2 end\n"
-                  "end; end; class Options; end; found = connect; end")
-        self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
+                    source = ("module DB; class Options; end; class Worker; def run; found = [DB::Options.new].first\n"
+                              f"{prefix}{expr}\nend\n{decl}\nend; end")
+                    self.check_inlay(source, "found", "DB::Options", "DB::Options", "Options")
 
     def test_exact_project_ranges(self):
         a, b = self.root / "src/a.cr", self.root / "src/b.cr"

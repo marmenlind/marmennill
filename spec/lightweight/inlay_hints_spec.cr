@@ -55,6 +55,17 @@ describe Marmennill::Lightweight::InlayHints do
     end
   end
 
+  it "shortens a Nil-first return from an implicit module method call" do
+    source = <<-CRYSTAL
+      module DB
+        class Connection; end
+        def self.maybe : Nil | DB::Connection; nil; end
+        found = maybe
+      end
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": Connection?"])
+  end
+
   it "shortens enclosing paths throughout a type and retains the full spelling in the tooltip" do
     source = <<-CRYSTAL
       module A::B
@@ -229,6 +240,34 @@ describe Marmennill::Lightweight::InlayHints do
       ": Proc(::Payload, Array(::Payload?))", ": NamedTuple(Payload: ::Payload, item: App::Payload)",
       ": Payload", ": ::Payload", ": Tuple(Payload, ::Payload)", ": Tuple(App::Payload, ::Payload)",
     ])
+  end
+
+  it "preserves shadowed root paths and casts under class and method type parameters" do
+    source = <<-CRYSTAL
+      module Payload
+        class Item; end
+      end
+      class Provider
+        def fetch_implicit : Payload::Item; Payload::Item.new; end
+        def fetch_explicit : ::Payload::Item; ::Payload::Item.new; end
+      end
+      module App
+        class Box(Payload)
+          def run(p : Provider, raw)
+            x1 = p.fetch_implicit
+            x2 = p.fetch_explicit
+            x3 = [::Payload::Item.new].first
+            x4 = [raw.as(::Payload)].first
+            x5 = [raw.as?(::Payload)].first
+          end
+        end
+      end
+      CRYSTAL
+    [source, source.sub("Box(Payload)", "Box").sub("raw)", "raw, value : Payload) forall Payload")].each do |text|
+      inlay_hints(text, prelude: true).map(&.label).should eq([
+        ": ::Payload::Item", ": ::Payload::Item", ": ::Payload::Item", ": ::Payload", ": ::Payload?",
+      ])
+    end
   end
 
   it "keeps paths qualified when a typed constant shadows the leaf" do
