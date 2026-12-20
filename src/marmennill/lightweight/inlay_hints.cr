@@ -39,7 +39,7 @@ module Marmennill::Lightweight
   class InlayHints
     record Context, query : Query?, filename : String?, sites : CompiledSiteIndex? = nil, overlay : Project::OverlayState? = nil, view : ReadView? = nil
 
-    private record Binding, var : Crystal::Var, value : Crystal::ASTNode?, scope : Crystal::Location?, namespace : String? = nil
+    private record Binding, var : Crystal::Var, value : Crystal::ASTNode?, scope : Crystal::Location?, namespace : String? = nil, type_vars : Array(String)? = nil
     private record Argument, call : Crystal::Call, index : Int32, scope : Crystal::Location?
     private record Anchor, line : Int32, column : Int32, target : Binding | Argument do
       def key
@@ -102,6 +102,7 @@ module Marmennill::Lightweight
       @declared = Set(String).new
       @scope : Crystal::Location?
       @namespace : String?
+      @type_vars : Array(String)?
 
       def initialize(document : TextDocument)
         @path = document.path
@@ -122,9 +123,12 @@ module Marmennill::Lightweight
         when Crystal::Macro, Crystal::MacroExpression, Crystal::MacroIf, Crystal::MacroFor, Crystal::Annotation
           return false
         when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::LibDef
-          parent = @namespace
+          parent, outer_vars = @namespace, @type_vars
           name = node.name.names.join("::")
-          @namespace = parent && !node.name.global? ? "#{parent}::#{name}" : name
+          global = node.name.global?
+          @namespace = parent && !global ? "#{parent}::#{name}" : name
+          own_vars = node.type_vars if node.is_a?(Crystal::ClassDef | Crystal::ModuleDef)
+          @type_vars = merge_type_vars(global ? nil : outer_vars, own_vars)
           with_scope(nil, Set(String).new) do
             if node.is_a?(Crystal::EnumDef)
               node.members.each &.accept(self)
@@ -132,13 +136,16 @@ module Marmennill::Lightweight
               node.body.accept(self)
             end
           end
-          @namespace = parent
+          @namespace, @type_vars = parent, outer_vars
           return false
         when Crystal::Def
+          outer_vars = @type_vars
+          @type_vars = merge_type_vars(outer_vars, node.free_vars)
           with_scope(node.name_location, Set(String).new) do
             node.args.each { |arg| @declared << arg.name if arg.restriction }
             node.body.accept(self)
           end
+          @type_vars = outer_vars
           return false
         when Crystal::TypeDeclaration
           if var = node.var.as?(Crystal::Var)
@@ -162,6 +169,12 @@ module Marmennill::Lightweight
         true
       end
 
+      private def merge_type_vars(outer : Array(String)?, inner : Array(String)?) : Array(String)?
+        return outer unless inner && !inner.empty?
+        return inner unless outer && !outer.empty?
+        (outer + inner).uniq
+      end
+
       private def with_scope(scope, declared, &)
         parent, outer = @scope, @declared
         @scope, @declared = scope, declared
@@ -178,7 +191,7 @@ module Marmennill::Lightweight
         return unless @facts.lines[row]?.try(&.[start, name.size]?) == name
         span = @facts.text_span(row, start, start + name.size)
         scope = @scope if independent?(value)
-        @anchors << Anchor.new(row, span.end_utf16, Binding.new(var, value, scope, @namespace))
+        @anchors << Anchor.new(row, span.end_utf16, Binding.new(var, value, scope, @namespace, @type_vars))
       end
 
       # Literal-only calls do not need a replay of every earlier assignment.
@@ -304,55 +317,121 @@ module Marmennill::Lightweight
         end
         return if names.empty?
         types = names.map { |name| TypeUtils.lookup_name(name.lchop("::")) }.uniq
-        full = types.join(" | ")
-        return if full.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
+        raw = types.join(" | ")
+        return if raw.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
         return unless types.all? { |type| clean_type?(type) }
 
         if value.is_a?(Crystal::Call) && value.name == "new" && (obj = value.obj).is_a?(Crystal::Path | Crystal::Generic)
           head = obj.to_s.partition('(').first.lchop("::")
-          actual = full.partition('(').first
+          actual = raw.partition('(').first
           return if actual == head || actual.ends_with?("::#{head}")
         end
-        label, shortened = format_union(types, binding.namespace)
+        vars = effective_type_vars(binding.namespace, binding.type_vars)
+        label, full, shortened = format_union(types, binding.namespace, vars)
         return if label.size + ": ".size > 60
         {label, shortened ? full : nil}
       end
 
-      private def shorten(path, namespace)
-        return path unless namespace && path.includes?("::")
-        prefix = namespace
-        until prefix.empty?
-          if path.starts_with?("#{prefix}::")
-            candidate = path[(prefix.size + 2)..]
-            resolved = @query.resolve_type_name(candidate, namespace)
-            # Reserve bare Nil for the root type, even inside a namespace defining Nil.
-            return candidate if candidate != "Nil" && resolved.try(&.partition('(').first) == path
+      private def effective_type_vars(namespace, type_vars) : Array(String)?
+        return type_vars unless namespace
+        vars = type_vars
+        scope = namespace
+        until scope.empty?
+          if (template = @query.resolve_type_name("::#{scope}")) &&
+             (args = TypeUtils.generic_type_arguments(template, scope, nil))
+            params = args.map { |arg| arg.lchop('*').partition('=').first.strip }
+            vars = vars ? (vars + params).uniq : params
           end
-          prefix = prefix.rpartition("::").first
+          scope = scope.rpartition("::").first
         end
-        path
+        vars
       end
 
-      private def format_union(types, namespace) : {String, Bool}
+      private def shorten(path, namespace, free_vars)
+        if namespace && path.includes?("::")
+          prefix = namespace
+          until prefix.empty?
+            if path.starts_with?("#{prefix}::")
+              candidate = path[(prefix.size + 2)..]
+              if candidate != "Nil" &&
+                 !shadowed_in_scope?(candidate, namespace, free_vars, prefix) &&
+                 @query.resolve_type_name(candidate, namespace, free_vars: free_vars).try(&.partition('(').first) == path
+                return candidate
+              end
+            end
+            prefix = prefix.rpartition("::").first
+          end
+        end
+        qualify_root(path, namespace, free_vars)
+      end
+
+      private def qualify_root(path, namespace, free_vars)
+        shadowed_in_scope?(path, namespace, free_vars) ? "::#{path}" : path
+      end
+
+      private def shadowed_in_scope?(path, namespace, free_vars, stop_prefix = "") : Bool
+        return false unless path[0]?.try(&.ascii_uppercase?)
+        head = path.partition("::").first
+        if free_vars.try(&.includes?(head))
+          return !stop_prefix.empty? || path.includes?("::") || !@query.resolve_type_name("::#{path}").nil?
+        end
+        return false unless namespace
+        scope = namespace
+        lookup_self = true
+        target_head = stop_prefix.empty? ? head : "#{stop_prefix}::#{head}"
+        target_path = stop_prefix.empty? ? path : "#{stop_prefix}::#{path}"
+        while !scope.empty? && scope != stop_prefix
+          if found = @query.reference_path_item(head, scope, lexical: false, lookup_self: lookup_self)
+            return true if found.partition('(').first != target_head
+          end
+          if "#{scope}::#{head}" != target_head && @query.resolve_type_name("::#{scope}::#{head}")
+            return true
+          end
+          if path != head && "#{scope}::#{path}" != target_path && @query.resolve_type_name("::#{scope}::#{path}")
+            return true
+          end
+          lookup_self = false
+          scope = scope.rpartition("::").first
+        end
+        false
+      end
+
+      private def format_union(types, namespace, free_vars) : {String, String, Bool}
         nilable = types.size == 2 && types.includes?("Nil")
-        arms = nilable ? types.reject("Nil") : types
         shortened = false
-        label = arms.join(" | ") do |type|
+        short_arms = [] of String
+        full_arms = [] of String
+        types.each do |type|
           base = type.partition('(').first
-          path = shorten(base, namespace)
-          shortened ||= path != base
-          next path if type == base
-          args = TypeUtils.generic_type_arguments(type, base, nil) || next type
-          formatted = args.join(", ") do |arg|
+          short_base = shorten(base, namespace, free_vars)
+          full_base = qualify_root(base, namespace, free_vars)
+          shortened ||= short_base != full_base
+          if type == base
+            short_arms << short_base unless nilable && type == "Nil"
+            full_arms << full_base
+            next
+          end
+          args = TypeUtils.generic_type_arguments(type, base, nil)
+          unless args
+            short_arms << type unless nilable && type == "Nil"
+            full_arms << type
+            next
+          end
+          short_args = [] of String
+          full_args = [] of String
+          args.each do |arg|
             field, value = field_value(base, arg)
             parts = TypeUtils.expand_type_names(value).map(&.lchop("::")).uniq
-            nested, stripped = format_union(parts, namespace)
+            nested_short, nested_full, stripped = format_union(parts, namespace, free_vars)
             shortened ||= stripped
-            field + nested
+            short_args << (field + nested_short)
+            full_args << (field + nested_full)
           end
-          "#{path}(#{formatted})"
+          short_arms << "#{short_base}(#{short_args.join(", ")})" unless nilable && type == "Nil"
+          full_arms << "#{full_base}(#{full_args.join(", ")})"
         end
-        {nilable ? "#{label}?" : label, shortened}
+        label = short_arms.join(" | ")
+        {nilable ? "#{label}?" : label, full_arms.join(" | "), shortened}
       end
 
       private def field_value(base, arg)

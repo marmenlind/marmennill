@@ -115,6 +115,84 @@ describe Marmennill::Lightweight::InlayHints do
     ])
   end
 
+  it "preserves root qualification when a local declaration shadows a root type" do
+    source = <<-CRYSTAL
+      class Item; end
+      class Pair::Entry; end
+      module App
+        class Item; end
+        module Pair; end
+        def union_items : App::Item | ::Item; end
+        def tuple_items : Tuple(App::Item, ::Item); end
+        def solo_root : ::Item; end
+        def shadowed_head : Tuple(App::Item, ::Pair::Entry); end
+        def run
+          both = union_items
+          pair = tuple_items
+          root = solo_root
+          nested = shadowed_head
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map { |hint| {hint.label, hint.tooltip} }.should eq([
+      {": Item | ::Item", "App::Item | ::Item"},
+      {": Tuple(Item, ::Item)", "Tuple(App::Item, ::Item)"},
+      {": ::Item", nil},
+      {": Tuple(Item, ::Pair::Entry)", "Tuple(App::Item, ::Pair::Entry)"},
+    ])
+  end
+
+  it "does not shorten paths shadowed by generic type parameters or method forall variables" do
+    source = <<-CRYSTAL
+      class GlobalToken; end
+      class Outside::Payload; end
+      module App
+        class Payload; end
+        class Token; end
+        class Other; end
+        class Box(Payload)
+          def app_payload : App::Payload; end
+          def outside_payload : Outside::Payload; end
+          def triple : Tuple(App::Payload, App::Token, App::Other); end
+          def with_forall(value : Token) forall Token
+            local_payload = app_payload
+            items = triple
+            fn = -> { inner = triple }
+          end
+          class Nested
+            def check(box : Box(Int32))
+              nested_payload = box.app_payload
+            end
+          end
+          class ::Outside
+            def check(box : App::Box(Int32))
+              reset = box.outside_payload
+            end
+          end
+        end
+        class Separate(Payload); end
+        class Separate::Inner
+          def check(box : App::Box(Int32))
+            reopened = box.app_payload
+          end
+        end
+      end
+      def root_token : ::GlobalToken; end
+      def check_top(item : GlobalToken) forall GlobalToken
+        top = root_token
+      end
+      CRYSTAL
+    inlay_hints(source).map { |hint| {hint.label, hint.tooltip} }.should eq([
+      {": App::Payload", nil},
+      {": Tuple(App::Payload, App::Token, Other)", "Tuple(App::Payload, App::Token, App::Other)"},
+      {": Tuple(App::Payload, App::Token, Other)", "Tuple(App::Payload, App::Token, App::Other)"},
+      {": App::Payload", nil},
+      {": Payload", "Outside::Payload"},
+      {": App::Payload", nil},
+      {": ::GlobalToken", nil},
+    ])
+  end
+
   it "extends relative headers, resets global paths and restores the enclosing namespace" do
     source = <<-CRYSTAL
       class Outer::Middle::Inner::Item; end
@@ -474,8 +552,18 @@ describe "textDocument/inlayHint" do
         struct Scope; end
         def self.run
           current = [Scope.new].first
+          both = [Item.new, ::Item.new].first
+          pair = [{Item.new, ::Item.new}].first
+          Box(Int32).new.check
+        end
+        struct Item; end
+        class Box(Scope)
+          def check
+            shadowed = [Example::Scope.new].first
+          end
         end
       end
+      struct Item; end
       Example.run
       CRYSTAL
     File.write(path, source)
@@ -512,10 +600,16 @@ describe "textDocument/inlayHint" do
       block_hints = inlay_request(writer, reader, 4, "textDocument/inlayHint", block_request).as_a
       block_hints.map(&.["label"].as_s).should eq([": Int32"])
       sites.lookup(path, 8, 4).not_nil!.type_names.should eq(["Example::Scope"])
-      scoped_request = {textDocument: {uri: uri}, range: hint_range(8, 0, 9, 0)}
+      sites.lookup(path, 9, 4).not_nil!.type_names.should eq(["Example::Item", "Item"])
+      sites.lookup(path, 10, 4).not_nil!.type_names.should eq(["Tuple(Example::Item, Item)"])
+      scoped_request = {textDocument: {uri: uri}, range: hint_range(8, 0, 18, 0)}
       scoped = inlay_request(writer, reader, 10, "textDocument/inlayHint", scoped_request).as_a
-      scoped.map(&.["label"].as_s).should eq([": Scope"])
-      scoped.first["tooltip"].as_s.should eq("Example::Scope")
+      scoped.map { |h| {h["label"].as_s, h["tooltip"]?.try(&.as_s)} }.should eq([
+        {": Scope", "Example::Scope"},
+        {": Item | ::Item", "Example::Item | ::Item"},
+        {": Tuple(Item, ::Item)", "Tuple(Example::Item, ::Item)"},
+        {": Example::Scope", nil},
+      ])
 
       changed = source.sub("active, count)", "enabled, amount) : Int32").sub("count.to_s", "amount")
       {changed, changed + "\ndef broken(", changed}.each_with_index do |text, i|

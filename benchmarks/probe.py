@@ -139,60 +139,127 @@ def type_key(text):
 TYPE_PATH = r"[A-Z]\w*(?:::[A-Z]\w*)*"
 
 
-def lexical_namespace(source, pos):
-    # Balance non-type blocks too, so a method's end doesn't close its class.
+def add_declared(declared, namespace, name):
+    current = "" if name.startswith("::") else namespace
+    for segment in name.removeprefix("::").split("::"):
+        current = f"{current}::{segment}" if current else segment
+        declared.add(current)
+    return current
+
+
+def _analyze_scope(source, pos):
     stack = []
     namespace = ""
+    probe_namespace = None
+    probe_vars = set()
     declared = set()
-    for row, line in enumerate(source.splitlines()):
-        if row == pos["line"]:
-            line = line.encode("utf-16-le")[:2 * pos["character"]].decode("utf-16-le")
-        line = re.sub(r''' "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' | \#.* ''', "", line, flags=re.X)
-        for statement in line.split(";"):
+    heredocs = []
+    paren_depth = 0
+
+    def active_vars():
+        result = set()
+        for _, params, is_global in stack:
+            if is_global:
+                result.clear()
+            result.update(params)
+        return result
+
+    def scan(chunk):
+        nonlocal namespace, paren_depth
+        clean = re.sub(r''' "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' ''', "0", chunk, flags=re.X)
+        clean = re.sub(r"#.*", "", clean)
+        heredocs.extend(re.findall(r"<<-'?([A-Za-z_]\w*)'?", clean))
+        for statement in clean.split(";"):
             statement = statement.strip()
-            header = re.match(r"(?:(?:private|abstract)\s+)*(?:module|class|struct|enum|lib)\s+"
-                              rf"((?:::)?{TYPE_PATH})", statement)
+            header = re.match(
+                r"(?:(?:private|protected|abstract)\s+)*(?:module|class|struct|enum|lib|annotation)\s+"
+                rf"((?:::)?{TYPE_PATH})(?:\(([^)]*)\))?",
+                statement,
+            )
             if header:
-                stack.append(namespace)
-                name = header[1]
-                if namespace and not name.startswith("::"):
-                    name = namespace + "::" + name
-                namespace = name.removeprefix("::")
-                declared.add(namespace)
-            elif re.match(r"end\b(?!:)", statement):
-                if stack:
-                    namespace = stack.pop()
-            elif (re.match(r"(?:(?:private|protected)\s+)?(?:def|macro|annotation)\b", statement)
-                  or re.search(r"(?:^|(?:=|\|\||&&)\s*)(?:if|unless|case|select|begin|while|until)\b(?!:)"
-                               r"|(?:^|\s)do\b(?!:)", statement)):
-                stack.append(namespace)
+                params = set(re.findall(r"\*?([A-Z]\w*)", header[2] or ""))
+                stack.append((namespace, params, header[1].startswith("::")))
+                namespace = add_declared(declared, namespace, header[1])
+            else:
+                decl = re.match(rf"(?:private\s+)?(?:alias|record|type)\s+((?:::)?{TYPE_PATH})\b", statement)
+                if not decl and paren_depth == 0:
+                    decl = re.match(rf"(?:private\s+)?((?:::)?{TYPE_PATH})\s*=(?![=~>])", statement)
+                if decl:
+                    add_declared(declared, namespace, decl[1])
+                if re.match(r"end\b(?!:)", statement):
+                    if stack:
+                        namespace, _, _ = stack.pop()
+                elif (
+                    re.match(r"(?:(?:private|protected)\s+)?(?:def|macro)\b(?!:)", statement)
+                    or re.search(
+                        r"(?:^|(?:=|\|\||&&)\s*)(?:if|unless|case|select|begin|while|until)\b(?!:)"
+                        r"|(?:^|\s)do\b(?!:)",
+                        statement,
+                    )
+                ):
+                    forall = re.search(r"\bforall\s+([A-Z]\w*(?:\s*,\s*[A-Z]\w*)*)\s*$", statement)
+                    params = set(re.findall(r"[A-Z]\w*", forall[1])) if forall else set()
+                    stack.append((namespace, params, False))
+                elif stack:
+                    forall = re.search(r"\bforall\s+([A-Z]\w*(?:\s*,\s*[A-Z]\w*)*)\s*$", statement)
+                    if forall:
+                        stack[-1][1].update(re.findall(r"[A-Z]\w*", forall[1]))
+            paren_depth = max(0, paren_depth + statement.count("(") - statement.count(")"))
+
+    for row, line in enumerate(source.splitlines()):
+        if heredocs:
+            if line.strip() == heredocs[0]:
+                heredocs.pop(0)
+            if row == pos["line"]:
+                probe_namespace = namespace
+                probe_vars = active_vars()
+            continue
         if row == pos["line"]:
-            break
+            encoded = line.encode("utf-16-le")
+            cut = 2 * pos["character"]
+            scan(encoded[:cut].decode("utf-16-le"))
+            probe_namespace = namespace
+            probe_vars = active_vars()
+            scan(encoded[cut:].decode("utf-16-le"))
+        else:
+            scan(line)
+    if probe_namespace is None:
+        probe_namespace = namespace
+    return probe_namespace, declared, probe_vars
+
+
+def lexical_namespace(source, pos):
+    namespace, declared, _ = _analyze_scope(source, pos)
     return namespace, declared
 
 
-def relative_type_matches(got, expected, namespace, declared):
-    # Compare paths independently, keeping punctuation, fields and argument order exact.
-    pattern = rf"(?<![\w:])({TYPE_PATH})"
+def relative_type_matches(got, expected, namespace, declared, type_vars=()):
+    pattern = rf"(?<![\w:])((?:::)?{TYPE_PATH})"
     actual, wanted = re.split(pattern, got), re.split(pattern, expected)
     if actual[::2] != wanted[::2]:
         return False
     for short, full in zip(actual[1::2], wanted[1::2]):
-        if short == full:
+        full = full.removeprefix("::")
+        if short.startswith("::"):
+            if short.removeprefix("::") != full:
+                return False
             continue
-        # A question mark expands to root Nil, never a namespaced Nil.
-        if short == "Nil":
+        if short == "Nil" and full != "Nil":
+            return False
+        head = short.partition("::")[0]
+        if head in type_vars:
             return False
         prefix = namespace
         while prefix:
             candidate = prefix + "::" + short
             if candidate == full:
                 break
-            if candidate in declared:
+            if candidate in declared or (prefix + "::" + head) in declared:
                 return False
             prefix = prefix.rpartition("::")[0]
         else:
-            return False
+            if short != full:
+                return False
     return True
 
 
@@ -232,17 +299,19 @@ def matches(root, p, result):
     if method == "inlayHint":
         end = dict(p["pos"], character=p["pos"]["character"] + len(symbol))
         expected = type_key(expected)
-        labels = (label(h).strip() for h in result if h["position"] == end)
-        types = [type_key(text[2:]) for text in labels if text.startswith(": ")]
+        raw_types = [text[2:] for text in (label(h).strip() for h in result if h["position"] == end)
+                     if text.startswith(": ")]
+        types = [type_key(t) for t in raw_types]
         if expected in types:
             return True
-        if not types or "file" not in p:
+        if not raw_types or "file" not in p:
             return False
         source = (root / p["file"]).read_text()
         if "edit" in p:
             source = edited(source, p["edit"])
-        namespace, declared = lexical_namespace(source, p["pos"])
-        return any(relative_type_matches(got, expected, namespace, declared) for got in types)
+        namespace, declared, type_vars = _analyze_scope(source, p["pos"])
+        expanded = (type_key(re.sub(r"(?<=[\w)])\?", " | ::Nil", t)) for t in raw_types)
+        return any(relative_type_matches(got, expected, namespace, declared, type_vars) for got in expanded)
     if method == "references":
         edits = [(item["uri"], item) for item in result]
     elif method == "rename":

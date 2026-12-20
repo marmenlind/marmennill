@@ -199,6 +199,69 @@ db = connect
             self.assertFalse(check(19, "Pool::Options"))
             self.assertTrue(check(19, "DB::Pool::Options"))
 
+    def test_inlay_rejects_forward_declarations_aliases_and_shadowed_roots(self):
+        source = '''class Item; end
+module DB
+  class Item; end
+  class Options; end
+  class Worker
+    tag = "ready" if active
+    db = connect
+    class Options; end
+  end
+  class Service
+    alias Options = String
+    db = connect
+  end
+  class LaterAlias
+    db = connect
+    private alias Options = Int32
+  end
+  db = connect
+end
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "shadow.cr").write_text(source)
+
+            def check(line, got, expected="DB::Options"):
+                pos = position(source, line, "db")
+                probe = dict(method="inlayHint", file="shadow.cr", symbol="db", pos=pos, expect=expected)
+                hint = dict(position=dict(pos, character=pos["character"] + 2), label=": " + got)
+                return matches(root, probe, [hint])
+
+            self.assertFalse(check(7, "Options"))
+            self.assertTrue(check(7, "DB::Options"))
+            self.assertFalse(check(12, "Options"))
+            self.assertTrue(check(12, "DB::Options"))
+            self.assertFalse(check(15, "Options"))
+            self.assertTrue(check(15, "DB::Options"))
+            self.assertTrue(check(18, "Item | ::Item", "DB::Item | Item"))
+            self.assertFalse(check(18, "Item | Item", "DB::Item | Item"))
+            self.assertTrue(check(18, "Tuple(Item, ::Item)", "Tuple(DB::Item, Item)"))
+            self.assertFalse(check(18, "Tuple(Item, Item)", "Tuple(DB::Item, Item)"))
+
+        generic_source = '''module DB
+  class Options; end
+  class Box(Options)
+    db = connect
+  end
+  def generic_call(x : Options) forall Options
+    db = connect
+  end
+end
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "generic.cr").write_text(generic_source)
+            for line in (4, 7):
+                pos = position(generic_source, line, "db")
+                probe = dict(method="inlayHint", file="generic.cr", symbol="db", pos=pos, expect="DB::Options")
+                short_hint = dict(position=dict(pos, character=pos["character"] + 2), label=": Options")
+                full_hint = dict(position=dict(pos, character=pos["character"] + 2), label=": DB::Options")
+                self.assertFalse(matches(root, probe, [short_hint]))
+                self.assertTrue(matches(root, probe, [full_hint]))
+
     def test_exact_project_ranges(self):
         a, b = self.root / "src/a.cr", self.root / "src/b.cr"
         span = {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 6}}
