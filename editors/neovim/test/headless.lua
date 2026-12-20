@@ -102,7 +102,8 @@ local function restart_at(original, expected, command)
   assert(vim.wait(15000, function()
     return client() and (not original or client().id ~= original.id)
   end), "restart did not replace the client for " .. expected)
-  assert(#clients() == 1 and client().config.root_dir == expected,
+  assert(#clients() == 1, (command or "MarmennillRestart") .. " started " .. #clients() .. " clients")
+  assert(client().config.root_dir == expected,
     "expected " .. expected .. ", got " .. client().config.root_dir)
   if managed then
     local active = require("lspconfig.util").get_managed_clients()
@@ -110,23 +111,27 @@ local function restart_at(original, expected, command)
   end
 end
 
-local function new_crystal_buffer()
+local function new_crystal_buffer(immediate_save)
   vim.cmd.enew()
   vim.bo.filetype = "crystal"
+  if immediate_save then
+    assert(not client(), "client already initialized before saveas")
+    vim.cmd.saveas(vim.fn.fnameescape(immediate_save))
+  end
   assert(vim.wait(15000, function() return client() ~= nil end), "no client for unnamed buffer")
   return api.nvim_get_current_buf()
 end
 
-local function save_as(dir, file)
+local function save_as(dir, file, immediate)
   assert(shutdown(), "shutdown timed out")
   local cwd = vim.fn.getcwd()
   vim.fn.mkdir(dir, "p")
   vim.fn.mkdir(vim.fs.dirname(file), "p")
   vim.fn.chdir(dir)
-  new_crystal_buffer()
+  new_crystal_buffer(immediate and file)
   local original = client()
   assert(original.config.root_dir == dir)
-  vim.cmd.saveas(vim.fn.fnameescape(file))
+  if not immediate then vim.cmd.saveas(vim.fn.fnameescape(file)) end
   vim.fn.chdir(cwd)
   assert(client().id == original.id)
   return original
@@ -349,6 +354,44 @@ local function check_saveas_restart(command, from_template)
   restart_split(command, main, project, saved, target)
 end
 
+local function check_abandoned_project(command, scenario)
+  assert(shutdown(), "shutdown timed out")
+  local dir = tmp .. "/" .. command .. "_" .. scenario
+  local original, stdlib, target
+  if scenario == "rename" then
+    target = dir .. "/projB"
+    write_shard(dir .. "/projA")
+    write_shard(target)
+    vim.fn.mkdir(target .. "/src", "p")
+    local main = open_file(dir .. "/projA/src/a.cr")
+    original = client()
+    stdlib = open_file(dir .. "/stdlib/json.cr")
+    api.nvim_set_current_buf(main)
+    vim.cmd.saveas(vim.fn.fnameescape(target .. "/src/b.cr"))
+  else
+    local project = dir .. "/projB"
+    target = scenario == "nested" and project .. "/src/wsA" or dir .. "/wsA"
+    if scenario == "close" then write_shard(project) end
+    local main = open_file(project .. "/src/b.cr")
+    original = client()
+    stdlib = open_file(dir .. "/stdlib/uri.cr")
+    open_file(target .. "/src/a.cr")
+    vim.cmd.bdelete(main)
+    write_shard(target)
+  end
+  assert(client() == original and client(stdlib) == original and #clients() == 1)
+  restart_at(original, target, command)
+  assert(client(stdlib) == client(), command .. " lost stdlib")
+end
+
+local function check_standalone_save(command, immediate)
+  local dir = tmp .. "/" .. command
+  local source = dir .. (immediate and "/scratch" or "/projA")
+  local target = dir .. (immediate and "/saved_fast" or "/my_script")
+  if not immediate then write_shard(source) end
+  restart_at(save_as(source, target .. "/main.cr", immediate), target, command)
+end
+
 local function check_saved_notes(command)
   assert(shutdown(), "shutdown timed out")
   local dir = tmp .. "/" .. command .. "_notes"
@@ -568,6 +611,11 @@ local function run()
     check_nested_restart(command, true)
     check_saveas_restart(command, true)
     check_saveas_restart(command, false)
+    check_abandoned_project(command, "close")
+    check_abandoned_project(command, "nested")
+    check_abandoned_project(command, "rename")
+    check_standalone_save(command, false)
+    check_standalone_save(command, true)
     check_saved_notes(command)
   end
   for _, scenario in ipairs({ "initializing", "stopping", "rapid" }) do check_restart_timing(scenario) end

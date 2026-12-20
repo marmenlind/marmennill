@@ -58,11 +58,11 @@ local function buffer_root(buf)
 end
 
 local function restart_roots(root, buffers)
-  local workspace = vim.fs.root(root, markers)
-  local prefix = dir_prefix(workspace or root)
+  local workspace = vim.fs.root(root, markers) or root
+  local prefix = dir_prefix(workspace)
   local lib = prefix .. "lib/"
   local roots = {}
-  local first_project, saved, parent
+  local preferred, saved, parent
   table.sort(buffers)
   for _, buf in ipairs(buffers) do
     local file = api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf))
@@ -71,9 +71,9 @@ local function restart_roots(root, buffers)
       local dir = vim.fs.dirname(file)
       if project then
         roots[buf] = project
-        first_project = first_project or project
+        if project == workspace or not preferred then preferred = project end
       elseif vim.startswith(file, prefix) then
-        workspace = workspace or root
+        preferred = workspace
       elseif vim.b[buf].marmennill_source_root == root then
         saved = saved or dir
       elseif dir == vim.fs.dirname(root) then
@@ -81,7 +81,7 @@ local function restart_roots(root, buffers)
       end
     end
   end
-  local fallback = workspace or first_project or saved or parent or root
+  local fallback = preferred or saved or parent or workspace
   for _, buf in ipairs(buffers) do roots[buf] = roots[buf] or fallback end
   return roots
 end
@@ -153,13 +153,7 @@ function M.setup(opts)
     filetypes = { "crystal" },
     init_options = { projectStatus = true, marmennill = opts.settings or vim.empty_dict() },
     handlers = { ["marmennill/projectStatus"] = on_status },
-    on_attach = function(client, buf)
-      local file = vim.fs.normalize(api.nvim_buf_get_name(buf))
-      local root = client.config.root_dir
-      local owned = file == "" or (type(root) == "string" and vim.startswith(file, dir_prefix(root)))
-      vim.b[buf].marmennill_source_root = owned and root or nil
-      publish(client, buf)
-    end,
+    on_attach = publish,
     on_exit = function(_, _, id)
       projects[id] = nil
       local pending = restart[id]
@@ -184,8 +178,12 @@ function M.setup(opts)
     client_config.cmd_cwd = root
   end
 
-  local function start_root(buf)
-    local root = buffer_root(buf)
+  local function start_root(buf, target)
+    local root = target or buffer_root(buf)
+    local file = vim.fs.normalize(api.nvim_buf_get_name(buf))
+    local owned = file == "" or vim.startswith(file, dir_prefix(root))
+    vim.b[buf].marmennill_source_root = owned and root or nil
+    if target then return root end
     for _, pending in pairs(restart) do
       if not pending.via_lspconfig and vim.tbl_contains(pending.roots, root) then
         pending.roots[buf] = root
@@ -197,7 +195,7 @@ function M.setup(opts)
 
   local manager
   start = function(buf, root)
-    root = root or start_root(buf)
+    root = start_root(buf, root)
     if not root then return end
     if manager then return manager:try_add_wrapper(buf, root) end
     local client_config = vim.deepcopy(config)
