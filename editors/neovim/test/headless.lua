@@ -45,55 +45,136 @@ local function check_doctor(file)
   end), "doctor did not report " .. file)
 end
 
+local function write_shard(dir, name)
+  vim.fn.mkdir(dir, "p")
+  vim.fn.writefile({ "name: " .. (name or "example"), "version: 0.1.0" }, dir .. "/shard.yml")
+end
+
 local function check_lspconfig()
   assert(shutdown(), "shutdown timed out")
   local workspace = tmp .. "/managed"
-  vim.fn.mkdir(workspace, "p")
-  vim.fn.writefile({ "name: example", "version: 0.1.0" }, workspace .. "/shard.yml")
-  open_file(workspace .. "/src/main.cr")
+  write_shard(workspace)
+  local main = open_file(workspace .. "/src/main.cr")
+  write_shard(workspace .. "/lib/dep", "dep")
+  local dep = open_file(workspace .. "/lib/dep/src/dep.cr")
+  local stdlib = open_file(tmp .. "/stdlib/http/managed.cr")
   local get_managed = require("lspconfig.util").get_managed_clients
   local id = client().id
+  assert(client(main).id == id and client(dep).id == id)
   assert(#get_managed() == 1 and get_managed()[1].id == id, "unmanaged client")
   vim.cmd.LspStart()
   assert(#clients() == 1 and client().id == id, "LspStart duplicated the server")
-  for _, command in ipairs({ "MarmennillRestart", "LspRestart" }) do
+  vim.lsp.buf_detach_client(stdlib, id)
+  vim.cmd.LspStart()
+  assert(vim.wait(5000, function() return client(stdlib) ~= nil end), "LspStart skipped stdlib")
+  assert(#clients() == 1 and client(stdlib).id == id)
+  local function restart(command)
     vim.cmd(command)
-    assert(vim.wait(15000, function() return client() and client().id ~= id end), command .. " failed")
-    id = client().id
+    assert(vim.wait(15000, function() return client(main) and client(main).id ~= id end), command .. " failed")
+    id = client(main).id
     assert(#clients() == 1 and #get_managed() == 1 and get_managed()[1].id == id, command .. " lost management")
+    assert(client(main).config.root_dir == workspace)
+    assert(client(dep) and client(dep).id == id, command .. " lost dependency")
+    assert(client(stdlib) and client(stdlib).id == id, command .. " lost stdlib")
   end
+  restart("MarmennillRestart")
+  restart("LspRestart")
+  local get_buffers = vim.lsp.get_buffers_by_client_id
+  vim.lsp.get_buffers_by_client_id = function(client_id)
+    local buffers = get_buffers(client_id)
+    table.sort(buffers, function(a, b) return a == dep and b ~= dep end)
+    return buffers
+  end
+  restart("LspRestart")
+  vim.lsp.get_buffers_by_client_id = get_buffers
+  local stopping = client(main)
+  vim.cmd("LspStop marmennill")
+  local next_buf = edit_file(workspace .. "/src/next.cr")
+  assert(not stopping.attached_buffers[next_buf], "attached to a stopping client")
+  assert(vim.wait(10000, function() return client(next_buf) and #clients() == 1 end))
+  assert(client(next_buf).id ~= stopping.id and get_managed()[1].id == client(next_buf).id)
   vim.cmd("LspStop marmennill")
   assert(vim.wait(10000, function() return #clients() == 0 and #get_managed() == 0 end), "LspStop failed")
 end
 
-local function check_restart(scenario)
+local function restart_at(original, expected)
+  vim.cmd.MarmennillRestart()
+  assert(vim.wait(15000, function()
+    return client() and (not original or client().id ~= original.id)
+  end), "restart did not replace the client for " .. expected)
+  assert(#clients() == 1 and client().config.root_dir == expected,
+    "expected " .. expected .. ", got " .. client().config.root_dir)
+end
+
+local function save_as(dir, file)
+  assert(shutdown(), "shutdown timed out")
+  local cwd = vim.fn.getcwd()
+  vim.fn.mkdir(dir, "p")
+  vim.fn.mkdir(vim.fs.dirname(file), "p")
+  vim.fn.chdir(dir)
+  vim.cmd.enew()
+  vim.bo.filetype = "crystal"
+  assert(vim.wait(15000, function() return client() ~= nil end))
+  local original = client()
+  assert(original.config.root_dir == dir)
+  vim.cmd.saveas(vim.fn.fnameescape(file))
+  vim.fn.chdir(cwd)
+  assert(client().id == original.id)
+  return original
+end
+
+local function check_pair(main_file, helper, project_after_close)
+  assert(shutdown(), "shutdown timed out")
+  local main = open_file(main_file)
+  local original = client()
+  local dir = vim.fs.dirname(main_file)
+  assert(original.config.root_dir == dir)
+  open_file(helper)
+  assert(client().id == original.id)
+  if project_after_close then
+    vim.cmd.bdelete(main)
+    write_shard(project_after_close)
+    restart_at(original, project_after_close)
+  else
+    restart_at(original, dir)
+    assert(client(main).id == client().id)
+  end
+end
+
+local function check_restart_roots()
+  local project = tmp .. "/save_project"
+  write_shard(project)
+  restart_at(save_as(tmp .. "/scratch", project .. "/src/main.cr"), project)
+
+  local parent = tmp .. "/parent"
+  restart_at(save_as(parent .. "/src", parent .. "/app.cr"), parent)
+
+  local moved = tmp .. "/moved"
+  local original = save_as(moved .. "/src", moved .. "/app.cr")
+  write_shard(moved)
+  restart_at(original, moved)
+
+  local app = tmp .. "/abandoned/app"
+  check_pair(tmp .. "/abandoned/scripts/run.cr", app .. "/src/main.cr", app)
+  local module = tmp .. "/module"
+  check_pair(module .. "/src/main.cr", module .. "/src/lib/helper.cr", module)
+  local sibling = tmp .. "/sibling"
+  check_pair(sibling .. "/src/main.cr", sibling .. "/spec/foo_spec.cr", sibling)
+  local external = tmp .. "/external"
+  check_pair(external .. "/src/main.cr", tmp .. "/stdlib/closed.cr", external)
+
+  local workspace = tmp .. "/dependency"
+  write_shard(workspace .. "/lib/dep", "dep")
+  check_pair(workspace .. "/app.cr", workspace .. "/lib/dep/src/dep.cr")
+  check_pair(tmp .. "/subdir/src/main.cr", tmp .. "/subdir/src/sub/helper.cr")
+end
+
+local function check_restart_timing(scenario)
   assert(shutdown(), "shutdown timed out")
   local workspace = tmp .. "/" .. scenario
   local src = workspace .. "/src"
-  local paths = {
-    module = src .. "/lib/helper.cr",
-    sibling = workspace .. "/spec/foo_spec.cr",
-    external = tmp .. "/stdlib/closed.cr",
-  }
   local original
-  if scenario == "moved" then
-    local cwd = vim.fn.getcwd()
-    vim.fn.mkdir(src, "p")
-    vim.fn.chdir(src)
-    vim.cmd.enew()
-    vim.bo.filetype = "crystal"
-    assert(vim.wait(15000, function() return client() ~= nil end))
-    original = client()
-    vim.cmd.saveas(vim.fn.fnameescape(workspace .. "/app.cr"))
-    vim.fn.chdir(cwd)
-    assert(client().id == original.id)
-  elseif paths[scenario] then
-    local main = open_file(src .. "/main.cr")
-    original = client()
-    open_file(paths[scenario])
-    assert(client().id == original.id)
-    vim.cmd.bdelete(main)
-  elseif scenario == "queued" then
+  if scenario == "queued" then
     edit_file(src .. "/main.cr")
     assert(#clients() == 0)
   elseif scenario == "stopping" then
@@ -113,12 +194,8 @@ local function check_restart(scenario)
     end, 1), "missed initialization for " .. scenario)
   end
   if original then assert(original.config.root_dir == src) end
-  vim.fn.writefile({ "name: example", "version: 0.1.0" }, workspace .. "/shard.yml")
-  vim.cmd.MarmennillRestart()
-  assert(vim.wait(15000, function()
-    return client() and (not original or client().id ~= original.id)
-  end), scenario .. " restart did not replace the client")
-  assert(#clients() == 1 and client().config.root_dir == workspace, scenario .. " used " .. client().config.root_dir)
+  write_shard(workspace)
+  restart_at(original, workspace)
 end
 
 local function check_nested_status(server, shards)
@@ -272,10 +349,9 @@ local function run()
   check_nested_status(server, { "app" })
   check_nested_status(server, { "app", "worker" })
   if managed then check_lspconfig() end
-  for _, scenario in ipairs({ "module", "moved", "sibling", "external", "initializing", "stopping", "rapid" }) do
-    check_restart(scenario)
-  end
-  if native then check_restart("queued") end
+  check_restart_roots()
+  for _, scenario in ipairs({ "initializing", "stopping", "rapid" }) do check_restart_timing(scenario) end
+  if native then check_restart_timing("queued") end
 end
 
 local ok, err = xpcall(run, debug.traceback)

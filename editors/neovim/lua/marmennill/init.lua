@@ -54,17 +54,22 @@ end
 local function restart_root(root, buffers, current)
   local prefix = dir_prefix(root)
   local workspace = vim.fs.root(root, markers)
-  local lib = workspace and dir_prefix(workspace) .. "lib/"
-  local source, first
+  local lib = dir_prefix(workspace or root) .. "lib/"
+  local function priority(buf) return buf == current and 0 or buf end
+  table.sort(buffers, function(a, b) return priority(a) < priority(b) end)
+  local outside = {}
   for _, buf in ipairs(buffers) do
     local file = api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf))
-    if file and vim.startswith(file, prefix) and not (lib and vim.startswith(file, lib)) then
-      if buf == current or not first or buf < first then source, first = file, buf end
-      if buf == current then break end
+    if file and file ~= "" and not vim.startswith(file, lib) then
+      if vim.startswith(file, prefix) then return vim.fs.root(file, markers) or root end
+      outside[#outside + 1] = file
     end
   end
-  if not source then return workspace or root end
-  return vim.fs.root(source, markers) or vim.fs.dirname(source)
+  for _, file in ipairs(outside) do
+    local project = vim.fs.root(file, markers)
+    if project then return project end
+  end
+  return workspace or (outside[1] and vim.fs.dirname(outside[1])) or root
 end
 
 local function command(opts, root, doctor)
@@ -88,11 +93,12 @@ local function publish(client, buf)
   local closest, fallback
   for root, status in pairs(roots) do
     fallback = fallback and external_status or status
-    if (root == "" or vim.startswith(file, root .. "/")) and (not closest or #root > #closest.root) then
+    if (root == "" or vim.startswith(file, dir_prefix(root))) and (not closest or #root > #closest.root) then
       closest = status
     end
   end
-  vim.b[buf].marmennill_status = closest or roots[vim.fs.normalize(client.config.root_dir)] or fallback
+  local root = client.config.root_dir
+  vim.b[buf].marmennill_status = closest or (type(root) == "string" and roots[vim.fs.normalize(root)]) or fallback
 end
 
 local function on_status(err, status, ctx)
@@ -229,13 +235,28 @@ function M.setup(opts)
     local manager = configs.marmennill.manager
     function manager:add(root, single_file, buf, silent)
       root = vim.fs.normalize(root)
+      vim.b[buf].marmennill_root = root
       local client = (self._clients[root] or {})[name]
-      if client then return vim.lsp.buf_attach_client(buf, client.id) end
+      if client and not (client.is_stopped and client.is_stopped(client)) then
+        return vim.lsp.buf_attach_client(buf, client.id)
+      end
       local scoped = require("lspconfig.manager").new(self.config, self.make_config)
       scoped:add(root, single_file, buf, silent)
-      self._clients[root] = scoped._clients[root]
+      local cache = scoped._clients[root]
+      self._clients[root] = cache
+      if cache and cache[name] then
+        local stop = cache[name].stop
+        cache[name].stop = function(...)
+          cache[name] = nil
+          return stop(...)
+        end
+      end
     end
-    start = function(buf, root) manager:try_add(buf, root or buffer_root(buf)) end
+    start = function(buf, root) manager:try_add_wrapper(buf, root or buffer_root(buf)) end
+    configs.marmennill.launch = function(buf)
+      local target = buf or api.nvim_get_current_buf()
+      if api.nvim_buf_is_loaded(target) then start(target, buf and vim.b[buf].marmennill_root) end
+    end
   end
 
   if not native then
