@@ -165,7 +165,7 @@ module Marmennill::Lightweight
       exact_types = class_method ? Set(String).new : Resolver.exact_receiver_types(receiver, effective_name, call, inference, query)
       enclosing_name = receiver == "self" ? inference.try(&.current_def).try(&.name) : nil
       method_infos = type_names.flat_map do |type_name|
-        virtual = !exact_types.includes?(type_name)
+        virtual = !exact_types.includes?(type_name.lchop("::"))
         found = query.dispatch_methods(
           type_name,
           effective_name,

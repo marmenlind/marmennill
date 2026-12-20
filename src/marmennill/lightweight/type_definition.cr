@@ -235,7 +235,7 @@ module Marmennill::Lightweight
                         next
                       end
                     end
-                    virtual = !exact_types.includes?(type_name)
+                    virtual = !exact_types.includes?(type_name.lchop("::"))
                     found = query.dispatch_methods(
                       type_name,
                       method_name,

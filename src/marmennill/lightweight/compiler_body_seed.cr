@@ -144,7 +144,7 @@ module Marmennill::Lightweight
       actuals = method.bound_arguments(call) { |actual| (yield actual).map(&.lchop("::")) }
       return unless actuals.size == call.args.size + (call.named_args.try(&.size) || 0)
       results = family.compact_map do |seed|
-        next unless seed.self_type == receiver && seed.class_method == method.class_method
+        next unless seed.self_type == TypeUtils.index_name(receiver) && seed.class_method == method.class_method
         next unless seed.param_bindings.size == actuals.size
         matches = seed.param_bindings.all? do |name, type|
           actuals[name]? == TypeUtils.expand_type_names(type).map!(&.lchop("::"))

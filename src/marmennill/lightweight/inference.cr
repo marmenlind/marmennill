@@ -241,8 +241,7 @@ module Marmennill::Lightweight
     end
 
     private def shadowed_root?(name)
-      head = name.partition("::").first
-      type_parameter?(head) || @current_type_name.try { |owner| @query.generic_parameters(owner).try(&.includes?(head)) }
+      @query.type_parameter?(name, @current_type_name, @current_def.try(&.free_vars), include_bound: true)
     end
 
     private def qualify_compiled_type(type)
@@ -914,7 +913,7 @@ module Marmennill::Lightweight
     end
 
     private def bind_shadowed_roots(type, receiver, namespace, bindings = nil)
-      return bindings unless @current_def.try(&.free_vars) || @current_type_name.try { |owner| @query.generic_parameters(owner) }
+      return bindings unless @current_def.try(&.free_vars) || @current_type_name.try { |owner| @query.scope_parameters(owner).any? }
       type.scan(/(?<![\w:])(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*/) do |match|
         path = match[0]
         head = path.lchop("::").partition("::").first

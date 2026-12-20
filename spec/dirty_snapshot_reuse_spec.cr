@@ -284,6 +284,85 @@ private def replace_read_snapshot(project)
 end
 
 describe "read views" do
+  it "dispatches on shadowed root receivers after editing an instantiated generic" do
+    extra = <<-'SRC'
+      class Payload
+        def greet : String; "hello"; end
+      end
+      module App
+        class Payload; end
+        def self.root_only : ::Payload; ::Payload.new; end
+        def self.array_root : Array(::Payload); [::Payload.new]; end
+        class Box(Payload)
+          def check(root_arg : ::Payload)
+            r = App.root_only
+            arr = App.array_root
+            m1 = root_arg.greet
+            m2 = r.greet
+            g1 = arr.first.greet
+            mapped = arr.map { |el| el.greet }
+            {m1, m2, g1, mapped}
+          end
+        end
+      end
+      App::Box(Int32).new.check(::Payload.new)
+      SRC
+    with_dirty_read(extra) do |app, ws, main|
+      changed = extra.sub("r = App.root_only", "r2 = [App.root_only].first").sub("arr = App.array_root", "arr2 = [App.array_root].first")
+        .sub("r.greet", "r2.greet").gsub("arr.", "arr2.").gsub(/m1|m2|g1/) { |name| "#{name}_new" }.gsub("mapped", "mapped2")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      ws.dirty_read_clean?(main).should be_false
+      hints = app.hints(main)
+      first = app.at(main, "r2 = [App.root_only]", "r2").line
+      hints.select { |h| h.position.line.in?(first..first + 1) }.map(&.label).should eq([": ::Payload", ": Array(::Payload)"])
+      %w(m1_new m2_new g1_new mapped2).each do |name|
+        fragment = "#{name} ="
+        pos = app.at(main, fragment, name)
+        type = name == "mapped2" ? "Array(String)" : "String"
+        hints.find { |h| h.position.line == pos.line && h.position.character == pos.character + name.size }.try(&.label).should eq(": #{type}")
+        app.hover(main, fragment, name).should contain("#{name} : #{type}")
+        call = app.at(main, fragment, "greet")
+        app.hover(main, fragment, "greet").should contain("Payload#greet() : String")
+        locations = ws.definitions(app.server, main, call).as(Array(LSP::Location))
+        locations.map(&.range.start.line).should eq([app.at(main, "def greet", "greet").line])
+        ws.completion(app.server, main, call, ".").not_nil!.items.map(&.insert_text).should contain("greet")
+        target = ws.type_definitions(app.server, main, dirty_read_pos(call.line, call.character - 2))
+        target.not_nil!.map(&.range.start.line).should eq([app.at(main, "class Payload", "Payload").line])
+      end
+    end
+  end
+
+  it "retains explicit roots in edited typed collections and procs under a concrete specialization" do
+    extra = <<-'SRC'
+      class Payload; end
+      module App
+        class Payload; end
+        class Box(Payload)
+          def check
+            arr = [] of ::Payload
+            c3 = arr
+            h = {} of String => ::Payload
+            c4 = h
+            fn = ->(p : ::Payload) { p }
+            {c3, c4, fn}
+          end
+        end
+      end
+      App::Box(Int32).new.check
+      SRC
+    with_dirty_read(extra) do |app, ws, main|
+      changed = extra.gsub(/c3|c4|fn/) { |name| "#{name}_e" }
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      ws.dirty_read_clean?(main).should be_false
+      hints = app.hints(main)
+      {"c3_e" => "Array(::Payload)", "c4_e" => "Hash(String, ::Payload)", "fn_e" => "Proc(::Payload, ::Payload)"}.each do |name, type|
+        row = app.at(main, name, name).line
+        hints.find { |h| h.position.line == row }.try(&.label).should eq(": #{type}")
+        app.hover(main, name, name).should contain("#{name} : #{type}")
+      end
+    end
+  end
+
   it "keeps shadowed root types after an unsaved rename inside an instantiated generic" do
     extra = <<-'SRC'
       class Payload; end

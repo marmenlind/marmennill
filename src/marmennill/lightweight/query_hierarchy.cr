@@ -1,6 +1,7 @@
 module Marmennill::Lightweight
   class Query
     def subtypes_for(type_name : String) : Array(String)
+      type_name = TypeUtils.index_name(type_name)
       subtypes = [] of String
       if type = overlay_type(type_name)
         subtypes.concat(type.subtypes)
@@ -14,7 +15,7 @@ module Marmennill::Lightweight
     end
 
     def type_hierarchy_depths(from : String) : Hash(String, Int32)
-      from = TypeUtils.lookup_name(from)
+      from = TypeUtils.index_name(from)
       cache = (@hierarchy_depths_cache ||= {} of String => Hash(String, Int32))
       return cache[from] if cache.has_key?(from)
 
@@ -42,8 +43,8 @@ module Marmennill::Lightweight
     end
 
     def subtype_of?(candidate : String, ancestor : String) : Bool
-      candidate = TypeUtils.lookup_name(candidate)
-      ancestor = TypeUtils.lookup_name(ancestor)
+      candidate = TypeUtils.index_name(candidate)
+      ancestor = TypeUtils.index_name(ancestor)
       return false if candidate == ancestor
       return false if NON_VIRTUAL_ROOT_TYPES.includes?(ancestor.partition('(').first)
       type_hierarchy_depths(candidate).has_key?(ancestor)

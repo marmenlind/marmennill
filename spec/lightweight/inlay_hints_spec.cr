@@ -567,6 +567,82 @@ describe Marmennill::Lightweight::InlayHints do
     end
   end
 
+  it "keeps root receivers distinct from generic parameters through calls and yielded arguments" do
+    source = <<-CRYSTAL
+      class Payload
+        def greet : String; "hello"; end
+      end
+      module App
+        class Payload; end
+        def self.get_root : ::Payload; ::Payload.new; end
+        class Box(Payload)
+          def check(root_arg : ::Payload, arr : Array(::Payload))
+            r = App.get_root
+            direct = root_arg.greet
+            msg = r.greet
+            first = arr.first.greet
+            mapped = arr.map { |el| el.greet }
+          end
+        end
+      end
+      CRYSTAL
+    uri = URI.parse("file:///tmp/inlay.cr")
+    index = Marmennill::Lightweight::Index.from_source(source, uri.path).not_nil!
+    query = Marmennill::Lightweight::Query.new(index, secondary: Marmennill::Lightweight::PreludeIndex.available[0])
+    hints = inlay_hints(source, prelude: true)
+    hints.first.label.should eq(": ::Payload")
+    source.lines.each_with_index do |line, row|
+      next unless col = line.index(".greet")
+      name = line.strip.split.first
+      type = name == "mapped" ? "Array(String)" : "String"
+      start = line.index!(name)
+      hints.find { |h| h.position.line == row && h.position.character == start + name.size }.try(&.label).should eq(": #{type}")
+      hover = Marmennill::Lightweight::Hover.hover(source, row, start, query)
+      hover.should_not be_nil, line
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("#{name} : #{type}")
+      definitions = Marmennill::Lightweight::Definitions.definitions(source, uri, row, col + 1, query)
+      definitions.try(&.map(&.range.start.line)).should eq([1]), line
+      context = Marmennill::CompletionContext.detect(line, col + 1, ".").not_nil!
+      items = Marmennill::Lightweight::Completion.complete(source, row, context, query)
+      items.should_not be_nil, line
+      items.not_nil!.map(&.insert_text).should contain("greet")
+      targets = Marmennill::Lightweight::TypeDefinition.type_definitions(source, uri, row, col - 1, query)
+      targets.try(&.map(&.range.start.line)).should eq([0]), line
+    end
+  end
+
+  it "distinguishes explicit roots from unbound parameters in reopenings and their nested classes" do
+    body = <<-CRYSTAL
+      def extra(r : ::Payload, a : Array(::Payload), own : Payload)
+        root = r
+        array = a
+        arr = [] of ::Payload
+        copy = arr
+        h = {} of String => ::Payload
+        table = h
+        fn = ->(p : ::Payload) { p }
+        param = own
+        wrapped = [own]
+      end
+      CRYSTAL
+    [body, "class Inner\n#{body}\nend"].each do |methods|
+      text = <<-CRYSTAL
+        class Payload; end
+        module App
+          class Payload; end
+          class Box(Payload); end
+          class Box
+            #{methods}
+          end
+        end
+        CRYSTAL
+      inlay_hints(text, prelude: true).map(&.label).should eq([
+        ": ::Payload", ": Array(::Payload)", ": Array(::Payload)", ": Hash(String, ::Payload)",
+        ": Proc(::Payload, ::Payload)", ": Payload", ": Array(Payload)",
+      ])
+    end
+  end
+
   it "distinguishes copied generic arguments from actual root types with the same name" do
     body = <<-CRYSTAL
       local = v

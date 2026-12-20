@@ -25,6 +25,7 @@ module Marmennill::Lightweight
     @all_type_names_cache : Array(String)? = nil
     @generic_candidates_cache : Hash(String, Array(String))? = nil
     @generic_candidates_by_size_cache : Hash(String, Array(String))? = nil
+    @scope_parameters = {} of String => Array(String)
     @generic_template_cache : Hash(String, String?)? = nil
     @resolve_type_cache : Hash({String, String?}, String?)? = nil
     @hierarchy_depths_cache : Hash(String, Hash(String, Int32))? = nil
@@ -98,11 +99,12 @@ module Marmennill::Lightweight
     end
 
     def find_type(name : String) : TypeInfo?
-      name = TypeUtils.lookup_name(name)
+      name = TypeUtils.index_name(name)
       overlay_type(name) || preferred_type(name) || generic_specialization_for(name).try(&.[0])
     end
 
     def type_declarations(name : String, scope : Proc(Set(String))? = nil) : Array(TypeLocation)?
+      name = TypeUtils.index_name(name)
       names = [name]
       base_name = name.partition('(').first
       names << base_name unless base_name == name
@@ -160,7 +162,7 @@ module Marmennill::Lightweight
       if type = find_type(name)
         return type
       end
-      name = TypeUtils.lookup_name(name)
+      name = TypeUtils.index_name(name)
       if name.starts_with?("Proc(") && (proc_type = find_type("Proc"))
         return proc_type
       end
@@ -279,11 +281,11 @@ module Marmennill::Lightweight
     private def resolve_generic_arg(arg : String, namespace : String?, free_vars : Array(String)? = nil, bindings : Hash(String, String)? = nil) : String
       trimmed = arg.strip
       return trimmed if trimmed.empty?
-      return trimmed if trimmed.starts_with?("::") && type_parameter?(trimmed.lchop("::"), namespace, free_vars)
+      return trimmed if trimmed.starts_with?("::") && type_parameter?(trimmed.lchop("::"), namespace, free_vars, include_bound: true)
       if bindings && (bound = bindings[trimmed]?)
         return bound
       end
-      return trimmed if free_vars && free_vars.includes?(trimmed)
+      return trimmed if type_parameter?(trimmed, namespace, free_vars)
       return trimmed if namespace && enclosing_generic_params(namespace).includes?(trimmed)
 
       union_parts = TypeUtils.split_top_level(trimmed, '|')
@@ -322,11 +324,21 @@ module Marmennill::Lightweight
       (bindings ? TypeUtils.substitute_generic_params(trimmed, bindings) : trimmed).lchop("::")
     end
 
-    def type_parameter?(name : String, namespace : String?, free_vars : Array(String)? = nil) : Bool
-      return false unless free_vars.try(&.any?) || namespace.try(&.includes?('('))
-      head = name.rchop(".class").partition("::").first
+    def scope_parameters(namespace : String) : Array(String)
+      @scope_parameters[namespace] ||= namespace_candidates(namespace).flat_map do |scope|
+        generic_parameters(scope) || [] of String
+      end
+    end
+
+    def type_parameter?(name : String, namespace : String?, free_vars : Array(String)? = nil, *, include_bound = false) : Bool
+      return false if name.starts_with?("::")
+      head = name.rchop(".class").rchop('+').partition("::").first
       return true if free_vars.try(&.includes?(head))
-      return false unless namespace && enclosing_generic_params(namespace).includes?(head)
+      return false unless namespace
+      if include_bound || !namespace.includes?('(')
+        return true if scope_parameters(namespace).includes?(head)
+      end
+      return false unless namespace.includes?('(') && enclosing_generic_params(namespace).includes?(head)
       template = generic_template_name(namespace.partition('(').first)
       !template || namespace == template || generic_bindings_for(namespace)[head]? == head
     end
@@ -380,6 +392,7 @@ module Marmennill::Lightweight
     end
 
     def generic_template_name(base_name : String) : String?
+      base_name = TypeUtils.index_name(base_name)
       cache = (@generic_template_cache ||= {} of String => String?)
       return cache[base_name] if cache.has_key?(base_name)
 
@@ -642,6 +655,7 @@ module Marmennill::Lightweight
     end
 
     private def resolve_type_entry(type_name : String) : {TypeInfo, String, Hash(String, String)?}?
+      type_name = TypeUtils.index_name(type_name)
       if type = @overlay.try(&.types[type_name]?) || preferred_type(type_name)
         return {type, type.name, nil}
       end
@@ -656,6 +670,7 @@ module Marmennill::Lightweight
     end
 
     private def direct_type_methods(owner_name : String, *, replace_overlaid = !@completion_overlay) : Array(MethodInfo)
+      owner_name = TypeUtils.index_name(owner_name)
       methods = [] of MethodInfo
       if type = @index.types[owner_name]?
         methods.concat(type.methods)
@@ -680,6 +695,7 @@ module Marmennill::Lightweight
     end
 
     private def type_parents(name : String, class_method : Bool)
+      name = TypeUtils.index_name(name)
       indexed = @index.types[name]?
       if (overlay = @overlay) && indexed && !@completion_overlay && !indexed.declaration_locations.empty? &&
          indexed.declaration_locations.all? { |location| overlay.source_files.includes?(location.location.original_filename) }
@@ -1028,11 +1044,12 @@ module Marmennill::Lightweight
       normalized = part.lchop("::")
       return 1 if normalized == "_"
 
-      target = normalized == "self" ? receiver_type : (resolve_type_name(normalized, namespace: method.owner) || normalized)
-      target = TypeUtils.lookup_name(target)
+      target = normalized == "self" ? receiver_type : (resolve_type_name(part, namespace: method.owner) || normalized)
+      target = TypeUtils.index_name(target)
+      arg_type = TypeUtils.index_name(arg_type)
       return unless visited.add?(target)
 
-      return single_part ? 100 : 80 if TypeUtils.lookup_name(arg_type.lchop("::")) == target.lchop("::")
+      return single_part ? 100 : 80 if arg_type == target
       if distance = arg_depths[target]?
         return Math.max(10, 70 - distance)
       end
@@ -1242,7 +1259,7 @@ module Marmennill::Lightweight
     def bound_type?(name : String, namespace : String?, free_vars : Array(String)? = nil) : Bool
       TypeUtils.expand_type_names(name).all? do |part|
         next false if type_parameter?(part, namespace, free_vars)
-        part = TypeUtils.lookup_name(part)
+        part = TypeUtils.index_name(part)
         base = part.partition('(').first
         if args = TypeUtils.generic_type_arguments(part, base, nil)
           find_type_info(base) && args.all? { |arg| bound_type?(arg, namespace, free_vars) }
@@ -1279,6 +1296,7 @@ module Marmennill::Lightweight
     end
 
     private def vars_for(type_name : String, *, class_var : Bool, inherited : Bool = false) : Hash(String, Array(String))
+      type_name = TypeUtils.index_name(type_name)
       overlaid = @summary && type_overlaid?(type_name)
       if @summary && !overlaid
         each_summary_vars(type_name, class_var) do |vars, mapping|
@@ -1383,6 +1401,7 @@ module Marmennill::Lightweight
     end
 
     private def each_summary_type(type_name, &)
+      type_name = TypeUtils.index_name(type_name)
       return unless summary = @summary
       if exact = summary.type(type_name)
         yield exact, nil
@@ -1396,7 +1415,7 @@ module Marmennill::Lightweight
     end
 
     def union_member_methods(type_name : String, name : String) : Array(MethodInfo)
-      type_name = TypeUtils.lookup_name(type_name)
+      type_name = TypeUtils.index_name(type_name)
       if Query.subtype_fallback_type?(type_name) || @methods_cache.try(&.has_key?("#{type_name}:false:false"))
         return methods_named(type_name, name, class_method: false)
       end
@@ -1405,7 +1424,7 @@ module Marmennill::Lightweight
     end
 
     private def raw_methods_for(type_name : String, *, class_method : Bool, include_macros : Bool, visiting : Set(String), method_name : String? = nil) : {Array(MethodInfo), Bool}
-      type_name = TypeUtils.lookup_name(type_name)
+      type_name = TypeUtils.index_name(type_name)
       visit_key = "#{type_name}:#{class_method}:#{include_macros}"
       if cached = (@raw_methods_cache ||= {} of String => Array(MethodInfo))[visit_key]?
         return {method_name ? cached.select { |method| method.name == method_name } : cached, false}
@@ -1705,7 +1724,7 @@ module Marmennill::Lightweight
     end
 
     private def generic_specialization(type_name : String, &resolver : String -> T?) forall T
-      normalized = type_name.strip
+      normalized = TypeUtils.index_name(type_name.strip)
       return unless open = normalized.byte_index('(')
       unless TypeUtils.simple_generic_suffix?(normalized, open)
         member = TypeUtils.last_top_level_segment(normalized)
@@ -1845,7 +1864,11 @@ module Marmennill::Lightweight
     # walk reaches the indexed entry instead of silently returning empty.
     private def resolve_parent_name(parent_type : String, type_name : String) : String
       namespace = type_name.partition('(').first.rpartition("::").first
-      if resolved = resolve_type_name(parent_type, namespace: namespace)
+      if parent_type.includes?("::") && type_name.includes?('(')
+        roots = enclosing_generic_params(type_name).select(&.starts_with?("::"))
+        bindings = roots.to_h { |arg| {arg, arg} } unless roots.empty?
+      end
+      if resolved = resolve_type_name(parent_type, namespace: namespace, bindings: bindings)
         return resolved
       end
       if (open = parent_type.index('(')) && TypeUtils.simple_generic_suffix?(parent_type, open)
