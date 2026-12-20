@@ -171,8 +171,7 @@ module Marmennill::Lightweight
 
       private def with_namespace(path, own_vars, &)
         parent, outer_params = @namespace, @params
-        name = path.names.join("::")
-        @namespace = namespace = parent && !path.global? ? "#{parent}::#{name}" : name
+        @namespace = namespace = TypeUtils.qualify_type_name(path.to_s, parent)
         @params = {} of String => Array(String) if path.global?
         @params = @params.merge({namespace => own_vars}) if own_vars
         with_scope(nil, Set(String).new) { yield }
@@ -255,7 +254,7 @@ module Marmennill::Lightweight
     private class Request
       @methods = {} of UInt64 => Array(MethodInfo)
       @top_level : Hash(String, Array(MethodInfo))?
-      @scopes = {} of {Crystal::Location, Array(String)?} => Inference
+      @scopes = {} of Crystal::Location => Inference
 
       def initialize(@syntax : Syntax, @query : Query, @sites : CompiledSiteIndex?, @filename : String?, @view : ReadView?)
       end
@@ -275,14 +274,13 @@ module Marmennill::Lightweight
         end
       end
 
-      private def inference(loc, vars = nil)
-        bindings = (vars || [] of String).to_h { |name| {name, "$#{name}"} }
-        Inference.new(@syntax.facts.source, loc.line_number, loc.column_number, @query,
-          filename: @filename).run(@syntax.ast, type_bindings: bindings)
+      private def inference(loc)
+        Inference.for(@syntax.facts.source, loc.line_number, loc.column_number, @query,
+          filename: @filename, ast: @syntax.ast)
       end
 
-      private def scope_context(loc, vars = nil)
-        @scopes[{loc, vars}] ||= inference(loc, vars) || return
+      private def scope_context(loc)
+        @scopes[loc] ||= inference(loc) || return
       end
 
       # A containing expression or macro expansion is not evidence about the
@@ -313,27 +311,28 @@ module Marmennill::Lightweight
         if (!names || names.empty?) && value.is_a?(Crystal::Call) && (name_loc = value.name_location)
           names = compiled(name_loc, value.name).try(&.type_names)
         end
+        from_compiled = !!names.try(&.any?)
         if !names || names.empty?
           if value && (scope = binding.scope)
-            context = scope_context(scope, params) || return
+            context = scope_context(scope) || return
             names = context.infer_types(value)
           else
-            context = inference(loc, params) || return
+            context = inference(loc) || return
             names = context.types_for(var.name, at_cursor: true)
           end
         end
         return if names.empty?
-        types = names.map { |name| TypeUtils.lookup_name(name.lchop("::")) }.uniq
+        types = names.map { |name| TypeUtils.lookup_name(name) }.uniq
         raw = types.join(" | ")
-        return if raw.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?$]|\( *,|, *[,)]/)
+        return if raw.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
         return unless types.all? { |type| clean_type?(type, vars) }
 
         if value.is_a?(Crystal::Call) && value.name == "new" && (obj = value.obj).is_a?(Crystal::Path | Crystal::Generic)
           head = obj.to_s.partition('(').first.lchop("::")
-          actual = raw.partition('(').first
+          actual = raw.partition('(').first.lchop("::")
           return if actual == head || actual.ends_with?("::#{head}")
         end
-        label, full, shortened = format_union(types, binding.namespace, vars)
+        label, full, shortened = format_union(types, binding.namespace, vars, from_compiled)
         return if label.size + ": ".size > 60
         {label, shortened ? full : nil}
       end
@@ -350,7 +349,7 @@ module Marmennill::Lightweight
         vars
       end
 
-      private def shorten(path, namespace, free_vars)
+      private def shorten(path, namespace, free_vars, full)
         if namespace && path.includes?("::")
           prefix = namespace
           until prefix.empty?
@@ -365,7 +364,7 @@ module Marmennill::Lightweight
             prefix = prefix.rpartition("::").first
           end
         end
-        qualify_root(path, namespace, free_vars)
+        full
       end
 
       private def qualify_root(path, namespace, free_vars)
@@ -397,25 +396,23 @@ module Marmennill::Lightweight
         false
       end
 
-      private def format_union(types, namespace, free_vars) : {String, String, Bool}
+      private def format_union(types, namespace, free_vars, from_compiled) : {String, String, Bool}
+        types = types.map { |type| type == "::Nil" ? "Nil" : type }.uniq
         nilable = types.size == 2 && types.includes?("Nil")
         shortened = false
         short_arms = [] of String
         full_arms = [] of String
         types.each do |type|
-          base = type.partition('(').first
-          if base.starts_with?('$')
-            short = full = base.lchop('$')
-          else
-            short = shorten(base, namespace, free_vars)
-            full = qualify_root(base, namespace, free_vars)
-            shortened ||= short != full
-          end
+          base = type.partition('(').first.lchop("::")
+          parameter = !from_compiled && !type.starts_with?("::") && free_vars.try(&.includes?(base.partition("::").first))
+          full = parameter ? base : qualify_root(base, namespace, free_vars)
+          short = shorten(base, namespace, free_vars, full)
+          shortened ||= short != full
           if type != base && (args = TypeUtils.generic_type_arguments(type, base, nil))
             rendered = args.map do |arg|
               field, value = field_value(base, arg)
-              parts = TypeUtils.expand_type_names(value).map(&.lchop("::")).uniq
-              nested_short, nested_full, stripped = format_union(parts, namespace, free_vars)
+              parts = TypeUtils.expand_type_names(value).uniq
+              nested_short, nested_full, stripped = format_union(parts, namespace, free_vars, from_compiled)
               shortened ||= stripped
               {field + nested_short, field + nested_full}
             end
@@ -437,8 +434,7 @@ module Marmennill::Lightweight
       end
 
       private def clean_type?(type, vars) : Bool
-        return !!vars.try(&.includes?(type.lchop('$'))) if type.starts_with?('$')
-        return !!@query.find_type(type) if type.size == 1
+        return !!(vars.try(&.includes?(type)) || @query.find_type(type)) if type.size == 1
         return true if Resolver.type_name?(type)
         return false unless Resolver.generic_type_name?(type)
         base = type.partition('(').first.lchop("::")

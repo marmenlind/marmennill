@@ -229,6 +229,98 @@ describe Marmennill::Lightweight::InlayHints do
     ])
   end
 
+  it "preserves generic parameters in inherited methods, self returns and yielded values" do
+    source = <<-CRYSTAL
+      class MyCollection(Value)
+        include Enumerable(Value)
+        def initialize(@item : Value); end
+        def each(& : Value ->); yield @item; end
+        def me : self; self; end
+        def check_uninstantiated
+          first_val = first
+          self_copy = me
+          each do |elem|
+            elem
+          end
+        end
+      end
+      class BaseBox(T)
+        def get : T; end
+      end
+      class SubBox(Value) < BaseBox(Value)
+        def check
+          inherited = get
+        end
+      end
+      module App
+        record GenRec(Value), item : Value do
+          def me : self; self; end
+          def check
+            copy = me
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source, prelude: true).map { |h| {h.label, h.tooltip} }.should eq([
+      {": Value", nil}, {": MyCollection(Value)", nil}, {": Value", nil}, {": Value", nil},
+      {": GenRec(Value)", "App::GenRec(Value)"},
+    ])
+  end
+
+  it "keeps forall names distinct from local and global paths inside procs and collections" do
+    source = <<-CRYSTAL
+      class Token; end
+      module P2
+        class Token; end
+        def self.check(v : Token) forall Token
+          callback = ->(v : Token) do
+            result = [{v, P2::Token.new, ::Token.new}].first
+            result
+          end
+        end
+      end
+      def check(v : Value) forall Value
+        table = {} of String => Value
+        copy = table
+        mapped = [v].map { |elem| elem }
+      end
+      CRYSTAL
+    inlay_hints(source, prelude: true).map(&.label).should eq([
+      ": Proc(Token, Tuple(Token, P2::Token, ::Token))", ": Tuple(Token, P2::Token, ::Token)",
+      ": Hash(String, Value)", ": Array(Value)", ": Value",
+    ])
+  end
+
+  it "resolves relative and global multi-segment headers across generic reopenings" do
+    source = <<-CRYSTAL
+      module Outer
+        module Middle; end
+        struct Payload; end
+        class Middle::Inner(Payload)
+          class Item; end
+          def fetch_item : Item; Item.new; end
+        end
+        class Middle::Inner
+          def fetch_payload : Outer::Payload; Outer::Payload.new; end
+          def run
+            it = fetch_item
+            pl = fetch_payload
+          end
+        end
+        class ::Middle::Inner
+          class Other; end
+          def fetch : Other; Other.new; end
+          def run
+            global_item = fetch
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map { |h| {h.label, h.tooltip} }.should eq([
+      {": Item", "Outer::Middle::Inner::Item"}, {": Outer::Payload", nil}, {": Other", "Middle::Inner::Other"},
+    ])
+  end
+
   it "limits forall variables to the method that declares them" do
     source = <<-CRYSTAL
       class Payload; end
@@ -818,10 +910,12 @@ describe "textDocument/inlayHint" do
         class Box
           def check
             shadowed = [Example::Scope.new].first
+            concrete = [::Scope.new].first
           end
         end
       end
       struct Item; end
+      struct Scope; end
       Example.run
       CRYSTAL
     File.write(path, source)
@@ -860,13 +954,14 @@ describe "textDocument/inlayHint" do
       sites.lookup(path, 8, 4).not_nil!.type_names.should eq(["Example::Scope"])
       sites.lookup(path, 9, 4).not_nil!.type_names.should eq(["Example::Item", "Item"])
       sites.lookup(path, 10, 4).not_nil!.type_names.should eq(["Tuple(Example::Item, Item)"])
+      sites.lookup(path, 18, 8).not_nil!.type_names.should eq(["Scope"])
       scoped_request = {textDocument: {uri: uri}, range: hint_range(8, 0, 19, 0)}
       scoped = inlay_request(writer, reader, 10, "textDocument/inlayHint", scoped_request).as_a
       scoped.map { |h| {h["label"].as_s, h["tooltip"]?.try(&.as_s)} }.should eq([
         {": Scope", "Example::Scope"},
         {": Item | ::Item", "Example::Item | ::Item"},
         {": Tuple(Item, ::Item)", "Tuple(Example::Item, ::Item)"},
-        {": Example::Scope", nil},
+        {": Example::Scope", nil}, {": ::Scope", nil},
       ])
 
       changed = source.sub("active, count)", "enabled, amount) : Int32").sub("count.to_s", "amount")
@@ -880,7 +975,7 @@ describe "textDocument/inlayHint" do
           dirty.should be_empty
         else
           edited = inlay_request(writer, reader, i + 20, "textDocument/inlayHint", scoped_request).as_a
-          edited.last["label"].as_s.should eq(": Example::Scope")
+          edited.last(2).map(&.["label"].as_s).should eq([": Example::Scope", ": ::Scope"])
           dirty.map(&.["label"].as_s).should eq([": Int32", "enabled:", "amount:"])
         end
       end

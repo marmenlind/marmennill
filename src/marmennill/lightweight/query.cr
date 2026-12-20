@@ -279,6 +279,7 @@ module Marmennill::Lightweight
     private def resolve_generic_arg(arg : String, namespace : String?, free_vars : Array(String)? = nil, bindings : Hash(String, String)? = nil) : String
       trimmed = arg.strip
       return trimmed if trimmed.empty?
+      return trimmed if trimmed.starts_with?("::") && type_parameter?(trimmed.lchop("::"), namespace, free_vars)
       if bindings && (bound = bindings[trimmed]?)
         return bound
       end

@@ -152,8 +152,8 @@ def add_declared(declared, namespace, name):
 
 TOKEN = re.compile(
     r"(?P<comment>#[^\n]*)|\{%[\s\S]*?%\}|(?P<expr>\{\{[\s\S]*?\}\})"
-    r"|<<-'?(?P<doc>\w+)'?|(?P<quote>[\"'`]|%[qQwWrix]?[(\[{<|])"
-    rf"|(?:::)?{TYPE_PATH}|[.@:]?\w+[!?]?|\]\?|::|=>|==|=~|//|&&|\|\||\n|\S"
+    r"|<<-'?(?P<doc>\w+)'?|(?P<quote>[\"'`]|%[qQwWrix][^\w\s)\]}>]|%[(\[{<|])"
+    rf"|(?:::)?{TYPE_PATH}|[.@]?\w+[!?]?|\]\?|::|=>|==|=~|/=|//|&&|\|\||\n|\S"
 )
 PATH_TOKEN = re.compile(rf"(?:::)?{TYPE_PATH}")
 METHOD_NAME = re.compile(rf"(?:(?:self|{PATH_TOKEN.pattern})\.)?(?:\w+[!?=]?|\[\][=?]?|[-+*/%<>=!&|^~`]+)")
@@ -197,10 +197,12 @@ def _tokens(source):
     i, prev = 0, "\n"
     while m := TOKEN.search(source, i):
         word, i = m[0], m.end()
-        if m["comment"]:
+        if m["comment"] or (prev == "." and word == "\n"):
             continue
-        if prev == "def" and (name := METHOD_NAME.match(source, m.start())):
+        if prev in ("def", "fun", "macro", ".") and (name := METHOD_NAME.match(source, m.start())):
             word, i = "name", name.end()
+        elif word == ":" and (symbol := METHOD_NAME.match(source, i)):
+            word, i = "0", symbol.end()
         elif m["doc"]:
             docs.append(m["doc"])
             word = "0"
@@ -257,14 +259,32 @@ def _scope_index(source):
     tokens = list(_tokens(source))
     stack, macros, declared, defaults = [], [], set(), {}
     namespace, params, free = "", {}, set()
-    records = {}
+    records, branches, macro_depth = {}, [], 0
     states = [(0, namespace, params, free)]
     for i, (offset, word) in enumerate(tokens):
         prev = tokens[i - 1][1] if i else "\n"
         after = tokens[i + 1][1] if i + 1 < len(tokens) else ""
+        if after == ":":
+            continue
+        if word == "select":
+            j = i + 1
+            while j < len(tokens) and tokens[j][1] in (";", "\n"):
+                j += 1
+            if j == len(tokens) or tokens[j][1] != "when":
+                continue
+        opens = (word in ("macro", "do", "case", "begin", "select") or (word == "def" and prev != "abstract")
+                 or (word in MODIFIERS and _operand_expected(prev)))
         if word.startswith("{%"):
-            tag = word[2:-2].strip().partition(" ")[0]
-            if tag in ("for", "if", "unless", "begin", "verbatim"):
+            tag = next(iter(word[2:-2].split()), "")
+            control = tag in ("for", "if", "unless", "begin", "verbatim")
+            if macro_depth:
+                if control:
+                    branches.append(macro_depth)
+                elif branches and tag in ("else", "elsif"):
+                    macro_depth = branches[-1]
+                elif branches and tag == "end":
+                    branches.pop()
+            elif control:
                 macros.append((namespace, params, free, stack))
                 stack = []
             elif macros and tag in ("else", "elsif", "end"):
@@ -273,8 +293,10 @@ def _scope_index(source):
                     macros.pop()
                 else:
                     stack = []
-        elif after == ":":
-            continue
+        elif macro_depth or word == "macro":
+            macro_depth += (opens or word in NAMESPACES) - (word == "end")
+            if not macro_depth:
+                branches.clear()
         elif word in NAMESPACES or word == "record" or (word == "union" and stack and stack[-1][0] == "lib"):
             if not PATH_TOKEN.fullmatch(after):
                 if word in NAMESPACES:
@@ -301,8 +323,7 @@ def _scope_index(source):
             _, namespace, params, free = stack.pop()
         elif word == "forall" and stack and stack[-1][0] == "def":
             free = free | _parameters(tokens, i + 1)
-        elif (word in ("macro", "do", "case", "begin", "select") or (word == "def" and prev != "abstract")
-              or (word in MODIFIERS and _operand_expected(prev))):
+        elif opens:
             stack.append((word, namespace, params, free))
             if i in records:
                 namespace, params = records[i]
@@ -332,7 +353,7 @@ def lexical_namespace(source, pos):
 
 
 def relative_type_matches(got, expected, namespace, declared, type_vars=()):
-    pattern = rf"(?<![\w:])((?:::)?{TYPE_PATH})"
+    pattern = rf"(?<![\w:])((?:::)?{TYPE_PATH})(?!\w|:(?!:))"
     actual, wanted = re.split(pattern, got), re.split(pattern, expected)
     if actual[::2] != wanted[::2]:
         return False

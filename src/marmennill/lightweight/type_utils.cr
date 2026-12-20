@@ -404,6 +404,11 @@ module Marmennill::Lightweight::TypeUtils
     depth == 0
   end
 
+  def qualify_type_name(name : String, namespace : String?) : String
+    return name.lchop("::") if !namespace || name.starts_with?("::")
+    "#{lexical_namespace(namespace)}::#{name}"
+  end
+
   def lexical_namespace(name : String) : String
     return name unless open = name.byte_index('(')
     return name.byte_slice(0, open) if simple_generic_suffix?(name, open)

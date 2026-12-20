@@ -23,6 +23,9 @@ module Marmennill::Lightweight
       found = methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
       return found unless found.empty?
       type_name = TypeUtils.lookup_name(type_name)
+      if template = generic_template_name(type_name)
+        return methods_for(template, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
+      end
       return found unless Query.subtype_fallback_type?(type_name)
 
       subtype_methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }

@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from probe import HERE, coordinate, edited, fixture, load, matches, params, position, read_suite
+from probe import HERE, coordinate, edited, fixture, lexical_namespace, load, matches, params, position, read_suite
 from projects import PINS, PROJECTS, discover_main
 from run_benchmarks import (FEATURES, MICROLITE_CONFIGS, SERVERS, cursor, markdown, measure, percentile,
                             response, schedule, score, summarize, time_command)
@@ -242,6 +242,26 @@ end"""
     def test_inlay_default_argument_type_does_not_declare_a_constant(self):
         source = "module DB; found = connect; def format(text : String = name); end; end"
         self.check_inlay(source, "found", "String", "String", "DB::String")
+
+    def test_inlay_scope_after_calls_operators_and_literals(self):
+        for body in ("value /= 2", "select(1)", "fun select(x : Int32)", "items.\n select { |x| x > 0 }",
+                     "select\nwhen ch.receive\nend", "case x; when 1; items.\n select\nwhen 2; 3; end",
+                     *(f"op = :{op} if ready" for op in ("+", "-", "/", "==", "[]", "[]=", "select", "size=")),
+                     *(f"r = %{kind}/class Bad; end; end/" for kind in "rqQwix"), "r = %r{a{b}end}"):
+            with self.subTest(body=body):
+                source = f"module DB\nclass Worker(Options)\n{body}\nend\nclass Options; end\nfound = connect\nend"
+                self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
+
+    def test_inlay_ignores_unexpanded_macro_declarations(self):
+        for body in ("class Options; end", "{% if flag?(:x) %} class Box {% else %} struct Box {% end %} end"):
+            source = f"module DB\nclass Worker\nmacro make\n{body}\nend\nfound = connect\nend\nend"
+            with self.subTest(body=body):
+                self.assertEqual(lexical_namespace(source, position(source, 6, "found")), ("DB::Worker", {"DB", "DB::Worker"}))
+                self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
+
+    def test_inlay_named_tuple_labels_are_not_type_paths(self):
+        source = "module App\nclass Item; end\nclass Scope; end\nfound = connect\nend"
+        self.check_inlay(source, "found", "NamedTuple(Item: App::Scope)", "NamedTuple(Item: Scope)", "NamedTuple(Key: Scope)")
 
     def test_inlay_scope_after_macros_literals_and_expression_blocks(self):
         for body in (
