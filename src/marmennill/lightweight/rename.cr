@@ -67,8 +67,6 @@ module Marmennill::Lightweight
         if binding
           add_binding(binding, name, replacement)
           named_arguments(query, binding.parameter.not_nil!, name, replacement)
-        elsif field && (loc = Definitions.record_field_at(entry.ast, name, cursor).try(&.location)) && (site = syntax.accessor_tokens[loc]?)
-          rename_accessor(query, site, loc, name.lchop('@'), replacement.lchop('@'))
         elsif field
           fields(query, syntax, cursor, name, replacement)
         elsif constant
@@ -347,8 +345,8 @@ module Marmennill::Lightweight
             accessor(node)
             return false
           end
-          if owner = Lightweight.record_owner(node, @owner == "::" ? nil : @owner)
-            scope(owner, node) do
+          if path = Lightweight.record_type_path(node)
+            scope(qualify(path), node) do
               accessor(node)
               node.block.try(&.accept(self))
             end
@@ -454,7 +452,6 @@ module Marmennill::Lightweight
       refuse(ACCESSOR) if accessors.empty?
       span = DetachedSpan.from_location(cursor, name.size) || refuse(UNSAFE)
       family = query.var_owner_family(owner, "@#{name}", class_var: false)
-      family << owner
       family.each do |type|
         next unless info = query.find_type_info(type)
         if name != replacement
@@ -671,10 +668,6 @@ module Marmennill::Lightweight
         selected = [declaration]
       elsif syntax.calls.any? { |call| call.name_location == cursor }
         selected = targets(query, cursor)
-        if selected.size == 1 && (method = query.declaration_for(selected.first)) && method.origin.accessor? &&
-           (loc = method.name_location) && (site = sites_for(selected.first.file, name).accessor_tokens[loc]?) && site[1] == "record"
-          return rename_accessor(query, site, loc, name, replacement)
-        end
       end
       refuse unless selected && !selected.empty?
       selected.each { |id| check_method(id, name) }

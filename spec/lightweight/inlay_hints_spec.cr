@@ -886,7 +886,12 @@ describe Marmennill::Lightweight::InlayHints do
         col = i < 3 ? changed.lines[row].index!("common_m") : changed.lines[row].index!(" = ") + 3
         token = LSP::Position.new(line: row, character: col)
         hover = workspace.hover(server, uri, token).not_nil!.contents.as(LSP::MarkupContent).value
-        hover.should contain(i < 3 ? "Item#common_m() : Int32" : "\n#{type}\n")
+        if i < 3
+          hover.should match(/\n(?:# )?Item(?=[#\n])/)
+          hover.should contain("common_m() : Int32")
+        else
+          hover.should contain("\n#{type}\n")
+        end
         targets = workspace.definitions(server, uri, token).as(Array(LSP::Location))
         targets.map { |t| {t.uri, t.range.start.line} }.should eq([{Marmennill::Utils.path_to_uri(path), i < 3 ? 1 : i + 4}])
       end
@@ -945,6 +950,68 @@ describe Marmennill::Lightweight::InlayHints do
     end
   end
 
+  it "does not dispatch on a root type named like an unbound receiver" do
+    source = <<-CRYSTAL
+      class Payload
+        def fetch : String; "root"; end
+      end
+      class Actual
+        def fetch : Int32; 42; end
+      end
+      module App
+        class Payload; end
+        class Box(Payload)
+          def run(v : Payload)
+            guessed = v.fetch
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).should be_empty
+    specialized = source + "\nApp::Box(Actual).new.run(Actual.new)"
+    compiled_inlay_hints(specialized).map(&.label).should eq([": Int32"])
+  end
+
+  it "dispatches through a copied identity proc on the root type in a specialized class" do
+    source = <<-CRYSTAL
+      class Payload
+        def greet : String; "root"; end
+      end
+      class Actual
+        def greet : Int32; 42; end
+      end
+      class AuditBox(Payload)
+        def run
+          direct = ->(p : ::Payload) { p }
+          copy = direct
+          result = copy.call(::Payload.new)
+          greeting = copy.call(::Payload.new).greet
+        end
+      end
+      AuditBox(Actual).new.run
+      CRYSTAL
+    expected = [
+      ": Proc(::Payload, ::Payload)", ": Proc(::Payload, ::Payload)", ": ::Payload", ": String",
+    ]
+    inlay_hints(source, prelude: true).map(&.label).should eq(expected)
+    with_workspace_document(source) do |server, workspace, uri|
+      workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
+      workspace.inlay_hints(uri, hint_range).map(&.label).should eq(expected)
+      changed = source.gsub(/\b(direct|copy|result|greeting)\b/) { |name| "#{name}_new" }
+      change_diagnostics_document(server, workspace, uri.to_s, changed, 2)
+      hints = workspace.inlay_hints(uri, hint_range)
+      hints.map(&.label).should eq(expected)
+      %w(direct_new copy_new result_new greeting_new).each_with_index do |name, i|
+        row = changed.lines.index!(&.includes?("#{name} ="))
+        pos = LSP::Position.new(line: row, character: changed.lines[row].index!(name))
+        hover = workspace.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value
+        hover.should contain("#{name} #{expected[i]}")
+      end
+    ensure
+      workspace.shutdown
+    end
+  end
+
   it "preserves explicit global proc parameters alongside unbound generic arguments" do
     body = <<-CRYSTAL
       local = v
@@ -964,9 +1031,9 @@ describe Marmennill::Lightweight::InlayHints do
      "class AuditBox(Payload)\n  def run(v : Payload)\n#{body}\nend\nend"].each do |definition|
       source = "class Payload; end\n#{definition}"
       inlay_hints(source, prelude: true).map(&.label).should eq([
-        ": Payload", ": Array(Payload)", ": Array(Payload)", ": Proc(::Payload, Payload)", ": Proc(::Payload, Payload)",
+        ": Payload", ": Array(Payload)", ": Array(Payload)", ": Proc(::Payload, ::Payload)", ": Proc(::Payload, ::Payload)",
         ": Proc(Array(::Payload), Int32)", ": Proc(::Payload | String, Int32)", ": Proc(::Payload?, Int32)",
-        ": Proc(Tuple(::Payload, Payload), Int32)", ": Payload", ": Proc(Payload, ::Payload, Payload)",
+        ": Proc(Tuple(::Payload, Payload), Int32)", ": ::Payload", ": Proc(Payload, ::Payload, Payload)",
       ])
     end
   end

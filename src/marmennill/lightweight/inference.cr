@@ -32,14 +32,14 @@ module Marmennill::Lightweight
     def initialize(@source : String, @line : Int32, @column : Int32, @query : Query, @filename : String? = nil, @read_source : Proc(String, String?)? = nil, *, @eager_args : Bool = false)
     end
 
-    def run(ast : Crystal::ASTNode? = nil) : self?
+    def run(ast : Crystal::ASTNode? = nil, *, generic_records = false) : self?
       ast ||= begin
         parser = Crystal::Parser.new(@source)
         parser.wants_doc = false
         parser.parse
       end
       @ast = ast
-      locate_context(ast)
+      locate_context(ast, generic_records: generic_records)
       infer_locals(ast)
       self
     rescue Crystal::SyntaxException
@@ -124,7 +124,7 @@ module Marmennill::Lightweight
               else
                 @local_types[name]? || [] of String
               end
-      types = normalized_types(types)
+      types = normalized_types(types, preserve_roots: true)
       @variant_frames ? TypeUtils.join_results(types) : types
     end
 
@@ -230,7 +230,8 @@ module Marmennill::Lightweight
     end
 
     def receiver_types(node : Crystal::ASTNode) : Array(String)
-      @query.receiver_arms(normalized_types(infer_types(node)).reject! { |name| type_parameter?(name) })
+      types = expanded_types(infer_types(node)).reject! { |name| type_parameter?(name) }
+      @query.receiver_arms(types.map!(&.lchop("::")).uniq)
     end
 
     def type_parameter?(name : String) : Bool
@@ -248,8 +249,19 @@ module Marmennill::Lightweight
       @query.generic_bindings_for(owner).fetch(name, name) != name
     end
 
-    private def normalized_types(types : Array(String)) : Array(String)
-      types.flat_map { |type| TypeUtils.expand_type_names(type) }.map(&.lchop("::")).reject!(&.==("_")).uniq
+    private def expanded_types(types)
+      types.flat_map { |type| TypeUtils.expand_type_names(type) }.reject!(&.==("_"))
+    end
+
+    private def type_parameter_in_scope?(name)
+      type_parameter?(name) || specialized_type_parameter?(name)
+    end
+
+    private def normalized_types(types : Array(String), *, preserve_roots = false) : Array(String)
+      expanded_types(types).map! do |type|
+        bare = type.lchop("::")
+        preserve_roots && type != bare && type_parameter_in_scope?(bare) ? type : bare
+      end.uniq
     end
 
     def class_receiver?(node : Crystal::ASTNode?) : Bool
@@ -710,7 +722,7 @@ module Marmennill::Lightweight
       definition.args.compact_map do |arg|
         next unless restriction = arg.restriction
         type = proc_parameter_type(restriction)
-        set_local_types(arg.name, normalized_types([type]))
+        set_local_types(arg.name, TypeUtils.expand_type_names(type))
         type
       end
     end
@@ -929,6 +941,9 @@ module Marmennill::Lightweight
         return_type = TypeUtils.substitute_free_vars(return_type, method.free_vars, receiver).not_nil!
       end
       types = @query.expand_return(return_type, receiver, namespace)
+      if return_type.starts_with?("::") && types.size == 1 && type_parameter_in_scope?(types.first)
+        types[0] = "::#{types.first}"
+      end
       return types unless method.abstract_def
       types.map { |type| @query.virtual_type_name(type, abstract_only: true) }
     end
@@ -1599,7 +1614,7 @@ module Marmennill::Lightweight
       normalized_types(type_names).join(" | ")
     end
 
-    private def locate_context(node : Crystal::ASTNode)
+    private def locate_context(node : Crystal::ASTNode, *, generic_records = false)
       walker = uninitialized Proc(Crystal::ASTNode, String?, Crystal::ASTNode?, Nil)
       walker = ->(current : Crystal::ASTNode, type_name : String?, type_body : Crystal::ASTNode?) do
         case current
@@ -1614,7 +1629,7 @@ module Marmennill::Lightweight
             walker.call(current.body, qualified_name, current.body)
           end
         when Crystal::Call
-          if (block = current.block) && contains_cursor?(block.body) && Lightweight.record_type_path(current)
+          if (block = current.block) && contains_cursor?(block.body) && Lightweight.record_type_path(current, generic: generic_records)
             qualified_name = Inference.qualify_type_name(current.args.first.to_s, type_name)
             @current_type_name = qualified_name
             @current_type_body = block.body

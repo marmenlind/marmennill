@@ -196,6 +196,18 @@ class ProbeTest(unittest.TestCase):
         self.check_inlay(source, "db", "DB::Item | Item", "Item | ::Item", "Item | Item")
         self.check_inlay(source, "db", "Tuple(DB::Item, Item)", "Tuple(Item, ::Item)", "Tuple(Item, Item)")
 
+    def test_inlay_checks_shadowing_in_reopened_namespaces_across_files(self):
+        for file in ("types.cr", "support/types.cr"):
+            source = (f'require "./{file.removesuffix(".cr")}"\nmodule DB; class Worker; def run; '
+                      'result = [DB::Options.new].first; end; end; end')
+            for declaration in ("alias Options = String", "class Options; end"):
+                other = f"module DB; class Options; end; class Worker; {declaration}; end; end"
+                for scope in ("Worker", "Worker::Job"):
+                    self.check_inlay(source.replace("Worker", scope), "result", "DB::Options", "DB::Options", "Options",
+                                     other=other, other_file=file)
+            self.check_inlay(source, "result", "DB::Options", "Options",
+                             other="module DB; class Options; end; class Peer; alias Options = String; end; end", other_file=file)
+
     def test_inlay_root_shadowing_and_relative_aliases(self):
         source = "class Payload; end; class Box(Payload); found = fetch; end"
         self.check_inlay(source, "found", "Payload", "::Payload", "Payload")

@@ -7,7 +7,6 @@ import subprocess
 import re
 import tempfile
 from contextlib import suppress
-from itertools import chain
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -175,11 +174,24 @@ def lexical_namespace(source, pos):
 
 
 @functools.lru_cache(maxsize=128)
-def _root_declared(root, file, name):
-    files = chain(root.glob("*.cr"), (root / "src").rglob("*.cr"),
-                  (root / "lib").rglob("*.cr"), stdlib().rglob("*.cr"))
-    return any(name in _scope_info(source, 0, 0)[1] for path in files if path != file
-               and re.search(rf"\b{name}\b", source := path.read_text(encoding="utf-8", errors="ignore")))
+def _project_declarations(root, head):
+    pattern = re.compile(rf"\b{re.escape(head)}\b")
+    names = {}
+    for path in root.rglob("*.cr"):
+        if not path.is_file():
+            continue
+        source = path.read_text(encoding="utf-8", errors="ignore")
+        if pattern.search(source):
+            for name in _scope_info(source, 0, 0)[1]:
+                if name.partition("::")[0] == head:
+                    names.setdefault(name, set()).add(path)
+    return names
+
+
+@functools.lru_cache(maxsize=128)
+def _stdlib_declared(name):
+    return any(name in _scope_info(source, 0, 0)[1] for path in stdlib().rglob("*.cr")
+               if re.search(rf"\b{name}\b", source := path.read_text(encoding="utf-8", errors="ignore")))
 
 
 def _nil_last(text):
@@ -265,12 +277,17 @@ def matches(root, p, result):
                      if text.startswith(": ")]
         if not raw_types or "file" not in p:
             return any(_nil_last(type_key(t)) == _nil_last(expected) for t in raw_types)
-        source = (root / p["file"]).read_text()
+        file = root / p["file"]
+        source = file.read_text()
         if "edit" in p:
             source = edited(source, p["edit"])
         namespace, declared, type_vars = _scope_info(source, p["pos"]["line"], p["pos"]["character"])
+        if namespace:
+            project = _project_declarations(root, namespace.partition("::")[0])
+            declared = declared.union(name for name, files in project.items() if files != {file})
         candidates = type_vars.intersection(re.findall(TYPE_PATH, expected)) - declared
-        declared = declared.union(name for name in candidates if _root_declared(root, root / p["file"], name))
+        declared = declared.union(name for name in candidates
+                                  if _project_declarations(root, name).get(name, set()) - {file} or _stdlib_declared(name))
         return any(relative_type_matches(type_key(t, inlay=True), expected, namespace, declared, type_vars) for t in raw_types)
     if method == "references":
         edits = [(item["uri"], item) for item in result]

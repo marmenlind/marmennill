@@ -644,7 +644,7 @@ module Marmennill::Lightweight
       return if type_names.empty?
 
       names = type_names.map { |type| display_type(type) }.uniq
-      build_hover(["#{name} : #{format_return_type(names.join(" | "))}"], nil)
+      build_hover(["#{name} : #{names.join(" | ")}"], nil)
     end
 
     private def hover_for_top_level_method(method_name : String) : LSP::Hover?

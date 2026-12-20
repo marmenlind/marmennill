@@ -153,7 +153,7 @@ module Marmennill::Lightweight
           end
           return false
         when Crystal::Call
-          if (block = node.block) && (path = Lightweight.record_type_path(node))
+          if (block = node.block) && (path = Lightweight.record_type_path(node, generic: true))
             params = node.args.first.as?(Crystal::Generic).try(&.type_vars.map(&.to_s.lchop('*')))
             with_namespace(path, params) { block.body.accept(self) }
             return false
@@ -269,8 +269,8 @@ module Marmennill::Lightweight
       end
 
       private def inference(loc)
-        Inference.for(@syntax.facts.source, loc.line_number, loc.column_number, @query,
-          filename: @filename, ast: @syntax.ast)
+        Inference.new(@syntax.facts.source, loc.line_number, loc.column_number, @query, @filename)
+          .run(@syntax.ast, generic_records: true)
       end
 
       private def scope_context(loc)
@@ -317,7 +317,7 @@ module Marmennill::Lightweight
           end
         end
         return if names.empty?
-        types = names.map { |name| TypeUtils.lookup_name(name.lchop("::")) }.uniq
+        types = names.map { |name| TypeUtils.lookup_name(name) }.uniq
         label = types.join(" | ")
         return if label.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
         if vars && context && (active = effective_type_vars(binding, ancestors: false))
@@ -327,7 +327,7 @@ module Marmennill::Lightweight
 
         if value.is_a?(Crystal::Call) && value.name == "new" && (obj = value.obj).is_a?(Crystal::Path | Crystal::Generic)
           head = obj.to_s.partition('(').first.lchop("::")
-          actual = label.partition('(').first
+          actual = label.partition('(').first.lchop("::")
           return if actual == head || actual.ends_with?("::#{head}")
         end
         label, full, shortened = format_union(types, binding.namespace, vars, unbound)
@@ -337,18 +337,13 @@ module Marmennill::Lightweight
 
       private def scoped_call_types(context, call, namespace)
         return if call.global?
-        if (obj = call.obj) && !(obj.is_a?(Crystal::Var) && obj.name == "self")
-          types = context.infer_types(obj)
-          return unless types.size == 1 && context.type_parameter?(owner = types.first) && shadowed_in_scope?(owner, namespace, nil)
-          side = false
-        else
-          owner = namespace || return
-          side = !context.current_def || context.class_method_context?
-          if context.current_def
-            return if context.current_type_name.try(&.includes?('('))
-            params = @query.generic_parameters(owner) || return
-            owner = "#{owner}(#{params.join(", ")})"
-          end
+        return if (obj = call.obj) && !(obj.is_a?(Crystal::Var) && obj.name == "self")
+        owner = namespace || return
+        side = !context.current_def || context.class_method_context?
+        if context.current_def
+          return if context.current_type_name.try(&.includes?('('))
+          params = @query.generic_parameters(owner) || return
+          owner = "#{owner}(#{params.join(", ")})"
         end
         methods = context.applicable_methods(matching(owner, side, call), owner, call)
         context.method_return_types(methods.first, call, owner) if methods.size == 1

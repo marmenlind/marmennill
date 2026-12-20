@@ -38,15 +38,11 @@ module Marmennill::Lightweight
     path.location
   end
 
-  def self.record_type_path(call : Crystal::Call) : Crystal::Path?
+  def self.record_type_path(call : Crystal::Call, *, generic = false) : Crystal::Path?
     return if call.obj || call.name != "record"
     name = call.args.first?
-    name = name.name if name.is_a?(Crystal::Generic)
+    name = name.name if generic && call.block && name.is_a?(Crystal::Generic)
     name.as?(Crystal::Path)
-  end
-
-  def self.record_owner(call : Crystal::Call, namespace : String?)
-    qualify_type_name(call.args.first.to_s, namespace) if record_type_path(call)
   end
 
   class Index
@@ -57,7 +53,7 @@ module Marmennill::Lightweight
     ]
 
     private def index_record_call(call : Crystal::Call, namespace : String?, visibility)
-      return unless path = Lightweight.record_type_path(call)
+      return unless path = Lightweight.record_type_path(call, generic: true)
 
       name = qualify_type_name(call.args.first.to_s, namespace)
       type = @types[name] ||= TypeInfo.new(name, TypeKind::Struct, call.doc, call.location, Lightweight.path_identifier(path))

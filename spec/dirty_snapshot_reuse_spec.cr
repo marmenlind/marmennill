@@ -260,11 +260,14 @@ private class DirtyReadWorkspace
     @workspace.hover(@server, uri, at(uri, fragment, name)).not_nil!.contents.as(LSP::MarkupContent).value
   end
 
-  def check_call(fragment, method, target, declaration, signature, result)
+  def check_call(fragment, method, target, declaration, owner, result, *, class_method = false)
     pos = at(@main, fragment, method)
     locations = @workspace.definitions(@server, @main, pos).as?(Array(LSP::Location))
     locations.try(&.map { |loc| {loc.uri, loc.range.start.line} }).should eq([{target.to_s, at(target, declaration, method).line}])
-    hover(@main, fragment, method).should contain("#{signature}() : #{result}")
+    text = hover(@main, fragment, method)
+    text.should match(/\n(?:# )?#{Regex.escape(owner)}(?=[.#\n])/)
+    prefix = class_method ? /(?:\.|def self\.)/ : /(?:#|def )/
+    text.should match(/#{prefix}#{method}\(\) : #{result}\n/)
     hints(@main).find { |h| h.position.line == pos.line }.try(&.label).should eq(": #{result}")
   end
 
@@ -320,16 +323,16 @@ describe "read views" do
     with_dirty_read(source, compile: false) do |app, _, main|
       file = app.write("methods.cr", methods)
       app.open(file, methods)
-      app.check_call("resp =", "quick_get", file, "def HTTP::Client", "HTTP::Client.quick_get", "String")
-      app.check_call("greeting =", "hello", file, "def App::Service", "App::Service.hello", "String")
-      app.check_call("inside =", "nested", file, "def self.nested", "Outer::Middle::Inner.nested", "Int32")
+      app.check_call("resp =", "quick_get", file, "def HTTP::Client", "HTTP::Client", "String", class_method: true)
+      app.check_call("greeting =", "hello", file, "def App::Service", "App::Service", "String", class_method: true)
+      app.check_call("inside =", "nested", file, "def self.nested", "Outer::Middle::Inner", "Int32", class_method: true)
 
       app.compile
       edited = methods.sub("module HTTP", "module HTTP\n  def HTTP::Client.quick_post : Int32; 201; end").sub(".hello", ".welcome")
       app.change(file, edited)
       app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + source.sub(".hello", ".welcome") + "\nposted = HTTP::Client.quick_post")
-      app.check_call("posted =", "quick_post", file, "def HTTP::Client.quick_post", "HTTP::Client.quick_post", "Int32")
-      app.check_call("greeting =", "welcome", file, "def App::Service", "App::Service.welcome", "String")
+      app.check_call("posted =", "quick_post", file, "def HTTP::Client.quick_post", "HTTP::Client", "Int32", class_method: true)
+      app.check_call("greeting =", "welcome", file, "def App::Service", "App::Service", "String", class_method: true)
     end
   end
 
@@ -353,8 +356,8 @@ describe "read views" do
       CRYSTAL
     with_dirty_read(source, compile: false) do |app, _, main|
       check = -> {
-        app.check_call("r_typed =", "common_m", main, "def common_m : String", "App::Item#common_m", "String")
-        app.check_call("r_root =", "common_m", main, "def common_m : Int32", "Item#common_m", "Int32")
+        app.check_call("r_typed =", "common_m", main, "def common_m : String", "App::Item", "String")
+        app.check_call("r_root =", "common_m", main, "def common_m : Int32", "Item", "Int32")
       }
       check.call
       app.compile
@@ -399,8 +402,8 @@ describe "read views" do
           named, named, named, {": String", nil}, {": Int32", nil},
           compiled ? item : {": Item?", "App::Item | Nil"}, compiled ? item : {": Item | String", "App::Item | String"},
         ])
-        app.check_call("v_a =", "common_m", main, "def common_m : String", "App::Item#common_m", "String")
-        app.check_call("v_b =", "common_m", main, "def common_m : Int32", "Item#common_m", "Int32")
+        app.check_call("v_a =", "common_m", main, "def common_m : String", "App::Item", "String")
+        app.check_call("v_b =", "common_m", main, "def common_m : Int32", "Item", "Int32")
       }
       check.call(false)
       app.compile
@@ -674,7 +677,7 @@ describe "read views" do
         row = app.at(main, "#{name} =", name).line
         hints.find { |h| h.position.line == row }.try(&.label).should eq(": #{type}")
       end
-      app.hover(main, "copied =", "copied").should contain("copied : Proc(::Payload, Payload)")
+      app.hover(main, "copied =", "copied").should contain("copied : Proc(::Payload, ::Payload)")
       app.hover(main, "fn_tuple =", "fn_tuple").should contain("fn_tuple : Proc(Tuple(::Payload, Int32), Int32)")
     end
   end
@@ -742,7 +745,9 @@ describe "read views" do
         hints.find { |h| h.position.line == pos.line && h.position.character == pos.character + name.size }.try(&.label).should eq(": #{type}")
         app.hover(main, fragment, name).should contain("#{name} : #{type}")
         call = app.at(main, fragment, "greet")
-        app.hover(main, fragment, "greet").should contain("Payload#greet() : String")
+        hover = app.hover(main, fragment, "greet")
+        hover.should match(/\n(?:# )?Payload(?=[#\n])/)
+        hover.should contain("greet() : String")
         locations = ws.definitions(app.server, main, call).as(Array(LSP::Location))
         locations.map(&.range.start.line).should eq([app.at(main, "def greet", "greet").line])
         ws.completion(app.server, main, call, ".").not_nil!.items.map(&.insert_text).should contain("greet")
@@ -776,7 +781,7 @@ describe "read views" do
       {"c3_e" => "Array(::Payload)", "c4_e" => "Hash(String, ::Payload)", "fn_e" => "Proc(::Payload, ::Payload)"}.each do |name, type|
         row = app.at(main, name, name).line
         hints.find { |h| h.position.line == row }.try(&.label).should eq(": #{type}")
-        hover_type = name == "fn_e" ? "Proc(::Payload, Payload)" : type.gsub("::Payload", "Payload")
+        hover_type = name == "fn_e" ? type : type.gsub("::Payload", "Payload")
         app.hover(main, name, name).should contain("#{name} : #{hover_type}")
       end
     end
