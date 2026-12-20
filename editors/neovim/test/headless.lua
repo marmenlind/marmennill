@@ -97,13 +97,17 @@ local function check_lspconfig()
   assert(vim.wait(10000, function() return #clients() == 0 and #get_managed() == 0 end), "LspStop failed")
 end
 
-local function restart_at(original, expected)
-  vim.cmd.MarmennillRestart()
+local function restart_at(original, expected, command)
+  vim.cmd(command or "MarmennillRestart")
   assert(vim.wait(15000, function()
     return client() and (not original or client().id ~= original.id)
   end), "restart did not replace the client for " .. expected)
   assert(#clients() == 1 and client().config.root_dir == expected,
     "expected " .. expected .. ", got " .. client().config.root_dir)
+  if managed then
+    local active = require("lspconfig.util").get_managed_clients()
+    assert(#active == 1 and active[1].id == client().id, "restart lost management")
+  end
 end
 
 local function save_as(dir, file)
@@ -121,6 +125,66 @@ local function save_as(dir, file)
   vim.fn.chdir(cwd)
   assert(client().id == original.id)
   return original
+end
+
+local function check_external_restart()
+  assert(shutdown(), "shutdown timed out")
+  local src = tmp .. "/local_lib/src"
+  local main = open_file(src .. "/main.cr")
+  assert(client().config.root_dir == src)
+  local helper = open_file(src .. "/lib/helper.cr")
+  local uri = open_file(tmp .. "/stdlib/uri.cr")
+  vim.cmd.bdelete(main)
+  api.nvim_set_current_buf(helper)
+  restart_at(client(), src)
+  assert(client(uri).id == client().id)
+
+  local app = tmp .. "/saved"
+  local original = save_as(tmp .. "/scratch", app .. "/main.cr")
+  local saved = api.nvim_get_current_buf()
+  open_file(tmp .. "/stdlib/json.cr")
+  restart_at(original, app)
+  assert(client(saved).id == client().id)
+
+  assert(shutdown(), "shutdown timed out")
+  local workspace = tmp .. "/standalone"
+  main = open_file(workspace .. "/src/main.cr")
+  assert(client().config.root_dir == workspace .. "/src")
+  local base64 = open_file(tmp .. "/stdlib/base64.cr")
+  local sibling = open_file(workspace .. "/app.cr")
+  vim.cmd.bdelete(main)
+  api.nvim_set_current_buf(base64)
+  restart_at(client(), workspace)
+  api.nvim_set_current_buf(sibling)
+  restart_at(client(), workspace)
+  assert(client(base64).id == client().id)
+  vim.cmd.bdelete(sibling)
+  api.nvim_set_current_buf(base64)
+  restart_at(client(), workspace)
+end
+
+local function check_managed_promotion(order)
+  assert(shutdown(), "shutdown timed out")
+  local suffix = table.concat(order or {})
+  local workspace = tmp .. "/promote" .. suffix
+  local main = open_file(workspace .. "/src/main.cr")
+  local original = client()
+  assert(original.config.root_dir == workspace .. "/src")
+  local buffers = { main }
+  local get_buffers = vim.lsp.get_buffers_by_client_id
+  if order then
+    buffers[2] = open_file(workspace .. "/lib/dep/src/dep.cr")
+    buffers[3] = open_file(tmp .. "/stdlib/socket" .. suffix .. ".cr")
+    write_shard(workspace .. "/lib/dep", "dep")
+    vim.lsp.get_buffers_by_client_id = function(id)
+      assert(id == original.id and #get_buffers(id) == 3)
+      return vim.tbl_map(function(index) return buffers[index] end, order)
+    end
+  end
+  write_shard(workspace)
+  restart_at(original, workspace, "LspRestart")
+  vim.lsp.get_buffers_by_client_id = get_buffers
+  for _, buf in ipairs(buffers) do assert(client(buf).id == client().id) end
 end
 
 local function check_pair(main_file, helper, project_after_close)
@@ -348,7 +412,19 @@ local function run()
   check_nested_status(server, {})
   check_nested_status(server, { "app" })
   check_nested_status(server, { "app", "worker" })
-  if managed then check_lspconfig() end
+  if managed then
+    check_lspconfig()
+    check_managed_promotion()
+    for _, order in ipairs({
+      { 1, 2, 3 }, { 1, 3, 2 }, { 2, 1, 3 }, { 2, 3, 1 }, { 3, 1, 2 }, { 3, 2, 1 },
+    }) do
+      check_managed_promotion(order)
+    end
+    local project = tmp .. "/managed_save"
+    write_shard(project)
+    restart_at(save_as(tmp .. "/scratch", project .. "/src/main.cr"), project, "LspRestart")
+  end
+  check_external_restart()
   check_restart_roots()
   for _, scenario in ipairs({ "initializing", "stopping", "rapid" }) do check_restart_timing(scenario) end
   if native then check_restart_timing("queued") end

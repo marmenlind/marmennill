@@ -54,22 +54,27 @@ end
 local function restart_root(root, buffers, current)
   local prefix = dir_prefix(root)
   local workspace = vim.fs.root(root, markers)
-  local lib = dir_prefix(workspace or root) .. "lib/"
+  local lib = workspace and dir_prefix(workspace) .. "lib/"
   local function priority(buf) return buf == current and 0 or buf end
   table.sort(buffers, function(a, b) return priority(a) < priority(b) end)
-  local outside = {}
+  local saved, outside_project, parent
   for _, buf in ipairs(buffers) do
     local file = api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf))
-    if file and file ~= "" and not vim.startswith(file, lib) then
-      if vim.startswith(file, prefix) then return vim.fs.root(file, markers) or root end
-      outside[#outside + 1] = file
+    if file and file ~= "" and not (lib and vim.startswith(file, lib)) then
+      local project = vim.fs.root(file, markers)
+      local dir = vim.fs.dirname(file)
+      if vim.startswith(file, prefix) then
+        if not (project and vim.startswith(project, prefix .. "lib/")) then return project or root end
+      elseif vim.b[buf].marmennill_source_root == root then
+        saved = saved or project or dir
+      elseif project then
+        outside_project = outside_project or project
+      elseif dir == vim.fs.dirname(root) then
+        parent = dir
+      end
     end
   end
-  for _, file in ipairs(outside) do
-    local project = vim.fs.root(file, markers)
-    if project then return project end
-  end
-  return workspace or (outside[1] and vim.fs.dirname(outside[1])) or root
+  return saved or workspace or outside_project or parent or root
 end
 
 local function command(opts, root, doctor)
@@ -131,7 +136,13 @@ function M.setup(opts)
     filetypes = { "crystal" },
     init_options = { projectStatus = true, marmennill = opts.settings or vim.empty_dict() },
     handlers = { ["marmennill/projectStatus"] = on_status },
-    on_attach = publish,
+    on_attach = function(client, buf)
+      local file = vim.fs.normalize(api.nvim_buf_get_name(buf))
+      local root = client.config.root_dir
+      local owned = file == "" or (type(root) == "string" and vim.startswith(file, dir_prefix(root)))
+      vim.b[buf].marmennill_source_root = owned and root or nil
+      publish(client, buf)
+    end,
     on_exit = function(_, _, id)
       projects[id] = nil
       local pending = restart[id]
@@ -235,7 +246,7 @@ function M.setup(opts)
     local manager = configs.marmennill.manager
     function manager:add(root, single_file, buf, silent)
       root = vim.fs.normalize(root)
-      vim.b[buf].marmennill_root = root
+      vim.b[buf].marmennill_restart_root = nil
       local client = (self._clients[root] or {})[name]
       if client and not (client.is_stopped and client.is_stopped(client)) then
         return vim.lsp.buf_attach_client(buf, client.id)
@@ -244,10 +255,18 @@ function M.setup(opts)
       scoped:add(root, single_file, buf, silent)
       local cache = scoped._clients[root]
       self._clients[root] = cache
-      if cache and cache[name] then
-        local stop = cache[name].stop
-        cache[name].stop = function(...)
+      local created = cache and cache[name]
+      if created then
+        local stop = created.stop
+        created.stop = function(...)
           cache[name] = nil
+          if not restart[created.id] then
+            local buffers = vim.tbl_keys(created.attached_buffers)
+            local replacement = restart_root(root, buffers, api.nvim_get_current_buf())
+            for _, target in ipairs(buffers) do
+              if api.nvim_buf_is_loaded(target) then vim.b[target].marmennill_restart_root = replacement end
+            end
+          end
           return stop(...)
         end
       end
@@ -255,7 +274,7 @@ function M.setup(opts)
     start = function(buf, root) manager:try_add_wrapper(buf, root or buffer_root(buf)) end
     configs.marmennill.launch = function(buf)
       local target = buf or api.nvim_get_current_buf()
-      if api.nvim_buf_is_loaded(target) then start(target, buf and vim.b[buf].marmennill_root) end
+      if api.nvim_buf_is_loaded(target) then start(target, buf and vim.b[buf].marmennill_restart_root) end
     end
   end
 
