@@ -52,7 +52,7 @@ function view(text: string, detail: string, busy = false, severity: "Information
   return { text, detail, busy, severity };
 }
 
-const views = {
+export const views = {
   external: view("Crystal · External file", "This file is outside the workspace"),
   starting: view("Crystal · Starting", "Live diagnostics active · Restoring project analysis", true),
   warm_stale: view("Crystal · Starting", "Live diagnostics active · Refreshing macro inputs", true),
@@ -88,6 +88,7 @@ export class ProjectStatuses {
 
   describe(target: string | { workspaceRoot: string }, dirty: boolean) {
     if (this.lifecycle !== "running") return views[this.lifecycle];
+    if (this.projects.size === 0) return views.starting;
 
     const file = typeof target === "string" ? target : target.workspaceRoot;
     // A single workspace can report several nested shards. Use the closest root.

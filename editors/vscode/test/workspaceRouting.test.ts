@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Module } from "node:module";
 import test from "node:test";
 import type { Uri, WorkspaceFolder } from "vscode";
 import { ProjectStatuses } from "../src/status";
@@ -39,20 +40,46 @@ test("one workspace client handles Crystal files across stdlib directories", () 
   assert.deepEqual(documentSelector(app, folders), [{ scheme: "file", language: "crystal" }]);
 });
 
-test("a stdlib file shows the ready status of its selected workspace", () => {
+test("a stdlib file shows the ready status of its single workspace", () => {
   const statuses = new ProjectStatuses();
   statuses.transition("running");
   statuses.update({ root: "/app", seq: 1, dirtyDocs: 0, activeCompiles: 0, epoch: 1, state: "ready" });
-  const sessions = new Map([["/app", statuses]]);
+  const route = routeDocument(stdlib, workspace([app]), fileUri);
+  const status = statuses.describe(route.statusPath, false);
+  assert.deepEqual({ text: status.text, busy: status.busy }, { text: "$(check) Crystal", busy: false });
+});
 
-  for (const folders of [[app], [app, lib]]) {
-    const route = routeDocument(stdlib, workspace(folders), fileUri);
-    assert.ok(route.folder);
-    const selected = sessions.get(route.folder.uri.fsPath);
-    assert.ok(selected);
-    const status = selected.describe(route.statusPath, false);
-    assert.deepEqual({ text: status.text, busy: status.busy }, { text: "$(check) Crystal", busy: false });
-  }
+test("an unserved multi-root stdlib file shows External file with the first folder unopened", t => {
+  const item = {} as import("vscode").LanguageStatusItem;
+  let render = () => {};
+  const listen = () => {};
+  const host = {
+    Uri: { file: fileUri },
+    window: {
+      activeTextEditor: { document: stdlib }, createOutputChannel: listen,
+      onDidChangeActiveTextEditor: (fn: () => void) => { render = fn; },
+    },
+    workspace: {
+      ...workspace([app, lib]), textDocuments: [], onDidOpenTextDocument: listen,
+      onDidChangeTextDocument: listen, onDidSaveTextDocument: listen, onDidCloseTextDocument: listen,
+      onDidChangeWorkspaceFolders: listen, onDidChangeConfiguration: listen,
+    },
+    languages: { createLanguageStatusItem: () => item },
+    commands: { registerCommand: listen },
+    Disposable: { from: listen },
+    LanguageStatusSeverity: { Information: 0, Warning: 1 },
+  };
+  const original = Module.prototype.require;
+  t.mock.method(Module.prototype, "require", function (this: Module, id: string) {
+    if (id === "vscode") return host;
+    if (id === "vscode-languageclient/node") return { LanguageClient: class {} };
+    return original.call(this, id);
+  });
+  const extension: typeof import("../src/extension") = require("../src/extension");
+  extension.activate({ subscriptions: [], extension: { packageJSON: {} } } as unknown as import("vscode").ExtensionContext);
+  render();
+  assert.equal(item.text, "Crystal · External file");
+  assert.equal(item.busy, false);
 });
 
 test("a stdlib file follows the only child project when /repo has no shard.yml", () => {
@@ -112,12 +139,41 @@ test("single-file mode scopes the client to the document directory", () => {
   }
 });
 
+test("git diffs follow the matching child even when the workspace reports several projects", () => {
+  const statuses = new ProjectStatuses();
+  statuses.transition("running");
+  const ready = { root: "/repo/app", seq: 1, dirtyDocs: 0, activeCompiles: 0, epoch: 1, state: "ready" } as const;
+  statuses.update(ready);
+  const git = { fileName: "/repo/app/src/app.cr", uri: { scheme: "git" } as Uri };
+  const route = routeDocument(git, workspace([repo]), fileUri);
+  assert.equal(route.useClient, false);
+  assert.equal(statuses.describe(route.statusPath, false).text, "$(check) Crystal");
+  statuses.update({ ...ready, root: "/repo/lib", state: "limited" });
+  assert.equal(statuses.describe(route.statusPath, false).text, "$(check) Crystal");
+  assert.equal(route.statusPath, git.fileName);
+});
+
+test("untitled buffers follow a sole child and show External file for multiple children", () => {
+  const statuses = new ProjectStatuses();
+  statuses.transition("running");
+  const ready = { root: "/repo/app", seq: 1, dirtyDocs: 0, activeCompiles: 0, epoch: 1, state: "ready" } as const;
+  statuses.update(ready);
+  const untitled = { fileName: "Untitled-1", uri: { scheme: "untitled" } as Uri };
+  const route = routeDocument(untitled, workspace([repo]), fileUri);
+  assert.equal(route.useClient, false);
+  assert.equal(statuses.describe(route.statusPath, false).text, "$(check) Crystal");
+  statuses.update({ ...ready, root: "/repo/lib" });
+  const status = statuses.describe(route.statusPath, false);
+  assert.equal(status.text, "Crystal · External file");
+  assert.equal(status.busy, false);
+});
+
 test("non-file and missing documents use the first workspace folder if available", () => {
   const untitled = { fileName: "Untitled-1", uri: { scheme: "untitled" } as Uri };
   for (const file of [untitled, undefined]) {
     const route = routeDocument(file, workspace([app, lib]), fileUri);
     assert.equal(route.folder, app);
-    assert.equal(route.statusPath, "/app");
+    assert.deepEqual(route.statusPath, { workspaceRoot: "/app" });
     assert.equal(route.useClient, false);
     assert.equal(routeDocument(file, workspace(undefined), fileUri).folder, undefined);
   }

@@ -7,6 +7,22 @@ const ready: ProjectStatus = {
 };
 const file = "/app/main.cr";
 
+test("a workspace target stays busy until the first project status on startup and restart", () => {
+  const statuses = new ProjectStatuses();
+  const describe = () => statuses.describe({ workspaceRoot: "/repo" }, false);
+  for (const root of ["/repo", "/repo/app"]) {
+    statuses.transition("starting");
+    const starting = describe();
+    assert.equal(starting.text, "Crystal · Starting");
+    assert.equal(starting.busy, true);
+    statuses.transition("running");
+    assert.deepEqual(describe(), starting);
+    statuses.update({ ...ready, root });
+    assert.equal(describe().text, "$(check) Crystal");
+    assert.equal(describe().busy, false);
+  }
+});
+
 test("only an idle, clean project with a live server reports up to date", () => {
   const statuses = new ProjectStatuses();
   const status = (dirty = false) => statuses.describe(file, dirty);

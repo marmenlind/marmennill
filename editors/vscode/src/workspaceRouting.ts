@@ -1,4 +1,4 @@
-import { basename, dirname } from "node:path";
+import { basename, dirname, isAbsolute } from "node:path";
 import type * as vscode from "vscode";
 
 export function routeDocument(
@@ -8,8 +8,12 @@ export function routeDocument(
 ) {
   const folders = workspace.workspaceFolders;
   if (!doc || doc.uri.scheme !== "file") {
+    if (doc && isAbsolute(doc.fileName)) {
+      const owner = workspace.getWorkspaceFolder(fileUri(doc.fileName));
+      if (owner) return { folder: owner, useClient: false, statusPath: doc.fileName };
+    }
     const folder = folders?.[0];
-    return { folder, useClient: false, statusPath: folder?.uri.fsPath ?? "" };
+    return { folder, useClient: false, statusPath: { workspaceRoot: folder?.uri.fsPath ?? "" } };
   }
   if (folders?.length) {
     const owner = workspace.getWorkspaceFolder(doc.uri);

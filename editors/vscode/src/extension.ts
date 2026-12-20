@@ -6,7 +6,7 @@ import {
 import { DevboxMode, resolveBinary, resolveCommand } from "./commandResolver";
 import { initializationOptions } from "./settings";
 import { install } from "./installer";
-import { createStatusItem, ProjectStatus, ProjectStatuses } from "./status";
+import { createStatusItem, ProjectStatus, ProjectStatuses, views } from "./status";
 import { InlayHintsCache } from "./inlayHintsCache";
 import { documentSelector, routeDocument } from "./workspaceRouting";
 
@@ -29,9 +29,11 @@ let shutdown: (() => Promise<void>) | undefined;
 export function activate(context: vscode.ExtensionContext) {
   const output = vscode.window.createOutputChannel("Marmennill", { log: true });
   const sessions = new Map<string, Session>();
-  const active = () => route(vscode.window.activeTextEditor?.document);
+  const activeDocument = () => vscode.window.activeTextEditor?.document;
   const status = createStatusItem(vscode, dirty => {
-    const { folder, statusPath } = active();
+    const doc = activeDocument();
+    const { folder, useClient, statusPath } = route(doc);
+    if (!useClient && doc?.uri.scheme === "file") return views.external;
     return folder && sessions.get(folder.uri.fsPath)?.statuses.describe(statusPath, dirty);
   });
   const version = context.extension.packageJSON.version as string;
@@ -159,7 +161,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   async function doctor() {
     output.show(true);
-    const { folder } = active();
+    const { folder } = route(activeDocument());
     const root = folder?.uri.fsPath ?? process.cwd();
     try {
       const config = vscode.workspace.getConfiguration("marmennill", folder?.uri);
