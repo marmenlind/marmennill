@@ -11,13 +11,19 @@ local function dir_prefix(path)
   return vim.fs.normalize(path):gsub("/+$", "") .. "/"
 end
 
+local function project_root(path)
+  local root = vim.fs.root(path, markers)
+  return root and vim.fs.normalize(root)
+end
+
 local function root_for(file, buf)
   local path = file and file ~= "" and vim.fs.normalize(file) or nil
   local clients = vim.lsp.get_clients({ name = name, _uninitialized = true })
   table.sort(clients, function(a, b) return a.id < b.id end)
   local alternate = vim.fn.bufnr("#")
   if alternate <= 0 or not api.nvim_buf_is_valid(alternate) then alternate = nil end
-  local cwd = dir_prefix(vim.fn.getcwd())
+  local cwd = vim.fs.normalize(vim.fn.getcwd())
+  local cwd_prefix = dir_prefix(cwd)
   local lib_root, lib_length = nil, 0
   local alternate_root, cwd_root, first_root
 
@@ -27,7 +33,7 @@ local function root_for(file, buf)
       lib_root, lib_length = root, #prefix
     end
     if is_alternate then alternate_root = alternate_root or root end
-    if vim.startswith(cwd, prefix) then cwd_root = cwd_root or root end
+    if vim.startswith(cwd_prefix, prefix) then cwd_root = cwd_root or root end
     first_root = first_root or root
   end
 
@@ -48,17 +54,29 @@ local function root_for(file, buf)
     consider(entry.root, entry.buf == alternate)
   end
 
-  return lib_root or (path and vim.fs.root(file, markers))
-    or alternate_root or cwd_root or first_root or (path and vim.fs.dirname(file))
+  return lib_root or (path and project_root(path)) or alternate_root or cwd_root or first_root
+    or (path and vim.fs.dirname(path)) or project_root(cwd) or cwd
 end
 
 local function buffer_root(buf)
   if buf == 0 then buf = api.nvim_get_current_buf() end
-  return root_for(api.nvim_buf_get_name(buf), buf) or vim.fn.getcwd()
+  return root_for(api.nvim_buf_get_name(buf), buf)
+end
+
+local function restart_project(path)
+  local project = project_root(path)
+  if not project or not project:find("/lib/", 1, true) then return project end
+  for dir in vim.fs.parents(project) do
+    if vim.fs.basename(dir) == "lib" then
+      local owner = vim.fs.dirname(dir)
+      if project_root(owner) == owner then project = owner end
+    end
+  end
+  return project
 end
 
 local function restart_roots(root, buffers)
-  local workspace = vim.fs.root(root, markers) or root
+  local workspace = restart_project(root) or root
   local prefix = dir_prefix(workspace)
   local lib = prefix .. "lib/"
   local roots = {}
@@ -67,7 +85,7 @@ local function restart_roots(root, buffers)
   for _, buf in ipairs(buffers) do
     local file = api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf))
     if file and file ~= "" then
-      local project = not vim.startswith(file, lib) and vim.fs.root(file, markers)
+      local project = not vim.startswith(file, lib) and restart_project(file)
       local dir = vim.fs.dirname(file)
       if project then
         roots[buf] = project
@@ -182,7 +200,7 @@ function M.setup(opts)
     local root = target or buffer_root(buf)
     local file = vim.fs.normalize(api.nvim_buf_get_name(buf))
     local owned = file == "" or vim.startswith(file, dir_prefix(root))
-    vim.b[buf].marmennill_source_root = owned and root or nil
+    vim.b[buf].marmennill_source_root = owned and vim.fs.normalize(root) or nil
     if target then return root end
     for _, pending in pairs(restart) do
       if not pending.via_lspconfig and vim.tbl_contains(pending.roots, root) then
@@ -197,7 +215,10 @@ function M.setup(opts)
   start = function(buf, root)
     root = start_root(buf, root)
     if not root then return end
-    if manager then return manager:try_add_wrapper(buf, root) end
+    if manager then
+      manager:try_add_wrapper(buf, root)
+      return root
+    end
     local client_config = vim.deepcopy(config)
     client_config.root_dir = root
     configure(client_config, root)
@@ -296,11 +317,22 @@ function M.setup(opts)
       end
     end
     configs.marmennill.launch = function(buf)
-      local target = buf or api.nvim_get_current_buf()
-      if api.nvim_buf_is_loaded(target) then start(target) end
+      if not buf then
+        local current = api.nvim_get_current_buf()
+        local root = start(current)
+        if not root then return end
+        for _, other in ipairs(api.nvim_list_bufs()) do
+          if other ~= current and api.nvim_buf_is_loaded(other) and vim.bo[other].filetype == "crystal"
+            and buffer_root(other) == root then
+            start(other, root)
+          end
+        end
+        return
+      end
+      if api.nvim_buf_is_loaded(buf) then start(buf) end
       for id, pending in pairs(restart) do
         if pending.via_lspconfig then
-          pending.roots[target] = nil
+          pending.roots[buf] = nil
           if not next(pending.roots) then restart[id] = nil end
         end
       end

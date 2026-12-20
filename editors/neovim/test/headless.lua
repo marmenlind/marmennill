@@ -97,6 +97,37 @@ local function check_lspconfig()
   assert(vim.wait(10000, function() return #clients() == 0 and #get_managed() == 0 end), "LspStop failed")
 end
 
+local function check_lsp_start()
+  assert(shutdown(), "shutdown timed out")
+  local workspace = tmp .. "/relaunch"
+  write_shard(workspace)
+  write_shard(workspace .. "/lib/dep", "dep")
+  local main = open_file(workspace .. "/src/main.cr")
+  local helper = open_file(workspace .. "/src/helper.cr")
+  local dep = open_file(workspace .. "/lib/dep/src/dep.cr")
+  api.nvim_set_current_buf(main)
+  vim.cmd("LspStop marmennill")
+  assert(vim.wait(10000, function() return #clients() == 0 end), "LspStop failed")
+  vim.cmd.LspStart()
+  assert(vim.wait(15000, function() return client(main) ~= nil end), "LspStart skipped main")
+  api.nvim_set_current_buf(helper)
+  assert(client(helper) == client(main), "LspStart skipped helper")
+  assert(client(dep) == client(main) and #clients() == 1, "LspStart lost dependency")
+
+  local nested = workspace .. "/packages/other"
+  write_shard(nested, "other")
+  local other = open_file(nested .. "/src/other.cr")
+  local separate = client(other)
+  local external = open_file(tmp .. "/stdlib/relaunch.cr")
+  assert(client(external) == separate)
+  api.nvim_set_current_buf(main)
+  vim.lsp.buf_detach_client(helper, client(main).id)
+  vim.cmd("LspStart marmennill")
+  assert(client(helper) == client(main), "named LspStart skipped helper")
+  assert(#clients() == 2 and client(other) == separate and not client(main).attached_buffers[other])
+  assert(client(external) == separate and not client(main).attached_buffers[external])
+end
+
 local function restart_at(original, expected, command)
   vim.cmd(command or "MarmennillRestart")
   assert(vim.wait(15000, function()
@@ -122,6 +153,20 @@ local function new_crystal_buffer(immediate_save)
   return api.nvim_get_current_buf()
 end
 
+local function check_unnamed_root()
+  assert(shutdown(), "shutdown timed out")
+  local cwd = vim.fn.getcwd()
+  vim.fn.chdir(root .. "/src")
+  vim.cmd.enew()
+  check_doctor(root .. "/shard.yml")
+  local directory = vim.fn.execute("messages"):match("Directory%s+([^\n]+)")
+  assert(directory == root, "Doctor used " .. tostring(directory))
+  local buf = new_crystal_buffer()
+  vim.fn.chdir(cwd)
+  assert(client(buf).config.root_dir == root, "unnamed buffer used " .. client(buf).config.root_dir)
+  assert(vim.b[buf].marmennill_source_root == root)
+end
+
 local function save_as(dir, file, immediate)
   assert(shutdown(), "shutdown timed out")
   local cwd = vim.fn.getcwd()
@@ -131,10 +176,38 @@ local function save_as(dir, file, immediate)
   new_crystal_buffer(immediate and file)
   local original = client()
   assert(original.config.root_dir == dir)
+  assert(vim.b.marmennill_source_root == vim.fs.normalize(dir))
   if not immediate then vim.cmd.saveas(vim.fn.fnameescape(file)) end
   vim.fn.chdir(cwd)
   assert(client().id == original.id)
   return original
+end
+
+local function check_promoted_dependency(command, scenario)
+  local repo = tmp .. "/" .. command .. "_" .. scenario
+  local app = repo .. "/app"
+  local file = app .. "/src/main.cr"
+  local dependency = app .. "/lib/dep/src/dep.cr"
+  local dep
+  if scenario == "saved" then
+    save_as(tmp .. "/scratch", file)
+  else
+    assert(shutdown(), "shutdown timed out")
+    if scenario == "git" then
+      vim.fn.mkdir(repo .. "/.git", "p")
+    else
+      dep = open_file(dependency)
+    end
+    open_file(file)
+    assert(client().config.root_dir == (dep and vim.fs.dirname(dependency) or repo))
+  end
+  local main = api.nvim_get_current_buf()
+  dep = dep or open_file(dependency)
+  assert(client(dep) == client(main))
+  write_shard(app)
+  write_shard(app .. "/lib/dep", "dep")
+  restart_at(client(), app, command)
+  assert(client(main) == client(dep), command .. " split the promoted dependency")
 end
 
 local function check_external_restart()
@@ -216,6 +289,13 @@ local function check_pair(main_file, helper, project_after_close)
 end
 
 local function check_restart_roots()
+  local getcwd = vim.fn.getcwd
+  vim.fn.getcwd = function() return getcwd() .. "/." end
+  local target = tmp .. "/normalized"
+  local saved = save_as(tmp .. "/scratch", target .. "/main.cr", true)
+  vim.fn.getcwd = getcwd
+  restart_at(saved, target)
+
   local project = tmp .. "/save_project"
   write_shard(project)
   restart_at(save_as(tmp .. "/scratch", project .. "/src/main.cr"), project)
@@ -286,6 +366,9 @@ local function check_new_project(command, keep_open)
   end
   local standalone = open_file(workspace .. "/src/a.cr")
   assert(client(standalone) == original)
+  local installed = open_file(workspace .. "/lib/dep/src/dep.cr")
+  assert(client(installed) == original)
+  api.nvim_set_current_buf(standalone)
   write_shard(workspace)
   write_shard(workspace .. "/lib/dep", "dep")
   if not keep_open then vim.cmd.bdelete(main) end
@@ -296,6 +379,7 @@ local function check_new_project(command, keep_open)
   end), command .. " did not reattach the project buffers")
   local promoted = client(standalone)
   assert(promoted.config.root_dir == workspace, command .. " kept " .. promoted.config.root_dir)
+  assert(client(installed) == promoted, command .. " split the new project's dependency")
   assert(client(added) == promoted, command .. " lost the new project's dependency")
   assert(#clients() == (keep_open and 2 or 1))
   if keep_open then
@@ -589,7 +673,9 @@ local function run()
   check_nested_status(server, {})
   check_nested_status(server, { "app" })
   check_nested_status(server, { "app", "worker" })
+  check_unnamed_root()
   if managed then
+    check_lsp_start()
     check_lspconfig()
     check_managed_promotion()
     for _, order in ipairs({
@@ -604,6 +690,9 @@ local function run()
   check_external_restart()
   check_restart_roots()
   for _, command in ipairs(managed and { "MarmennillRestart", "LspRestart" } or { "MarmennillRestart" }) do
+    check_promoted_dependency(command, "git")
+    check_promoted_dependency(command, "saved")
+    check_promoted_dependency(command, "dep_first")
     check_open_during_restart(command)
     check_new_project(command, false)
     check_new_project(command, true)
