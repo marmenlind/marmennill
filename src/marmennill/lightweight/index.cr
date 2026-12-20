@@ -663,6 +663,8 @@ module Marmennill::Lightweight
       case node
       when Crystal::Expressions
         node.expressions.each { |expression| index_syntax_node(expression, namespace) }
+      when Crystal::TypeDeclaration
+        index_constant(node, namespace, visibility)
       when Crystal::Assign
         index_constant(node, namespace, visibility)
         # `COLORS = %w(...)` — a top-level word-list constant that macro
@@ -1077,6 +1079,7 @@ module Marmennill::Lightweight
       when Crystal::MacroFor
         index_macro_for(node, type_info, type_name)
       when Crystal::TypeDeclaration
+        index_constant(node, type_name, visibility)
         index_ivar_declaration(node, type_info)
       when Crystal::Assign
         index_constant(node, type_name, visibility)
@@ -1084,8 +1087,8 @@ module Marmennill::Lightweight
       end
     end
 
-    private def index_constant(node : Crystal::Assign, namespace : String?, visibility)
-      return unless target = node.target.as?(Crystal::Path)
+    private def index_constant(node : Crystal::Assign | Crystal::TypeDeclaration, namespace : String?, visibility)
+      return unless target = (node.is_a?(Crystal::Assign) ? node.target : node.var).as?(Crystal::Path)
       name = target.to_s
       name = if name.starts_with?("::")
                name.lchop("::")
@@ -1099,8 +1102,13 @@ module Marmennill::Lightweight
       if namespace && (parent = @types[namespace]?)
         parent.subtypes << name unless parent.subtypes.includes?(name)
       end
-      index_constant_factory(type_info, node.value)
-      if (value_type = constant_value_type_name(node.value)) && !type_info.parent_types.includes?(value_type)
+      if node.is_a?(Crystal::TypeDeclaration)
+        value_type = node.declared_type.to_s
+      else
+        index_constant_factory(type_info, node.value)
+        value_type = constant_value_type_name(node.value)
+      end
+      if value_type && !type_info.parent_types.includes?(value_type)
         type_info.parent_types << value_type
       end
     end

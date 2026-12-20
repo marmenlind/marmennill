@@ -871,7 +871,9 @@ module Marmennill::Lightweight
     def method_return_types(method : MethodInfo, call : Crystal::Call, receiver : String, *, single_method = true, returns : Array(String)? = nil) : Array(String)
       if @compiler_seed && single_method && !returns
         if result = @query.compiler_return(method, call, receiver) { |arg| normalized_types(argument_value_types(arg)) }
-          return result
+          return result.map! do |type|
+            type.gsub(/(?<![\w:])[A-Z]\w*(?!\w|:(?!:))/) { |name| shadowed_root?(name) ? "::#{name}" : name }
+          end
         end
       end
       if primitive = primitive_return_type(method, receiver)
@@ -896,17 +898,31 @@ module Marmennill::Lightweight
       unless type_vars.empty?
         bindings = infer_free_var_bindings(method, call, type_vars, receiver)
         if call.block || call.block_arg || !bindings.empty?
+          bind_shadowed_roots(return_type, receiver, namespace, bindings)
           return @query.expand_return(return_type, receiver, namespace, type_vars, bindings)
         end
         return_type = TypeUtils.substitute_free_vars(return_type, method.free_vars, receiver).not_nil!
       end
-      types = @query.expand_return(return_type, receiver, namespace)
-      unless receiver.includes?('(') && receiver != @current_type_name
-        owner = @query.generic_template_name(receiver) || receiver
-        types.map! { |type| shadowed_root?(type) && !@query.type_parameter?(type, owner) ? "::#{type}" : type }
-      end
+      bindings = bind_shadowed_roots(return_type, receiver, namespace)
+      types = @query.expand_return(return_type, receiver, namespace, bindings: bindings)
       return types unless method.abstract_def
       types.map { |type| @query.virtual_type_name(type, abstract_only: true) }
+    end
+
+    private def bind_shadowed_roots(type, receiver, namespace, bindings = nil)
+      params = @current_type_name.try { |owner| @query.generic_parameters(owner) }
+      free = @current_def.try(&.free_vars)
+      params = params ? params | free : free if free
+      params.try &.each do |name|
+        next unless type.includes?(name)
+        root = "::#{name}"
+        bindings ||= {} of String => String
+        bindings[root] = root
+        next if @query.type_parameter?(name, @query.generic_template_name(receiver) || receiver)
+        next if @query.generic_bindings_for(receiver).has_value?(name)
+        bindings[name] ||= root if @query.resolve_type_name(name, namespace) == name
+      end
+      bindings
     end
 
     private def returned_argument_types(method, call, receiver, returns)

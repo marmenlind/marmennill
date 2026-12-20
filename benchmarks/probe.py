@@ -188,7 +188,8 @@ def _literal_end(source, start, opener):
 
 
 def _operand_expected(prev):
-    return prev in ("then", "else", "when", "elsif", "in", "?", "!") or not (
+    return prev in MODIFIERS or prev in ("then", "else", "when", "elsif", "in", "case", "begin", "do",
+                                         "with", "rescue", "ensure", "?", "!") or not (
         prev[-1].isalnum() or prev[-1] in "_?!)]}")
 
 
@@ -265,7 +266,10 @@ def _scope_index(source):
         prev = tokens[i - 1][1] if i else "\n"
         after = tokens[i + 1][1] if i + 1 < len(tokens) else ""
         if after == ":":
-            continue
+            if offset + len(word) == tokens[i + 1][0]:
+                continue
+            if not PATH_TOKEN.fullmatch(word) and (word != "end" or prev in (",", "(", "getter", "property")):
+                continue
         if word == "select":
             j = i + 1
             while j < len(tokens) and tokens[j][1] in (";", "\n"):
@@ -317,7 +321,7 @@ def _scope_index(source):
         elif word in ("alias", "type") and PATH_TOKEN.fullmatch(after):
             add_declared(declared, namespace, after)
         elif prev in (";", "\n", "private") and PATH_TOKEN.fullmatch(word):
-            if after == "=" or (stack and stack[-1][0] == "enum"):
+            if after in ("=", ":") or (stack and stack[-1][0] == "enum"):
                 add_declared(declared, namespace, word)
         elif word == "end" and stack:
             _, namespace, params, free = stack.pop()

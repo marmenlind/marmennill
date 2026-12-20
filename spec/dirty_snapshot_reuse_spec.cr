@@ -284,6 +284,37 @@ private def replace_read_snapshot(project)
 end
 
 describe "read views" do
+  it "keeps shadowed root types after an unsaved rename inside an instantiated generic" do
+    extra = <<-'SRC'
+      class Payload; end
+      module App
+        class Payload; end
+        def self.root_only : ::Payload; ::Payload.new; end
+        def self.tuple_payloads : Tuple(App::Payload, ::Payload); {App::Payload.new, ::Payload.new}; end
+        def self.array_root : Array(::Payload); [::Payload.new]; end
+        class Box(Payload)
+          def check
+            r = App.root_only
+            t = App.tuple_payloads
+            a = App.array_root
+            {r, t, a}
+          end
+        end
+      end
+      App::Box(Int32).new.check
+      SRC
+    with_dirty_read(extra) do |app, ws, main|
+      first = app.at(main, "r = App.root_only", "r").line
+      labels = -> { app.hints(main).select { |h| h.position.line.in?(first..first + 2) }.map(&.label) }
+      expected = [": ::Payload", ": Tuple(App::Payload, ::Payload)", ": Array(::Payload)"]
+      labels.call.should eq(expected)
+      changed = extra.sub("r = App", "r2 = App").sub("{r,", "{r2,")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      ws.dirty_read_clean?(main).should be_false
+      labels.call.should eq(expected)
+    end
+  end
+
   it "retries once with clean provenance when only the snapshot changes" do
     with_dirty_read do |_, ws, main|
       project = ws.projects.first

@@ -193,6 +193,61 @@ describe Marmennill::Lightweight::InlayHints do
     ])
   end
 
+  it "preserves shadowed roots in nested returns and calls on other generic instances" do
+    source = <<-CRYSTAL
+      class Payload; end
+      class OtherBox(T)
+        def get_root_payload : ::Payload; ::Payload.new; end
+        def pair(arg : U) : Tuple(U, ::Payload) forall U; end
+        def value : T; end
+      end
+      module App
+        class Payload; end
+        def self.tuple_payloads : Tuple(App::Payload, ::Payload); end
+        def self.array_root : Array(::Payload); end
+        def self.callback : Proc(::Payload, Array(::Payload | Nil)); end
+        def self.fields : NamedTuple(Payload: ::Payload, item: App::Payload); end
+        def self.check_forall(other : OtherBox(Int32), local : OtherBox(Payload)) forall Payload
+          t = App.tuple_payloads
+          a = App.array_root
+          e = other.get_root_payload
+          f = App.callback
+          n = App.fields
+          v = local.value
+          root = local.get_root_payload
+          pair = other.pair(v)
+        end
+        class Box(Payload)
+          def check
+            t = App.tuple_payloads
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source, prelude: true).map(&.label).should eq([
+      ": Tuple(App::Payload, ::Payload)", ": Array(::Payload)", ": ::Payload",
+      ": Proc(::Payload, Array(::Payload?))", ": NamedTuple(Payload: ::Payload, item: App::Payload)",
+      ": Payload", ": ::Payload", ": Tuple(Payload, ::Payload)", ": Tuple(App::Payload, ::Payload)",
+    ])
+  end
+
+  it "keeps paths qualified when a typed constant shadows the leaf" do
+    ["Options", "private Options", "::DB::Worker::Options"].each do |target|
+      source = <<-CRYSTAL
+        module DB
+          class Options; end
+          class Worker
+            #{target} : Int32 = 1
+            def run
+              found = [DB::Options.new].first
+            end
+          end
+        end
+        CRYSTAL
+      inlay_hints(source, prelude: true).map { |h| {h.label, h.tooltip} }.should eq([{": DB::Options", nil}]), target
+    end
+  end
+
   it "keeps generic variables distinct from roots in calls, fields and typed collections" do
     source = <<-CRYSTAL
       class Provider

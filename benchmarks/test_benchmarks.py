@@ -201,6 +201,8 @@ db = connect
 
     def test_inlay_rejects_forward_declarations_aliases_and_shadowed_roots(self):
         for body in ('tag = "ready" if active; db = connect; class Options; end',
+                     "Options : Int32 = 1; db = connect", "db = connect; private Options : Int32 = 1",
+                     "db = connect; ::DB::Worker::Options : Int32 = 1",
                      "alias Options = String; db = connect", "db = connect; private alias Options = Int32",
                      "class Box(Options); db = connect; end", "def run(x : Options) forall Options; db = connect; end"):
             source = f"module DB; class Options; end; class Worker; {body}; end; end"
@@ -244,7 +246,10 @@ end"""
         self.check_inlay(source, "found", "String", "String", "DB::String")
 
     def test_inlay_scope_after_calls_operators_and_literals(self):
-        for body in ("value /= 2", "select(1)", "fun select(x : Int32)", "items.\n select { |x| x > 0 }",
+        for body in ("val = cond ? begin; 1; end : 2", "val = cond ? case y; when 1; 2; else; 3; end : 4",
+                     "val = cond ? items.all? do |i| i > 0 end : false", "call(end: 1, foo: {end: 2})",
+                     "x = risky rescue if cond; 1; else; 2; end", "x = risky ensure unless cond; 1; else; 2; end",
+                     "value /= 2", "select(1)", "fun select(x : Int32)", "items.\n select { |x| x > 0 }",
                      "select\nwhen ch.receive\nend", "case x; when 1; items.\n select\nwhen 2; 3; end",
                      *(f"op = :{op} if ready" for op in ("+", "-", "/", "==", "[]", "[]=", "select", "size=")),
                      *(f"r = %{kind}/class Bad; end; end/" for kind in "rqQwix"), "r = %r{a{b}end}"):

@@ -376,7 +376,7 @@ module Marmennill::Lightweight
     end
 
     def generic_parameters(base_name : String) : Array(String)?
-      generic_template_name(base_name).try { |template| enclosing_generic_params(template) }
+      generic_template_name(base_name.partition('(').first).try { |template| enclosing_generic_params(template) }
     end
 
     def generic_template_name(base_name : String) : String?
