@@ -486,7 +486,7 @@ class Marmennill::Project
       project = Utils.directory_prefix(File.dirname(lib_path))
       stdlib = {} of String => File::Info
       dependencies.each do |file|
-        next if file.starts_with?(project)
+        next if file.starts_with?(project) || macro_read_files.includes?(file)
         stdlib[file] = File.info(file) if roots.any? { |dir| file.starts_with?(dir) }
       end
       return false unless digests_match?(path, contents)
