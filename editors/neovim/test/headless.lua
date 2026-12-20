@@ -110,15 +110,20 @@ local function restart_at(original, expected, command)
   end
 end
 
+local function new_crystal_buffer()
+  vim.cmd.enew()
+  vim.bo.filetype = "crystal"
+  assert(vim.wait(15000, function() return client() ~= nil end), "no client for unnamed buffer")
+  return api.nvim_get_current_buf()
+end
+
 local function save_as(dir, file)
   assert(shutdown(), "shutdown timed out")
   local cwd = vim.fn.getcwd()
   vim.fn.mkdir(dir, "p")
   vim.fn.mkdir(vim.fs.dirname(file), "p")
   vim.fn.chdir(dir)
-  vim.cmd.enew()
-  vim.bo.filetype = "crystal"
-  assert(vim.wait(15000, function() return client() ~= nil end))
+  new_crystal_buffer()
   local original = client()
   assert(original.config.root_dir == dir)
   vim.cmd.saveas(vim.fn.fnameescape(file))
@@ -298,6 +303,68 @@ local function check_new_project(command, keep_open)
     assert(client(main).config.root_dir == project and client(dep) == client(main) and client(stdlib) == client(main))
     assert(#clients() == 2 and client(standalone) == promoted and client(added) == promoted)
   end
+end
+
+local function restart_split(command, main, project, other, target)
+  local original = client(main)
+  assert(client(other) == original and original.config.root_dir == project and #clients() == 1)
+  vim.cmd(command)
+  assert(vim.wait(15000, function()
+    return client(main) and client(main) ~= original and client(other) and client(other) ~= original
+  end), command .. " did not reattach both buffers")
+  assert(client(main).config.root_dir == project, command .. " moved main to " .. client(main).config.root_dir)
+  assert(client(other).config.root_dir == target, "expected " .. target .. ", got " .. client(other).config.root_dir)
+  assert(#clients() == 2, command .. " started " .. #clients() .. " clients")
+end
+
+local function check_nested_restart(command, from_main)
+  assert(shutdown(), "shutdown timed out")
+  local dir = tmp .. "/" .. command .. (from_main and "_from_main" or "_from_sub")
+  local repo = dir .. "/repo"
+  local sub = repo .. "/packages/sub"
+  write_shard(repo)
+  write_shard(repo .. "/lib/dep", "dep")
+  local main = open_file(repo .. "/src/main.cr")
+  local dep = open_file(repo .. "/lib/dep/src/dep.cr")
+  local stdlib = open_file(dir .. "/stdlib/http.cr")
+  local nested = open_file(sub .. "/src/sub.cr")
+  assert(client(dep) == client(main) and client(stdlib) == client(main))
+  write_shard(sub, "sub")
+  if from_main then api.nvim_set_current_buf(main) end
+  restart_split(command, main, repo, nested, sub)
+  assert(client(dep) == client(main) and client(stdlib) == client(main))
+end
+
+local function check_saveas_restart(command, from_template)
+  assert(shutdown(), "shutdown timed out")
+  local dir = tmp .. "/" .. command .. (from_template and "_template" or "_enew")
+  local project, target = dir .. "/projA", dir .. "/projB"
+  write_shard(project)
+  write_shard(target)
+  vim.fn.mkdir(target .. "/src", "p")
+  local main = open_file(project .. "/src/a.cr")
+  local saved = from_template and open_file(project .. "/src/template.cr") or new_crystal_buffer()
+  assert(client(saved) == client(main))
+  vim.cmd.saveas(vim.fn.fnameescape(target .. "/src/b.cr"))
+  restart_split(command, main, project, saved, target)
+end
+
+local function check_saved_notes(command)
+  assert(shutdown(), "shutdown timed out")
+  local dir = tmp .. "/" .. command .. "_notes"
+  local project = dir .. "/projA"
+  write_shard(project)
+  write_shard(project .. "/lib/dep", "dep")
+  vim.fn.mkdir(dir .. "/notes", "p")
+  local main = open_file(project .. "/src/a.cr")
+  local dep = open_file(project .. "/lib/dep/src/dep.cr")
+  local notes = new_crystal_buffer()
+  assert(client(notes) == client(main) and client(dep) == client(main))
+  vim.cmd.saveas(vim.fn.fnameescape(dir .. "/notes/notes.cr"))
+  vim.cmd.bdelete(main)
+  api.nvim_set_current_buf(dep)
+  restart_at(client(dep), project, command)
+  assert(client(notes) == client(dep))
 end
 
 local function check_restart_timing(scenario)
@@ -497,6 +564,11 @@ local function run()
     check_open_during_restart(command)
     check_new_project(command, false)
     check_new_project(command, true)
+    check_nested_restart(command, false)
+    check_nested_restart(command, true)
+    check_saveas_restart(command, true)
+    check_saveas_restart(command, false)
+    check_saved_notes(command)
   end
   for _, scenario in ipairs({ "initializing", "stopping", "rapid" }) do check_restart_timing(scenario) end
   if native then check_restart_timing("queued") end

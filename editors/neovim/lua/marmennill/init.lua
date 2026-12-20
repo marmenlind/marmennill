@@ -57,41 +57,40 @@ local function buffer_root(buf)
   return root_for(api.nvim_buf_get_name(buf), buf) or vim.fn.getcwd()
 end
 
-local function restart_roots(root, buffers, current)
-  local prefix = dir_prefix(root)
+local function restart_roots(root, buffers)
   local workspace = vim.fs.root(root, markers)
-  local lib = workspace and dir_prefix(workspace) .. "lib/"
-  local function priority(buf) return buf == current and 0 or buf end
-  table.sort(buffers, function(a, b) return priority(a) < priority(b) end)
+  local prefix = dir_prefix(workspace or root)
+  local lib = prefix .. "lib/"
   local roots = {}
-  local inside, saved, outside_project, parent
+  local first_project, saved, parent
+  table.sort(buffers)
   for _, buf in ipairs(buffers) do
     local file = api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf))
-    if file and file ~= "" and not (lib and vim.startswith(file, lib)) then
-      local project = vim.fs.root(file, markers)
+    if file and file ~= "" then
+      local project = not vim.startswith(file, lib) and vim.fs.root(file, markers)
       local dir = vim.fs.dirname(file)
-      if vim.startswith(file, prefix) then
-        if not (project and vim.startswith(project, prefix .. "lib/")) then inside = inside or project or root end
-      elseif vim.b[buf].marmennill_source_root == root then
-        saved = saved or project or dir
-      elseif project then
+      if project then
         roots[buf] = project
-        outside_project = outside_project or project
+        first_project = first_project or project
+      elseif vim.startswith(file, prefix) then
+        workspace = workspace or root
+      elseif vim.b[buf].marmennill_source_root == root then
+        saved = saved or dir
       elseif dir == vim.fs.dirname(root) then
         parent = dir
       end
     end
   end
-  local fallback = inside or saved or workspace or outside_project or parent or root
+  local fallback = workspace or first_project or saved or parent or root
   for _, buf in ipairs(buffers) do roots[buf] = roots[buf] or fallback end
   return roots
 end
 
-local function prepare_restart(client, current, via_lspconfig)
+local function prepare_restart(client, via_lspconfig)
   local root = client.config.root_dir
   restart[client.id] = {
     root = root,
-    roots = restart_roots(root, vim.tbl_keys(client.attached_buffers), current),
+    roots = restart_roots(root, vim.tbl_keys(client.attached_buffers)),
     via_lspconfig = via_lspconfig,
   }
 end
@@ -238,14 +237,14 @@ function M.setup(opts)
     end
     for _, pending in pairs(restart) do
       if pending.roots[buf] then
-        pending.roots = restart_roots(pending.root, vim.tbl_keys(pending.roots), buf)
+        pending.roots = restart_roots(pending.root, vim.tbl_keys(pending.roots))
         return
       end
     end
     local clients = vim.lsp.get_clients({ name = name, bufnr = buf, _uninitialized = true })
     if #clients == 0 then return start(buf) end
     for _, client in ipairs(clients) do
-      prepare_restart(client, buf)
+      prepare_restart(client)
       if native then client:stop() else client.stop() end
     end
   end
@@ -292,7 +291,7 @@ function M.setup(opts)
         created.stop = function(...)
           cache[name] = nil
           if not restart[created.id] and select("#", ...) == 0 then
-            prepare_restart(created, api.nvim_get_current_buf(), true)
+            prepare_restart(created, true)
           end
           return stop(...)
         end
