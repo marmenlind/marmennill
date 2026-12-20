@@ -183,6 +183,41 @@ local function save_as(dir, file, immediate)
   return original
 end
 
+local function check_dependency_first()
+  assert(shutdown(), "shutdown timed out")
+  local workspace = tmp .. "/dependency_first"
+  write_shard(workspace)
+  write_shard(workspace .. "/lib/dep", "dep")
+  local dep = edit_file(workspace .. "/lib/dep/src/dep.cr")
+  local main = edit_file(workspace .. "/src/main.cr")
+  local stdlib = edit_file(tmp .. "/stdlib/dependency_first/uri.cr")
+  assert(vim.wait(15000, function() return client(dep) and client(main) and client(stdlib) end))
+  assert(#clients() == 1, "dependency-first restore started " .. #clients() .. " clients")
+  assert(client(dep).config.root_dir == workspace and client(dep) == client(main) and client(dep) == client(stdlib))
+end
+
+local function check_installed_dependency()
+  assert(shutdown(), "shutdown timed out")
+  local workspace = tmp .. "/installed"
+  local main = open_file(workspace .. "/src/main.cr")
+  local original = client()
+  assert(original.config.root_dir == workspace .. "/src")
+  write_shard(workspace)
+  write_shard(workspace .. "/lib/dep", "dep")
+  local dep = open_file(workspace .. "/lib/dep/src/dep.cr")
+  api.nvim_set_current_buf(main)
+  restart_at(original, workspace)
+  assert(client(dep) == client(main), "restart split the installed dependency")
+end
+
+local function check_saveas_reload(command, reload)
+  local target = tmp .. "/unmarked_" .. command .. "_" .. reload
+  local original = save_as(tmp .. "/scratch", target .. "/main.cr")
+  vim.cmd(reload)
+  assert(vim.wait(5000, function() return client() == original end), reload .. " lost the original client")
+  restart_at(original, target, command)
+end
+
 local function check_promoted_dependency(command, scenario)
   local repo = tmp .. "/" .. command .. "_" .. scenario
   local app = repo .. "/app"
@@ -673,6 +708,8 @@ local function run()
   check_nested_status(server, {})
   check_nested_status(server, { "app" })
   check_nested_status(server, { "app", "worker" })
+  check_dependency_first()
+  check_installed_dependency()
   check_unnamed_root()
   if managed then
     check_lsp_start()
@@ -705,6 +742,8 @@ local function run()
     check_abandoned_project(command, "rename")
     check_standalone_save(command, false)
     check_standalone_save(command, true)
+    check_saveas_reload(command, "edit")
+    if managed then check_saveas_reload(command, "LspStart") end
     check_saved_notes(command)
   end
   for _, scenario in ipairs({ "initializing", "stopping", "rapid" }) do check_restart_timing(scenario) end

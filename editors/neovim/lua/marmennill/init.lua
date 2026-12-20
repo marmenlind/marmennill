@@ -16,6 +16,18 @@ local function project_root(path)
   return root and vim.fs.normalize(root)
 end
 
+local function owning_project(path)
+  local project = project_root(path)
+  if not project or not project:find("/lib/", 1, true) then return project end
+  for dir in vim.fs.parents(project) do
+    if vim.fs.basename(dir) == "lib" then
+      local owner = vim.fs.dirname(dir)
+      if project_root(owner) == owner then project = owner end
+    end
+  end
+  return project
+end
+
 local function root_for(file, buf)
   local path = file and file ~= "" and vim.fs.normalize(file) or nil
   local clients = vim.lsp.get_clients({ name = name, _uninitialized = true })
@@ -54,8 +66,8 @@ local function root_for(file, buf)
     consider(entry.root, entry.buf == alternate)
   end
 
-  return lib_root or (path and project_root(path)) or alternate_root or cwd_root or first_root
-    or (path and vim.fs.dirname(path)) or project_root(cwd) or cwd
+  return lib_root or (path and owning_project(path)) or alternate_root or cwd_root or first_root
+    or (path and vim.fs.dirname(path)) or owning_project(cwd) or cwd
 end
 
 local function buffer_root(buf)
@@ -63,20 +75,8 @@ local function buffer_root(buf)
   return root_for(api.nvim_buf_get_name(buf), buf)
 end
 
-local function restart_project(path)
-  local project = project_root(path)
-  if not project or not project:find("/lib/", 1, true) then return project end
-  for dir in vim.fs.parents(project) do
-    if vim.fs.basename(dir) == "lib" then
-      local owner = vim.fs.dirname(dir)
-      if project_root(owner) == owner then project = owner end
-    end
-  end
-  return project
-end
-
 local function restart_roots(root, buffers)
-  local workspace = restart_project(root) or root
+  local workspace = owning_project(root) or root
   local prefix = dir_prefix(workspace)
   local lib = prefix .. "lib/"
   local roots = {}
@@ -85,7 +85,7 @@ local function restart_roots(root, buffers)
   for _, buf in ipairs(buffers) do
     local file = api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf))
     if file and file ~= "" then
-      local project = not vim.startswith(file, lib) and restart_project(file)
+      local project = not vim.startswith(file, lib) and owning_project(file)
       local dir = vim.fs.dirname(file)
       if project then
         roots[buf] = project
@@ -200,6 +200,7 @@ function M.setup(opts)
     local root = target or buffer_root(buf)
     local file = vim.fs.normalize(api.nvim_buf_get_name(buf))
     local owned = file == "" or vim.startswith(file, dir_prefix(root))
+      or vim.b[buf].marmennill_source_root == root
     vim.b[buf].marmennill_source_root = owned and vim.fs.normalize(root) or nil
     if target then return root end
     for _, pending in pairs(restart) do
