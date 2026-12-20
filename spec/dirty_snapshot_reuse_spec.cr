@@ -364,6 +364,125 @@ describe "read views" do
     end
   end
 
+  it "resolves named tuple fields and union constants before compilation, after compilation and after edits" do
+    source = <<-CRYSTAL
+      struct Item
+        def common_m : Int32; 1; end
+      end
+      module App
+        struct Item
+          def common_m : String; "app"; end
+        end
+        C_NAMED : NamedTuple(a: Item, b: ::Item) = {a: Item.new, b: ::Item.new}
+        C_NIL : Item? = Item.new
+        C_UNION : Item | String = Item.new
+        def self.get_named : NamedTuple(a: Item, b: ::Item); {a: Item.new, b: ::Item.new}; end
+        def self.get_short : {a: Item, b: ::Item}; {a: Item.new, b: ::Item.new}; end
+        def self.run
+          n1 = get_named
+          n2 = get_short
+          v_named = C_NAMED
+          v_a = C_NAMED[:a].common_m
+          v_b = C_NAMED[:b].common_m
+          v_nil = C_NIL
+          v_union = C_UNION
+        end
+      end
+      App.run
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      check = -> {
+        row = app.at(main, "n1 =", "n1").line
+        named = {": NamedTuple(a: Item, b: ::Item)", "NamedTuple(a: App::Item, b: ::Item)"}
+        app.hints(main).select { |h| h.position.line >= row }.map { |h| {h.label, h.tooltip} }.should eq([
+          named, named, named, {": String", nil}, {": Int32", nil},
+          {": Item?", "App::Item | Nil"}, {": Item | String", "App::Item | String"},
+        ])
+        app.check_call("v_a =", "common_m", main, "def common_m : String", "App::Item#common_m", "String")
+        app.check_call("v_b =", "common_m", main, "def common_m : Int32", "Item#common_m", "Int32")
+      }
+      check.call
+      app.compile
+      check.call
+      edited = source.sub("def self.run", "def self.sibling; 1; end\n  def self.run")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + edited)
+      check.call
+    end
+  end
+
+  it "keeps unbound class and forall parameters through calls, collections and blocks across edits" do
+    source = <<-CRYSTAL
+      class Payload; end
+      module App
+        class Payload; end
+        class Box(Payload)
+          getter stored : Payload
+          def initialize(@stored : Payload); end
+          def run(arg : Payload, peer : Box(Payload))
+            local1 = arg
+            local2 = local1
+            arr = [] of Payload
+            copy_arr = arr
+            h = {} of String => Payload
+            copy_h = h
+            elem = [arg].first
+            [arg].each do |block_item|
+              copied = block_item
+            end
+            picked = arg || @stored
+            other = peer.stored
+          end
+        end
+        def self.generic_fn(v : Payload) forall Payload
+          c1 = v
+          c2 = c1
+          first = [v].first
+        end
+      end
+      x = App::Payload.new
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      check = -> {
+        row = app.at(main, "local1 =", "local1").line
+        app.hints(main).select { |h| h.position.line >= row }.map(&.label).should eq([
+          ": Payload", ": Payload", ": Array(Payload)", ": Hash(String, Payload)",
+        ] + [": Payload"] * 8)
+      }
+      check.call
+      app.compile
+      check.call
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + source.gsub("local2", "renamed"))
+      check.call
+    end
+  end
+
+  it "keeps an unbound getter in a newly reopened class after compiling a specialization" do
+    source = <<-CRYSTAL
+      class Payload; end
+      module App
+        class Payload; end
+        class Box(Payload)
+          getter val : Payload
+          def initialize(@val : Payload); end
+          def run
+            actual = val
+          end
+        end
+        class Box
+        end
+      end
+      App::Box(Int32).new(7).run
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      row = app.at(main, "actual =", "actual").line
+      app.hints(main).find { |h| h.position.line == row }.try(&.label).should eq(": Int32")
+      changed = source.sub("class Box\n", "class Box\n    def helper\n      from_getter = val\n    end\n")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      row = app.at(main, "from_getter =", "from_getter").line
+      app.hints(main).find { |h| h.position.line == row }.try(&.label).should eq(": Payload")
+    end
+  end
+
   it "uses resolved named tuple fields for newly added proc bodies" do
     source = <<-CRYSTAL
       struct Item; end

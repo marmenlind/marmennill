@@ -99,6 +99,7 @@ module Marmennill::Lightweight
       getter path : String
       getter facts : DocumentFacts
       getter anchors = [] of Anchor
+      getter constant_unions = {} of String => String
       @params = {} of String => Array(String)
       @declared = Set(String).new
       @scope : Crystal::Location?
@@ -139,6 +140,8 @@ module Marmennill::Lightweight
         when Crystal::TypeDeclaration
           if var = node.var.as?(Crystal::Var)
             @declared << var.name
+          elsif (path = node.var.as?(Crystal::Path)) && node.declared_type.is_a?(Crystal::Union)
+            @constant_unions[Lightweight.qualify_type_name(path.to_s, @namespace)] = node.declared_type.to_s
           end
         when Crystal::Assign
           if (var = node.target.as?(Crystal::Var)) && !@declared.includes?(var.name) && !obvious?(node.value)
@@ -301,6 +304,11 @@ module Marmennill::Lightweight
         vars = effective_type_vars(binding)
         names = compiled(loc, var.name).try(&.type_names)
         value = binding.value
+        if names && value.is_a?(Crystal::Path) && !@syntax.constant_unions.empty? &&
+           (path = @query.resolve_type_name(value.to_s, binding.namespace, free_vars: vars)) &&
+           (declared = @syntax.constant_unions[path]?)
+          names = TypeUtils.expand_type_names(@query.resolve_type_name_deep(declared, path.rpartition("::").first))
+        end
         if (!names || names.empty?) && value.is_a?(Crystal::Call) && (name_loc = value.name_location)
           names = compiled(name_loc, value.name).try(&.type_names)
         end
@@ -320,13 +328,7 @@ module Marmennill::Lightweight
         types = names.map { |name| TypeUtils.lookup_name(name.lchop("::")) }.uniq
         label = types.join(" | ")
         return if label.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
-        if vars && context
-          unbound = vars.reject do |name|
-            context.specialized_type_parameter?(name) ||
-              (shadowed_in_scope?(name, binding.namespace, nil) && @query.find_type(name) &&
-                !parameter_source?(value, name, context))
-          end
-        end
+        unbound = vars.reject { |name| context.specialized_type_parameter?(name) } if vars && context
         return unless types.all? { |type| clean_type?(type, unbound) }
 
         if value.is_a?(Crystal::Call) && value.name == "new" && (obj = value.obj).is_a?(Crystal::Path | Crystal::Generic)
@@ -337,25 +339,6 @@ module Marmennill::Lightweight
         label, full, shortened = format_union(types, binding.namespace, vars, unbound)
         return if label.size + ": ".size > 60
         {label, shortened ? full : nil}
-      end
-
-      private def parameter_source?(value, name, context) : Bool
-        case value
-        when Crystal::Var
-          arg = context.current_def.try(&.args.find { |a| a.name == value.name })
-          restriction = arg.try(&.restriction)
-        when Crystal::InstanceVar
-          return true
-        when Crystal::Call
-          if (!value.obj || value.obj.to_s == "self") && (owner = context.current_type_name)
-            restriction = matching(owner, context.class_method_context?, value).first?.try(&.return_type)
-          end
-          return true if value.args.any? { |arg| parameter_source?(arg, name, context) }
-        when Crystal::ArrayLiteral
-          restriction = value.of
-          return true if value.elements.any? { |item| parameter_source?(item, name, context) }
-        end
-        !!restriction.try(&.to_s.matches?(/(?<![\w:])#{Regex.escape(name)}\b/))
       end
 
       private def scoped_call_types(context, call, namespace)

@@ -1,5 +1,5 @@
 require "spec"
-require "../../src/marmennill/main"
+require "../workspace_helpers"
 
 private def hint_range(row = 0, col = 0, end_row = 9999, end_col = 0)
   LSP::Range.new(start: LSP::Position.new(line: row, character: col), end: LSP::Position.new(line: end_row, character: end_col))
@@ -11,6 +11,15 @@ private def inlay_hints(source, range = hint_range, *, prelude = false)
     index = Marmennill::Lightweight::Index.from_source(source, document.path, ast: ast).not_nil!
     secondary = Marmennill::Lightweight::PreludeIndex.available[0] if prelude
     Marmennill::Lightweight::InlayHints::Context.new(Marmennill::Lightweight::Query.new(index, secondary: secondary), document.path)
+  end
+end
+
+private def compiled_inlay_hints(source)
+  with_workspace_document(source) do |server, workspace, uri|
+    workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
+    workspace.inlay_hints(uri, hint_range)
+  ensure
+    workspace.shutdown
   end
 end
 
@@ -203,15 +212,15 @@ describe Marmennill::Lightweight::InlayHints do
       class Payload; end
       class OtherBox(T)
         def get_root_payload : ::Payload; ::Payload.new; end
-        def pair(arg : U) : Tuple(U, ::Payload) forall U; end
-        def value : T; end
+        def pair(arg : U) : Tuple(U, ::Payload) forall U; {arg, ::Payload.new}; end
+        def value : T; T.new; end
       end
       module App
         class Payload; end
-        def self.tuple_payloads : Tuple(App::Payload, ::Payload); end
-        def self.array_root : Array(::Payload); end
-        def self.callback : Proc(::Payload, Array(::Payload | Nil)); end
-        def self.fields : NamedTuple(Payload: ::Payload, item: App::Payload); end
+        def self.tuple_payloads : Tuple(App::Payload, ::Payload); {App::Payload.new, ::Payload.new}; end
+        def self.array_root : Array(::Payload); [::Payload.new]; end
+        def self.callback : Proc(::Payload, Array(::Payload | Nil)); ->(p : ::Payload) { [p] of ::Payload | Nil }; end
+        def self.fields : NamedTuple(Payload: ::Payload, item: App::Payload); {Payload: ::Payload.new, item: App::Payload.new}; end
         def self.check_forall(other : OtherBox(Int32), local : OtherBox(Value), arg : Payload) forall Value, Payload
           t = App.tuple_payloads
           a = App.array_root
@@ -228,11 +237,13 @@ describe Marmennill::Lightweight::InlayHints do
           end
         end
       end
+      App.check_forall(OtherBox(Int32).new, OtherBox(String).new, 1)
+      App::Box(Int32).new.check
       CRYSTAL
-    inlay_hints(source, prelude: true).map(&.label).should eq([
+    compiled_inlay_hints(source).select(&.kind.==(1)).map(&.label).should eq([
       ": Tuple(App::Payload, ::Payload)", ": Array(::Payload)", ": ::Payload",
       ": Proc(::Payload, Array(::Payload?))", ": NamedTuple(Payload: ::Payload, item: App::Payload)",
-      ": Value", ": ::Payload", ": Tuple(Value, ::Payload)", ": Tuple(App::Payload, ::Payload)",
+      ": String", ": ::Payload", ": Tuple(String, ::Payload)", ": Tuple(App::Payload, ::Payload)",
     ])
   end
 
@@ -307,6 +318,77 @@ describe Marmennill::Lightweight::InlayHints do
       end
       CRYSTAL
     inlay_hints(source).map(&.label).should eq([": Tuple(App::Item, ::Item)", ": Tuple(App::Options, App::Config)"])
+  end
+
+  it "keeps unbound Cache parameters bare through local copies and blocks" do
+    source = <<-CRYSTAL
+      module App
+        class Value; end
+        class Cache(Key, Value)
+          def run(v : Value)
+            v1 = v
+            v2 = v1
+            arr = [] of Value
+            copy_arr = arr
+            elem = [v].first
+            [v].each do |item|
+              copied = item
+            end
+          end
+        end
+      end
+      x = App::Value.new
+      CRYSTAL
+    inlay_hints(source, prelude: true).map(&.label).should eq([
+      ": Value", ": Value", ": Array(Value)", ": Value", ": Value", ": Value",
+    ])
+  end
+
+  it "keeps unbound parameters on zero-argument calls in a reopened generic" do
+    source = <<-CRYSTAL
+      class Payload; end
+      module App
+        class Payload; end
+        class Box(Payload)
+          getter stored : Payload
+          def initialize(@stored : Payload); end
+          def get_stored : Payload; @stored; end
+        end
+        class Box
+          def extra
+            zero_arg = get_stored
+            explicit_zero = self.get_stored
+            getter_val = stored
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": Payload"] * 3)
+  end
+
+  it "resolves named tuple return fields and typed constants without a prelude" do
+    source = <<-CRYSTAL
+      struct Item; end
+      module App
+        struct Item; end
+        C_NAMED : NamedTuple(a: Item, b: ::Item) = {a: Item.new, b: ::Item.new}
+        C_NIL : Item? = Item.new
+        C_UNION : Item | String = Item.new
+        def self.get_named : NamedTuple(a: Item, b: ::Item); C_NAMED; end
+        def self.get_short : {a: Item, b: ::Item}; C_NAMED; end
+        def self.run
+          n1 = get_named
+          n2 = get_short
+          v_named = C_NAMED
+          v_nil = C_NIL
+          v_union = C_UNION
+        end
+      end
+      CRYSTAL
+    named = {": NamedTuple(a: Item, b: ::Item)", "NamedTuple(a: App::Item, b: ::Item)"}
+    inlay_hints(source).map { |h| {h.label, h.tooltip} }.should eq([
+      named, named, named, {": Item?", "App::Item | Nil"}, {": Item | String", "App::Item | String"},
+    ])
   end
 
   it "keeps unbound class and forall parameters bare when they shadow an enclosing type" do
@@ -639,7 +721,7 @@ describe Marmennill::Lightweight::InlayHints do
       end
       App::Box(Int32).new.check(true)
       CRYSTAL
-    hints = inlay_hints(source, prelude: true).select(&.kind.==(1))
+    hints = compiled_inlay_hints(source).select(&.kind.==(1))
     hints.map(&.label).should eq([
       ": ::Payload | String", ": ::Payload", ": String", ": String", ": ::Payload", ": String",
     ])
@@ -674,7 +756,7 @@ describe Marmennill::Lightweight::InlayHints do
     refs.map(&.range.start.line).should eq([1, 4, 13])
     defs = Marmennill::Lightweight::Definitions.definitions(source, uri, 13, source.lines[13].index!("process"), query)
     defs.try(&.map(&.range.start.line)).should eq([4])
-    hints = inlay_hints(source, prelude: true).select { |h| h.position.line == 13 && h.kind == 1 }
+    hints = compiled_inlay_hints(source).select { |h| h.position.line == 13 && h.kind == 1 }
     hints.map(&.label).should eq([": Array(::Payload)", ": ::BasePayload"])
   end
 
@@ -714,7 +796,7 @@ describe Marmennill::Lightweight::InlayHints do
       end
       App::Box(Int32).new.check
       CRYSTAL
-    inlay_hints(source, prelude: true).map(&.label).should eq([": ::Payload"])
+    compiled_inlay_hints(source).map(&.label).should eq([": ::Payload"])
   end
 
   it "keeps explicit roots distinct from lexical types in reopenings and their nested classes" do
@@ -731,7 +813,7 @@ describe Marmennill::Lightweight::InlayHints do
         wrapped = [own]
       end
       CRYSTAL
-    [body, "class Inner\n#{body}\nend"].each do |methods|
+    {"App::Box(Int32)" => body, "App::Box::Inner" => "class Inner\n#{body}\nend"}.each do |receiver, methods|
       text = <<-CRYSTAL
         class Payload; end
         module App
@@ -741,8 +823,9 @@ describe Marmennill::Lightweight::InlayHints do
             #{methods}
           end
         end
+        #{receiver}.new.extra(::Payload.new, [] of ::Payload, App::Payload.new)
         CRYSTAL
-      inlay_hints(text, prelude: true).map(&.label).should eq([
+      compiled_inlay_hints(text).select(&.kind.==(1)).map(&.label).should eq([
         ": ::Payload", ": Array(::Payload)", ": Array(::Payload)", ": Hash(String, ::Payload)",
         ": Proc(::Payload, ::Payload)", ": App::Payload", ": Array(App::Payload)",
       ])
@@ -1274,7 +1357,7 @@ describe "textDocument/inlayHint" do
       ])
 
       changed = source.sub("active, count)", "enabled, amount) : Int32").sub("count.to_s", "amount")
-      changed = changed.sub("shadowed =", "unsaved =")
+      changed = changed.sub("shadowed =", "unsaved =").sub("Box(Scope)", "Box(T)")
       {changed, changed + "\ndef broken(", changed}.each_with_index do |text, i|
         edit = {textDocument: {uri: uri, version: i + 2}, contentChanges: [{text: text}]}
         send_inlay_message(writer, {jsonrpc: "2.0", method: "textDocument/didChange", params: edit})
@@ -1284,7 +1367,9 @@ describe "textDocument/inlayHint" do
           dirty.should be_empty
         else
           edited = inlay_request(writer, reader, i + 20, "textDocument/inlayHint", scoped_request).as_a
-          edited.last(2).map(&.["label"].as_s).should eq([": Example::Scope", ": ::Scope"])
+          edited.last(2).map { |h| {h["label"].as_s, h["tooltip"]?.try(&.as_s)} }.should eq([
+            {": Scope", "Example::Scope"}, {": ::Scope", nil},
+          ])
           dirty.map(&.["label"].as_s).should eq([": Int32", "enabled:", "amount:"])
         end
       end

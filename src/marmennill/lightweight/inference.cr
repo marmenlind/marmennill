@@ -593,7 +593,7 @@ module Marmennill::Lightweight
         end
         if type_name = @query.resolve_type_name(node.to_s, namespace: @current_type_name, free_vars: @current_def.try(&.free_vars))
           if (type = @query.find_type_info(type_name)) && type.kind == TypeKind::Constant
-            @query.constant_types(type_name) || types_for(node.to_s)
+            @query.constant_types(type_name).try(&.flat_map { |name| TypeUtils.expand_type_names(name) }) || types_for(node.to_s)
           else
             [type_name]
           end

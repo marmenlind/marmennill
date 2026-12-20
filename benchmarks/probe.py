@@ -178,7 +178,7 @@ def _root_declared(root, file, name):
     files = chain(root.glob("*.cr"), (root / "src").rglob("*.cr"),
                   (root / "lib").rglob("*.cr"), stdlib().rglob("*.cr"))
     return any(name in _scope_info(source, 0, 0)[1] for path in files if path != file
-               and re.search(rf"\b{name}\b", source := path.read_text()))
+               and re.search(rf"\b{name}\b", source := path.read_text(encoding="utf-8", errors="ignore")))
 
 
 def _nil_last(text):

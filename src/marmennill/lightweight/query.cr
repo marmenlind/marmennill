@@ -202,12 +202,14 @@ module Marmennill::Lightweight
       end
       if (open = normalized.byte_index('(')) && TypeUtils.simple_generic_suffix?(normalized, open)
         base_raw = normalized.byte_slice(0, open)
-        if resolved_base_raw = resolve_type_name(global ? "::#{base_raw}" : base_raw, namespace: namespace, free_vars: free_vars, bindings: bindings)
+        resolved_base_raw = resolve_type_name(global ? "::#{base_raw}" : base_raw, namespace: namespace, free_vars: free_vars, bindings: bindings)
+        resolved_base_raw ||= base_raw if base_raw == "NamedTuple"
+        if resolved_base_raw
           resolved_base = resolved_base_raw.partition('(').first
           args_raw = TypeUtils.split_top_level(normalized.byte_slice(open + 1, normalized.bytesize - open - 2), ',')
           resolved_args = args_raw.map { |arg| resolve_generic_arg(arg, namespace, free_vars, bindings) }
           candidate = "#{resolved_base}(#{resolved_args.join(", ")})"
-          return candidate if find_type(candidate)
+          return candidate if resolved_base == "NamedTuple" || find_type(candidate)
         end
       end
 
