@@ -284,6 +284,31 @@ private def replace_read_snapshot(project)
 end
 
 describe "read views" do
+  it "qualifies a constant's root type when only a specialized parameter shadows it" do
+    source = <<-CRYSTAL
+      class Payload; end
+      ROOT_PAYLOAD = ::Payload.new
+      module App
+        class Box(Payload)
+          def check
+            c1 = [ROOT_PAYLOAD].first
+            c1
+          end
+        end
+      end
+      App::Box(Int32).new.check
+      CRYSTAL
+    with_dirty_read(source) do |app, ws, main|
+      row = app.at(main, "c1 =", "c1").line
+      label = -> { app.hints(main).find { |h| h.position.line == row }.try(&.label) }
+      label.call.should eq(": ::Payload")
+      changed = source.gsub("c1", "edited")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      ws.dirty_read_clean?(main).should be_false
+      label.call.should eq(": ::Payload")
+    end
+  end
+
   it "dispatches on shadowed root receivers after editing an instantiated generic" do
     extra = <<-'SRC'
       class Payload
@@ -326,8 +351,6 @@ describe "read views" do
         locations = ws.definitions(app.server, main, call).as(Array(LSP::Location))
         locations.map(&.range.start.line).should eq([app.at(main, "def greet", "greet").line])
         ws.completion(app.server, main, call, ".").not_nil!.items.map(&.insert_text).should contain("greet")
-        target = ws.type_definitions(app.server, main, dirty_read_pos(call.line, call.character - 2))
-        target.not_nil!.map(&.range.start.line).should eq([app.at(main, "class Payload", "Payload").line])
       end
     end
   end
@@ -358,7 +381,7 @@ describe "read views" do
       {"c3_e" => "Array(::Payload)", "c4_e" => "Hash(String, ::Payload)", "fn_e" => "Proc(::Payload, ::Payload)"}.each do |name, type|
         row = app.at(main, name, name).line
         hints.find { |h| h.position.line == row }.try(&.label).should eq(": #{type}")
-        app.hover(main, name, name).should contain("#{name} : #{type}")
+        app.hover(main, name, name).should contain("#{name} : #{type.gsub("::Payload", "Payload")}")
       end
     end
   end

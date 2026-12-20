@@ -141,10 +141,10 @@ module Marmennill::Lightweight
       return if site == alignment.edited
       saved = alignment.saved_site(site) || return
       family = @summary.try(&.body_seeds(saved)) || return
-      actuals = method.bound_arguments(call) { |actual| (yield actual).map(&.lchop("::")) }
+      actuals = method.bound_arguments(call) { |actual| yield actual }
       return unless actuals.size == call.args.size + (call.named_args.try(&.size) || 0)
       results = family.compact_map do |seed|
-        next unless seed.self_type == TypeUtils.index_name(receiver) && seed.class_method == method.class_method
+        next unless seed.self_type == receiver && seed.class_method == method.class_method
         next unless seed.param_bindings.size == actuals.size
         matches = seed.param_bindings.all? do |name, type|
           actuals[name]? == TypeUtils.expand_type_names(type).map!(&.lchop("::"))
@@ -229,7 +229,7 @@ module Marmennill::Lightweight
       bind_method(definition, owner, owner, seed.free_var_bindings.to_h)
       @method_body = body = @method_body || Summary::MethodBody.new
       seed.param_bindings.each do |name, type|
-        body.arguments[name] = normalized_types([type]).map! { |part| qualify_compiled_type(part) }
+        body.arguments[name] = normalized_types([type])
       end
       seed_declared_arg_types(definition, body)
       compiled_ivars = class_method_context? ? Summary::FieldTypes.new : @query.compiler_fields(seed, class_var: false)

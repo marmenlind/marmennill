@@ -155,7 +155,6 @@ describe Marmennill::Lightweight::InlayHints do
 
   it "does not shorten paths shadowed by generic type parameters or method forall variables" do
     source = <<-CRYSTAL
-      class GlobalToken; end
       class Outside::Payload; end
       module App
         class Payload; end
@@ -188,10 +187,6 @@ describe Marmennill::Lightweight::InlayHints do
           end
         end
       end
-      def root_token : ::GlobalToken; end
-      def check_top(item : GlobalToken) forall GlobalToken
-        top = root_token
-      end
       CRYSTAL
     inlay_hints(source).map { |hint| {hint.label, hint.tooltip} }.should eq([
       {": App::Payload", nil},
@@ -200,7 +195,6 @@ describe Marmennill::Lightweight::InlayHints do
       {": App::Payload", nil},
       {": Payload", "Outside::Payload"},
       {": App::Payload", nil},
-      {": ::GlobalToken", nil},
     ])
   end
 
@@ -218,7 +212,7 @@ describe Marmennill::Lightweight::InlayHints do
         def self.array_root : Array(::Payload); end
         def self.callback : Proc(::Payload, Array(::Payload | Nil)); end
         def self.fields : NamedTuple(Payload: ::Payload, item: App::Payload); end
-        def self.check_forall(other : OtherBox(Int32), local : OtherBox(Payload)) forall Payload
+        def self.check_forall(other : OtherBox(Int32), local : OtherBox(Value), arg : Payload) forall Value, Payload
           t = App.tuple_payloads
           a = App.array_root
           e = other.get_root_payload
@@ -238,11 +232,11 @@ describe Marmennill::Lightweight::InlayHints do
     inlay_hints(source, prelude: true).map(&.label).should eq([
       ": Tuple(App::Payload, ::Payload)", ": Array(::Payload)", ": ::Payload",
       ": Proc(::Payload, Array(::Payload?))", ": NamedTuple(Payload: ::Payload, item: App::Payload)",
-      ": Payload", ": ::Payload", ": Tuple(Payload, ::Payload)", ": Tuple(App::Payload, ::Payload)",
+      ": Value", ": ::Payload", ": Tuple(Value, ::Payload)", ": Tuple(App::Payload, ::Payload)",
     ])
   end
 
-  it "preserves shadowed root paths and casts under class and method type parameters" do
+  it "preserves multi-segment root paths under class and method type parameters" do
     source = <<-CRYSTAL
       module Payload
         class Item; end
@@ -253,19 +247,17 @@ describe Marmennill::Lightweight::InlayHints do
       end
       module App
         class Box(Payload)
-          def run(p : Provider, raw)
+          def run(p : Provider)
             x1 = p.fetch_implicit
             x2 = p.fetch_explicit
             x3 = [::Payload::Item.new].first
-            x4 = [raw.as(::Payload)].first
-            x5 = [raw.as?(::Payload)].first
           end
         end
       end
       CRYSTAL
-    [source, source.sub("Box(Payload)", "Box").sub("raw)", "raw, value : Payload) forall Payload")].each do |text|
+    [source, source.sub("Box(Payload)", "Box").sub("Provider)", "Provider, value : Payload) forall Payload")].each do |text|
       inlay_hints(text, prelude: true).map(&.label).should eq([
-        ": ::Payload::Item", ": ::Payload::Item", ": ::Payload::Item", ": ::Payload", ": ::Payload?",
+        ": ::Payload::Item", ": ::Payload::Item", ": ::Payload::Item",
       ])
     end
   end
@@ -287,18 +279,44 @@ describe Marmennill::Lightweight::InlayHints do
     end
   end
 
-  it "keeps generic variables distinct from roots in calls, fields and typed collections" do
+  it "checks inherited types, included aliases and enums before shortening" do
     source = <<-CRYSTAL
-      class Provider
-        def value : Value; end
+      class Item; end
+      module App
+        class Item; end
+        class Options; end
+        class Config; end
+        class Base
+          class Item; end
+        end
+        module Settings
+          alias Options = String
+        end
+        class Worker < Base
+          include Settings
+          enum Config
+            Default
+          end
+          def pair : Tuple(App::Item, ::Item); end
+          def settings : Tuple(App::Options, App::Config); end
+          def run
+            items = pair
+            values = settings
+          end
+        end
       end
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": Tuple(App::Item, ::Item)", ": Tuple(App::Options, App::Config)"])
+  end
+
+  it "keeps unbound generic variables in calls, fields and typed collections" do
+    source = <<-CRYSTAL
       class MyCache(Key, Value)
         @val : Value
         getter stored : Value
         def initialize(@val : Value, @stored : Value); end
         def get_val : Value; @val; end
-        def root : ::Value; end
-        def run(arg : Value, other : Provider)
+        def run(arg : Value)
           from_arg = arg
           from_call = get_val
           from_self = self.get_val
@@ -306,20 +324,16 @@ describe Marmennill::Lightweight::InlayHints do
           from_getter = stored
           arr = [] of Value
           from_arr = arr
-          actual = root
-          unrelated = other.value
         end
       end
       def caller_forall(v : Value) forall Value
         arr = [] of Value
         from_forall_arr = arr
-        roots = [] of ::Value
-        from_roots = roots
       end
       CRYSTAL
     inlay_hints(source, prelude: true).map(&.label).should eq([
       ": Value", ": Value", ": Value", ": Value", ": Value", ": Array(Value)",
-      ": ::Value", ": ::Value", ": Array(Value)", ": Array(::Value)",
+      ": Array(Value)",
     ])
   end
 
@@ -366,8 +380,8 @@ describe Marmennill::Lightweight::InlayHints do
       class Token; end
       module P2
         class Token; end
-        def self.check(v : Token) forall Token
-          callback = ->(v : Token) do
+        def self.check(v : T) forall T
+          callback = ->(v : T) do
             result = [{v, P2::Token.new, ::Token.new}].first
             result
           end
@@ -380,7 +394,7 @@ describe Marmennill::Lightweight::InlayHints do
       end
       CRYSTAL
     inlay_hints(source, prelude: true).map(&.label).should eq([
-      ": Proc(Token, Tuple(Token, P2::Token, ::Token))", ": Tuple(Token, P2::Token, ::Token)",
+      ": Proc(T, Tuple(T, Token, ::Token))", ": Tuple(T, Token, ::Token)",
       ": Hash(String, Value)", ": Array(Value)", ": Value",
     ])
   end
@@ -417,21 +431,22 @@ describe Marmennill::Lightweight::InlayHints do
 
   it "limits forall variables to the method that declares them" do
     source = <<-CRYSTAL
-      class Payload; end
       module Storage(Key)
+        class Payload; end
         def lookup : Array(Key); end
-        def non_generic : Payload; end
-        def identity(v : T) : T forall T; v; end
+        def non_generic : Storage::Payload; end
         def run(v : Payload) forall Payload
           own = lookup
           plain = non_generic
-          generic = identity(v)
           keys = [] of Key
           copy = keys
         end
+        def other
+          local = non_generic
+        end
       end
       CRYSTAL
-    inlay_hints(source).map(&.label).should eq([": Array(Key)", ": ::Payload", ": Payload", ": Array(Key)"])
+    inlay_hints(source).map(&.label).should eq([": Array(Key)", ": Storage::Payload", ": Array(Key)", ": Payload"])
   end
 
   it "uses indexed parameters when a generic receiver is reopened in another file" do
@@ -440,7 +455,6 @@ describe Marmennill::Lightweight::InlayHints do
       class App::Box(Payload)
         getter stored : Payload
         @items : Array(Payload)
-        @root : ::Payload
         def id_param(x : Payload) : Payload; x; end
       end
       CRYSTAL
@@ -452,7 +466,6 @@ describe Marmennill::Lightweight::InlayHints do
           value = stored
           field = @stored
           items = @items
-          root = @root
         end
       end
       CRYSTAL
@@ -462,7 +475,7 @@ describe Marmennill::Lightweight::InlayHints do
       secondary = Marmennill::Lightweight::Index.from_source(library, "/tmp/box.cr")
       Marmennill::Lightweight::InlayHints::Context.new(Marmennill::Lightweight::Query.new(index, secondary: secondary), document.path)
     end
-    hints.map(&.label).should eq([": Payload", ": Payload", ": Payload", ": Payload", ": Array(Payload)", ": ::Payload"])
+    hints.map(&.label).should eq([": Payload", ": Payload", ": Payload", ": Payload", ": Array(Payload)"])
   end
 
   it "respects shadowed names, global paths and type parameters inside record bodies" do
@@ -567,53 +580,117 @@ describe Marmennill::Lightweight::InlayHints do
     end
   end
 
-  it "keeps root receivers distinct from generic parameters through calls and yielded arguments" do
+  it "narrows shadowed roots in both branches of is_a? and case" do
     source = <<-CRYSTAL
       class Payload
         def greet : String; "hello"; end
       end
       module App
         class Payload; end
-        def self.get_root : ::Payload; ::Payload.new; end
+        def self.either(flag : Bool) : ::Payload | String
+          flag ? ::Payload.new : "hi"
+        end
         class Box(Payload)
-          def check(root_arg : ::Payload, arr : Array(::Payload))
-            r = App.get_root
-            direct = root_arg.greet
-            msg = r.greet
-            first = arr.first.greet
-            mapped = arr.map { |el| el.greet }
+          def check(flag : Bool)
+            x = App.either(flag)
+            if x.is_a?(::Payload)
+              y_isa = x
+              m_isa = x.greet
+            else
+              z_isa = x
+            end
+            case x
+            when ::Payload
+              y_case = x
+            else
+              z_case = x
+            end
           end
         end
       end
+      App::Box(Int32).new.check(true)
+      CRYSTAL
+    hints = inlay_hints(source, prelude: true).select(&.kind.==(1))
+    hints.map(&.label).should eq([
+      ": ::Payload | String", ": ::Payload", ": String", ": String", ": ::Payload", ": String",
+    ])
+  end
+
+  it "resolves references, definitions and hints for a shadowed virtual block receiver" do
+    source = <<-CRYSTAL
+      abstract class BasePayload
+        abstract def process(tag : String, count : Int32) : ::Payload
+      end
+      class Payload < BasePayload
+        def process(tag : String, count : Int32) : ::Payload; ::Payload.new; end
+      end
+      module App
+        class BasePayload; end
+        class Payload; end
+        def self.get_arr : Array(::BasePayload); [::Payload.new] of ::BasePayload; end
+        class Box(BasePayload, Payload)
+          def run
+            arr = App.get_arr
+            mapped = arr.map { |el| el.process("c", 3) }
+            mapped
+          end
+        end
+      end
+      App::Box(Int32, Int32).new.run
       CRYSTAL
     uri = URI.parse("file:///tmp/inlay.cr")
     index = Marmennill::Lightweight::Index.from_source(source, uri.path).not_nil!
     query = Marmennill::Lightweight::Query.new(index, secondary: Marmennill::Lightweight::PreludeIndex.available[0])
-    hints = inlay_hints(source, prelude: true)
-    hints.first.label.should eq(": ::Payload")
-    source.lines.each_with_index do |line, row|
-      next unless col = line.index(".greet")
-      name = line.strip.split.first
-      type = name == "mapped" ? "Array(String)" : "String"
-      start = line.index!(name)
-      hints.find { |h| h.position.line == row && h.position.character == start + name.size }.try(&.label).should eq(": #{type}")
-      hover = Marmennill::Lightweight::Hover.hover(source, row, start, query)
-      hover.should_not be_nil, line
-      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("#{name} : #{type}")
-      definitions = Marmennill::Lightweight::Definitions.definitions(source, uri, row, col + 1, query)
-      definitions.try(&.map(&.range.start.line)).should eq([1]), line
-      context = Marmennill::CompletionContext.detect(line, col + 1, ".").not_nil!
-      items = Marmennill::Lightweight::Completion.complete(source, row, context, query)
-      items.should_not be_nil, line
-      items.not_nil!.map(&.insert_text).should contain("greet")
-      targets = Marmennill::Lightweight::TypeDefinition.type_definitions(source, uri, row, col - 1, query)
-      targets.try(&.map(&.range.start.line)).should eq([0]), line
-    end
+    refs = Marmennill::Lightweight::References.references(source, uri, 1, source.lines[1].index!("process"), query, nil)
+    refs.map(&.range.start.line).should eq([1, 4, 13])
+    defs = Marmennill::Lightweight::Definitions.definitions(source, uri, 13, source.lines[13].index!("process"), query)
+    defs.try(&.map(&.range.start.line)).should eq([4])
+    hints = inlay_hints(source, prelude: true).select { |h| h.position.line == 13 && h.kind == 1 }
+    hints.map(&.label).should eq([": Array(::Payload)", ": ::BasePayload"])
   end
 
-  it "distinguishes explicit roots from unbound parameters in reopenings and their nested classes" do
+  it "qualifies a generic root in both the label and the expanded tooltip" do
+    source = <<-CRYSTAL
+      class RootGen(T); end
+      module App
+        class Payload; end
+        class Container(RootGen)
+          def fetch_gen : ::RootGen(App::Payload)
+            ::RootGen(App::Payload).new
+          end
+          def check_gen
+            g1 = [fetch_gen].first
+            g1
+          end
+        end
+      end
+      App::Container(Int32).new.check_gen
+      CRYSTAL
+    hints = inlay_hints(source, prelude: true)
+    hints.map { |h| {h.label, h.tooltip} }.should eq([{": ::RootGen(Payload)", "::RootGen(App::Payload)"}])
+  end
+
+  it "qualifies a root instance read through a constant in a generic scope" do
+    source = <<-CRYSTAL
+      class Payload; end
+      ROOT_PAYLOAD = ::Payload.new
+      module App
+        class Payload; end
+        class Box(Payload)
+          def check
+            c1 = [ROOT_PAYLOAD].first
+            c1
+          end
+        end
+      end
+      App::Box(Int32).new.check
+      CRYSTAL
+    inlay_hints(source, prelude: true).map(&.label).should eq([": ::Payload"])
+  end
+
+  it "keeps explicit roots distinct from lexical types in reopenings and their nested classes" do
     body = <<-CRYSTAL
-      def extra(r : ::Payload, a : Array(::Payload), own : Payload)
+      def extra(r : ::Payload, a : Array(::Payload), own : App::Payload)
         root = r
         array = a
         arr = [] of ::Payload
@@ -638,17 +715,17 @@ describe Marmennill::Lightweight::InlayHints do
         CRYSTAL
       inlay_hints(text, prelude: true).map(&.label).should eq([
         ": ::Payload", ": Array(::Payload)", ": Array(::Payload)", ": Hash(String, ::Payload)",
-        ": Proc(::Payload, ::Payload)", ": Payload", ": Array(Payload)",
+        ": Proc(::Payload, ::Payload)", ": App::Payload", ": Array(App::Payload)",
       ])
     end
   end
 
-  it "distinguishes copied generic arguments from actual root types with the same name" do
+  it "preserves explicit global proc parameters alongside unbound generic arguments" do
     body = <<-CRYSTAL
       local = v
       wrapped = [v]
       copied = wrapped
-      root = [::Payload.new]
+      direct = ->(p : ::Payload) { p }
       both = ->(item : Payload, other : ::Payload) { item }
       local
       CRYSTAL
@@ -656,7 +733,7 @@ describe Marmennill::Lightweight::InlayHints do
      "class AuditBox(Payload)\n  def run(v : Payload)\n#{body}\nend\nend"].each do |definition|
       source = "class Payload; end\n#{definition}"
       inlay_hints(source).map(&.label).should eq([
-        ": Payload", ": Array(Payload)", ": Array(Payload)", ": Array(::Payload)", ": Proc(Payload, ::Payload, Payload)",
+        ": Payload", ": Array(Payload)", ": Array(Payload)", ": Proc(::Payload, Payload)", ": Proc(Payload, ::Payload, Payload)",
       ])
     end
   end

@@ -659,7 +659,7 @@ module Marmennill::Lightweight
 
       results = [] of MethodInfo
       type_names.each do |type_name|
-        virtual = !exact_types.includes?(type_name.lchop("::"))
+        virtual = !exact_types.includes?(type_name)
         found = query.dispatch_methods(
           type_name,
           method_name,

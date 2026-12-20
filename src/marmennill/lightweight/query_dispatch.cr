@@ -1,7 +1,7 @@
 module Marmennill::Lightweight
   class Query
     def methods_for(type_name : String, *, class_method = false, include_macros = false) : Array(MethodInfo)
-      type_name = TypeUtils.index_name(type_name)
+      type_name = TypeUtils.lookup_name(type_name)
       cache_key = "#{type_name}:#{class_method}:#{include_macros}"
       if cached = (@methods_cache ||= {} of String => Array(MethodInfo))[cache_key]?
         return cached
@@ -22,10 +22,7 @@ module Marmennill::Lightweight
     def methods_named(type_name : String, method_name : String, *, class_method : Bool, include_macros : Bool = false) : Array(MethodInfo)
       found = methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
       return found unless found.empty?
-      type_name = TypeUtils.index_name(type_name)
-      if template = generic_template_name(type_name)
-        return methods_for(template, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
-      end
+      type_name = TypeUtils.lookup_name(type_name)
       return found unless Query.subtype_fallback_type?(type_name)
 
       subtype_methods_for(type_name, class_method: class_method, include_macros: include_macros).select { |method| method.name == method_name }
@@ -199,8 +196,8 @@ module Marmennill::Lightweight
         end
       end
       return true unless (result = method.return_type) && (expected = contract.return_type)
-      actual = TypeUtils.index_name(resolve_type_name_deep(result, method.owner))
-      promised = TypeUtils.index_name(resolve_type_name_deep(expected, contract.owner))
+      actual = TypeUtils.lookup_name(resolve_type_name_deep(result, method.owner))
+      promised = TypeUtils.lookup_name(resolve_type_name_deep(expected, contract.owner))
       actual == promised || subtype_of?(actual, promised)
     end
 
@@ -290,9 +287,9 @@ module Marmennill::Lightweight
     end
 
     private def canonical_dispatch_type(type_name : String) : String
-      type_name = TypeUtils.index_name(type_name)
+      type_name = TypeUtils.lookup_name(type_name)
       if alias_target = resolve_alias_target(type_name)
-        TypeUtils.index_name(resolve_type_name(alias_target[0], namespace: alias_target[1]) || alias_target[0])
+        TypeUtils.lookup_name(resolve_type_name(alias_target[0], namespace: alias_target[1]) || alias_target[0])
       else
         type_name
       end

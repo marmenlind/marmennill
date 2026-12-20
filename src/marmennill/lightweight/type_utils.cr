@@ -63,10 +63,6 @@ module Marmennill::Lightweight::TypeUtils
     name.rchop('+')
   end
 
-  def index_name(name : String) : String
-    name == "::" ? name : lookup_name(name).lchop("::")
-  end
-
   def dispatch_receiver(types : Array(String), class_method : Bool = false) : {Array(String), Bool}
     return {types, class_method} unless types.any?(&.ends_with?(".class"))
     return {[] of String, false} unless types.all?(&.ends_with?(".class"))
@@ -406,11 +402,6 @@ module Marmennill::Lightweight::TypeUtils
       index += 1
     end
     depth == 0
-  end
-
-  def qualify_type_name(name : String, namespace : String?) : String
-    return name.lchop("::") if !namespace || name.starts_with?("::")
-    "#{lexical_namespace(namespace)}::#{name}"
   end
 
   def lexical_namespace(name : String) : String

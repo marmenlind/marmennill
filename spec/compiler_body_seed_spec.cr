@@ -164,7 +164,7 @@ describe SeedAnalysis::CompilerBodySeed do
       targets = app.workspace.type_definitions(app.server, app.uri, pos)
       targets.map { |target| {target.uri, target.range.start.line} }.should eq([{app.uri.to_s, 0}])
       range = LSP::Range.new(start: pos, end: LSP::Position.new(line: pos.line + 1, character: 0))
-      app.workspace.inlay_hints(app.uri, range).map(&.label).should eq([": Queue?"])
+      app.workspace.inlay_hints(app.uri, range).map(&.label).should eq([": Queue | Nil"])
     end
   end
 

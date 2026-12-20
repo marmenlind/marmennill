@@ -152,12 +152,13 @@ class ProbeTest(unittest.TestCase):
         hint["position"]["character"] -= 1
         self.assertFalse(matches(self.root, probe, [hint]))
 
-    def check_inlay(self, source, symbol, expected, good, *bad, other=None):
+    def check_inlay(self, source, symbol, expected, good, *bad, other=None, other_file="types.cr"):
         with self.subTest(symbol=symbol, expected=expected, source=source), tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "main.cr").write_text(source)
             if other:
-                (root / "types.cr").write_text(other)
+                (root / other_file).parent.mkdir(parents=True, exist_ok=True)
+                (root / other_file).write_text(other)
             line = next(i for i, row in enumerate(source.splitlines(), 1) if symbol + " =" in row)
             pos = position(source, line, symbol)
             probe = dict(method="inlayHint", file="main.cr", symbol=symbol, pos=pos, expect=expected)
@@ -209,6 +210,12 @@ class ProbeTest(unittest.TestCase):
         self.check_inlay(source, "found", "::T", "::T", "T")
         self.check_inlay(source, "found", "T::Item", "::T::Item", "T::Item")
         self.check_inlay(source, "found", "App::T", "App::T", "T")
+
+    def test_inlay_shadowed_stdlib_and_shard_roots(self):
+        for name in ("Value", "Time", "Path", "Box", "Slice", "Redis"):
+            source = f"class Container({name}); def run; found = fetch; end; end"
+            self.check_inlay(source, "found", name, "::" + name, name,
+                             other="class Redis; end", other_file="lib/redis/src/redis.cr")
 
     def test_inlay_nil_first(self):
         source = "module DB; class Nil; end; class Connection; end; found = maybe; end"

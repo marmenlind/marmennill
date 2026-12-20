@@ -7,6 +7,7 @@ import subprocess
 import re
 import tempfile
 from contextlib import suppress
+from itertools import chain
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -168,16 +169,14 @@ def _scope_info(source, line, character):
     return result["namespace"], frozenset(result["declared"]), frozenset(result["type_vars"])
 
 
-def _analyze_scope(source, pos):
-    return _scope_info(source, pos["line"], pos["character"])
-
-
 def lexical_namespace(source, pos):
-    return _analyze_scope(source, pos)[:2]
+    return _scope_info(source, pos["line"], pos["character"])[:2]
 
 
+@functools.lru_cache(maxsize=128)
 def _root_declared(root, file, name):
-    files = (*root.glob("*.cr"), *(root / "src").rglob("*.cr"))
+    files = chain(root.glob("*.cr"), (root / "src").rglob("*.cr"),
+                  (root / "lib").rglob("*.cr"), stdlib().rglob("*.cr"))
     return any(name in _scope_info(source, 0, 0)[1] for path in files if path != file
                and re.search(rf"\b{name}\b", source := path.read_text()))
 
@@ -208,11 +207,7 @@ def relative_type_matches(got, expected, namespace, declared, type_vars=()):
         full = full.removeprefix("::")
         if short == "Nil" and full != "Nil":
             return False
-        if short.startswith("::"):
-            if type_key(short).removeprefix("::") != full:
-                return False
-            continue
-        prefix = namespace
+        prefix = "" if short.startswith("::") else namespace
         while prefix:
             candidate = prefix + "::" + short
             if candidate == full:
@@ -221,7 +216,7 @@ def relative_type_matches(got, expected, namespace, declared, type_vars=()):
                 return False
             prefix = prefix.rpartition("::")[0]
         else:
-            if type_key(short) != full:
+            if type_key(short).removeprefix("::") != full:
                 return False
     return True
 
@@ -269,7 +264,7 @@ def matches(root, p, result):
         source = (root / p["file"]).read_text()
         if "edit" in p:
             source = edited(source, p["edit"])
-        namespace, declared, type_vars = _analyze_scope(source, p["pos"])
+        namespace, declared, type_vars = _scope_info(source, p["pos"]["line"], p["pos"]["character"])
         candidates = type_vars.intersection(re.findall(TYPE_PATH, expected)) - declared
         declared = declared.union(name for name in candidates if _root_declared(root, root / p["file"], name))
         return any(relative_type_matches(type_key(t, inlay=True), expected, namespace, declared, type_vars) for t in raw_types)

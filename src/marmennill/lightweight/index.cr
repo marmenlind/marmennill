@@ -10,6 +10,11 @@ require "../require_graph"
 require "../utils"
 
 module Marmennill::Lightweight
+  def self.qualify_type_name(name : String, namespace : String?) : String
+    return name.lchop("::") if !namespace || name.starts_with?("::")
+    "#{TypeUtils.lexical_namespace(namespace)}::#{name}"
+  end
+
   def self.source_location(location : Crystal::Location?) : Crystal::Location?
     if location && location.filename.is_a?(Crystal::VirtualFile)
       Utils.definition_origin(location)
@@ -1475,7 +1480,7 @@ module Marmennill::Lightweight
     end
 
     protected def qualify_type_name(name : String, namespace : String?)
-      TypeUtils.qualify_type_name(name, namespace)
+      Lightweight.qualify_type_name(name, namespace)
     end
 
     protected def declaration_lines(file, source)
