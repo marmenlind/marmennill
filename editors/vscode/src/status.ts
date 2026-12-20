@@ -1,4 +1,4 @@
-import { isAbsolute, relative, sep } from "node:path";
+import { posix, win32 } from "node:path";
 
 type LimitSource = "editor" | "env" | ".marmennill.yml" | "shard.yml" | "crystalline" | "default";
 
@@ -53,6 +53,7 @@ function view(text: string, detail: string, busy = false, severity: "Information
 }
 
 const views = {
+  external: view("Crystal · External file", "This file is outside the workspace"),
   starting: view("Crystal · Starting", "Live diagnostics active · Restoring project analysis", true),
   warm_stale: view("Crystal · Starting", "Live diagnostics active · Refreshing macro inputs", true),
   analyzing: view("Crystal · Analyzing", "Live diagnostics active · Full compiler checks running", true),
@@ -62,6 +63,12 @@ const views = {
   stopped: view("Crystal · Stopped", "Language server stopped · Restart to resume diagnostics", false, "Warning"),
   crashed: view("Crystal · Crashed", "Language server unavailable · Check the server logs and restart", false, "Error"),
 };
+
+function contains(root: string, file: string) {
+  const path = posix.isAbsolute(root) ? posix : win32;
+  const relative = path.relative(root, file);
+  return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
 
 export class ProjectStatuses {
   private lifecycle: Lifecycle = "starting";
@@ -79,16 +86,21 @@ export class ProjectStatuses {
     this.projects.set(status.root, status);
   }
 
-  describe(file: string, dirty: boolean) {
+  describe(target: string | { workspaceRoot: string }, dirty: boolean) {
     if (this.lifecycle !== "running") return views[this.lifecycle];
 
+    const file = typeof target === "string" ? target : target.workspaceRoot;
     // A single workspace can report several nested shards. Use the closest root.
     let project: ProjectStatus | undefined;
     for (const candidate of this.projects.values()) {
       if (project && candidate.root.length <= project.root.length) continue;
-      const path = relative(candidate.root, file);
-      if (candidate.root && (path === ".." || path.startsWith(".." + sep) || isAbsolute(path))) continue;
+      if (candidate.root && !contains(candidate.root, file)) continue;
       project = candidate;
+    }
+    if (!project && typeof target !== "string") {
+      const only = this.projects.size === 1 ? this.projects.values().next().value : undefined;
+      if (!only || !contains(target.workspaceRoot, only.root)) return views.external;
+      project = only;
     }
     if (!project) return views.starting;
     if (project.activeCompiles > 0) return views.analyzing;

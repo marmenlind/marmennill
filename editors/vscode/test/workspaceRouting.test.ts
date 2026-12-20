@@ -8,6 +8,7 @@ const fileUri = (path: string) => ({ scheme: "file", fsPath: path, toString: () 
 const doc = (fileName: string) => ({ fileName, uri: fileUri(fileName) });
 const app = { uri: fileUri("/app"), name: "app", index: 0 };
 const lib = { uri: fileUri("/lib"), name: "lib", index: 1 };
+const repo = { uri: fileUri("/repo"), name: "repo", index: 0 };
 const stdlib = doc("/usr/share/crystal/src/http/client.cr");
 
 function workspace(workspaceFolders: WorkspaceFolder[] | undefined) {
@@ -51,6 +52,41 @@ test("a stdlib file shows the ready status of its selected workspace", () => {
     assert.ok(selected);
     const status = selected.describe(route.statusPath, false);
     assert.deepEqual({ text: status.text, busy: status.busy }, { text: "$(check) Crystal", busy: false });
+  }
+});
+
+test("a stdlib file follows the only child project when /repo has no shard.yml", () => {
+  const statuses = new ProjectStatuses();
+  statuses.transition("running");
+  statuses.update({ root: "/repo/app", seq: 1, dirtyDocs: 0, activeCompiles: 0, epoch: 1, state: "ready" });
+  const folders = workspace([repo]);
+  const project = routeDocument(doc("/repo/app/src/main.cr"), folders, fileUri);
+  const external = routeDocument(stdlib, folders, fileUri);
+  assert.equal(external.folder, repo);
+  assert.equal(external.useClient, true);
+  const ready = statuses.describe(project.statusPath, false);
+  assert.equal(ready.text, "$(check) Crystal");
+  assert.equal(ready.busy, false);
+  assert.deepEqual(statuses.describe(external.statusPath, false), ready);
+});
+
+test("a stdlib file has a non-busy external status when /repo reports two children", () => {
+  const statuses = new ProjectStatuses();
+  statuses.transition("running");
+  const ready = { root: "/repo/app1", seq: 1, dirtyDocs: 0, activeCompiles: 0, epoch: 1, state: "ready" } as const;
+  statuses.update(ready);
+  statuses.update({ ...ready, root: "/repo/app2", state: "limited" });
+  const describe = (file: typeof stdlib) => {
+    const route = routeDocument(file, workspace([repo]), fileUri);
+    assert.equal(route.folder, repo);
+    return statuses.describe(route.statusPath, false);
+  };
+  assert.equal(describe(doc("/repo/app1/src/main.cr")).text, "$(check) Crystal");
+  assert.equal(describe(doc("/repo/app2/src/main.cr")).text, "Crystal · Limited");
+  for (const file of [stdlib, doc("/repo-other/main.cr")]) {
+    const status = describe(file);
+    assert.equal(status.text, "Crystal · External file");
+    assert.equal(status.busy, false);
   }
 });
 

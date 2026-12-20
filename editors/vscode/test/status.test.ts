@@ -48,6 +48,34 @@ test("sequence numbers are per root and nested folders match on path boundaries"
   assert.equal(statuses.describe(file, false).text, "$(check) Crystal");
 });
 
+test("closest project lookup respects Windows drives, separators and path boundaries", () => {
+  const statuses = new ProjectStatuses();
+  statuses.transition("running");
+  statuses.update({ ...ready, root: "C:\\repo" });
+  statuses.update({ ...ready, root: "C:\\repo\\app", state: "modified" });
+  assert.equal(statuses.describe("c:\\repo\\app\\src\\main.cr", false).text, "Crystal · Modified");
+  assert.equal(statuses.describe("c:/repo/app-other/main.cr", false).text, "$(check) Crystal");
+  assert.equal(statuses.describe("C:\\repo-other\\main.cr", false).text, "Crystal · Starting");
+  assert.equal(statuses.describe("D:\\repo\\app\\main.cr", false).text, "Crystal · Starting");
+});
+
+test("only external lookups can fall back to a child inside the selected folder", () => {
+  for (const [workspaceRoot, child, sibling, unmatched] of [
+    ["/repo", "/repo/app", "/repo-other/app", "/repo/tools/main.cr"],
+    ["c:\\repo", "C:\\repo\\app", "C:\\repo-other\\app", "C:\\repo\\tools\\main.cr"],
+  ]) {
+    const statuses = new ProjectStatuses();
+    statuses.transition("running");
+    statuses.update({ ...ready, root: child });
+    assert.equal(statuses.describe({ workspaceRoot }, false).text, "$(check) Crystal");
+    assert.equal(statuses.describe(unmatched, false).text, "Crystal · Starting");
+    statuses.transition("starting");
+    statuses.transition("running");
+    statuses.update({ ...ready, root: sibling });
+    assert.equal(statuses.describe({ workspaceRoot }, false).text, "Crystal · External file");
+  }
+});
+
 test("a stopped or crashed client cannot retain ready or suppress a new session", () => {
   const statuses = new ProjectStatuses();
   statuses.transition("running");

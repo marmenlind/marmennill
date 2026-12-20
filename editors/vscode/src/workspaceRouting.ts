@@ -15,7 +15,7 @@ export function routeDocument(
     const owner = workspace.getWorkspaceFolder(doc.uri);
     if (owner) return { folder: owner, useClient: true, statusPath: doc.fileName };
     const folder = folders[0];
-    return { folder, useClient: folders.length === 1, statusPath: folder.uri.fsPath };
+    return { folder, useClient: folders.length === 1, statusPath: { workspaceRoot: folder.uri.fsPath } };
   }
   const directory = dirname(doc.fileName);
   const folder = { uri: fileUri(directory), name: basename(directory), index: 0 };
