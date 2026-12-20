@@ -726,14 +726,22 @@ describe Marmennill::Lightweight::InlayHints do
       wrapped = [v]
       copied = wrapped
       direct = ->(p : ::Payload) { p }
+      copy = direct
+      fn_arr = ->(p : Array(::Payload)) { 1 }
+      fn_union = ->(p : ::Payload | String) { 1 }
+      fn_nil = ->(p : ::Payload?) { 1 }
+      fn_tuple = ->(p : Tuple(::Payload, Payload)) { 1 }
+      result = copy.call(::Payload.new)
       both = ->(item : Payload, other : ::Payload) { item }
       local
       CRYSTAL
     ["def generic(v : Payload) forall Payload\n#{body}\nend",
      "class AuditBox(Payload)\n  def run(v : Payload)\n#{body}\nend\nend"].each do |definition|
       source = "class Payload; end\n#{definition}"
-      inlay_hints(source).map(&.label).should eq([
-        ": Payload", ": Array(Payload)", ": Array(Payload)", ": Proc(::Payload, Payload)", ": Proc(Payload, ::Payload, Payload)",
+      inlay_hints(source, prelude: true).map(&.label).should eq([
+        ": Payload", ": Array(Payload)", ": Array(Payload)", ": Proc(::Payload, Payload)", ": Proc(::Payload, Payload)",
+        ": Proc(Array(::Payload), Int32)", ": Proc(::Payload | String, Int32)", ": Proc(::Payload?, Int32)",
+        ": Proc(Tuple(::Payload, Payload), Int32)", ": Payload", ": Proc(Payload, ::Payload, Payload)",
       ])
     end
   end
@@ -752,6 +760,8 @@ describe Marmennill::Lightweight::InlayHints do
           root = ->(v : Int32 | ::Nil) { 1 }
           nested = ->(v : Tuple(Array(Item), ::Item)) { 1 }
           callback = ->(v : Proc(Item, ::Item)) { 1 }
+          arrow = ->(f : Item -> ::Item) { 1 }
+          tuple = ->(v : {Item, Int32}) { 1 }
         end
       end
       CRYSTAL
@@ -763,6 +773,8 @@ describe Marmennill::Lightweight::InlayHints do
       {": Proc(Int32?, Int32)", nil},
       {": Proc(Tuple(Array(Item), ::Item), Int32)", "Proc(Tuple(Array(App::Item), ::Item), Int32)"},
       {": Proc(Proc(Item, ::Item), Int32)", "Proc(Proc(App::Item, ::Item), Int32)"},
+      {": Proc(Proc(Item, ::Item), Int32)", "Proc(Proc(App::Item, ::Item), Int32)"},
+      {": Proc(Tuple(Item, Int32), Int32)", "Proc(Tuple(App::Item, Int32), Int32)"},
     ])
   end
 

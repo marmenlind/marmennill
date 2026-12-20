@@ -234,6 +234,17 @@ module Marmennill::Lightweight
       @query.type_parameter?(name, @current_type_name, @current_def.try(&.free_vars))
     end
 
+    def specialized_type_parameter?(name : String) : Bool
+      if frames = @variant_frames
+        return frames.all? { |frame| frame.specialized_type_parameter?(name) }
+      end
+      if (body = @method_body) && !body.bindings.empty?
+        return true if body.bindings.all? { |mapping| mapping.has_key?(name) }
+      end
+      return false unless owner = @current_type_name
+      @query.generic_bindings_for(owner).fetch(name, name) != name
+    end
+
     private def normalized_types(types : Array(String)) : Array(String)
       types.flat_map { |type| TypeUtils.expand_type_names(type) }.map(&.lchop("::")).reject!(&.==("_")).uniq
     end
@@ -529,7 +540,7 @@ module Marmennill::Lightweight
         # state so nothing leaks into the enclosing scope.
         proc_def = node.def
         inputs = proc_def.args.compact_map do |arg|
-          arg.restriction.try { |restriction| body_type_names(restriction.to_s).join(" | ") }
+          arg.restriction.try { |restriction| proc_parameter_type(restriction) }
         end
         output = proc_literal_output_types(node).first? || "Nil"
         ["Proc(#{inputs.join(", ")}, #{output})"]
@@ -676,6 +687,25 @@ module Marmennill::Lightweight
       else
         [] of String
       end
+    end
+
+    private def proc_parameter_type(node : Crystal::ASTNode) : String
+      case node
+      when Crystal::Path
+        return node.to_s if node.global?
+      when Crystal::Union
+        return node.types.join(" | ") { |type| proc_parameter_type(type) }
+      when Crystal::Generic
+        base = proc_parameter_type(node.name).partition('(').first
+        args = node.type_vars.map { |type| proc_parameter_type(type) }
+        node.named_args.try &.each { |arg| args << "#{arg.name}: #{proc_parameter_type(arg.value)}" }
+        return "#{base}(#{args.join(", ")})"
+      when Crystal::ProcNotation
+        args = node.inputs.try(&.map { |type| proc_parameter_type(type) }) || [] of String
+        args << (node.output.try { |type| proc_parameter_type(type) } || "Nil")
+        return "Proc(#{args.join(", ")})"
+      end
+      body_type_names(node.to_s).join(" | ")
     end
 
     # The value a proc literal produces when called — its body's last

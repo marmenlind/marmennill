@@ -284,6 +284,65 @@ private def replace_read_snapshot(project)
 end
 
 describe "read views" do
+  it "distinguishes a bound forall parameter from roots in an edited method" do
+    source = <<-CRYSTAL
+      class Payload; end
+      ROOT_PAYLOAD = ::Payload.new
+      module Service
+        def self.fetch_root : ::Payload; ::Payload.new; end
+        def self.run_forall(own : Payload) forall Payload
+          r = Service.fetch_root
+          c = [ROOT_PAYLOAD].first
+          o = own
+          {r, c, o}
+        end
+      end
+      Service.run_forall(42)
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      changed = source.gsub(/\b[rco]\b/) { |name| "#{name}2" }.sub("o2 = own", "o2 = own\n    arr = [] of ::Payload\n    a2 = arr")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      hints = app.hints(main)
+      %w(r2 c2 o2 a2).map do |name|
+        row = app.at(main, "#{name} =", name).line
+        hints.find { |h| h.position.line == row }.try(&.label)
+      end.should eq([": ::Payload", ": ::Payload", ": Int32", ": Array(::Payload)"])
+    end
+  end
+
+  it "retains specialized class parameters and explicit proc inputs on new lines" do
+    source = <<-CRYSTAL
+      class Payload; end
+      module App
+        def self.fetch_root : ::Payload; ::Payload.new; end
+        class AuditBox(Payload)
+          def run(own : Payload)
+            o = own
+            o
+          end
+        end
+      end
+      App::AuditBox(Int32).new.run(42)
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      inserted = <<-CRYSTAL
+        o = own
+        new_root = [App.fetch_root].first
+        direct = ->(p : ::Payload) { p }
+        copied = direct
+        fn_tuple = ->(p : Tuple(::Payload, Payload)) { 1 }
+        CRYSTAL
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + source.sub("o = own", inserted))
+      hints = app.hints(main)
+      {"o" => "Int32", "new_root" => "::Payload", "copied" => "Proc(::Payload, ::Payload)", "fn_tuple" => "Proc(Tuple(::Payload, Int32), Int32)"}.each do |name, type|
+        row = app.at(main, "#{name} =", name).line
+        hints.find { |h| h.position.line == row }.try(&.label).should eq(": #{type}")
+      end
+      app.hover(main, "copied =", "copied").should contain("copied : Proc(::Payload, Payload)")
+      app.hover(main, "fn_tuple =", "fn_tuple").should contain("fn_tuple : Proc(Tuple(::Payload, Int32), Int32)")
+    end
+  end
+
   it "qualifies a constant's root type when only a specialized parameter shadows it" do
     source = <<-CRYSTAL
       class Payload; end
@@ -381,7 +440,8 @@ describe "read views" do
       {"c3_e" => "Array(::Payload)", "c4_e" => "Hash(String, ::Payload)", "fn_e" => "Proc(::Payload, ::Payload)"}.each do |name, type|
         row = app.at(main, name, name).line
         hints.find { |h| h.position.line == row }.try(&.label).should eq(": #{type}")
-        app.hover(main, name, name).should contain("#{name} : #{type.gsub("::Payload", "Payload")}")
+        hover_type = name == "fn_e" ? "Proc(::Payload, Payload)" : type.gsub("::Payload", "Payload")
+        app.hover(main, name, name).should contain("#{name} : #{hover_type}")
       end
     end
   end

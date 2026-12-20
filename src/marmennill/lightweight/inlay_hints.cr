@@ -327,13 +327,8 @@ module Marmennill::Lightweight
           actual = label.partition('(').first
           return if actual == head || actual.ends_with?("::#{head}")
         end
-        unbound = vars if context
-        if vars && (owner = context.try(&.current_type_name))
-          bindings = @query.generic_bindings_for(owner)
-          unbound = vars.select { |name| bindings.fetch(name, name) == name }
-        end
-        proc_args = value.def.args if context && value.is_a?(Crystal::ProcLiteral)
-        label, full, shortened = format_union(types, binding.namespace, vars, unbound, proc_args)
+        unbound = vars.reject { |name| context.specialized_type_parameter?(name) } if vars && context
+        label, full, shortened = format_union(types, binding.namespace, vars, unbound)
         return if label.size + ": ".size > 60
         {label, shortened ? full : nil}
       end
@@ -407,7 +402,7 @@ module Marmennill::Lightweight
         false
       end
 
-      private def format_union(types, namespace, free_vars, unbound, proc_args = nil) : {String, String, Bool}
+      private def format_union(types, namespace, free_vars, unbound) : {String, String, Bool}
         types = types.map { |type| type == "::Nil" ? "Nil" : type }.uniq
         nilable = types.size == 2 && types.includes?("Nil")
         shortened = false
@@ -419,11 +414,8 @@ module Marmennill::Lightweight
           short = shorten(base, namespace, free_vars, full)
           shortened ||= short != full
           if type != base && (args = TypeUtils.generic_type_arguments(type, base, nil))
-            rendered = args.map_with_index do |arg, i|
+            rendered = args.map do |arg|
               field, value = field_value(base, arg)
-              if proc_args.try(&.[i]?).try(&.restriction).as?(Crystal::Path).try(&.global?)
-                value = "::#{value.lchop("::")}"
-              end
               parts = TypeUtils.expand_type_names(value).uniq
               nested_short, nested_full, stripped = format_union(parts, namespace, free_vars, unbound)
               shortened ||= stripped
