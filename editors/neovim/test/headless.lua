@@ -3,7 +3,12 @@ local tmp = vim.fn.tempname()
 local root = tmp .. "/project"
 local binary = vim.fn.fnamemodify("bin/marmennill", ":p")
 vim.opt.runtimepath:prepend(vim.fn.fnamemodify("editors/neovim", ":p"))
-if vim.env.NVIM_LSPCONFIG then vim.opt.runtimepath:prepend(vim.env.NVIM_LSPCONFIG) end
+local native = vim.fn.has("nvim-0.11") == 1
+local managed = vim.env.NVIM_LSPCONFIG ~= nil and not native
+if managed then
+  vim.opt.runtimepath:prepend(vim.env.NVIM_LSPCONFIG)
+  vim.cmd("runtime plugin/lspconfig.lua")
+end
 vim.cmd("filetype on")
 
 local function client(buf)
@@ -11,7 +16,7 @@ local function client(buf)
 end
 
 local function clients()
-  return vim.lsp.get_clients({ name = "marmennill" })
+  return vim.lsp.get_clients({ name = "marmennill", _uninitialized = true })
 end
 
 local function shutdown()
@@ -40,6 +45,82 @@ local function check_doctor(file)
   end), "doctor did not report " .. file)
 end
 
+local function check_lspconfig()
+  assert(shutdown(), "shutdown timed out")
+  local workspace = tmp .. "/managed"
+  vim.fn.mkdir(workspace, "p")
+  vim.fn.writefile({ "name: example", "version: 0.1.0" }, workspace .. "/shard.yml")
+  open_file(workspace .. "/src/main.cr")
+  local get_managed = require("lspconfig.util").get_managed_clients
+  local id = client().id
+  assert(#get_managed() == 1 and get_managed()[1].id == id, "unmanaged client")
+  vim.cmd.LspStart()
+  assert(#clients() == 1 and client().id == id, "LspStart duplicated the server")
+  for _, command in ipairs({ "MarmennillRestart", "LspRestart" }) do
+    vim.cmd(command)
+    assert(vim.wait(15000, function() return client() and client().id ~= id end), command .. " failed")
+    id = client().id
+    assert(#clients() == 1 and #get_managed() == 1 and get_managed()[1].id == id, command .. " lost management")
+  end
+  vim.cmd("LspStop marmennill")
+  assert(vim.wait(10000, function() return #clients() == 0 and #get_managed() == 0 end), "LspStop failed")
+end
+
+local function check_restart(scenario)
+  assert(shutdown(), "shutdown timed out")
+  local workspace = tmp .. "/" .. scenario
+  local src = workspace .. "/src"
+  local paths = {
+    module = src .. "/lib/helper.cr",
+    sibling = workspace .. "/spec/foo_spec.cr",
+    external = tmp .. "/stdlib/closed.cr",
+  }
+  local original
+  if scenario == "moved" then
+    local cwd = vim.fn.getcwd()
+    vim.fn.mkdir(src, "p")
+    vim.fn.chdir(src)
+    vim.cmd.enew()
+    vim.bo.filetype = "crystal"
+    assert(vim.wait(15000, function() return client() ~= nil end))
+    original = client()
+    vim.cmd.saveas(vim.fn.fnameescape(workspace .. "/app.cr"))
+    vim.fn.chdir(cwd)
+    assert(client().id == original.id)
+  elseif paths[scenario] then
+    local main = open_file(src .. "/main.cr")
+    original = client()
+    open_file(paths[scenario])
+    assert(client().id == original.id)
+    vim.cmd.bdelete(main)
+  elseif scenario == "queued" then
+    edit_file(src .. "/main.cr")
+    assert(#clients() == 0)
+  elseif scenario == "stopping" then
+    open_file(src .. "/main.cr")
+    original = client()
+    vim.cmd.MarmennillRestart()
+  else
+    if scenario == "initializing" then
+      edit_file(src .. "/main.cr")
+    else
+      open_file(src .. "/main.cr")
+      vim.cmd.MarmennillRestart()
+    end
+    assert(vim.wait(10000, function()
+      original = clients()[1]
+      return original and not original.initialized
+    end, 1), "missed initialization for " .. scenario)
+  end
+  if original then assert(original.config.root_dir == src) end
+  vim.fn.writefile({ "name: example", "version: 0.1.0" }, workspace .. "/shard.yml")
+  vim.cmd.MarmennillRestart()
+  assert(vim.wait(15000, function()
+    return client() and (not original or client().id ~= original.id)
+  end), scenario .. " restart did not replace the client")
+  assert(#clients() == 1 and client().config.root_dir == workspace, scenario .. " used " .. client().config.root_dir)
+end
+
 local function check_nested_status(server, shards)
   assert(shutdown(), "shutdown timed out")
   local workspace = tmp .. "/nested" .. #shards
@@ -65,14 +146,14 @@ local function check_nested_status(server, shards)
   local tools = edit_file(workspace .. "/tools.cr")
   local external = edit_file(tmp .. "/stdlib/nested" .. #shards .. ".cr")
   assert(vim.wait(15000, function()
-    return client(tools) and client(external) and vim.tbl_count(reports) == #shards
+    return client(tools) and client(external) and vim.tbl_count(reports) == math.max(1, #shards)
   end), "missing nested project reports")
   client(tools).handlers["marmennill/projectStatus"] = on_status
   assert(client().config.root_dir == workspace and client().id == client(tools).id and #clients() == 1)
   assert(startup:find("waiting for project status", 1, true), startup)
   local message = vim.fn.execute("MarmennillStatus")
-  if #shards == 1 then
-    local report = reports[workspace .. "/app"]
+  if #shards <= 1 then
+    local report = reports[#shards == 0 and workspace or workspace .. "/app"]
     assert(report and vim.deep_equal(server.status(), report) and message:find(report.state, 1, true), message)
   else
     assert(message:find("external", 1, true) and server.status().state == "external", message)
@@ -91,7 +172,7 @@ local function run()
   vim.fn.mkdir(root .. "/lib/dep", "p")
   vim.fn.writefile({ "name: dep", "version: 0.1.0" }, root .. "/lib/dep/shard.yml")
   local server = require("marmennill")
-  server.setup({ cmd = { binary, "--stdio" }, lspconfig = vim.env.NVIM_LSPCONFIG ~= nil })
+  server.setup({ cmd = { binary, "--stdio" }, lspconfig = managed })
 
   vim.cmd.edit(vim.fn.fnameescape(file))
   local main = api.nvim_get_current_buf()
@@ -187,8 +268,14 @@ local function run()
   assert(client().config.root_dir == workspace, "restart used " .. client().config.root_dir)
   assert(client(dependency).id == client().id and client(external).id == client().id and #clients() == 1)
 
+  check_nested_status(server, {})
   check_nested_status(server, { "app" })
   check_nested_status(server, { "app", "worker" })
+  if managed then check_lspconfig() end
+  for _, scenario in ipairs({ "module", "moved", "sibling", "external", "initializing", "stopping", "rapid" }) do
+    check_restart(scenario)
+  end
+  if native then check_restart("queued") end
 end
 
 local ok, err = xpcall(run, debug.traceback)

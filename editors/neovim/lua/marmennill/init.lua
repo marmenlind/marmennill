@@ -51,19 +51,19 @@ local function buffer_root(buf)
   return root_for(api.nvim_buf_get_name(buf), buf) or vim.fn.getcwd()
 end
 
-local function restart_root(client)
-  local root = client.config.root_dir
+local function restart_root(root, buffers, current)
   local prefix = dir_prefix(root)
-  local current = api.nvim_get_current_buf()
+  local workspace = vim.fs.root(root, markers)
+  local lib = workspace and dir_prefix(workspace) .. "lib/"
   local source, first
-  for buf in pairs(client.attached_buffers) do
+  for _, buf in ipairs(buffers) do
     local file = api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf))
-    if file and vim.startswith(file, prefix) and not vim.startswith(file, prefix .. "lib/") then
+    if file and vim.startswith(file, prefix) and not (lib and vim.startswith(file, lib)) then
       if buf == current or not first or buf < first then source, first = file, buf end
       if buf == current then break end
     end
   end
-  if not source then return root end
+  if not source then return workspace or root end
   return vim.fs.root(source, markers) or vim.fs.dirname(source)
 end
 
@@ -130,11 +130,12 @@ function M.setup(opts)
       projects[id] = nil
       local pending = restart[id]
       if not pending then return end
-      restart[id] = nil
       local function reattach()
         if vim.lsp.get_client_by_id(id) then return vim.schedule(reattach) end
+        restart[id] = nil
+        local root = restart_root(pending.root, pending.buffers, pending.current)
         for _, buf in ipairs(pending.buffers) do
-          if api.nvim_buf_is_loaded(buf) then start(buf, pending.root) end
+          if api.nvim_buf_is_loaded(buf) then start(buf, root) end
         end
       end
       vim.schedule(reattach)
@@ -146,15 +147,12 @@ function M.setup(opts)
     client_config.cmd_cwd = root
   end
 
-  local function make_config(root)
+  start = function(buf, root)
+    root = root or buffer_root(buf)
     local client_config = vim.deepcopy(config)
     client_config.root_dir = root
     configure(client_config, root)
-    return client_config
-  end
-
-  start = function(buf, root)
-    vim.lsp.start(make_config(root or buffer_root(buf)), { bufnr = buf })
+    vim.lsp.start(client_config, { bufnr = buf })
   end
 
   api.nvim_create_autocmd("LspDetach", {
@@ -181,14 +179,32 @@ function M.setup(opts)
     end))
   end, {})
 
-  api.nvim_create_user_command("MarmennillRestart", function()
-    if vim.bo.filetype ~= "crystal" then return vim.notify("Open a Crystal buffer first") end
-    local clients = vim.lsp.get_clients({ name = name, bufnr = 0 })
-    if #clients == 0 then return start(api.nvim_get_current_buf()) end
+  local function restart_buffer(buf)
+    if not api.nvim_buf_is_loaded(buf) then return end
+    if #scheduled_roots > 0 then
+      return vim.schedule(function() restart_buffer(buf) end)
+    end
+    for _, pending in pairs(restart) do
+      if vim.tbl_contains(pending.buffers, buf) then
+        pending.current = buf
+        return
+      end
+    end
+    local clients = vim.lsp.get_clients({ name = name, bufnr = buf, _uninitialized = true })
+    if #clients == 0 then return start(buf) end
     for _, client in ipairs(clients) do
-      restart[client.id] = { root = restart_root(client), buffers = vim.tbl_keys(client.attached_buffers) }
+      restart[client.id] = {
+        root = client.config.root_dir,
+        buffers = vim.tbl_keys(client.attached_buffers),
+        current = buf,
+      }
       if native then client:stop() else client.stop() end
     end
+  end
+
+  api.nvim_create_user_command("MarmennillRestart", function()
+    if vim.bo.filetype ~= "crystal" then return vim.notify("Open a Crystal buffer first") end
+    restart_buffer(api.nvim_get_current_buf())
   end, {})
 
   if native then
@@ -209,8 +225,17 @@ function M.setup(opts)
     config.root_dir = root_for
     config.on_new_config = configure
     configs.marmennill = { default_config = config }
-    require("lspconfig").marmennill.setup({ autostart = false })
-    make_config = configs.marmennill.make_config
+    require("lspconfig").marmennill.setup({ autostart = false, single_file_support = true })
+    local manager = configs.marmennill.manager
+    function manager:add(root, single_file, buf, silent)
+      root = vim.fs.normalize(root)
+      local client = (self._clients[root] or {})[name]
+      if client then return vim.lsp.buf_attach_client(buf, client.id) end
+      local scoped = require("lspconfig.manager").new(self.config, self.make_config)
+      scoped:add(root, single_file, buf, silent)
+      self._clients[root] = scoped._clients[root]
+    end
+    start = function(buf, root) manager:try_add(buf, root or buffer_root(buf)) end
   end
 
   if not native then
