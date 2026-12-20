@@ -208,8 +208,11 @@ module Marmennill::Lightweight
       if frames = @variant_frames
         return {frames.flat_map(&.self_types[0]).uniq, class_method_context?}
       end
-      if type_name = @yield_receiver || @result_self_type || @current_type_name
+      if type_name = @yield_receiver || @result_self_type
         {[type_name], class_method_context?}
+      elsif owner = @current_type_name
+        receivers = specialized_body_types(owner) if owner.includes?('(')
+        {receivers || [owner], class_method_context?}
       else
         {[] of String, false}
       end
@@ -1191,13 +1194,15 @@ module Marmennill::Lightweight
           scoped = @query.methods_named(receiver, node.name, class_method: scope.ends_with?(".class")).select(&.accepts?(node))
           return resolved_call_return_types(scoped, node, receiver) unless scoped.empty?
         end
-        if (type_name = @yield_receiver || @current_type_name) && !node.global?
-          found = @query.methods_named(type_name, node.name, class_method: class_method_context?)
-          applicable = applicable_methods(found, type_name, node)
-          local_method = applicable.first if applicable.size == 1
-          return_types.concat(resolved_call_return_types(applicable, node, type_name))
-          if return_types.empty? && !class_method_context?
-            return_types.concat(dispatched_call_return_types(type_name, node))
+        unless node.global?
+          receivers, side = self_types
+          receivers.each do |type_name|
+            found = @query.methods_named(type_name, node.name, class_method: side)
+            applicable = applicable_methods(found, type_name, node)
+            local_method = applicable.first if receivers.size == 1 && applicable.size == 1
+            types = resolved_call_return_types(applicable, node, type_name)
+            types = dispatched_call_return_types(type_name, node) if types.empty? && !side
+            return_types.concat(types)
           end
         end
 

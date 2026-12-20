@@ -309,6 +309,35 @@ describe Marmennill::Lightweight::InlayHints do
     inlay_hints(source).map(&.label).should eq([": Tuple(App::Item, ::Item)", ": Tuple(App::Options, App::Config)"])
   end
 
+  it "keeps unbound class and forall parameters bare when they shadow an enclosing type" do
+    source = <<-CRYSTAL
+      module App
+        class Payload; end
+        class Box(Payload)
+          getter stored : Payload
+          def initialize(@stored : Payload); end
+          def app_payload : App::Payload; App::Payload.new; end
+          def run(arg : Payload)
+            local_app = app_payload
+            from_arg = arg
+            from_ivar = @stored
+            from_getter = stored
+            wrapped = [arg]
+          end
+        end
+        def self.generic_fn(v : Payload) forall Payload
+          copy = v
+          arr = [v]
+        end
+      end
+      CRYSTAL
+    [source, "class Payload; end\n#{source}"].each do |text|
+      inlay_hints(text).map(&.label).should eq([
+        ": App::Payload", ": Payload", ": Payload", ": Payload", ": Array(Payload)", ": Payload", ": Array(Payload)",
+      ])
+    end
+  end
+
   it "keeps unbound generic variables in calls, fields and typed collections" do
     source = <<-CRYSTAL
       class MyCache(Key, Value)

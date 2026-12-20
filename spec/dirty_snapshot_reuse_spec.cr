@@ -386,6 +386,99 @@ describe "read views" do
     end
   end
 
+  it "keeps record parameters bare before compilation and after renaming locals" do
+    source = <<-CRYSTAL
+      module App
+        struct Payload; end
+        record Box(Payload), val : Payload do
+          def read_val(arg : Payload)
+            v_ivar = @val
+            v_getter = val
+            v_arg = arg
+            {v_ivar, v_getter, v_arg}
+          end
+        end
+      end
+      b = App::Box(Int32).new(7)
+      res = b.read_val(8)
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      labels = -> {
+        row = app.at(main, " = @val", "@val").line
+        app.hints(main).select { |h| h.position.line.in?(row..row + 2) }.map(&.label)
+      }
+      before = labels.call
+      app.compile
+      changed = source.gsub(/v_\w+/) { |name| "#{name}2" }
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      [before, labels.call].each { |types| types.should eq([": Payload"] * 3) }
+    end
+  end
+
+  it "specializes lightweight getters along with fields and arguments" do
+    source = <<-CRYSTAL
+      module App
+        class Box(T)
+          getter val : T
+          def initialize(@val : T); end
+          def read_val(arg : T)
+            v_ivar = @val
+            v_getter = val
+            v_arg = arg
+            {v_ivar, v_getter, v_arg}
+          end
+        end
+      end
+      b = App::Box(Int32).new(7)
+      res = b.read_val(8)
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      row = app.at(main, "v_ivar =", "v_ivar").line
+      app.hints(main).select { |h| h.position.line.in?(row..row + 2) }.map(&.label).should eq([": Int32"] * 3)
+    end
+  end
+
+  %w(T Value).each do |param|
+    it "specializes a newly added method on Box(#{param}) without substituting root types" do
+      source = <<-CRYSTAL
+        class Payload; end
+        module App
+          class Payload; end
+          def self.fetch_root : ::Payload; ::Payload.new; end
+          def self.fetch_value : ::Value; 1; end
+          class Box(#{param})
+            getter val : #{param}
+            def initialize(@val : #{param}); end
+            def run
+              x = @val
+              x
+            end
+          end
+        end
+        App::Box(Int32).new(7).run
+        CRYSTAL
+      with_dirty_read(source) do |app, _, main|
+        inserted = <<-CRYSTAL
+          def newly_added(arg : #{param})
+            from_arg = arg
+            from_getter = val
+            from_ivar = @val
+            {from_arg, from_getter, from_ivar}
+          end
+          def run
+            root = App.fetch_root
+            value = App.fetch_value
+          CRYSTAL
+        changed = source.sub("def run", inserted).sub("x = @val", "x = newly_added(@val)")
+        app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+        row = app.at(main, "root =", "root").line
+        app.hints(main).select { |h| h.position.line.in?(row..row + 2) }.map(&.label).should eq([
+          ": ::Payload", param == "Value" ? ": ::Value" : ": Value", ": Tuple(Int32, Int32, Int32)",
+        ])
+      end
+    end
+  end
+
   it "distinguishes a bound forall parameter from roots in an edited method" do
     source = <<-CRYSTAL
       class Payload; end

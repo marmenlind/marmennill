@@ -320,17 +320,42 @@ module Marmennill::Lightweight
         types = names.map { |name| TypeUtils.lookup_name(name.lchop("::")) }.uniq
         label = types.join(" | ")
         return if label.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
-        return unless types.all? { |type| clean_type?(type, vars) }
+        if vars && context
+          unbound = vars.reject do |name|
+            context.specialized_type_parameter?(name) ||
+              (shadowed_in_scope?(name, binding.namespace, nil) && @query.find_type(name) &&
+                !parameter_source?(value, name, context))
+          end
+        end
+        return unless types.all? { |type| clean_type?(type, unbound) }
 
         if value.is_a?(Crystal::Call) && value.name == "new" && (obj = value.obj).is_a?(Crystal::Path | Crystal::Generic)
           head = obj.to_s.partition('(').first.lchop("::")
           actual = label.partition('(').first
           return if actual == head || actual.ends_with?("::#{head}")
         end
-        unbound = vars.reject { |name| context.specialized_type_parameter?(name) } if vars && context
         label, full, shortened = format_union(types, binding.namespace, vars, unbound)
         return if label.size + ": ".size > 60
         {label, shortened ? full : nil}
+      end
+
+      private def parameter_source?(value, name, context) : Bool
+        case value
+        when Crystal::Var
+          arg = context.current_def.try(&.args.find { |a| a.name == value.name })
+          restriction = arg.try(&.restriction)
+        when Crystal::InstanceVar
+          return true
+        when Crystal::Call
+          if (!value.obj || value.obj.to_s == "self") && (owner = context.current_type_name)
+            restriction = matching(owner, context.class_method_context?, value).first?.try(&.return_type)
+          end
+          return true if value.args.any? { |arg| parameter_source?(arg, name, context) }
+        when Crystal::ArrayLiteral
+          restriction = value.of
+          return true if value.elements.any? { |item| parameter_source?(item, name, context) }
+        end
+        !!restriction.try(&.to_s.matches?(/(?<![\w:])#{Regex.escape(name)}\b/))
       end
 
       private def scoped_call_types(context, call, namespace)
@@ -381,8 +406,9 @@ module Marmennill::Lightweight
       end
 
       private def qualify_root(base, type, namespace, free_vars, unbound)
-        parameter = type == base && unbound.try(&.includes?(base))
-        shadowed_in_scope?(base, namespace, parameter ? nil : free_vars) ? "::#{base}" : base
+        return base if type == base && unbound.try(&.includes?(base))
+        return base unless shadowed_in_scope?(base, namespace, free_vars)
+        type.starts_with?("::") || @query.resolve_type_name("::#{base}") ? "::#{base}" : base
       end
 
       private def shadowed_in_scope?(path, namespace, free_vars, stop_prefix = "") : Bool

@@ -205,9 +205,14 @@ def relative_type_matches(got, expected, namespace, declared, type_vars=()):
                 return False
             continue
         full = full.removeprefix("::")
+        if short.startswith("::"):
+            bare = short.removeprefix("::")
+            if type_key(bare) != full or (bare in type_vars and bare not in declared):
+                return False
+            continue
         if short == "Nil" and full != "Nil":
             return False
-        prefix = "" if short.startswith("::") else namespace
+        prefix = namespace
         while prefix:
             candidate = prefix + "::" + short
             if candidate == full:
@@ -216,7 +221,7 @@ def relative_type_matches(got, expected, namespace, declared, type_vars=()):
                 return False
             prefix = prefix.rpartition("::")[0]
         else:
-            if type_key(short).removeprefix("::") != full:
+            if type_key(short) != full:
                 return False
     return True
 

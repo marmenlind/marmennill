@@ -205,11 +205,16 @@ class ProbeTest(unittest.TestCase):
 
     def test_inlay_uninstantiated_parameter(self):
         source = "class Box(T); def run(x : T); found = [x]; end; end"
-        self.check_inlay(source, "found", "Array(T)", "Array(T)", "Array(U)")
+        self.check_inlay(source, "found", "Array(T)", "Array(T)", "Array(U)", "Array(::T)")
         self.check_inlay(source, "found", "Array(T)", "Array(::T)", "Array(T)", other="class T; end")
-        self.check_inlay(source, "found", "::T", "::T", "T")
+        self.check_inlay(source, "found", "::T", "::T", "T", other="class T; end")
         self.check_inlay(source, "found", "T::Item", "::T::Item", "T::Item")
         self.check_inlay(source, "found", "App::T", "App::T", "T")
+        for definition in ("class Box(Payload); def run(x : Payload); found = [x]; end; end",
+                           "def self.run(x : Payload) forall Payload; found = [x]; end"):
+            source = f"module App; class Payload; end; {definition}; end"
+            self.check_inlay(source, "found", "Array(Payload)", "Array(Payload)", "Array(::Payload)")
+            self.check_inlay("class Payload; end; " + source, "found", "Array(Payload)", "Array(::Payload)", "Array(Payload)")
 
     def test_inlay_shadowed_stdlib_and_shard_roots(self):
         for name in ("Value", "Time", "Path", "Box", "Slice", "Redis"):
