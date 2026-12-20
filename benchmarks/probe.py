@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import re
+from bisect import bisect_right
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -119,7 +120,7 @@ def label(item):
     return value if isinstance(value, str) else "".join(part["value"] for part in value)
 
 
-def type_key(text):
+def type_key(text, *, aliases=True):
     # Ignore virtual dispatch markers, normalize tuple shorthand, nilables,
     # and Crystal 1.22 stdlib type aliases. Keep partial unknowns (~T) strict.
     text = re.sub(r"(?<=[\w)])\+", "", text)
@@ -131,6 +132,8 @@ def type_key(text):
     text = re.sub(r"(?<=[\w)])\?", " | Nil", text)
     if text.startswith("(") and text.endswith(")") and " | " in text:
         text = text[1:-1]
+    if not aliases:
+        return text
     text = re.sub(r"(?<![\w:])(?:::)?Mutex\b", "Sync::Mutex", text)
     text = re.sub(r"(?<![\w:])(?:::)?HTTP::Params\b", "URI::Params", text)
     return text
@@ -147,101 +150,171 @@ def add_declared(declared, namespace, name):
     return current
 
 
-BLOCK_TOKEN = re.compile(
-    r"(?<![\w.:@])(?P<end>end)\b(?!:)|(?:^|\s)do\b(?!:)"
-    r"|(?:^|(?:=|\|\||&&|\(|,)\s*|^(?P<transfer>return|break|next|yield)\s+)"
-    r"(?P<keyword>if|unless|case|select|begin|while|until)\b(?!:)"
+TOKEN = re.compile(
+    r"(?P<comment>#[^\n]*)|\{%[\s\S]*?%\}|(?P<expr>\{\{[\s\S]*?\}\})"
+    r"|<<-'?(?P<doc>\w+)'?|(?P<quote>[\"'`]|%[qQwWrix]?[(\[{<|])"
+    rf"|(?:::)?{TYPE_PATH}|[.@:]?\w+[!?]?|::|=>|==|=~|//|&&|\|\||\n|\S"
 )
+PATH_TOKEN = re.compile(rf"(?:::)?{TYPE_PATH}")
+NAMESPACES = {"module", "class", "struct", "enum", "lib", "annotation", "union"}
+DELIMITERS = {"(": ")", "[": "]", "{": "}", "<": ">"}
+MODIFIERS = {"if", "unless", "while", "until"}
+TRANSFERS = {"return", "next", "break", "yield"}
+
+
+def _literal_end(source, start, opener):
+    left = opener[-1]
+    right = DELIMITERS.get(left, left)
+    interpolate = opener != "'" and not opener.startswith(("%q", "%w", "%i"))
+    depth = 1
+    i = start
+    while i < len(source):
+        c = source[i]
+        i += 1
+        if c == "\\":
+            i += 1
+        elif c == right:
+            depth -= 1
+            if not depth:
+                return i
+        elif c == left:
+            depth += 1
+        elif interpolate and c == "#" and source.startswith("{", i):
+            i = _literal_end(source, i + 1, "{")
+        elif opener == "{" and c in "\"'`":
+            i = _literal_end(source, i, c)
+    return i
+
+
+def _operand_expected(prev):
+    return prev in ("then", "else", "when", "elsif", "in", "?", "!") or not (
+        prev[-1].isalnum() or prev[-1] in "_?!)]}")
+
+
+def _tokens(source):
+    docs = []
+    i, prev = 0, "\n"
+    while m := TOKEN.search(source, i):
+        word, i = m[0], m.end()
+        if m["comment"]:
+            continue
+        if m["doc"]:
+            docs.append(m["doc"])
+            word = "0"
+        elif word == "\n" and docs:
+            for doc in docs:
+                while i < len(source):
+                    end = source.find("\n", i)
+                    if end < 0:
+                        return
+                    line, i = source[i:end], end + 1
+                    if line.strip() == doc:
+                        break
+            docs.clear()
+        elif m["expr"]:
+            word = "0"
+        elif m["quote"] or (word == "/" and (_operand_expected(prev) or prev in TRANSFERS | MODIFIERS
+                                             or (source[m.start() - 1].isspace() and not source[i:i+1].isspace()))):
+            i = _literal_end(source, i, word)
+            word = "0"
+        yield m.start(), word
+        prev = word
+
+
+def _transfer_block(source, tokens, start):
+    def indent(offset):
+        line = source[source.rfind("\n", 0, offset) + 1:offset]
+        return len(line) - len(line.lstrip())
+
+    depth = 0
+    for j in range(start + 1, len(tokens)):
+        offset, word = tokens[j]
+        if word in ("then", ";"):
+            return word == "then"
+        if word == "\n" and not depth and not _operand_expected(tokens[j - 1][1]):
+            return j + 1 < len(tokens) and indent(tokens[j + 1][0]) > indent(tokens[start][0])
+        depth += (word in "([{") - (word in ")]}")
+    return False
+
+
+def _parameters(tokens, start):
+    names = set()
+    for i in range(start, len(tokens)):
+        word = tokens[i][1]
+        if word in ("*", ",", "\n"):
+            continue
+        if not word[0].isupper():
+            break
+        names.add(word)
+        if i + 1 == len(tokens) or tokens[i + 1][1] != ",":
+            break
+    return names
+
+
+@functools.lru_cache(maxsize=8)
+def _scope_index(source):
+    tokens = list(_tokens(source))
+    stack, macros, declared, defaults = [], [], set(), {}
+    namespace, params, free = "", {}, set()
+    states = [(0, namespace, params, free)]
+    for i, (offset, word) in enumerate(tokens):
+        prev = tokens[i - 1][1] if i else "\n"
+        after = tokens[i + 1][1] if i + 1 < len(tokens) else ""
+        if word.startswith("{%"):
+            tag = word[2:-2].strip().partition(" ")[0]
+            if tag in ("for", "if", "unless", "begin", "verbatim"):
+                macros.append((namespace, params, free, stack))
+                stack = []
+            elif macros and tag in ("else", "elsif", "end"):
+                namespace, params, free, stack = macros[-1]
+                if tag == "end":
+                    macros.pop()
+                else:
+                    stack = []
+        elif after == ":":
+            continue
+        elif word in NAMESPACES:
+            stack.append((word, namespace, params, free))
+            if not PATH_TOKEN.fullmatch(after):
+                continue
+            namespace = add_declared(declared, namespace, after)
+            if after.startswith("::"):
+                params = {}
+            if i + 2 < len(tokens) and tokens[i + 2][1] == "(":
+                own = _parameters(tokens, i + 3)
+                defaults.setdefault(namespace, own)
+                params = {**params, namespace: own}
+        elif word in ("alias", "record", "type") and PATH_TOKEN.fullmatch(after):
+            add_declared(declared, namespace, after)
+        elif prev in (";", "\n", "private") and PATH_TOKEN.fullmatch(word):
+            if after == "=" or (stack and stack[-1][0] == "enum"):
+                add_declared(declared, namespace, word)
+        elif word == "end" and stack:
+            _, namespace, params, free = stack.pop()
+        elif word == "forall" and stack and stack[-1][0] == "def":
+            free = free | _parameters(tokens, i + 1)
+        elif word in ("macro", "do", "case", "begin", "select") or (word == "def" and prev != "abstract"):
+            stack.append((word, namespace, params, free))
+        elif word in MODIFIERS and (_operand_expected(prev) or (prev in TRANSFERS and _transfer_block(source, tokens, i))):
+            stack.append((word, namespace, params, free))
+        if (namespace, params, free) != states[-1][1:]:
+            states.append((offset + len(word), namespace, params, free))
+    return states, declared, defaults
 
 
 def _analyze_scope(source, pos):
-    lines = source.splitlines()
-    stack = []
-    namespace = ""
-    probe_namespace = None
-    probe_vars = set()
-    declared = set()
-    type_params = {}
-    heredocs = []
-    paren_depth = 0
-
-    def active_vars():
-        result = set()
-        scope = namespace
-        while scope:
-            result.update(type_params.get(scope, ()))
-            scope = scope.rpartition("::")[0]
-        for _, params in stack:
-            result.update(params)
-        return result
-
-    def guard_clause(token, clean):
-        if not token["transfer"] or token["keyword"] not in ("if", "unless"):
-            return False
-        if ";" in clean or re.search(r"\bthen\b", clean):
-            return False
-        for i in range(row + 1, len(lines)):
-            following = lines[i]
-            if following.strip() and not following.lstrip().startswith("#"):
-                return len(following) - len(following.lstrip()) <= len(line) - len(line.lstrip())
-        return True
-
-    def scan(chunk):
-        nonlocal namespace, paren_depth
-        clean = re.sub(r''' "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' ''', "0", chunk, flags=re.X)
-        clean = re.sub(r"#.*", "", clean)
-        heredocs.extend(re.findall(r"<<-'?([A-Za-z_]\w*)'?", clean))
-        for statement in clean.split(";"):
-            statement = statement.strip()
-            header = re.match(
-                r"(?:(?:private|protected|abstract)\s+)*(?:module|class|struct|enum|lib|annotation)\s+"
-                rf"((?:::)?{TYPE_PATH})(?:\(([^)]*)\))?",
-                statement,
-            )
-            if header:
-                stack.append((namespace, set()))
-                namespace = add_declared(declared, namespace, header[1])
-                if header[2]:
-                    type_params[namespace] = set(re.findall(r"[A-Z]\w*", header[2]))
-            else:
-                decl = re.match(rf"(?:private\s+)?(?:alias|record|type)\s+((?:::)?{TYPE_PATH})\b", statement)
-                if not decl and paren_depth == 0:
-                    decl = re.match(rf"(?:private\s+)?((?:::)?{TYPE_PATH})\s*=(?![=~>])", statement)
-                if decl:
-                    add_declared(declared, namespace, decl[1])
-                if re.match(r"(?:(?:private|protected)\s+)?(?:def|macro)\b(?!:)", statement):
-                    stack.append((namespace, set()))
-                for token in BLOCK_TOKEN.finditer(statement):
-                    if token["end"]:
-                        if stack:
-                            namespace, _ = stack.pop()
-                    elif not guard_clause(token, clean):
-                        stack.append((namespace, set()))
-                forall = re.search(r"\bforall\s+([A-Z]\w*(?:\s*,\s*[A-Z]\w*)*)\s*$", statement)
-                if stack and forall:
-                    stack[-1][1].update(re.findall(r"[A-Z]\w*", forall[1]))
-            paren_depth = max(0, paren_depth + statement.count("(") - statement.count(")"))
-
-    for row, line in enumerate(lines):
-        if heredocs:
-            if line.strip() == heredocs[0]:
-                heredocs.pop(0)
-            if row == pos["line"]:
-                probe_namespace = namespace
-                probe_vars = active_vars()
-            continue
-        if row == pos["line"]:
-            encoded = line.encode("utf-16-le")
-            cut = 2 * pos["character"]
-            scan(encoded[:cut].decode("utf-16-le"))
-            probe_namespace = namespace
-            probe_vars = active_vars()
-            scan(encoded[cut:].decode("utf-16-le"))
-        else:
-            scan(line)
-    if probe_namespace is None:
-        probe_namespace = namespace
-    return probe_namespace, declared, probe_vars
+    lines = source.splitlines(keepends=True)
+    row = pos["line"]
+    line = lines[row] if row < len(lines) else ""
+    offset = sum(map(len, lines[:row])) + len(line.encode("utf-16-le")[:2 * pos["character"]].decode("utf-16-le"))
+    states, declared, defaults = _scope_index(source)
+    _, namespace, params, free = states[bisect_right(states, offset, key=lambda state: state[0]) - 1]
+    active = free.copy()
+    scope = namespace
+    while scope:
+        active.update(params.get(scope, defaults.get(scope, ())))
+        scope = scope.rpartition("::")[0]
+    return namespace, declared, active
 
 
 def lexical_namespace(source, pos):
@@ -257,7 +330,7 @@ def relative_type_matches(got, expected, namespace, declared, type_vars=()):
     for short, full in zip(actual[1::2], wanted[1::2]):
         full = full.removeprefix("::")
         if short.startswith("::"):
-            if short.removeprefix("::") != full:
+            if type_key(short).removeprefix("::") != full:
                 return False
             continue
         if short == "Nil" and full != "Nil":
@@ -274,7 +347,7 @@ def relative_type_matches(got, expected, namespace, declared, type_vars=()):
                 return False
             prefix = prefix.rpartition("::")[0]
         else:
-            if short != full:
+            if type_key(short) != full:
                 return False
     return True
 
@@ -317,16 +390,13 @@ def matches(root, p, result):
         expected = type_key(expected)
         raw_types = [text[2:] for text in (label(h).strip() for h in result if h["position"] == end)
                      if text.startswith(": ")]
-        types = [type_key(t) for t in raw_types]
-        if expected in types:
-            return True
         if not raw_types or "file" not in p:
-            return False
+            return any(type_key(t) == expected for t in raw_types)
         source = (root / p["file"]).read_text()
         if "edit" in p:
             source = edited(source, p["edit"])
         namespace, declared, type_vars = _analyze_scope(source, p["pos"])
-        expanded = (type_key(re.sub(r"(?<=[\w)])\?", " | ::Nil", t)) for t in raw_types)
+        expanded = (type_key(re.sub(r"(?<=[\w)])\?", " | ::Nil", t), aliases=False) for t in raw_types)
         return any(relative_type_matches(got, expected, namespace, declared, type_vars) for got in expanded)
     if method == "references":
         edits = [(item["uri"], item) for item in result]

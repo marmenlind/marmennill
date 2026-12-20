@@ -193,6 +193,114 @@ describe Marmennill::Lightweight::InlayHints do
     ])
   end
 
+  it "keeps generic variables distinct from roots in calls, fields and typed collections" do
+    source = <<-CRYSTAL
+      class Provider
+        def value : Value; end
+      end
+      class MyCache(Key, Value)
+        @val : Value
+        getter stored : Value
+        def initialize(@val : Value, @stored : Value); end
+        def get_val : Value; @val; end
+        def root : ::Value; end
+        def run(arg : Value, other : Provider)
+          from_arg = arg
+          from_call = get_val
+          from_self = self.get_val
+          from_field = @val
+          from_getter = stored
+          arr = [] of Value
+          from_arr = arr
+          actual = root
+          unrelated = other.value
+        end
+      end
+      def caller_forall(v : Value) forall Value
+        arr = [] of Value
+        from_forall_arr = arr
+        roots = [] of ::Value
+        from_roots = roots
+      end
+      CRYSTAL
+    inlay_hints(source, prelude: true).map(&.label).should eq([
+      ": Value", ": Value", ": Value", ": Value", ": Value", ": Array(Value)",
+      ": ::Value", ": ::Value", ": Array(Value)", ": Array(::Value)",
+    ])
+  end
+
+  it "limits forall variables to the method that declares them" do
+    source = <<-CRYSTAL
+      class Payload; end
+      module Storage(Key)
+        def lookup : Array(Key); end
+        def non_generic : Payload; end
+        def identity(v : T) : T forall T; v; end
+        def run(v : Payload) forall Payload
+          own = lookup
+          plain = non_generic
+          generic = identity(v)
+          keys = [] of Key
+          copy = keys
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": Array(Key)", ": ::Payload", ": Payload", ": Array(Key)"])
+  end
+
+  it "uses indexed parameters when a generic receiver is reopened in another file" do
+    library = <<-CRYSTAL
+      class Payload; end
+      class App::Box(Payload)
+        getter stored : Payload
+        @items : Array(Payload)
+        @root : ::Payload
+        def id_param(x : Payload) : Payload; x; end
+      end
+      CRYSTAL
+    source = <<-CRYSTAL
+      class App::Box
+        def extra(p : Payload)
+          b = id_param(p)
+          explicit = self.id_param(p)
+          value = stored
+          field = @stored
+          items = @items
+          root = @root
+        end
+      end
+      CRYSTAL
+    document = Marmennill::TextDocument.new(URI.parse("file:///tmp/main.cr"), nil, source)
+    hints = Marmennill::Lightweight::InlayHints.new.hints(document, hint_range) do |ast|
+      index = Marmennill::Lightweight::Index.from_source(source, document.path, ast: ast).not_nil!
+      secondary = Marmennill::Lightweight::Index.from_source(library, "/tmp/box.cr")
+      Marmennill::Lightweight::InlayHints::Context.new(Marmennill::Lightweight::Query.new(index, secondary: secondary), document.path)
+    end
+    hints.map(&.label).should eq([": Payload", ": Payload", ": Payload", ": Payload", ": Array(Payload)", ": ::Payload"])
+  end
+
+  it "uses each reopening's own parameter names" do
+    source = <<-CRYSTAL
+      module App
+        struct Payload; end
+        struct Token; end
+        class Box(Payload)
+          def get_payload : App::Payload; App::Payload.new; end
+          def first_check
+            p = get_payload
+          end
+        end
+        class Box(Token)
+          def get_token : App::Token; App::Token.new; end
+          def second_check
+            t = get_token
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": App::Payload", ": App::Token"])
+  end
+
   it "recovers type parameters on reopened classes, structs and modules" do
     %w(class struct module).each do |kind|
       source = <<-CRYSTAL

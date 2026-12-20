@@ -378,7 +378,7 @@ module Marmennill::Lightweight
       generic_template_name(base_name).try { |template| enclosing_generic_params(template) }
     end
 
-    private def generic_template_name(base_name : String) : String?
+    def generic_template_name(base_name : String) : String?
       cache = (@generic_template_cache ||= {} of String => String?)
       return cache[base_name] if cache.has_key?(base_name)
 

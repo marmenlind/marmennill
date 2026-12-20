@@ -39,7 +39,7 @@ module Marmennill::Lightweight
   class InlayHints
     record Context, query : Query?, filename : String?, sites : CompiledSiteIndex? = nil, overlay : Project::OverlayState? = nil, view : ReadView? = nil
 
-    private record Binding, var : Crystal::Var, value : Crystal::ASTNode?, scope : Crystal::Location?, namespace : String? = nil, type_vars : Array(String)? = nil
+    private record Binding, var : Crystal::Var, value : Crystal::ASTNode?, scope : Crystal::Location?, namespace : String?, params : Hash(String, Array(String)), free_vars : Array(String)?
     private record Argument, call : Crystal::Call, index : Int32, scope : Crystal::Location?
     private record Anchor, line : Int32, column : Int32, target : Binding | Argument do
       def key
@@ -99,11 +99,11 @@ module Marmennill::Lightweight
       getter path : String
       getter facts : DocumentFacts
       getter anchors = [] of Anchor
-      getter type_params = {} of String => Array(String)
+      @params = {} of String => Array(String)
       @declared = Set(String).new
       @scope : Crystal::Location?
       @namespace : String?
-      @type_vars : Array(String)?
+      @free_vars : Array(String)?
 
       def initialize(document : TextDocument)
         @path = document.path
@@ -129,7 +129,9 @@ module Marmennill::Lightweight
           global = node.name.global?
           @namespace = namespace = parent && !global ? "#{parent}::#{name}" : name
           own_vars = node.type_vars if node.is_a?(Crystal::ClassDef | Crystal::ModuleDef)
-          @type_params[namespace] = own_vars if own_vars
+          outer_params = @params
+          @params = {} of String => Array(String) if global
+          @params = @params.merge({namespace => own_vars}) if own_vars
           with_scope(nil, Set(String).new) do
             if node.is_a?(Crystal::EnumDef)
               node.members.each &.accept(self)
@@ -138,15 +140,16 @@ module Marmennill::Lightweight
             end
           end
           @namespace = parent
+          @params = outer_params
           return false
         when Crystal::Def
-          outer_vars = @type_vars
-          @type_vars = node.free_vars || outer_vars
+          outer_vars = @free_vars
+          @free_vars = node.free_vars || outer_vars
           with_scope(node.name_location, Set(String).new) do
             node.args.each { |arg| @declared << arg.name if arg.restriction }
             node.body.accept(self)
           end
-          @type_vars = outer_vars
+          @free_vars = outer_vars
           return false
         when Crystal::TypeDeclaration
           if var = node.var.as?(Crystal::Var)
@@ -186,7 +189,7 @@ module Marmennill::Lightweight
         return unless @facts.lines[row]?.try(&.[start, name.size]?) == name
         span = @facts.text_span(row, start, start + name.size)
         scope = @scope if independent?(value)
-        @anchors << Anchor.new(row, span.end_utf16, Binding.new(var, value, scope, @namespace, @type_vars))
+        @anchors << Anchor.new(row, span.end_utf16, Binding.new(var, value, scope, @namespace, @params, @free_vars))
       end
 
       # Literal-only calls do not need a replay of every earlier assignment.
@@ -246,7 +249,7 @@ module Marmennill::Lightweight
     private class Request
       @methods = {} of UInt64 => Array(MethodInfo)
       @top_level : Hash(String, Array(MethodInfo))?
-      @scopes = {} of Crystal::Location => Inference
+      @scopes = {} of {Crystal::Location, Array(String)?} => Inference
 
       def initialize(@syntax : Syntax, @query : Query, @sites : CompiledSiteIndex?, @filename : String?, @view : ReadView?)
       end
@@ -267,13 +270,13 @@ module Marmennill::Lightweight
       end
 
       private def inference(loc, vars = nil)
-        bindings = vars.try(&.to_h { |name| {name, "$#{name}"} })
+        bindings = (vars || [] of String).to_h { |name| {name, "$#{name}"} }
         Inference.new(@syntax.facts.source, loc.line_number, loc.column_number, @query,
           filename: @filename).run(@syntax.ast, type_bindings: bindings)
       end
 
-      private def scope_context(loc)
-        @scopes[loc] ||= inference(loc) || return
+      private def scope_context(loc, vars = nil)
+        @scopes[{loc, vars}] ||= inference(loc, vars) || return
       end
 
       # A containing expression or macro expansion is not evidence about the
@@ -297,7 +300,8 @@ module Marmennill::Lightweight
       private def type_label(binding)
         var = binding.var
         loc = var.location || return
-        vars = effective_type_vars(binding.namespace, binding.type_vars)
+        params = effective_type_vars(binding)
+        vars = binding.free_vars.try { |free| params ? params | free : free } || params
         names = compiled(loc, var.name).try(&.type_names)
         value = binding.value
         if (!names || names.empty?) && value.is_a?(Crystal::Call) && (name_loc = value.name_location)
@@ -305,10 +309,10 @@ module Marmennill::Lightweight
         end
         if !names || names.empty?
           if value && (scope = binding.scope)
-            context = scope_context(scope) || return
+            context = scope_context(scope, params) || return
             names = context.infer_types(value)
           else
-            context = inference(loc, vars) || return
+            context = inference(loc, params) || return
             names = context.types_for(var.name, at_cursor: true)
           end
         end
@@ -328,12 +332,11 @@ module Marmennill::Lightweight
         {label, shortened ? full : nil}
       end
 
-      private def effective_type_vars(namespace, type_vars) : Array(String)?
-        return type_vars unless namespace
-        vars = type_vars
-        scope = namespace
+      private def effective_type_vars(binding) : Array(String)?
+        scope = binding.namespace || return
+        vars = nil
         until scope.empty?
-          if params = @syntax.type_params[scope]? || @query.generic_parameters(scope)
+          if params = binding.params[scope]? || @query.generic_parameters(scope)
             vars = vars ? (vars + params).uniq : params
           end
           scope = scope.rpartition("::").first
@@ -394,38 +397,27 @@ module Marmennill::Lightweight
         short_arms = [] of String
         full_arms = [] of String
         types.each do |type|
-          if type.starts_with?('$')
-            short_arms << type.lchop('$')
-            full_arms << type.lchop('$')
-            next
-          end
           base = type.partition('(').first
-          short_base = shorten(base, namespace, free_vars)
-          full_base = qualify_root(base, namespace, free_vars)
-          shortened ||= short_base != full_base
-          if type == base
-            short_arms << short_base unless nilable && type == "Nil"
-            full_arms << full_base
-            next
+          if base.starts_with?('$')
+            short = full = base.lchop('$')
+          else
+            short = shorten(base, namespace, free_vars)
+            full = qualify_root(base, namespace, free_vars)
+            shortened ||= short != full
           end
-          args = TypeUtils.generic_type_arguments(type, base, nil)
-          unless args
-            short_arms << type unless nilable && type == "Nil"
-            full_arms << type
-            next
+          if type != base && (args = TypeUtils.generic_type_arguments(type, base, nil))
+            rendered = args.map do |arg|
+              field, value = field_value(base, arg)
+              parts = TypeUtils.expand_type_names(value).map(&.lchop("::")).uniq
+              nested_short, nested_full, stripped = format_union(parts, namespace, free_vars)
+              shortened ||= stripped
+              {field + nested_short, field + nested_full}
+            end
+            short = "#{short}(#{rendered.join(", ", &.[0])})"
+            full = "#{full}(#{rendered.join(", ", &.[1])})"
           end
-          short_args = [] of String
-          full_args = [] of String
-          args.each do |arg|
-            field, value = field_value(base, arg)
-            parts = TypeUtils.expand_type_names(value).map(&.lchop("::")).uniq
-            nested_short, nested_full, stripped = format_union(parts, namespace, free_vars)
-            shortened ||= stripped
-            short_args << (field + nested_short)
-            full_args << (field + nested_full)
-          end
-          short_arms << "#{short_base}(#{short_args.join(", ")})" unless nilable && type == "Nil"
-          full_arms << "#{full_base}(#{full_args.join(", ")})"
+          short_arms << short unless nilable && type == "Nil"
+          full_arms << full
         end
         label = short_arms.join(" | ")
         {nilable ? "#{label}?" : label, full_arms.join(" | "), shortened}
