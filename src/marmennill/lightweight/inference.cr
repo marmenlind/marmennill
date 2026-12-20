@@ -32,7 +32,10 @@ module Marmennill::Lightweight
     def initialize(@source : String, @line : Int32, @column : Int32, @query : Query, @filename : String? = nil, @read_source : Proc(String, String?)? = nil, *, @eager_args : Bool = false)
     end
 
-    def run(ast : Crystal::ASTNode? = nil) : self?
+    @type_bindings : Hash(String, String)?
+
+    def run(ast : Crystal::ASTNode? = nil, *, type_bindings : Hash(String, String)? = nil) : self?
+      @type_bindings = type_bindings
       ast ||= begin
         parser = Crystal::Parser.new(@source)
         parser.wants_doc = false
@@ -527,12 +530,15 @@ module Marmennill::Lightweight
         # names the proc type, so proc-typed locals resolve. The params
         # and body are proc-local: derive the body's value on a saved
         # state so nothing leaks into the enclosing scope.
-        proc_def = node.def
-        inputs = proc_def.args.compact_map do |arg|
-          arg.restriction.try(&.to_s)
+        with_saved_state do
+          seed_declared_arg_types(node.def)
+          inputs = node.def.args.compact_map do |arg|
+            types_for(arg.name).join(" | ") if arg.restriction
+          end
+          outputs = infer_expression_result_types(node.def.body)
+          output = outputs.empty? ? "Nil" : outputs.join(" | ")
+          ["Proc(#{inputs.join(", ")}, #{output})"]
         end
-        output = proc_literal_output_types(node).first? || "Nil"
-        ["Proc(#{inputs.join(", ")}, #{output})"]
       when Crystal::ProcPointer
         # `x.try &->URI.parse(String)` — the `&->` form passes a proc
         # pointer (not a block): its value is the pointed-to method's
@@ -675,18 +681,6 @@ module Marmennill::Lightweight
         tuple_literal_types(node.elements) { |element| argument_value_types(element) }
       else
         [] of String
-      end
-    end
-
-    # The value a proc literal produces when called — its body's last
-    # expression on a saved state (the params and body are proc-local and
-    # must not leak into the enclosing scope). Used by the `Proc(...)`
-    # literal typing and by `x.try &->...` call sites, which yield the
-    # proc's result rather than the proc itself.
-    private def proc_literal_output_types(node : Crystal::ProcLiteral) : Array(String)
-      with_saved_state do
-        seed_declared_arg_types(node.def)
-        infer_expression_result_types(node.def.body)
       end
     end
 
@@ -1757,7 +1751,12 @@ module Marmennill::Lightweight
     end
 
     private def body_type_names(name : String) : Array(String)
-      specialized_body_types(name) || resolve_type_names(name, free_vars: @current_def.try(&.free_vars))
+      if types = specialized_body_types(name)
+        return types
+      end
+      TypeUtils.expand_type_names(name).map do |part|
+        @query.resolve_type_name_deep(part, @current_type_name, @current_def.try(&.free_vars), bindings: @type_bindings)
+      end.uniq
     end
 
     private def specialized_body_types(name : String) : Array(String)?

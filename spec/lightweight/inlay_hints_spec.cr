@@ -193,6 +193,94 @@ describe Marmennill::Lightweight::InlayHints do
     ])
   end
 
+  it "recovers type parameters on reopened classes, structs and modules" do
+    %w(class struct module).each do |kind|
+      source = <<-CRYSTAL
+        module App
+          struct Payload; end
+          #{kind} Box(Payload); end
+          #{kind} Box
+            def run
+              found = [App::Payload.new].first
+              proof : Payload = 1
+              found
+            end
+          end
+        end
+        CRYSTAL
+      inlay_hints(source, prelude: true).map { |h| {h.label, h.tooltip} }.should eq([{": App::Payload", nil}])
+    end
+  end
+
+  it "distinguishes copied generic arguments from actual root types with the same name" do
+    body = <<-CRYSTAL
+      local = v
+      wrapped = [v]
+      copied = wrapped
+      root = [::Payload.new]
+      both = ->(item : Payload, other : ::Payload) { item }
+      local
+      CRYSTAL
+    ["def generic(v : Payload) forall Payload\n#{body}\nend",
+     "class AuditBox(Payload)\n  def run(v : Payload)\n#{body}\nend\nend"].each do |definition|
+      source = "class Payload; end\n#{definition}"
+      inlay_hints(source).map(&.label).should eq([
+        ": Payload", ": Array(Payload)", ": Array(Payload)", ": Array(::Payload)", ": Proc(Payload, ::Payload, Payload)",
+      ])
+    end
+  end
+
+  it "resolves proc restrictions and results in the lexical scope before formatting" do
+    source = <<-CRYSTAL
+      struct Item; end
+      module App
+        struct Item; end
+        struct Nil; end
+        def self.run
+          local = ->(v : Item) { 1 }
+          other = ->(v : ::Item) { 1 }
+          identity = ->(v : Item) { v }
+          custom = ->(v : Int32 | Nil) { 1 }
+          root = ->(v : Int32 | ::Nil) { 1 }
+          nested = ->(v : Tuple(Array(Item), ::Item)) { 1 }
+          callback = ->(v : Proc(Item, ::Item)) { 1 }
+        end
+      end
+      CRYSTAL
+    inlay_hints(source, prelude: true).map { |h| {h.label, h.tooltip} }.should eq([
+      {": Proc(Item, Int32)", "Proc(App::Item, Int32)"},
+      {": Proc(::Item, Int32)", nil},
+      {": Proc(Item, Item)", "Proc(App::Item, App::Item)"},
+      {": Proc(Int32 | App::Nil, Int32)", nil},
+      {": Proc(Int32?, Int32)", nil},
+      {": Proc(Tuple(Array(Item), ::Item), Int32)", "Proc(Tuple(Array(App::Item), ::Item), Int32)"},
+      {": Proc(Proc(Item, ::Item), Int32)", "Proc(Proc(App::Item, ::Item), Int32)"},
+    ])
+  end
+
+  it "respects forward declarations after a return case expression" do
+    ["alias Options = String", "class Options; end", "Options = 1"].each do |decl|
+      source = <<-CRYSTAL
+        module DB
+          class Options; end
+          class Worker
+            def run
+              found = [DB::Options.new].first
+              return case found
+                     when DB::Options
+                       1
+                     else
+                       2
+                     end
+            end
+            #{decl}
+          end
+        end
+        CRYSTAL
+      inlay_hints(source, prelude: true).map(&.label).should eq([": DB::Options"])
+    end
+  end
+
   it "extends relative headers, resets global paths and restores the enclosing namespace" do
     source = <<-CRYSTAL
       class Outer::Middle::Inner::Item; end
@@ -557,7 +645,8 @@ describe "textDocument/inlayHint" do
           Box(Int32).new.check
         end
         struct Item; end
-        class Box(Scope)
+        class Box(Scope); end
+        class Box
           def check
             shadowed = [Example::Scope.new].first
           end
@@ -602,7 +691,7 @@ describe "textDocument/inlayHint" do
       sites.lookup(path, 8, 4).not_nil!.type_names.should eq(["Example::Scope"])
       sites.lookup(path, 9, 4).not_nil!.type_names.should eq(["Example::Item", "Item"])
       sites.lookup(path, 10, 4).not_nil!.type_names.should eq(["Tuple(Example::Item, Item)"])
-      scoped_request = {textDocument: {uri: uri}, range: hint_range(8, 0, 18, 0)}
+      scoped_request = {textDocument: {uri: uri}, range: hint_range(8, 0, 19, 0)}
       scoped = inlay_request(writer, reader, 10, "textDocument/inlayHint", scoped_request).as_a
       scoped.map { |h| {h["label"].as_s, h["tooltip"]?.try(&.as_s)} }.should eq([
         {": Scope", "Example::Scope"},
@@ -612,6 +701,7 @@ describe "textDocument/inlayHint" do
       ])
 
       changed = source.sub("active, count)", "enabled, amount) : Int32").sub("count.to_s", "amount")
+      changed = changed.sub("shadowed =", "unsaved =")
       {changed, changed + "\ndef broken(", changed}.each_with_index do |text, i|
         edit = {textDocument: {uri: uri, version: i + 2}, contentChanges: [{text: text}]}
         send_inlay_message(writer, {jsonrpc: "2.0", method: "textDocument/didChange", params: edit})
@@ -620,6 +710,8 @@ describe "textDocument/inlayHint" do
         if i == 1
           dirty.should be_empty
         else
+          edited = inlay_request(writer, reader, i + 20, "textDocument/inlayHint", scoped_request).as_a
+          edited.last["label"].as_s.should eq(": Example::Scope")
           dirty.map(&.["label"].as_s).should eq([": Int32", "enabled:", "amount:"])
         end
       end

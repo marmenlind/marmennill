@@ -262,6 +262,91 @@ end
                 self.assertFalse(matches(root, probe, [short_hint]))
                 self.assertTrue(matches(root, probe, [full_hint]))
 
+    def check_inlay(self, source, symbol, expected, good, bad):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "main.cr").write_text(source)
+            line = next(i for i, row in enumerate(source.splitlines(), 1) if symbol + " =" in row)
+            pos = position(source, line, symbol)
+            probe = dict(method="inlayHint", file="main.cr", symbol=symbol, pos=pos, expect=expected)
+            end = dict(pos, character=pos["character"] + len(symbol))
+            self.assertTrue(matches(root, probe, [dict(position=end, label=": " + good)]))
+            hint = dict(position=end, label=": " + bad)
+            self.assertFalse(matches(root, probe, [hint]))
+            self.assertFalse(matches(root, probe, [dict(hint, tooltip=expected)]))
+
+    def test_inlay_reopened_type_parameters(self):
+        for kind in ("class", "struct", "module"):
+            source = f"""module App
+  struct Payload; end
+  {kind} Box(Payload); end
+  {kind} Box
+    def run
+      unsaved = [App::Payload.new].first
+      proof : Payload = 1
+      unsaved
+    end
+  end
+end
+"""
+            with self.subTest(kind=kind):
+                self.check_inlay(source, "unsaved", "App::Payload", "App::Payload", "Payload")
+
+    def test_inlay_forall_and_proc_arguments(self):
+        source = """class Payload; end
+struct Item; end
+module App
+  struct Item; end
+  struct Nil; end
+  def self.run(v : Payload) forall Payload
+    wrapped = [v]
+    root = [::Payload.new]
+    local = ->(v : Item) { 1 }
+    custom = ->(v : Int32 | Nil) { 1 }
+  end
+end
+"""
+        self.check_inlay(source, "wrapped", "Array(Payload)", "Array(Payload)", "Array(App::Payload)")
+        self.check_inlay(source, "root", "Array(::Payload)", "Array(::Payload)", "Array(Payload)")
+        self.check_inlay(source, "local", "Proc(App::Item, Int32)", "Proc(Item, Int32)", "Proc(::Item, Int32)")
+        custom = "Proc(Int32 | App::Nil, Int32)"
+        self.check_inlay(source, "custom", custom, custom, "Proc(Int32?, Int32)")
+
+    def test_inlay_forward_shadowing_after_expression_blocks(self):
+        for prefix in ("return ", "value = "):
+            for expr in ("case found\n      when DB::Options\n        1\n      else\n        2",
+                         "if found\n        1", "unless found\n        1", "begin\n        1"):
+                for decl in ("alias Options = String", "class Options; end", "Options = 1"):
+                    source = f"""module DB
+  class Options; end
+  class Worker
+    def run
+      found = [DB::Options.new].first
+      {prefix}{expr}
+      end
+    end
+    {decl}
+  end
+end
+"""
+                    with self.subTest(prefix=prefix, expr=expr, decl=decl):
+                        self.check_inlay(source, "found", "DB::Options", "DB::Options", "Options")
+
+    def test_inlay_guard_clauses_leave_later_namespaces_intact(self):
+        source = """module DB
+  class Worker(Options)
+    def run
+      return if ready
+      return unless active
+      value = if ready then 1 else 2 end
+    end
+  end
+  class Options; end
+  found = connect
+end
+"""
+        self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
+
     def test_exact_project_ranges(self):
         a, b = self.root / "src/a.cr", self.root / "src/b.cr"
         span = {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 6}}

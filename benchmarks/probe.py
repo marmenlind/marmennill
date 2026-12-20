@@ -147,22 +147,44 @@ def add_declared(declared, namespace, name):
     return current
 
 
+BLOCK_TOKEN = re.compile(
+    r"(?<![\w.:@])(?P<end>end)\b(?!:)|(?:^|\s)do\b(?!:)"
+    r"|(?:^|(?:=|\|\||&&|\(|,)\s*|^(?P<transfer>return|break|next|yield)\s+)"
+    r"(?P<keyword>if|unless|case|select|begin|while|until)\b(?!:)"
+)
+
+
 def _analyze_scope(source, pos):
+    lines = source.splitlines()
     stack = []
     namespace = ""
     probe_namespace = None
     probe_vars = set()
     declared = set()
+    type_params = {}
     heredocs = []
     paren_depth = 0
 
     def active_vars():
         result = set()
-        for _, params, is_global in stack:
-            if is_global:
-                result.clear()
+        scope = namespace
+        while scope:
+            result.update(type_params.get(scope, ()))
+            scope = scope.rpartition("::")[0]
+        for _, params in stack:
             result.update(params)
         return result
+
+    def guard_clause(token, clean):
+        if not token["transfer"] or token["keyword"] not in ("if", "unless"):
+            return False
+        if ";" in clean or re.search(r"\bthen\b", clean):
+            return False
+        for i in range(row + 1, len(lines)):
+            following = lines[i]
+            if following.strip() and not following.lstrip().startswith("#"):
+                return len(following) - len(following.lstrip()) <= len(line) - len(line.lstrip())
+        return True
 
     def scan(chunk):
         nonlocal namespace, paren_depth
@@ -177,36 +199,30 @@ def _analyze_scope(source, pos):
                 statement,
             )
             if header:
-                params = set(re.findall(r"\*?([A-Z]\w*)", header[2] or ""))
-                stack.append((namespace, params, header[1].startswith("::")))
+                stack.append((namespace, set()))
                 namespace = add_declared(declared, namespace, header[1])
+                if header[2]:
+                    type_params[namespace] = set(re.findall(r"[A-Z]\w*", header[2]))
             else:
                 decl = re.match(rf"(?:private\s+)?(?:alias|record|type)\s+((?:::)?{TYPE_PATH})\b", statement)
                 if not decl and paren_depth == 0:
                     decl = re.match(rf"(?:private\s+)?((?:::)?{TYPE_PATH})\s*=(?![=~>])", statement)
                 if decl:
                     add_declared(declared, namespace, decl[1])
-                if re.match(r"end\b(?!:)", statement):
-                    if stack:
-                        namespace, _, _ = stack.pop()
-                elif (
-                    re.match(r"(?:(?:private|protected)\s+)?(?:def|macro)\b(?!:)", statement)
-                    or re.search(
-                        r"(?:^|(?:=|\|\||&&)\s*)(?:if|unless|case|select|begin|while|until)\b(?!:)"
-                        r"|(?:^|\s)do\b(?!:)",
-                        statement,
-                    )
-                ):
-                    forall = re.search(r"\bforall\s+([A-Z]\w*(?:\s*,\s*[A-Z]\w*)*)\s*$", statement)
-                    params = set(re.findall(r"[A-Z]\w*", forall[1])) if forall else set()
-                    stack.append((namespace, params, False))
-                elif stack:
-                    forall = re.search(r"\bforall\s+([A-Z]\w*(?:\s*,\s*[A-Z]\w*)*)\s*$", statement)
-                    if forall:
-                        stack[-1][1].update(re.findall(r"[A-Z]\w*", forall[1]))
+                if re.match(r"(?:(?:private|protected)\s+)?(?:def|macro)\b(?!:)", statement):
+                    stack.append((namespace, set()))
+                for token in BLOCK_TOKEN.finditer(statement):
+                    if token["end"]:
+                        if stack:
+                            namespace, _ = stack.pop()
+                    elif not guard_clause(token, clean):
+                        stack.append((namespace, set()))
+                forall = re.search(r"\bforall\s+([A-Z]\w*(?:\s*,\s*[A-Z]\w*)*)\s*$", statement)
+                if stack and forall:
+                    stack[-1][1].update(re.findall(r"[A-Z]\w*", forall[1]))
             paren_depth = max(0, paren_depth + statement.count("(") - statement.count(")"))
 
-    for row, line in enumerate(source.splitlines()):
+    for row, line in enumerate(lines):
         if heredocs:
             if line.strip() == heredocs[0]:
                 heredocs.pop(0)
