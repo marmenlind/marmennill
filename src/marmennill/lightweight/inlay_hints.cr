@@ -124,23 +124,14 @@ module Marmennill::Lightweight
         when Crystal::Macro, Crystal::MacroExpression, Crystal::MacroIf, Crystal::MacroFor, Crystal::Annotation
           return false
         when Crystal::ClassDef, Crystal::ModuleDef, Crystal::EnumDef, Crystal::LibDef
-          parent = @namespace
-          name = node.name.names.join("::")
-          global = node.name.global?
-          @namespace = namespace = parent && !global ? "#{parent}::#{name}" : name
           own_vars = node.type_vars if node.is_a?(Crystal::ClassDef | Crystal::ModuleDef)
-          outer_params = @params
-          @params = {} of String => Array(String) if global
-          @params = @params.merge({namespace => own_vars}) if own_vars
-          with_scope(nil, Set(String).new) do
+          with_namespace(node.name, own_vars) do
             if node.is_a?(Crystal::EnumDef)
               node.members.each &.accept(self)
             else
               node.body.accept(self)
             end
           end
-          @namespace = parent
-          @params = outer_params
           return false
         when Crystal::Def
           outer_vars = @free_vars
@@ -168,9 +159,24 @@ module Marmennill::Lightweight
           end
           return false
         when Crystal::Call
+          if (block = node.block) && (path = Lightweight.record_type_path(node))
+            params = node.args.first.as?(Crystal::Generic).try(&.type_vars.map(&.to_s))
+            with_namespace(path, params) { block.body.accept(self) }
+            return false
+          end
           arguments(node)
         end
         true
+      end
+
+      private def with_namespace(path, own_vars, &)
+        parent, outer_params = @namespace, @params
+        name = path.names.join("::")
+        @namespace = namespace = parent && !path.global? ? "#{parent}::#{name}" : name
+        @params = {} of String => Array(String) if path.global?
+        @params = @params.merge({namespace => own_vars}) if own_vars
+        with_scope(nil, Set(String).new) { yield }
+        @namespace, @params = parent, outer_params
       end
 
       private def with_scope(scope, declared, &)

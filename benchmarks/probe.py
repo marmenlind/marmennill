@@ -153,10 +153,11 @@ def add_declared(declared, namespace, name):
 TOKEN = re.compile(
     r"(?P<comment>#[^\n]*)|\{%[\s\S]*?%\}|(?P<expr>\{\{[\s\S]*?\}\})"
     r"|<<-'?(?P<doc>\w+)'?|(?P<quote>[\"'`]|%[qQwWrix]?[(\[{<|])"
-    rf"|(?:::)?{TYPE_PATH}|[.@:]?\w+[!?]?|::|=>|==|=~|//|&&|\|\||\n|\S"
+    rf"|(?:::)?{TYPE_PATH}|[.@:]?\w+[!?]?|\]\?|::|=>|==|=~|//|&&|\|\||\n|\S"
 )
 PATH_TOKEN = re.compile(rf"(?:::)?{TYPE_PATH}")
-NAMESPACES = {"module", "class", "struct", "enum", "lib", "annotation", "union"}
+METHOD_NAME = re.compile(rf"(?:(?:self|{PATH_TOKEN.pattern})\.)?(?:\w+[!?=]?|\[\][=?]?|[-+*/%<>=!&|^~`]+)")
+NAMESPACES = {"module", "class", "struct", "enum", "lib", "annotation"}
 DELIMITERS = {"(": ")", "[": "]", "{": "}", "<": ">"}
 MODIFIERS = {"if", "unless", "while", "until"}
 TRANSFERS = {"return", "next", "break", "yield"}
@@ -198,7 +199,9 @@ def _tokens(source):
         word, i = m[0], m.end()
         if m["comment"]:
             continue
-        if m["doc"]:
+        if prev == "def" and (name := METHOD_NAME.match(source, m.start())):
+            word, i = "name", name.end()
+        elif m["doc"]:
             docs.append(m["doc"])
             word = "0"
         elif word == "\n" and docs:
@@ -221,20 +224,18 @@ def _tokens(source):
         prev = word
 
 
-def _transfer_block(source, tokens, start):
-    def indent(offset):
-        line = source[source.rfind("\n", 0, offset) + 1:offset]
-        return len(line) - len(line.lstrip())
-
-    depth = 0
-    for j in range(start + 1, len(tokens)):
-        offset, word = tokens[j]
-        if word in ("then", ";"):
-            return word == "then"
-        if word == "\n" and not depth and not _operand_expected(tokens[j - 1][1]):
-            return j + 1 < len(tokens) and indent(tokens[j + 1][0]) > indent(tokens[start][0])
-        depth += (word in "([{") - (word in ")]}")
-    return False
+def _record_block(tokens, start):
+    depth, prev = 0, ""
+    for i in range(start, len(tokens)):
+        word = tokens[i][1]
+        if word == "\n" and (depth or prev == ","):
+            continue
+        if not depth and word in (";", "\n"):
+            break
+        if not depth and word == "do" and (i + 1 == len(tokens) or tokens[i + 1][1] != ":"):
+            return i
+        depth += (word in "([{") - (word in (")", "]", "]?", "}"))
+        prev = word
 
 
 def _parameters(tokens, start):
@@ -256,6 +257,7 @@ def _scope_index(source):
     tokens = list(_tokens(source))
     stack, macros, declared, defaults = [], [], set(), {}
     namespace, params, free = "", {}, set()
+    records = {}
     states = [(0, namespace, params, free)]
     for i, (offset, word) in enumerate(tokens):
         prev = tokens[i - 1][1] if i else "\n"
@@ -273,18 +275,24 @@ def _scope_index(source):
                     stack = []
         elif after == ":":
             continue
-        elif word in NAMESPACES:
-            stack.append((word, namespace, params, free))
+        elif word in NAMESPACES or word == "record" or (word == "union" and stack and stack[-1][0] == "lib"):
             if not PATH_TOKEN.fullmatch(after):
+                if word in NAMESPACES:
+                    stack.append((word, namespace, params, free))
                 continue
-            namespace = add_declared(declared, namespace, after)
-            if after.startswith("::"):
-                params = {}
+            name = add_declared(declared, namespace, after)
+            bindings = {} if after.startswith("::") else params
             if i + 2 < len(tokens) and tokens[i + 2][1] == "(":
                 own = _parameters(tokens, i + 3)
-                defaults.setdefault(namespace, own)
-                params = {**params, namespace: own}
-        elif word in ("alias", "record", "type") and PATH_TOKEN.fullmatch(after):
+                defaults.setdefault(name, own)
+                bindings = {**bindings, name: own}
+            if word == "record":
+                if (block := _record_block(tokens, i + 2)) is not None:
+                    records[block] = name, bindings
+                continue
+            stack.append((word, namespace, params, free))
+            namespace, params = name, bindings
+        elif word in ("alias", "type") and PATH_TOKEN.fullmatch(after):
             add_declared(declared, namespace, after)
         elif prev in (";", "\n", "private") and PATH_TOKEN.fullmatch(word):
             if after == "=" or (stack and stack[-1][0] == "enum"):
@@ -293,10 +301,11 @@ def _scope_index(source):
             _, namespace, params, free = stack.pop()
         elif word == "forall" and stack and stack[-1][0] == "def":
             free = free | _parameters(tokens, i + 1)
-        elif word in ("macro", "do", "case", "begin", "select") or (word == "def" and prev != "abstract"):
+        elif (word in ("macro", "do", "case", "begin", "select") or (word == "def" and prev != "abstract")
+              or (word in MODIFIERS and _operand_expected(prev))):
             stack.append((word, namespace, params, free))
-        elif word in MODIFIERS and (_operand_expected(prev) or (prev in TRANSFERS and _transfer_block(source, tokens, i))):
-            stack.append((word, namespace, params, free))
+            if i in records:
+                namespace, params = records[i]
         if (namespace, params, free) != states[-1][1:]:
             states.append((offset + len(word), namespace, params, free))
     return states, declared, defaults

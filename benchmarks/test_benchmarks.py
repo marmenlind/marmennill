@@ -279,6 +279,38 @@ end"""
         source = "module DB; class Box; found = connect; end; class Box(Options); end; end"
         self.check_inlay(source, "found", "DB::Options", "DB::Options", "Options")
 
+    def test_inlay_record_scopes(self):
+        for header, body in (("Worker", "class Options; end"), ("::Outside", ""), ("Box(T, Options)", "")):
+            source = (f"module DB; class Options; end; record {header},\n\n  id : Int32 do\n"
+                      f"  {body}\n  def run; found = connect; end\nend; restored = connect; end")
+            with self.subTest(header=header):
+                self.check_inlay(source, "found", "DB::Options", "DB::Options", "Options")
+                self.check_inlay(source, "restored", "DB::Options", "Options", "Worker::Options")
+        source = "module DB; record Box(Options), item : Options; struct Box; found = connect; end; end"
+        self.check_inlay(source, "found", "DB::Options", "DB::Options", "Options")
+
+    def test_inlay_scope_after_union_identifiers_and_guard_blocks(self):
+        for body in ("def run(union = false); union ? 1 : 2; end",
+                     "def run(union); if union; union.types; end; end",
+                     "def run(items); return items[0]? if items; end",
+                     "def run(items)\n  return unless items.all? do |item|\n    item > 0\n  end\nend"):
+            with self.subTest(body=body):
+                source = f"module DB; class Worker(Options); {body}; end; class Options; end; found = connect; end"
+                self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
+        source = "module DB; lib C; union Value; x : Int32; end; end; found = connect; end"
+        self.check_inlay(source, "found", "DB::Options", "Options", "C::Options")
+
+    def test_inlay_keyword_and_operator_method_names(self):
+        names = ("end select begin case if unless while until do class struct module enum lib union macro "
+                 "def end= select? begin! []= + / % `").split()
+        for prefix in ("def ", "abstract def ", "def self.", "def Span."):
+            for name in names:
+                with self.subTest(prefix=prefix, name=name):
+                    body = "" if prefix.startswith("abstract") else "; 42; end"
+                    source = (f"module DB; abstract class Span(Options); {prefix}{name}(x){body}\n"
+                              "end; class Options; end; found = connect; end")
+                    self.check_inlay(source, "found", "DB::Options", "Options", "Span::Options")
+
     def test_inlay_reopened_type_parameters(self):
         for kind in ("class", "struct", "module"):
             source = (f"module App; struct Payload; end; {kind} Box(Payload); end; {kind} Box\n"
@@ -311,6 +343,9 @@ end
         for prefix in ("return ", "value = "):
             for expr in ("case found\n      when DB::Options\n        1\n      else\n        2",
                          "if found\n        1", "unless found\n        1", "begin\n        1"):
+                expr += "\n      end"
+                if prefix == "return " and expr.startswith(("if ", "unless ")):
+                    expr = f"({expr})"
                 for decl in ("alias Options = String", "class Options; end", "Options = 1"):
                     source = f"""module DB
   class Options; end
@@ -318,7 +353,6 @@ end
     def run
       found = [DB::Options.new].first
       {prefix}{expr}
-      end
     end
     {decl}
   end

@@ -279,6 +279,67 @@ describe Marmennill::Lightweight::InlayHints do
     hints.map(&.label).should eq([": Payload", ": Payload", ": Payload", ": Payload", ": Array(Payload)", ": ::Payload"])
   end
 
+  it "respects shadowed names, global paths and type parameters inside record bodies" do
+    source = <<-CRYSTAL
+      module DB
+        struct Options; end
+        record Worker, id : Int32 do
+          struct Options; end
+          def fetch_db_options : DB::Options; DB::Options.new; end
+          def run
+            db_opt = fetch_db_options
+          end
+        end
+        record ::OutsideRecord, id : Int32 do
+          def fetch_db : DB::Options; DB::Options.new; end
+          def run
+            out_opt = fetch_db
+          end
+        end
+      end
+      module App
+        struct Payload; end
+        record Box(Payload), val : Payload do
+          def fetch_app_payload : App::Payload; App::Payload.new; end
+          def run
+            p_app = fetch_app_payload
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map { |h| {h.label, h.tooltip} }.should eq([
+      {": DB::Options", nil}, {": DB::Options", nil}, {": App::Payload", nil},
+    ])
+  end
+
+  it "inherits and restores type parameters across nested records and reopenings" do
+    source = <<-CRYSTAL
+      module App
+        struct Payload; end
+        struct Token; end
+        record Box(Payload), val : Payload do
+          record Pair(T, Token), one : T, two : Token do
+            def both : Tuple(App::Payload, App::Token); end
+            def run
+              pair = both
+            end
+          end
+          def fetch : App::Token; end
+          def run
+            restored = fetch
+          end
+        end
+        struct Box
+          def extra : App::Payload; end
+          def check
+            reopened = extra
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": Tuple(App::Payload, App::Token)", ": Token", ": App::Payload"])
+  end
+
   it "uses each reopening's own parameter names" do
     source = <<-CRYSTAL
       module App
