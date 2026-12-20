@@ -58,6 +58,7 @@ module Crystal
 
     getter resolved_requires = [] of Array(String)
     property has_opaque_macros = false
+    property has_run_macros : Bool = false
     property has_reflective_macros = false
     getter macro_read_files = Set(String).new
     getter macro_line_files = Set(String).new
@@ -149,7 +150,10 @@ module Crystal
           return result
         end
         @program.has_opaque_macros = true
-      when "run", "system", "read_file", "read_file?"
+      when "run"
+        @program.has_opaque_macros = true
+        @program.has_run_macros = true
+      when "system", "read_file", "read_file?"
         @program.has_opaque_macros = true
       end
       previous_def

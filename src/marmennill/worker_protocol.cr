@@ -108,7 +108,7 @@ module Marmennill
 
   module WorkerProtocol
     MAGIC           = "MARW"
-    VERSION         = 3_u16
+    VERSION         = 4_u16
     FORMAT          = IO::ByteFormat::LittleEndian
     MAX_CHUNK_BYTES = 262_144_u32
     READY_BYTES     =      25_i64 # MPRJ and two Int64s

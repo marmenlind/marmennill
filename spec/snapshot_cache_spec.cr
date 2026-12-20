@@ -295,22 +295,12 @@ describe Marmennill::Lightweight::SnapshotCache do
     end
   end
 
-  it "treats opaque macros as warm-stale" do
-    opaque_cr = <<-CR
-      {{ `echo 42` }}
-      CR
-    with_snap_project({"src/sample.cr" => opaque_cr}) do |root, _cache_dir|
-      server1 = snap_test_server
-      ws1 = Marmennill::Workspace.new(server1, Marmennill::Utils.path_to_uri(root))
-      uri = Marmennill::Utils.parse_file_uri(File.expand_path("src/sample.cr", root))
-      ws1.compile(server1, uri, wants_doc: true)
-      cache_path = SnapCache.cache_path(root, ws1.projects.first.configuration).not_nil!
-      wait_for_file(cache_path).should be_true
-
-      server2 = snap_test_server
-      ws2 = Marmennill::Workspace.new(server2, Marmennill::Utils.path_to_uri(root))
-      ws2.restore_cached_snapshot(server2, ws2.projects.first).should eq(SnapCache::RestoreKind::WarmStale)
-      ws2.projects.first.compile_fingerprint.should be_nil
+  it "treats backtick and run macros as warm-stale on reopen" do
+    ["{{ `shards --version`.stringify }}", %({{ run("./writer.cr") }})].each do |source|
+      with_cached_target({"src/sample.cr" => source, "src/writer.cr" => "puts 42\n"}) do |root, server, ws, project, _|
+        ws.restore_cached_snapshot(server, project).should eq(SnapCache::RestoreKind::WarmStale)
+        project.compile_fingerprint.should be_nil
+      end
     end
   end
 

@@ -374,7 +374,7 @@ describe "textDocument/implementation" do
   it "serves compiled call sites, declarations and an exact disk restore over project files" do
     with_implementation_project do |client, uri, models, workspace, server, root|
       Marmennill::Lightweight::SnapshotCodec::MAGIC.should eq("MPRJ\x06")
-      Marmennill::Lightweight::SnapshotCache::FORMAT_VERSION.should eq(5)
+      Marmennill::Lightweight::SnapshotCache::FORMAT_VERSION.should eq(6)
       snapshot = workspace.projects.first.snapshot.not_nil!
       snapshot.compiled_sites.not_nil!.lookup(Marmennill::Utils.uri_to_path(uri), 6, 4).not_nil!.variants.any?(&.role.call?).should be_true
       client.targets(uri, 0, 15).should eq([{"models.cr", 0, 6, 9}, {"models.cr", 3, 6, 9}])

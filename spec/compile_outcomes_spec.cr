@@ -298,16 +298,75 @@ describe Marmennill::Workspace do
     end
   end
 
-  it "marks macro commands opaque and recompiles even when the sources match" do
-    ["{{ `echo 42` }}", %({{ run("./writer.cr") }})].each do |source|
+  it "skips identical Crystal saves with backtick or system commands" do
+    ["{{ `shards --version`.stringify }}", %({{ system("shards --version").stringify }})].each do |source|
       with_quick_project(source) do |workspace, server, uri, params, root|
-        File.write(File.join(root, "src/writer.cr"), "puts 42\n")
         workspace.compile(server, uri).should_not be_nil
         fingerprint = workspace.projects.first.compile_fingerprint.not_nil!
         fingerprint.outcome.should eq(Marmennill::CompileOutcome::CompleteSemantic)
         fingerprint.has_opaque_macros.should be_true
+        fingerprint.has_run_macros.should be_false
+        params.text = source
+        workspace.handle_save(server, params).should be_false
+        params.text = source + "\nputs 42\n"
+        File.write(Marmennill::Utils.uri_to_path(uri), params.text)
         workspace.handle_save(server, params).should be_true
       end
+    end
+  end
+
+  it "rechecks tracked macro inputs on identical saves with opaque commands" do
+    source = <<-'CR'
+      {{ `shards --version`.stringify }}
+      {{ read_file(__DIR__ + "/data") }}
+      {{ file_exists?(__DIR__ + "/switch") }}
+      {{ env("MARMENNILL_SAVE_FLAG") }}
+      CR
+    old = ENV["MARMENNILL_SAVE_FLAG"]?
+    [:read, :exists, :env].each do |change|
+      ENV["MARMENNILL_SAVE_FLAG"] = "one"
+      with_quick_project(source) do |workspace, server, uri, params, root|
+        data = File.join(root, "src/data")
+        File.write(data, "one")
+        workspace.compile(server, uri).not_nil!.committed.should be_true
+        workspace.handle_save(server, params).should be_false
+        case change
+        when :read   then File.write(data, "two")
+        when :exists then File.write(File.join(root, "src/switch"), "")
+        when :env    then ENV["MARMENNILL_SAVE_FLAG"] = "two"
+        end
+        workspace.handle_save(server, params).should be_true
+      end
+    end
+  ensure
+    ENV["MARMENNILL_SAVE_FLAG"] = old
+  end
+
+  it "rejects run reuse even when only the generator or its inputs change" do
+    source = %({{ run("./writer.cr") }})
+    with_quick_project(source) do |workspace, server, uri, params, root|
+      writer = File.join(root, "src/writer.cr")
+      part = File.join(root, "src/handlers/one.cr")
+      offset = File.join(root, "src/offset")
+      File.write(writer, %(require "./handlers/*"\nputs ONE + File.read(__DIR__ + "/offset").to_i\n))
+      File.write(offset, "1")
+      workspace.compile(server, uri).not_nil!.committed.should be_true
+      project = workspace.projects.first
+      fingerprint = project.compile_fingerprint.not_nil!
+      fingerprint.outcome.should eq(Marmennill::CompileOutcome::CompleteSemantic)
+      fingerprint.has_opaque_macros.should be_true
+      fingerprint.has_run_macros.should be_true
+      path = Marmennill::Utils.uri_to_path(uri)
+      matches = -> { fingerprint.matches?(project.configuration, path, source, snapshot: project.snapshot, allow_opaque_commands: true) }
+      matches.call.should be_false
+      File.write(offset, "2")
+      matches.call.should be_false
+      File.write(offset, "1")
+      File.write(part, "ONE = 2\n")
+      matches.call.should be_false
+      File.write(part, "ONE = 1\n")
+      File.write(writer, "puts 42\n")
+      workspace.handle_save(server, params).should be_true
     end
   end
 end

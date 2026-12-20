@@ -333,7 +333,8 @@ class Marmennill::Workspace
     disk = disk_source(path) if uri.scheme == "file" && File.file?(path)
     config = project.try(&.read_configuration)
     unchanged = !project.try(&.snapshot_status.last_failure) && before && disk && (params.text || before.contents) == disk &&
-                config && fingerprint && fingerprint.matches?(config, path, disk, snapshot: snapshot) &&
+                config && fingerprint &&
+                fingerprint.matches?(config, path, disk, snapshot: snapshot, allow_opaque_commands: path.ends_with?(".cr")) &&
                 config.entry_point.try { |entry| Utils.uri_to_path(entry) } == project.try(&.diagnostic_target(path))
 
     dispatch = @documents_mutex.synchronize do

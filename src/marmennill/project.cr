@@ -363,6 +363,7 @@ class Marmennill::Project
     macro_file_exists : Hash(String, Bool),
     gc_version_probe : String?,
     search_paths : Array(String),
+    has_run_macros : Bool = false,
     has_reflective_macros : Bool = false,
     macro_read_files : Array(String) = [] of String,
     macro_line_files : Array(String) = [] of String,
@@ -375,7 +376,7 @@ class Marmennill::Project
         program.resolved_requires.dup, program.requires.to_a, program.source_digests.dup,
         program.has_opaque_macros, program.macro_env.dup, program.macro_file_exists.dup, program.gc_version_probe,
         program.crystal_path.entries.map { |path| File.expand_path(path) },
-        program.has_reflective_macros, program.macro_read_files.to_a, program.macro_line_files.to_a,
+        program.has_run_macros, program.has_reflective_macros, program.macro_read_files.to_a, program.macro_line_files.to_a,
         program.macro_body_files.to_a, program.macro_doc_files.to_a)
     end
   end
@@ -389,6 +390,7 @@ class Marmennill::Project
     getter dependencies = [] of String
     getter digests = {} of String => String
     getter has_opaque_macros = false
+    getter has_run_macros : Bool = false
     getter has_reflective_macros = false
     getter macro_read_files = Set(String).new
     getter macro_line_files = Set(String).new
@@ -414,6 +416,7 @@ class Marmennill::Project
       @dependencies = data.dependencies
       @digests = data.digests
       @has_opaque_macros = data.has_opaque_macros
+      @has_run_macros = data.has_run_macros
       @has_reflective_macros = data.has_reflective_macros
       @macro_read_files = data.macro_read_files.to_set
       @macro_line_files = data.macro_line_files.to_set
@@ -425,8 +428,11 @@ class Marmennill::Project
       @search_paths = data.search_paths
     end
 
-    def matches?(current : Configuration, path : String? = nil, contents : String? = nil, *, snapshot : Lightweight::ProjectSnapshot? = nil) : Bool
-      return false unless outcome.complete_semantic? && !has_opaque_macros
+    def matches?(current : Configuration, path : String? = nil, contents : String? = nil, *,
+                 snapshot : Lightweight::ProjectSnapshot? = nil, allow_opaque_commands : Bool = false) : Bool
+      return false unless outcome.complete_semantic?
+      return false if has_run_macros
+      return false if has_opaque_macros && !allow_opaque_commands
       return false unless shard_yaml_sha256 && configuration == current
       return false unless entry = entry_point
       return false if path && !digests.has_key?(path)

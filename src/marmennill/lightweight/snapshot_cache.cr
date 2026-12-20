@@ -7,7 +7,7 @@ require "./snapshot_codec"
 
 module Marmennill::Lightweight::SnapshotCache
   MAGIC            = "MSNP"
-  FORMAT_VERSION   = 5_u16
+  FORMAT_VERSION   = 6_u16
   HEADER_SIZE      =    54
   MAX_CACHED_FILES =    16
   TMP_STALE_AGE    = 1.hour
