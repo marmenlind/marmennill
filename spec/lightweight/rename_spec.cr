@@ -1,6 +1,6 @@
 require "spec"
 require "file_utils"
-require "../../src/marmennill/main"
+require "../workspace_helpers"
 
 private def rename_position(line, column)
   LSP::Position.new(line: line, character: column)
@@ -150,6 +150,47 @@ describe Marmennill::Lightweight::Rename do
     ["sum", "@@sum"].each do |replacement|
       check_rename("class Stat; «@@count» = 0; @count = 0; end", replacement,
         {"src/sub.cr" => "class Counter < Stat; def inc; «@@count» += 1; end; end"})
+    end
+  end
+
+  it "finds and renames generic and plain record fields from every occurrence before and after compilation" do
+    source = <<-CRYSTAL
+      module Outer
+        record GenRec(T), gval : T do
+          def gdouble : T
+            @gval
+          end
+        end
+        record PlainRec, val : Int32 do
+          def double : Int32
+            @val
+          end
+        end
+      end
+      g = Outer::GenRec(Int32).new(5)
+      gz = g.gval
+      p = Outer::PlainRec.new(5)
+      pz = p.val
+      CRYSTAL
+    with_workspace_document(source) do |server, workspace, uri|
+      {false, true}.each do |compiled|
+        if compiled
+          workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
+        end
+        [[{1, 20}, {3, 6}, {13, 7}], [{6, 19}, {8, 6}, {15, 7}]].each do |sites|
+          sites.each_with_index do |(row, col), i|
+            pos = rename_position(row, col + 1)
+            refs = workspace.references(server, uri, pos, include_declaration: true)
+            refs.map { |r| {r.range.start.line, r.range.start.character} }.should eq(sites)
+            edit = workspace.rename(uri, pos, i == 1 ? "@item" : "item").as(LSP::WorkspaceEdit)
+            changes = edit.changes[uri.to_s]
+            changes.map { |e| {e.range.start.line, e.range.start.character} }.should eq(sites)
+            changes.map(&.new_text).should eq(["item", "@item", "item"])
+          end
+        end
+      end
+    ensure
+      workspace.shutdown
     end
   end
 

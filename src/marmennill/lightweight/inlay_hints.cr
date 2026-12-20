@@ -328,7 +328,9 @@ module Marmennill::Lightweight
         types = names.map { |name| TypeUtils.lookup_name(name.lchop("::")) }.uniq
         label = types.join(" | ")
         return if label.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
-        unbound = vars.reject { |name| context.specialized_type_parameter?(name) } if vars && context
+        if vars && context && (active = effective_type_vars(binding, ancestors: false))
+          unbound = active.reject { |name| context.specialized_type_parameter?(name) }
+        end
         return unless types.all? { |type| clean_type?(type, unbound) }
 
         if value.is_a?(Crystal::Call) && value.name == "new" && (obj = value.obj).is_a?(Crystal::Path | Crystal::Generic)
@@ -360,13 +362,14 @@ module Marmennill::Lightweight
         context.method_return_types(methods.first, call, owner) if methods.size == 1
       end
 
-      private def effective_type_vars(binding) : Array(String)?
+      private def effective_type_vars(binding, *, ancestors = true) : Array(String)?
         vars = binding.free_vars
         scope = binding.namespace || return vars
         until scope.empty?
           if params = binding.params[scope]? || @query.generic_parameters(scope)
             vars = vars ? vars | params : params
           end
+          break unless ancestors
           scope = scope.rpartition("::").first
         end
         vars

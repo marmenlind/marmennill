@@ -45,6 +45,10 @@ module Marmennill::Lightweight
     name.as?(Crystal::Path)
   end
 
+  def self.record_owner(call : Crystal::Call, namespace : String?)
+    qualify_type_name(call.args.first.to_s, namespace) if record_type_path(call)
+  end
+
   class Index
     ACCESSOR_MACROS = %w[
       getter getter? getter! setter setter? setter! property property? property!

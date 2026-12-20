@@ -799,10 +799,72 @@ describe Marmennill::Lightweight::InlayHints do
     compiled_inlay_hints(source).map(&.label).should eq([": ::Payload"])
   end
 
-  it "keeps explicit roots distinct from lexical types in reopenings and their nested classes" do
+  it "keeps compiled constant types rooted when editing a different file" do
+    constants = <<-CRYSTAL
+      struct Item
+        def common_m : Int32; 1; end
+      end
+      module App
+        struct Item
+          def common_m : String; "app"; end
+        end
+        UNTYPED_ROOT = ::Item.new
+        TYPED_ROOT : ::Item = ::Item.new
+        C_NAMED : NamedTuple(a: Item, b: ::Item) = {a: Item.new, b: ::Item.new}
+      end
+      CRYSTAL
+    source = <<-CRYSTAL
+      require "./constants"
+      module App
+        def self.run
+          r1 = UNTYPED_ROOT.common_m
+          r2 = TYPED_ROOT.common_m
+          r3 = C_NAMED[:b].common_m
+          v1 = UNTYPED_ROOT
+          v2 = TYPED_ROOT
+          v3 = C_NAMED
+        end
+      end
+      App.run
+      CRYSTAL
+    with_workspace_document(source) do |server, workspace, uri|
+      path = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "constants.cr")
+      File.write(path, constants)
+      workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
+      compiled = workspace.projects.first.snapshot.not_nil!.index
+      overlay = Marmennill::Lightweight::Index.from_source("module App; UNTYPED_ROOT = Item.new; end", path).not_nil!
+      query = Marmennill::Lightweight::Query.new(Marmennill::Lightweight::Index.new, secondary: compiled)
+      query.constant_types("App::UNTYPED_ROOT").should eq(["Item"])
+      query = Marmennill::Lightweight::Query.new(compiled, overlay: overlay)
+      query.constant_types("App::UNTYPED_ROOT").should eq(["App::Item"])
+      changed = source.sub("def self.run", "def self.helper; 0; end\n  def self.run")
+      change_diagnostics_document(server, workspace, uri.to_s, changed, 2)
+      hints = workspace.inlay_hints(uri, hint_range).select(&.kind.==(1))
+      hints.map(&.label).should eq([
+        ": Int32", ": Int32", ": Int32", ": ::Item", ": ::Item", ": NamedTuple(a: Item, b: ::Item)",
+      ])
+      hints.last.tooltip.should eq("NamedTuple(a: App::Item, b: ::Item)")
+      ["Int32", "Int32", "Int32", "Item", "Item", "NamedTuple(a: App::Item, b: Item)"].each_with_index do |type, i|
+        row = 4 + i
+        pos = LSP::Position.new(line: row, character: 4)
+        workspace.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.should contain(" : #{type}\n")
+        col = i < 3 ? changed.lines[row].index!("common_m") : changed.lines[row].index!(" = ") + 3
+        token = LSP::Position.new(line: row, character: col)
+        hover = workspace.hover(server, uri, token).not_nil!.contents.as(LSP::MarkupContent).value
+        hover.should contain(i < 3 ? "Item#common_m() : Int32" : "\n#{type}\n")
+        targets = workspace.definitions(server, uri, token).as(Array(LSP::Location))
+        targets.map { |t| {t.uri, t.range.start.line} }.should eq([{Marmennill::Utils.path_to_uri(path), i < 3 ? 1 : i + 4}])
+      end
+    ensure
+      workspace.shutdown
+    end
+  end
+
+  it "keeps explicit roots distinct from lexical types in clean and dirty generic scopes" do
     body = <<-CRYSTAL
       def extra(r : ::Payload, a : Array(::Payload), own : App::Payload)
         root = r
+        fetched = [App.fetch_root].first
         array = a
         arr = [] of ::Payload
         copy = arr
@@ -813,22 +875,38 @@ describe Marmennill::Lightweight::InlayHints do
         wrapped = [own]
       end
       CRYSTAL
-    {"App::Box(Int32)" => body, "App::Box::Inner" => "class Inner\n#{body}\nend"}.each do |receiver, methods|
+    {
+      "App::Box(Int32)"  => "class Box\n#{body}\nend",
+      "App::Box::Inner"  => "class Box\nclass Inner\n#{body}\nend\nend",
+      "App::Box::Nested" => "class Box(Payload)\nclass Nested\n#{body}\nend\nend",
+    }.each do |receiver, methods|
       text = <<-CRYSTAL
         class Payload; end
         module App
           class Payload; end
-          class Box(Payload); end
-          class Box
-            #{methods}
+          def self.fetch_root : ::Payload; ::Payload.new; end
+          class Box(Payload)
+            def unused(value : Payload)
+              bare = value
+            end
           end
+          #{methods}
         end
         #{receiver}.new.extra(::Payload.new, [] of ::Payload, App::Payload.new)
         CRYSTAL
-      compiled_inlay_hints(text).select(&.kind.==(1)).map(&.label).should eq([
-        ": ::Payload", ": Array(::Payload)", ": Array(::Payload)", ": Hash(String, ::Payload)",
-        ": Proc(::Payload, ::Payload)", ": App::Payload", ": Array(App::Payload)",
-      ])
+      with_workspace_document(text) do |server, workspace, uri|
+        workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
+        changed = text.gsub(/\b(root|fetched|array|copy|table|fn)\b/) { |name| "#{name}2" }
+        2.times do |i|
+          change_diagnostics_document(server, workspace, uri.to_s, changed, 2) if i == 1
+          workspace.inlay_hints(uri, hint_range).select(&.kind.==(1)).map(&.label).should eq([
+            ": Payload", ": ::Payload", ": ::Payload", ": Array(::Payload)", ": Array(::Payload)",
+            ": Hash(String, ::Payload)", ": Proc(::Payload, ::Payload)", ": App::Payload", ": Array(App::Payload)",
+          ])
+        end
+      ensure
+        workspace.shutdown
+      end
     end
   end
 

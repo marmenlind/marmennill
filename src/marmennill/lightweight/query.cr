@@ -394,10 +394,17 @@ module Marmennill::Lightweight
       cache[base_name] = best
     end
 
+    def compiled_constant?(constant : TypeInfo) : Bool
+      {@index, @overlay, @secondary}.any? do |layer|
+        layer && (layer.compiled_files || (layer.imports && layer.source_files.empty?)) && constant.same?(layer.types[constant.name]?)
+      end
+    end
+
     def constant_types(name : String) : Array(String)?
       return unless (constant = find_type_info(name)) && constant.kind.constant?
       namespace = name.rpartition("::").first
       unless constant.parent_types.empty?
+        return constant.parent_types if compiled_constant?(constant)
         return constant.parent_types.map { |type| resolve_type_name_deep(type, namespace) }
       end
       return unless factory = constant.constant_factory

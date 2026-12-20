@@ -255,7 +255,13 @@ module Marmennill::Lightweight
     private def var_references_for(var_name : String, start_index : Int32, query : Query, owner : String? = nil, *, backing = false) : Array(LSP::Location)
       is_cvar = Resolver.class_var_name?(var_name)
       owner ||= Inference.for(@source, @line_number + 1, start_index + 1, query, filename: @filename).try(&.current_type_name)
-      owner = owner.try(&.partition('(').first)
+      if !backing && !is_cvar && owner && (entry = @reference_index.parsed_file(Utils.uri_to_path(@file_uri), @source))
+        cursor = Crystal::Location.new(Utils.uri_to_path(@file_uri), @line_number + 1, start_index + 1)
+        if loc = Definitions.record_field_at(entry.ast, var_name, cursor).try(&.location)
+          accessors = query.accessors_at(owner, loc)
+          return method_references_for(accessors, query) unless accessors.empty?
+        end
+      end
       owners = owner ? query.var_owner_family(owner, var_name, class_var: is_cvar) : nil
 
       decl_spans = [] of DetachedSpan
@@ -320,8 +326,8 @@ module Marmennill::Lightweight
           @namespace_stack.pop
           return false
         when Crystal::Call
-          if path = Lightweight.record_type_path(node)
-            @namespace_stack.push(qualify(path.to_s, path.global?))
+          if owner = Lightweight.record_owner(node, @namespace_stack.last?)
+            @namespace_stack.push(owner)
             node.block.try(&.accept(self))
             @namespace_stack.pop
             return false
@@ -405,7 +411,7 @@ module Marmennill::Lightweight
         owners = @owners
         return true unless owners
         cur = @namespace_stack.last?
-        cur ? owners.includes?(cur) : false
+        cur ? owners.includes?(TypeUtils.lexical_namespace(cur)) : false
       end
 
       private def span_at(loc : Crystal::Location, size : Int32) : DetachedSpan
@@ -753,18 +759,17 @@ module Marmennill::Lightweight
         case node
         when Crystal::Call
           if Lightweight.accessor_call?(node)
-            path = Lightweight.record_type_path(node)
-            owner = path ? qualify(path.to_s) : @namespace_stack.last?
+            record_owner = Lightweight.record_owner(node, @namespace_stack.last?)
             node.args.each do |arg|
               next unless field = Lightweight.field_token(arg)
               name, loc = field
               next unless name == @token && loc.line_number == @line && loc.column_number == @col
-              @field_owner = owner
+              @field_owner = record_owner || @namespace_stack.last?
               @field_location = loc
               return false
             end
-            if path && owner
-              @namespace_stack.push(owner)
+            if record_owner
+              @namespace_stack.push(record_owner)
               node.block.try(&.accept(self))
               @namespace_stack.pop
               return false

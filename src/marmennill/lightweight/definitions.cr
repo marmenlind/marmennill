@@ -243,9 +243,7 @@ module Marmennill::Lightweight
     # what hover shows.
     private def locations_for_instance_var(var_name : String, analysis_column : Int32 = -1) : Array(LSP::Location)?
       cursor = Crystal::Location.new(Utils.uri_to_path(@file_uri), @line_number + 1, analysis_column + 1)
-      finder = RecordFieldAt.new(var_name, cursor)
-      parsed_ast.accept(finder)
-      if field = finder.field
+      if field = Definitions.record_field_at(parsed_ast, var_name, cursor)
         return named_location(field.location, field.name.size).try { |target| [target] }
       end
       if location = visit_ivar_declarations(parsed_ast, var_name)
@@ -318,6 +316,12 @@ module Marmennill::Lightweight
         end
       end
       nil
+    end
+
+    def self.record_field_at(ast, name, cursor)
+      finder = RecordFieldAt.new(name, cursor)
+      ast.accept(finder)
+      finder.field
     end
 
     private class RecordFieldAt < Crystal::Visitor
