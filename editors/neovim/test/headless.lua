@@ -1,4 +1,3 @@
--- From the repository root, run nvim --headless -u NONE -l editors/neovim/test/headless.lua
 local api = vim.api
 local tmp = vim.fn.tempname()
 local root = tmp .. "/project"
@@ -39,6 +38,45 @@ local function check_doctor(file)
   assert(vim.wait(10000, function()
     return vim.fn.execute("messages"):find(file, 1, true) ~= nil
   end), "doctor did not report " .. file)
+end
+
+local function check_nested_status(server, shards)
+  assert(shutdown(), "shutdown timed out")
+  local workspace = tmp .. "/nested" .. #shards
+  vim.fn.mkdir(workspace .. "/.git", "p")
+  for _, shard in ipairs(shards) do
+    vim.fn.mkdir(workspace .. "/" .. shard, "p")
+    vim.fn.writefile({ "name: " .. shard, "version: 0.1.0" }, workspace .. "/" .. shard .. "/shard.yml")
+  end
+  local reports = {}
+  local startup, on_status
+  api.nvim_create_autocmd("LspAttach", {
+    once = true,
+    callback = function(event)
+      local handlers = vim.lsp.get_client_by_id(event.data.client_id).handlers
+      on_status = handlers["marmennill/projectStatus"]
+      handlers["marmennill/projectStatus"] = function(err, status, ctx)
+        startup = startup or vim.fn.execute("MarmennillStatus")
+        reports[status.root] = status
+        on_status(err, status, ctx)
+      end
+    end,
+  })
+  local tools = edit_file(workspace .. "/tools.cr")
+  local external = edit_file(tmp .. "/stdlib/nested" .. #shards .. ".cr")
+  assert(vim.wait(15000, function()
+    return client(tools) and client(external) and vim.tbl_count(reports) == #shards
+  end), "missing nested project reports")
+  client(tools).handlers["marmennill/projectStatus"] = on_status
+  assert(client().config.root_dir == workspace and client().id == client(tools).id and #clients() == 1)
+  assert(startup:find("waiting for project status", 1, true), startup)
+  local message = vim.fn.execute("MarmennillStatus")
+  if #shards == 1 then
+    local report = reports[workspace .. "/app"]
+    assert(report and vim.deep_equal(server.status(), report) and message:find(report.state, 1, true), message)
+  else
+    assert(message:find("external", 1, true) and server.status().state == "external", message)
+  end
 end
 
 local function run()
@@ -132,9 +170,25 @@ local function run()
   assert(client().id == other_id and #clients() == 2, "did not reuse the alternate buffer's client")
 
   assert(shutdown(), "shutdown timed out")
-  local standalone = tmp .. "/scratch/standalone.cr"
-  open_file(standalone)
-  assert(client().config.root_dir == vim.fs.dirname(standalone) and #clients() == 1)
+  local workspace = tmp .. "/workspace"
+  local standalone = open_file(workspace .. "/src/main.cr")
+  local original = client()
+  assert(original.config.root_dir == workspace .. "/src" and #clients() == 1)
+  local dependency = open_file(workspace .. "/lib/dep/src/dep.cr")
+  local external = open_file(tmp .. "/stdlib/net/socket.cr")
+  assert(client(dependency).id == original.id and client(external).id == original.id)
+  vim.fn.writefile({ "name: example", "version: 0.1.0" }, workspace .. "/shard.yml")
+  vim.fn.writefile({ "name: dep", "version: 0.1.0" }, workspace .. "/lib/dep/shard.yml")
+  api.nvim_set_current_buf(standalone)
+  vim.cmd.MarmennillRestart()
+  assert(vim.wait(15000, function()
+    return client() and client().id ~= original.id and client(dependency) and client(external)
+  end), "standalone restart failed")
+  assert(client().config.root_dir == workspace, "restart used " .. client().config.root_dir)
+  assert(client(dependency).id == client().id and client(external).id == client().id and #clients() == 1)
+
+  check_nested_status(server, { "app" })
+  check_nested_status(server, { "app", "worker" })
 end
 
 local ok, err = xpcall(run, debug.traceback)

@@ -3,6 +3,7 @@ local api = vim.api
 local name = "marmennill"
 local markers = { ".marmennill.yml", "shard.yml", ".git" }
 local projects = {}
+local external_status = { state = "external" }
 local scheduled_roots = {}
 
 local function dir_prefix(path)
@@ -50,6 +51,22 @@ local function buffer_root(buf)
   return root_for(api.nvim_buf_get_name(buf), buf) or vim.fn.getcwd()
 end
 
+local function restart_root(client)
+  local root = client.config.root_dir
+  local prefix = dir_prefix(root)
+  local current = api.nvim_get_current_buf()
+  local source, first
+  for buf in pairs(client.attached_buffers) do
+    local file = api.nvim_buf_is_loaded(buf) and vim.fs.normalize(api.nvim_buf_get_name(buf))
+    if file and vim.startswith(file, prefix) and not vim.startswith(file, prefix .. "lib/") then
+      if buf == current or not first or buf < first then source, first = file, buf end
+      if buf == current then break end
+    end
+  end
+  if not source then return root end
+  return vim.fs.root(source, markers) or vim.fs.dirname(source)
+end
+
 local function command(opts, root, doctor)
   local cmd = vim.deepcopy(opts.cmd or { name, "--stdio" })
   local executable = vim.fn.exepath(cmd[1])
@@ -68,13 +85,14 @@ end
 local function publish(client, buf)
   local file = vim.fs.normalize(api.nvim_buf_get_name(buf))
   local roots = projects[client.id] or {}
-  local closest
+  local closest, fallback
   for root, status in pairs(roots) do
+    fallback = fallback and external_status or status
     if (root == "" or vim.startswith(file, root .. "/")) and (not closest or #root > #closest.root) then
       closest = status
     end
   end
-  vim.b[buf].marmennill_status = closest or roots[vim.fs.normalize(client.config.root_dir)]
+  vim.b[buf].marmennill_status = closest or roots[vim.fs.normalize(client.config.root_dir)] or fallback
 end
 
 local function on_status(err, status, ctx)
@@ -113,7 +131,6 @@ function M.setup(opts)
       local pending = restart[id]
       if not pending then return end
       restart[id] = nil
-      -- Neovim 0.10 removes the old client after running its exit callbacks.
       local function reattach()
         if vim.lsp.get_client_by_id(id) then return vim.schedule(reattach) end
         for _, buf in ipairs(pending.buffers) do
@@ -151,6 +168,7 @@ function M.setup(opts)
   api.nvim_create_user_command("MarmennillStatus", function()
     local status = M.status()
     if not status then return vim.notify("Marmennill: waiting for project status") end
+    if status.state == "external" then return vim.notify("Marmennill: external buffer (multiple projects)") end
     vim.notify(("Marmennill: %s (%d compiling, %d modified)"):format(
       status.state, status.activeCompiles, status.dirtyDocs))
   end, {})
@@ -168,7 +186,7 @@ function M.setup(opts)
     local clients = vim.lsp.get_clients({ name = name, bufnr = 0 })
     if #clients == 0 then return start(api.nvim_get_current_buf()) end
     for _, client in ipairs(clients) do
-      restart[client.id] = { root = client.config.root_dir, buffers = vim.tbl_keys(client.attached_buffers) }
+      restart[client.id] = { root = restart_root(client), buffers = vim.tbl_keys(client.attached_buffers) }
       if native then client:stop() else client.stop() end
     end
   end, {})
@@ -181,7 +199,6 @@ function M.setup(opts)
       vim.schedule(function() table.remove(scheduled_roots, 1) end)
     end
     config.cmd = function(dispatchers, client_config)
-      -- Neovim 0.11.0 to 0.11.2 pass only dispatchers.
       local root = client_config and client_config.root_dir or buffer_root(0)
       return vim.lsp.rpc.start(command(opts, root), dispatchers, { cwd = root })
     end
@@ -201,7 +218,6 @@ function M.setup(opts)
       group = group, pattern = "crystal", callback = function(event) start(event.buf) end,
     })
 
-    -- A plugin manager may load this module during the first FileType event.
     for _, buf in ipairs(api.nvim_list_bufs()) do
       if api.nvim_buf_is_loaded(buf) and vim.bo[buf].filetype == "crystal" then start(buf) end
     end
