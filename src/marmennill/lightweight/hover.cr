@@ -229,6 +229,10 @@ module Marmennill::Lightweight
               arm_results << types if single_target
               inferred_return = types.join(" | ") if (specialize || source_result) && !types.empty?
             end
+            owner = method.original_owner || method.owner
+            if inference.type_parameter?(owner) || inference.specialized_type_parameter?(owner)
+              method = method.copy_with(original_owner: "::#{owner}") if @query.find_type(owner).try { |type| @query.compiled_type?(type) }
+            end
           end
           {method, inferred_return}
         end
@@ -577,6 +581,7 @@ module Marmennill::Lightweight
       if (open = normalized.index('(')) && normalized.ends_with?(')')
         base = normalized[0, open]
         resolved_base = (resolve_non_constant_type(base, namespace) || base.lchop("::")).partition('(').first
+        return @query.resolve_type_name_deep(normalized, namespace) if resolved_base == "NamedTuple"
         resolved_args = TypeUtils.split_top_level(normalized[open + 1...-1], ',').map do |arg|
           resolve_type_expression(arg, namespace)
         end
@@ -588,6 +593,7 @@ module Marmennill::Lightweight
     private def constant_hover_type(type : TypeInfo, raw_name : String, analysis_column : Int32 = -1) : String?
       parents = @query.parent_types_for(type.name)
       if raw_value_type = parents.first?
+        return raw_value_type if @query.compiled_type?(type)
         return format_constant_value_type(raw_value_type, enclosing_namespace(type.name))
       end
 
@@ -650,7 +656,7 @@ module Marmennill::Lightweight
       return if type_names.empty?
 
       names = type_names.map { |type| display_type(type) }.uniq
-      build_hover(["#{name} : #{format_return_type(names.join(" | "))}"], nil)
+      build_hover(["#{name} : #{names.join(" | ")}"], nil)
     end
 
     private def hover_for_top_level_method(method_name : String) : LSP::Hover?

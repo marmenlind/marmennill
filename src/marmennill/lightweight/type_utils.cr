@@ -28,7 +28,8 @@ module Marmennill::Lightweight::TypeUtils
               next
             end
           end
-          result << (qualified ? token : mapping[token]? || token)
+          field_key = value[token_end + 1]? == ':' && value[token_end + 2]? != ':'
+          result << (qualified || field_key ? token : mapping[token]? || token)
           index = token_end + 1
         else
           result << char

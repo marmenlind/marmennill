@@ -225,6 +225,9 @@ private class DirtyReadWorkspace
     @workspace = Marmennill::Workspace.new(@server, Marmennill::Utils.path_to_uri(@root))
     open(@main, source)
     open(@provider, PROVIDER)
+  end
+
+  def compile
     @workspace.compile(@server, @main, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
     @workspace.dirty_read_clean?(@main).should be_true
   end
@@ -257,17 +260,29 @@ private class DirtyReadWorkspace
     @workspace.hover(@server, uri, at(uri, fragment, name)).not_nil!.contents.as(LSP::MarkupContent).value
   end
 
+  def check_call(fragment, method, target, declaration, owner, result, *, class_method = false)
+    pos = at(@main, fragment, method)
+    locations = @workspace.definitions(@server, @main, pos).as?(Array(LSP::Location))
+    locations.try(&.map { |loc| {loc.uri, loc.range.start.line} }).should eq([{target.to_s, at(target, declaration, method).line}])
+    text = hover(@main, fragment, method)
+    text.should match(/\n(?:# )?#{Regex.escape(owner)}(?=[.#\n])/)
+    prefix = class_method ? /(?:\.|def self\.)/ : /(?:#|def )/
+    text.should match(/#{prefix}#{method}\(\) : #{result}\n/)
+    hints(@main).find { |h| h.position.line == pos.line }.try(&.label).should eq(": #{result}")
+  end
+
   def hints(uri)
     @workspace.inlay_hints(uri, LSP::Range.new(start: dirty_read_pos(0, 0), end: dirty_read_pos(60, 0)))
   end
 end
 
-private def with_dirty_read(extra = "", &)
+private def with_dirty_read(extra = "", *, compile = true, &)
   Marmennill::EnvironmentConfig.run(preserve_cache_dir: true)
   dir = File.tempname("marmennill-dirty_read-")
   old = ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"]?
   ENV["MARMENNILL_SNAPSHOT_CACHE_DIR"] = File.join(dir, "cache")
   app = DirtyReadWorkspace.new(File.join(dir, "project"), extra)
+  app.compile if compile
   yield app, app.workspace, app.main, app.provider
 ensure
   app.try(&.workspace.shutdown)
@@ -284,6 +299,601 @@ private def replace_read_snapshot(project)
 end
 
 describe "read views" do
+  it "keeps qualified class methods on receivers declared in another file before compilation and after edits" do
+    methods = <<-CRYSTAL
+      module HTTP
+        def HTTP::Client.quick_get : String; "OK"; end
+      end
+      module Outer
+        def App::Service.hello : String; "hello"; end
+        module Middle; end
+        class Middle::Inner
+          def self.nested : Int32; 1; end
+        end
+      end
+      CRYSTAL
+    source = <<-CRYSTAL
+      class HTTP::Client; end
+      module App::Service; end
+      require "./methods"
+      resp = HTTP::Client.quick_get
+      greeting = App::Service.hello
+      inside = Outer::Middle::Inner.nested
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      file = app.write("methods.cr", methods)
+      app.open(file, methods)
+      app.check_call("resp =", "quick_get", file, "def HTTP::Client", "HTTP::Client", "String", class_method: true)
+      app.check_call("greeting =", "hello", file, "def App::Service", "App::Service", "String", class_method: true)
+      app.check_call("inside =", "nested", file, "def self.nested", "Outer::Middle::Inner", "Int32", class_method: true)
+
+      app.compile
+      edited = methods.sub("module HTTP", "module HTTP\n  def HTTP::Client.quick_post : Int32; 201; end").sub(".hello", ".welcome")
+      app.change(file, edited)
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + source.sub(".hello", ".welcome") + "\nposted = HTTP::Client.quick_post")
+      app.check_call("posted =", "quick_post", file, "def HTTP::Client.quick_post", "HTTP::Client", "Int32", class_method: true)
+      app.check_call("greeting =", "welcome", file, "def App::Service", "App::Service", "String", class_method: true)
+    end
+  end
+
+  it "dispatches typed constants in their declaration namespace before compilation and after edits" do
+    source = <<-CRYSTAL
+      struct Item
+        def common_m : Int32; 1; end
+      end
+      module App
+        struct Item
+          def common_m : String; "app"; end
+        end
+        TYPED_APP : Item = Item.new
+        TYPED_ROOT : ::Item = ::Item.new
+        def self.run
+          r_typed = TYPED_APP.common_m
+          r_root = TYPED_ROOT.common_m
+        end
+      end
+      App.run
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      check = -> {
+        app.check_call("r_typed =", "common_m", main, "def common_m : String", "App::Item", "String")
+        app.check_call("r_root =", "common_m", main, "def common_m : Int32", "Item", "Int32")
+      }
+      check.call
+      app.compile
+      edited = source.gsub("TYPED_APP", "TYPED_NEW").gsub("TYPED_ROOT", "NEW_ROOT")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + edited)
+      check.call
+    end
+  end
+
+  it "resolves named tuple fields and union constants before compilation, after compilation and after edits" do
+    source = <<-CRYSTAL
+      struct Item
+        def common_m : Int32; 1; end
+      end
+      module App
+        struct Item
+          def common_m : String; "app"; end
+        end
+        C_NAMED : NamedTuple(a: Item, b: ::Item) = {a: Item.new, b: ::Item.new}
+        C_NIL : Item? = Item.new
+        C_UNION : Item | String = Item.new
+        def self.get_named : NamedTuple(a: Item, b: ::Item); {a: Item.new, b: ::Item.new}; end
+        def self.get_short : {a: Item, b: ::Item}; {a: Item.new, b: ::Item.new}; end
+        def self.run
+          n1 = get_named
+          n2 = get_short
+          v_named = C_NAMED
+          v_a = C_NAMED[:a].common_m
+          v_b = C_NAMED[:b].common_m
+          v_nil = C_NIL
+          v_union = C_UNION
+        end
+      end
+      App.run
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      check = ->(compiled : Bool) {
+        row = app.at(main, "n1 =", "n1").line
+        named = {": NamedTuple(a: Item, b: ::Item)", "NamedTuple(a: App::Item, b: ::Item)"}
+        item = {": Item", "App::Item"}
+        app.hints(main).select { |h| h.position.line >= row }.map { |h| {h.label, h.tooltip} }.should eq([
+          named, named, named, {": String", nil}, {": Int32", nil},
+          compiled ? item : {": Item?", "App::Item | Nil"}, compiled ? item : {": Item | String", "App::Item | String"},
+        ])
+        app.check_call("v_a =", "common_m", main, "def common_m : String", "App::Item", "String")
+        app.check_call("v_b =", "common_m", main, "def common_m : Int32", "Item", "Int32")
+      }
+      check.call(false)
+      app.compile
+      check.call(true)
+      edited = source.sub("def self.run", "def self.sibling; 1; end\n  def self.run")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + edited)
+      check.call(false)
+    end
+  end
+
+  it "resolves named tuple constant hovers at the dirty declaration and a new reference" do
+    source = <<-CRYSTAL
+      struct RootItem; end
+      module App
+        struct RootItem; end
+        C_NAMED : NamedTuple(a: RootItem, b: ::RootItem) = {a: RootItem.new, b: ::RootItem.new}
+      end
+      def check
+        nil
+      end
+      check
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      edited = source.sub("  C_NAMED", "  EXTRA = 1\n  C_NAMED").sub("  nil", "  val2 = App::C_NAMED")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + edited)
+      ["C_NAMED :", "val2 ="].map { |line| app.hover(main, line, "C_NAMED") }.each do |hover|
+        hover.should contain("\nNamedTuple(a: App::RootItem, b: RootItem)\n")
+      end
+    end
+  end
+
+  it "keeps unbound class and forall parameters through calls, collections and blocks across edits" do
+    source = <<-CRYSTAL
+      class Payload; end
+      module App
+        class Payload; end
+        class Box(Payload)
+          getter stored : Payload
+          def initialize(@stored : Payload); end
+          def run(arg : Payload, peer : Box(Payload))
+            local1 = arg
+            local2 = local1
+            arr = [] of Payload
+            copy_arr = arr
+            h = {} of String => Payload
+            copy_h = h
+            elem = [arg].first
+            [arg].each do |block_item|
+              copied = block_item
+            end
+            picked = arg || @stored
+            other = peer.stored
+          end
+        end
+        def self.generic_fn(v : Payload) forall Payload
+          c1 = v
+          c2 = c1
+          first = [v].first
+        end
+      end
+      x = App::Payload.new
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      check = -> {
+        row = app.at(main, "local1 =", "local1").line
+        app.hints(main).select { |h| h.position.line >= row }.map(&.label).should eq([
+          ": Payload", ": Payload", ": Array(Payload)", ": Hash(String, Payload)",
+        ] + [": Payload"] * 8)
+      }
+      check.call
+      app.compile
+      check.call
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + source.gsub("local2", "renamed"))
+      check.call
+    end
+  end
+
+  it "keeps an unbound getter in a newly reopened class after compiling a specialization" do
+    source = <<-CRYSTAL
+      class Payload; end
+      module App
+        class Payload; end
+        class Box(Payload)
+          getter val : Payload
+          def initialize(@val : Payload); end
+          def run
+            actual = val
+          end
+        end
+        class Box
+        end
+      end
+      App::Box(Int32).new(7).run
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      row = app.at(main, "actual =", "actual").line
+      app.hints(main).find { |h| h.position.line == row }.try(&.label).should eq(": Int32")
+      changed = source.sub("class Box\n", "class Box\n    def helper\n      from_getter = val\n    end\n")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      row = app.at(main, "from_getter =", "from_getter").line
+      app.hints(main).find { |h| h.position.line == row }.try(&.label).should eq(": Payload")
+    end
+  end
+
+  it "uses resolved named tuple fields for newly added proc bodies" do
+    source = <<-CRYSTAL
+      struct Item; end
+      module App
+        struct Item; end
+        def self.run
+          nil
+        end
+      end
+      App.run
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      edited = source.sub("nil", "local = ->(v : {a: Item, b: ::Item}) { v[:a] }\n    root = ->(v : {a: Item, b: ::Item}) { v[:b] }")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + edited)
+      row = app.at(main, "local =", "local").line
+      app.hints(main).select { |h| h.position.line >= row }.map { |h| {h.label, h.tooltip} }.should eq([
+        {": Proc(NamedTuple(a: Item, b: ::Item), Item)", "Proc(NamedTuple(a: App::Item, b: ::Item), App::Item)"},
+        {": Proc(NamedTuple(a: Item, b: ::Item), ::Item)", "Proc(NamedTuple(a: App::Item, b: ::Item), ::Item)"},
+      ])
+    end
+  end
+
+  it "keeps record parameters bare before compilation and after renaming locals" do
+    source = <<-CRYSTAL
+      module App
+        struct Payload; end
+        record Box(Payload), val : Payload do
+          def read_val(arg : Payload)
+            v_ivar = @val
+            v_getter = val
+            v_arg = arg
+            {v_ivar, v_getter, v_arg}
+          end
+        end
+      end
+      b = App::Box(Int32).new(7)
+      res = b.read_val(8)
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      labels = -> {
+        row = app.at(main, " = @val", "@val").line
+        app.hints(main).select { |h| h.position.line.in?(row..row + 2) }.map(&.label)
+      }
+      before = labels.call
+      app.compile
+      changed = source.gsub(/v_\w+/) { |name| "#{name}2" }
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      [before, labels.call].each { |types| types.should eq([": Payload"] * 3) }
+    end
+  end
+
+  it "specializes lightweight getters along with fields and arguments" do
+    source = <<-CRYSTAL
+      module App
+        class Box(T)
+          getter val : T
+          def initialize(@val : T); end
+          def read_val(arg : T)
+            v_ivar = @val
+            v_getter = val
+            v_arg = arg
+            {v_ivar, v_getter, v_arg}
+          end
+        end
+      end
+      b = App::Box(Int32).new(7)
+      res = b.read_val(8)
+      CRYSTAL
+    with_dirty_read(source, compile: false) do |app, _, main|
+      row = app.at(main, "v_ivar =", "v_ivar").line
+      app.hints(main).select { |h| h.position.line.in?(row..row + 2) }.map(&.label).should eq([": Int32"] * 3)
+    end
+  end
+
+  %w(T Value).each do |param|
+    it "specializes a newly added method on Box(#{param}) without substituting root types" do
+      source = <<-CRYSTAL
+        class Payload; end
+        module App
+          class Payload; end
+          def self.fetch_root : ::Payload; ::Payload.new; end
+          def self.fetch_value : ::Value; 1; end
+          class Box(#{param})
+            getter val : #{param}
+            def initialize(@val : #{param}); end
+            def run
+              x = @val
+              x
+            end
+          end
+        end
+        App::Box(Int32).new(7).run
+        CRYSTAL
+      with_dirty_read(source) do |app, _, main|
+        inserted = <<-CRYSTAL
+          def newly_added(arg : #{param})
+            from_arg = arg
+            from_getter = val
+            from_ivar = @val
+            {from_arg, from_getter, from_ivar}
+          end
+          def run
+            root = App.fetch_root
+            value = App.fetch_value
+          CRYSTAL
+        changed = source.sub("def run", inserted).sub("x = @val", "x = newly_added(@val)")
+        app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+        row = app.at(main, "root =", "root").line
+        app.hints(main).select { |h| h.position.line.in?(row..row + 2) }.map(&.label).should eq([
+          ": ::Payload", param == "Value" ? ": ::Value" : ": Value", ": Tuple(Int32, Int32, Int32)",
+        ])
+      end
+    end
+  end
+
+  it "distinguishes a bound forall parameter from roots in an edited method" do
+    source = <<-CRYSTAL
+      class Payload; end
+      ROOT_PAYLOAD = ::Payload.new
+      module Service
+        def self.fetch_root : ::Payload; ::Payload.new; end
+        def self.run_forall(own : Payload) forall Payload
+          r = Service.fetch_root
+          c = [ROOT_PAYLOAD].first
+          o = own
+          {r, c, o}
+        end
+      end
+      Service.run_forall(42)
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      changed = source.gsub(/\b[rco]\b/) { |name| "#{name}2" }.sub("o2 = own", "o2 = own\n    arr = [] of ::Payload\n    a2 = arr")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      hints = app.hints(main)
+      %w(r2 c2 o2 a2).map do |name|
+        row = app.at(main, "#{name} =", name).line
+        hints.find { |h| h.position.line == row }.try(&.label)
+      end.should eq([": ::Payload", ": ::Payload", ": Int32", ": Array(::Payload)"])
+    end
+  end
+
+  it "retains specialized class parameters and explicit proc inputs on new lines" do
+    source = <<-CRYSTAL
+      class Payload; end
+      module App
+        def self.fetch_root : ::Payload; ::Payload.new; end
+        class AuditBox(Payload)
+          def run(own : Payload)
+            o = own
+            o
+          end
+        end
+      end
+      App::AuditBox(Int32).new.run(42)
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      inserted = <<-CRYSTAL
+        o = own
+        new_root = [App.fetch_root].first
+        direct = ->(p : ::Payload) { p }
+        copied = direct
+        fn_tuple = ->(p : Tuple(::Payload, Payload)) { 1 }
+        CRYSTAL
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + source.sub("o = own", inserted))
+      hints = app.hints(main)
+      {"o" => "Int32", "new_root" => "::Payload", "copied" => "Proc(::Payload, ::Payload)", "fn_tuple" => "Proc(Tuple(::Payload, Int32), Int32)"}.each do |name, type|
+        row = app.at(main, "#{name} =", name).line
+        hints.find { |h| h.position.line == row }.try(&.label).should eq(": #{type}")
+      end
+      app.hover(main, "copied =", "copied").should contain("copied : Proc(::Payload, ::Payload)")
+      app.hover(main, "fn_tuple =", "fn_tuple").should contain("fn_tuple : Proc(Tuple(::Payload, Int32), Int32)")
+    end
+  end
+
+  it "preserves explicit roots alongside specialized parameters in dirty tuples and unions" do
+    source = <<-CRYSTAL
+      class Payload
+        def greet : String; "root"; end
+      end
+      class Actual
+        def greet : Int32; 42; end
+      end
+      module App
+        class Payload; end
+        class Box(Payload)
+          def run(own : Payload)
+            seed = own
+            seed
+          end
+        end
+      end
+      App::Box(Actual).new.run(Actual.new)
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      inserted = <<-CRYSTAL
+        arr_tup = [] of Tuple(::Payload, Payload)
+        a_left, a_right = arr_tup.first
+        a_first = a_left
+        a_second = a_right
+        a_greet = a_left.greet
+        elem = ([] of Payload | ::Payload).first
+        if elem.is_a?(::Payload)
+          pos_elem = elem
+        else
+          neg_elem = elem
+        end
+        h = {} of Payload => ::Payload
+        copy_h = h
+        CRYSTAL
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + source.sub("seed = own", inserted + "\nseed = own"))
+      hints = app.hints(main)
+      %w[a_first a_second a_greet pos_elem neg_elem].map do |name|
+        row = app.at(main, "#{name} =", name).line
+        hints.find { |h| h.position.line == row }.try(&.label)
+      end.should eq([": ::Payload", ": Actual", ": String", ": ::Payload", ": Actual"])
+      app.hover(main, "elem = (", "elem").should contain("elem : Actual | ::Payload")
+      app.hover(main, "copy_h =", "copy_h").should contain("copy_h : Hash(Actual, ::Payload)")
+    end
+  end
+
+  it "qualifies a constant's root type when only a specialized parameter shadows it" do
+    source = <<-CRYSTAL
+      class Payload; end
+      ROOT_PAYLOAD = ::Payload.new
+      module App
+        class Box(Payload)
+          def check
+            c1 = [ROOT_PAYLOAD].first
+            c1
+          end
+        end
+      end
+      App::Box(Int32).new.check
+      CRYSTAL
+    with_dirty_read(source) do |app, ws, main|
+      row = app.at(main, "c1 =", "c1").line
+      label = -> { app.hints(main).find { |h| h.position.line == row }.try(&.label) }
+      label.call.should eq(": ::Payload")
+      changed = source.gsub("c1", "edited")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      ws.dirty_read_clean?(main).should be_false
+      label.call.should eq(": ::Payload")
+    end
+  end
+
+  it "dispatches on shadowed root receivers after editing an instantiated generic" do
+    extra = <<-'SRC'
+      class Payload
+        def greet : String; "hello"; end
+      end
+      module App
+        class Payload; end
+        def self.root_only : ::Payload; ::Payload.new; end
+        def self.array_root : Array(::Payload); [::Payload.new]; end
+        class Box(Payload)
+          def check(root_arg : ::Payload)
+            r = App.root_only
+            arr = App.array_root
+            m1 = root_arg.greet
+            m2 = r.greet
+            g1 = arr.first.greet
+            mapped = arr.map { |el| el.greet }
+            {m1, m2, g1, mapped}
+          end
+        end
+      end
+      App::Box(Int32).new.check(::Payload.new)
+      SRC
+    with_dirty_read(extra) do |app, ws, main|
+      changed = extra.sub("r = App.root_only", "r2 = [App.root_only].first").sub("arr = App.array_root", "arr2 = [App.array_root].first")
+        .sub("r.greet", "r2.greet").gsub("arr.", "arr2.").gsub(/m1|m2|g1/) { |name| "#{name}_new" }.gsub("mapped", "mapped2")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      ws.dirty_read_clean?(main).should be_false
+      hints = app.hints(main)
+      first = app.at(main, "r2 = [App.root_only]", "r2").line
+      hints.select { |h| h.position.line.in?(first..first + 1) }.map(&.label).should eq([": ::Payload", ": Array(::Payload)"])
+      %w(m1_new m2_new g1_new mapped2).each do |name|
+        fragment = "#{name} ="
+        pos = app.at(main, fragment, name)
+        type = name == "mapped2" ? "Array(String)" : "String"
+        hints.find { |h| h.position.line == pos.line && h.position.character == pos.character + name.size }.try(&.label).should eq(": #{type}")
+        app.hover(main, fragment, name).should contain("#{name} : #{type}")
+        call = app.at(main, fragment, "greet")
+        hover = app.hover(main, fragment, "greet")
+        hover.should match(/\n(?:# )?Payload(?=[#\n])/)
+        hover.should contain("greet() : String")
+        locations = ws.definitions(app.server, main, call).as(Array(LSP::Location))
+        locations.map(&.range.start.line).should eq([app.at(main, "def greet", "greet").line])
+        ws.completion(app.server, main, call, ".").not_nil!.items.map(&.insert_text).should contain("greet")
+      end
+    end
+  end
+
+  it "retains explicit roots in edited typed collections and procs under a concrete specialization" do
+    extra = <<-'SRC'
+      class Payload; end
+      module App
+        class Payload; end
+        class Box(Payload)
+          def check
+            arr = [] of ::Payload
+            c3 = arr
+            h = {} of String => ::Payload
+            c4 = h
+            fn = ->(p : ::Payload) { p }
+            {c3, c4, fn}
+          end
+        end
+      end
+      App::Box(Int32).new.check
+      SRC
+    with_dirty_read(extra) do |app, ws, main|
+      changed = extra.gsub(/c3|c4|fn/) { |name| "#{name}_e" }
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      ws.dirty_read_clean?(main).should be_false
+      hints = app.hints(main)
+      {"c3_e" => "Array(::Payload)", "c4_e" => "Hash(String, ::Payload)", "fn_e" => "Proc(::Payload, ::Payload)"}.each do |name, type|
+        row = app.at(main, name, name).line
+        hints.find { |h| h.position.line == row }.try(&.label).should eq(": #{type}")
+        app.hover(main, name, name).should contain("#{name} : #{type}")
+      end
+    end
+  end
+
+  it "keeps shadowed root types after an unsaved rename inside an instantiated generic" do
+    extra = <<-'SRC'
+      class Payload; end
+      module App
+        class Payload; end
+        def self.root_only : ::Payload; ::Payload.new; end
+        def self.tuple_payloads : Tuple(App::Payload, ::Payload); {App::Payload.new, ::Payload.new}; end
+        def self.array_root : Array(::Payload); [::Payload.new]; end
+        class Box(Payload)
+          def check
+            r = App.root_only
+            t = App.tuple_payloads
+            a = App.array_root
+            {r, t, a}
+          end
+        end
+      end
+      App::Box(Int32).new.check
+      SRC
+    with_dirty_read(extra) do |app, ws, main|
+      first = app.at(main, "r = App.root_only", "r").line
+      labels = -> { app.hints(main).select { |h| h.position.line.in?(first..first + 2) }.map(&.label) }
+      expected = [": ::Payload", ": Tuple(App::Payload, ::Payload)", ": Array(::Payload)"]
+      labels.call.should eq(expected)
+      changed = extra.sub("r = App", "r2 = App").sub("{r,", "{r2,")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      ws.dirty_read_clean?(main).should be_false
+      labels.call.should eq(expected)
+    end
+  end
+
+  it "qualifies compiled argument and return types after replacing a call in a generic body" do
+    extra = <<-'SRC'
+      class Payload; end
+      module App
+        class Payload; end
+        def self.root_only : ::Payload; ::Payload.new; end
+        def self.unannotated_consume(p : ::Payload); {App::Payload.new, p}; end
+        class Box(Payload)
+          def check(root_arg : ::Payload, own : Payload)
+            a = root_arg
+            r = App.root_only
+            u = App.unannotated_consume(r)
+            {a, own, r, u}
+          end
+        end
+      end
+      App::Box(Int32).new.check(::Payload.new, 42)
+      SRC
+    with_dirty_read(extra) do |app, ws, main|
+      first = app.at(main, "a = root_arg", "a").line
+      labels = -> { app.hints(main).select { |h| h.position.line.in?(first..first + 2) }.map(&.label) }
+      expected = [": ::Payload", ": ::Payload", ": Tuple(App::Payload, ::Payload)"]
+      labels.call.should eq(expected)
+      changed = extra.sub("a = root_arg", "a2 = root_arg").sub("r = App.root_only", "r2 = [App.root_only].first")
+        .sub("u = App.unannotated_consume(r)", "u2 = App.unannotated_consume(r2)").sub("{a, own, r, u}", "{a2, own, r2, u2}")
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + changed)
+      ws.dirty_read_clean?(main).should be_false
+      labels.call.should eq(expected)
+    end
+  end
+
   it "retries once with clean provenance when only the snapshot changes" do
     with_dirty_read do |_, ws, main|
       project = ws.projects.first

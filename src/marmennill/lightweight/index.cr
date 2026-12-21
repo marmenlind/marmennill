@@ -10,6 +10,11 @@ require "../require_graph"
 require "../utils"
 
 module Marmennill::Lightweight
+  def self.qualify_type_name(name : String, namespace : String?) : String
+    return name.lchop("::") if !namespace || name.starts_with?("::")
+    "#{TypeUtils.lexical_namespace(namespace)}::#{name}"
+  end
+
   def self.source_location(location : Crystal::Location?) : Crystal::Location?
     if location && location.filename.is_a?(Crystal::VirtualFile)
       Utils.definition_origin(location)
@@ -663,6 +668,8 @@ module Marmennill::Lightweight
       case node
       when Crystal::Expressions
         node.expressions.each { |expression| index_syntax_node(expression, namespace) }
+      when Crystal::TypeDeclaration
+        index_constant(node, namespace, visibility)
       when Crystal::Assign
         index_constant(node, namespace, visibility)
         # `COLORS = %w(...)` — a top-level word-list constant that macro
@@ -1034,7 +1041,7 @@ module Marmennill::Lightweight
       name = receiver.to_s
       type = find_source_type(name, namespace)
       return type if type
-      owner = receiver.global? ? name.lchop("::") : qualify_type_name(name, namespace)
+      owner = name.includes?("::") ? name.lchop("::") : qualify_type_name(name, namespace)
       @types[owner] ||= TypeInfo.new(owner, TypeKind::Unknown)
     end
 
@@ -1077,6 +1084,7 @@ module Marmennill::Lightweight
       when Crystal::MacroFor
         index_macro_for(node, type_info, type_name)
       when Crystal::TypeDeclaration
+        index_constant(node, type_name, visibility)
         index_ivar_declaration(node, type_info)
       when Crystal::Assign
         index_constant(node, type_name, visibility)
@@ -1084,13 +1092,13 @@ module Marmennill::Lightweight
       end
     end
 
-    private def index_constant(node : Crystal::Assign, namespace : String?, visibility)
-      return unless target = node.target.as?(Crystal::Path)
+    private def index_constant(node : Crystal::Assign | Crystal::TypeDeclaration, namespace : String?, visibility)
+      return unless target = (node.is_a?(Crystal::Assign) ? node.target : node.var).as?(Crystal::Path)
       name = target.to_s
       name = if name.starts_with?("::")
                name.lchop("::")
              elsif namespace
-               "#{namespace}::#{name}"
+               "#{TypeUtils.lexical_namespace(namespace)}::#{name}"
              else
                name
              end
@@ -1099,8 +1107,9 @@ module Marmennill::Lightweight
       if namespace && (parent = @types[namespace]?)
         parent.subtypes << name unless parent.subtypes.includes?(name)
       end
-      index_constant_factory(type_info, node.value)
-      if (value_type = constant_value_type_name(node.value)) && !type_info.parent_types.includes?(value_type)
+      index_constant_factory(type_info, node.value) if node.is_a?(Crystal::Assign)
+      value_type = node.is_a?(Crystal::TypeDeclaration) ? node.declared_type.to_s : constant_value_type_name(node.value)
+      if value_type && !type_info.parent_types.includes?(value_type)
         type_info.parent_types << value_type
       end
     end
@@ -1467,9 +1476,7 @@ module Marmennill::Lightweight
     end
 
     protected def qualify_type_name(name : String, namespace : String?)
-      return name.lchop("::") if name.starts_with?("::")
-      return name if namespace.nil? || name.includes?("::")
-      "#{namespace}::#{name}"
+      Lightweight.qualify_type_name(name, namespace)
     end
 
     protected def declaration_lines(file, source)

@@ -202,12 +202,14 @@ module Marmennill::Lightweight
       end
       if (open = normalized.byte_index('(')) && TypeUtils.simple_generic_suffix?(normalized, open)
         base_raw = normalized.byte_slice(0, open)
-        if resolved_base_raw = resolve_type_name(global ? "::#{base_raw}" : base_raw, namespace: namespace, free_vars: free_vars, bindings: bindings)
+        resolved_base_raw = resolve_type_name(global ? "::#{base_raw}" : base_raw, namespace: namespace, free_vars: free_vars, bindings: bindings)
+        resolved_base_raw ||= base_raw if base_raw == "NamedTuple"
+        if resolved_base_raw
           resolved_base = resolved_base_raw.partition('(').first
           args_raw = TypeUtils.split_top_level(normalized.byte_slice(open + 1, normalized.bytesize - open - 2), ',')
           resolved_args = args_raw.map { |arg| resolve_generic_arg(arg, namespace, free_vars, bindings) }
           candidate = "#{resolved_base}(#{resolved_args.join(", ")})"
-          return candidate if find_type(candidate)
+          return candidate if resolved_base == "NamedTuple" || find_type(candidate)
         end
       end
 
@@ -310,7 +312,7 @@ module Marmennill::Lightweight
 
       if resolved = resolve_type_name(trimmed, namespace: namespace, free_vars: free_vars, bindings: bindings)
         return virtual_type_name(resolved) if resolved.ends_with?(".class")
-        return resolved if find_type_info(resolved).try(&.kind) != TypeKind::Constant
+        return bindings.try(&.["::#{resolved}"]?) || resolved if find_type_info(resolved).try(&.kind) != TypeKind::Constant
       end
       return trimmed if trimmed.ends_with?(".class") && type_parameter?(trimmed, namespace, free_vars)
       if namespace && !trimmed.starts_with?("::")
@@ -322,15 +324,16 @@ module Marmennill::Lightweight
     end
 
     def type_parameter?(name : String, namespace : String?, free_vars : Array(String)? = nil) : Bool
-      return false unless free_vars.try(&.any?) || namespace.try(&.includes?('('))
       head = name.rchop(".class").partition("::").first
       return true if free_vars.try(&.includes?(head))
       return false unless namespace && enclosing_generic_params(namespace).includes?(head)
+      return true unless namespace.includes?('(')
       template = generic_template_name(namespace.partition('(').first)
       !template || namespace == template || generic_bindings_for(namespace)[head]? == head
     end
 
     private def enclosing_generic_params(namespace : String) : Array(String)
+      namespace = generic_template_name(namespace) || namespace unless namespace.includes?('(')
       return [] of String unless (open = namespace.byte_index('(')) && TypeUtils.simple_generic_suffix?(namespace, open)
       args = namespace.byte_slice(open + 1, namespace.bytesize - open - 2)
       TypeUtils.split_top_level(args, ',').map(&.lchop('*'))
@@ -374,6 +377,10 @@ module Marmennill::Lightweight
       generic_template_name(candidate)
     end
 
+    def generic_parameters(base_name : String) : Array(String)?
+      generic_template_name(base_name.partition('(').first).try { |template| enclosing_generic_params(template) }
+    end
+
     private def generic_template_name(base_name : String) : String?
       cache = (@generic_template_cache ||= {} of String => String?)
       return cache[base_name] if cache.has_key?(base_name)
@@ -382,15 +389,25 @@ module Marmennill::Lightweight
       {@index, @overlay, @secondary}.each do |layer|
         next unless layer
         if candidate = layer.generic_template_for(base_name)
+          next if @overlay && !reference_type_name(candidate)
           best = candidate if best.nil? || candidate.size < best.size
         end
       end
       cache[base_name] = best
     end
 
+    def compiled_type?(type : TypeInfo) : Bool
+      {@index, @overlay, @secondary}.any? do |layer|
+        layer && (layer.compiled_files || (layer.imports && layer.source_files.empty?)) && type.same?(layer.types[type.name]?)
+      end
+    end
+
     def constant_types(name : String) : Array(String)?
       return unless (constant = find_type_info(name)) && constant.kind.constant?
-      return constant.parent_types unless constant.parent_types.empty?
+      unless constant.parent_types.empty?
+        return constant.parent_types if compiled_type?(constant)
+        return constant.parent_types.map { |type| resolve_type_name_deep(type, constant.name) }
+      end
       return unless factory = constant.constant_factory
       return unless owner = resolve_type_name(factory[0], namespace: name.rpartition("::").first)
       return if find_type_info(owner).try(&.kind.constant?)
@@ -1316,6 +1333,9 @@ module Marmennill::Lightweight
           end
         end
       end
+      if !type_name.includes?('(') && (template = generic_template_name(type_name))
+        result = vars_for(template, class_var: class_var, inherited: inherited).merge(result)
+      end
       result
     end
 
@@ -1782,6 +1802,7 @@ module Marmennill::Lightweight
           candidates.concat(matches)
         end
       end
+      candidates.reject! { |name| @index.types.has_key?(name) && !reference_type_name(name) } if @overlay
       cache[base_name] = candidates.uniq!
     end
 

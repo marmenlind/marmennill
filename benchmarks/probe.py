@@ -1,9 +1,12 @@
 """One-based source anchors in the fixture, UTF-16 positions on the wire."""
 import functools
+import hashlib
 import json
 import os
 import subprocess
 import re
+import tempfile
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -43,7 +46,7 @@ def fixture(project):
 
 
 def read_suite(path):
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(data, list):
         return {"probes": data}
     if not isinstance(data, dict) or data.get("suite_version") != SUITE_VERSION:
@@ -65,7 +68,7 @@ def load(root, project, fixture_path=None):
     if data.get("project", project) != project:
         raise ValueError(f"{path}: expected project {project}")
     probes = data["probes"]
-    files = {f: (root / f).read_text() for f in sorted({p["file"] for p in probes})}
+    files = {f: (root / f).read_text(encoding="utf-8") for f in sorted({p["file"] for p in probes})}
     for p in probes:
         source = files[p["file"]]
         if "edit" in p:
@@ -74,7 +77,7 @@ def load(root, project, fixture_path=None):
         if p["method"] in ("references", "rename"):
             p["sites"] = []
             for f, line, column in p["expect"]:
-                text = files[f] if f in files else (root / f).read_text()
+                text = files[f] if f in files else (root / f).read_text(encoding="utf-8")
                 pos = coordinate(text, line, column, p["symbol"])
                 p["sites"].append((root / f, pos["line"], pos["character"]))
     return probes, files
@@ -119,7 +122,7 @@ def label(item):
     return value if isinstance(value, str) else "".join(part["value"] for part in value)
 
 
-def type_key(text):
+def type_key(text, *, inlay=False):
     # Ignore virtual dispatch markers, normalize tuple shorthand, nilables,
     # and Crystal 1.22 stdlib type aliases. Keep partial unknowns (~T) strict.
     text = re.sub(r"(?<=[\w)])\+", "", text)
@@ -128,12 +131,96 @@ def type_key(text):
         if updated == text:
             break
         text = updated
-    text = re.sub(r"(?<=[\w)])\?", " | Nil", text)
+    text = re.sub(r"(?<=[\w)])\?", " | ::Nil" if inlay else " | Nil", text)
+    text = re.sub(r"(?<!\w)\(([^(),]* \| [^(),]*)\)(?!\.)", r"\1", text)
     if text.startswith("(") and text.endswith(")") and " | " in text:
         text = text[1:-1]
+    if inlay:
+        return text
     text = re.sub(r"(?<![\w:])(?:::)?Mutex\b", "Sync::Mutex", text)
     text = re.sub(r"(?<![\w:])(?:::)?HTTP::Params\b", "URI::Params", text)
     return text
+
+
+TYPE_PATH = r"[A-Z]\w*(?:::[A-Z]\w*)*"
+
+
+@functools.lru_cache(maxsize=1)
+def _scope_binary():
+    source = HERE / "scope_info.cr"
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    cache = Path(tempfile.gettempdir()) / ("marmennill-scope-" + str(os.getuid() if os.name != "nt" else "win"))
+    cache.mkdir(mode=0o700, exist_ok=True)
+    if os.name != "nt" and (cache.lstat().st_uid != os.getuid() or cache.lstat().st_mode & 0o077):
+        raise PermissionError(cache)
+    binary = cache / (digest + (".exe" if os.name == "nt" else ""))
+    if not binary.exists():
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            output = Path(tmp) / binary.name
+            subprocess.run(["crystal", "build", source, "--no-debug", "-o", output], check=True)
+            with suppress(FileExistsError):
+                output.rename(binary)
+    return binary
+
+
+@functools.lru_cache(maxsize=128)
+def _scope_info(source, line=0, character=0):
+    result = json.loads(subprocess.check_output([_scope_binary(), str(line), str(character)], input=source.encode()))
+    return result["namespace"], frozenset(result["declared"]), frozenset(result["type_vars"]), result["params"]
+
+
+@functools.lru_cache(maxsize=128)
+def _project_declarations(root, head):
+    names = {}
+    pattern = re.compile(rf"\b{re.escape(head)}\b")
+    for path in root.rglob("*.cr"):
+        if path.is_file() and pattern.search(source := path.read_text(encoding="utf-8", errors="ignore")):
+            _, declared, _, params = _scope_info(source)
+            for name in declared:
+                if name.partition("::")[0] == head:
+                    names.setdefault(name, {})[path] = params.get(name, ())
+    return names
+
+
+def _nil_last(text):
+    for match in reversed(list(re.finditer(r"(?:^|(?<=\()|(?<=, )|(?<=: ))((?:::)?Nil) \| ", text))):
+        depth = 0
+        end = match.end()
+        while end < len(text) and (depth or text[end] not in ",)|"):
+            depth += (text[end] == "(") - (text[end] == ")")
+            end += 1
+        if not text.startswith("|", end):
+            text = text[:match.start()] + text[match.end():end] + " | " + match[1] + text[end:]
+    return text
+
+
+def relative_type_matches(got, expected, namespace, declared, type_vars=()):
+    pattern = rf"(?<![\w:])((?:::)?{TYPE_PATH})(?!\w|:(?!:))"
+    actual, wanted = re.split(pattern, _nil_last(got)), re.split(pattern, _nil_last(expected))
+    if actual[::2] != wanted[::2]:
+        return False
+    for short, full in zip(actual[1::2], wanted[1::2]):
+        head = short.partition("::")[0]
+        if head in type_vars:
+            if short != full or short != head or head in declared:
+                return False
+            continue
+        full = full.removeprefix("::")
+        bare = short.removeprefix("::")
+        if (short != bare and bare in type_vars and bare not in declared) or (short == "Nil" and full != "Nil"):
+            return False
+        prefix = namespace if short == bare else ""
+        while prefix:
+            candidate = prefix + "::" + short
+            if type_key(candidate) == full:
+                break
+            if candidate in declared or (prefix + "::" + head) in declared:
+                return False
+            prefix = prefix.rpartition("::")[0]
+        else:
+            if type_key(bare) != full:
+                return False
+    return True
 
 
 def matches(root, p, result):
@@ -170,9 +257,30 @@ def matches(root, p, result):
         return False
     symbol = p["symbol"]
     if method == "inlayHint":
-        end = dict(p["pos"], character=p["pos"]["character"] + len(symbol))
-        return any(h["position"] == end and label(h).strip().startswith(": ") and
-                   type_key(label(h).strip()[2:]) == type_key(expected) for h in result)
+        end = dict(p["pos"], character=p["pos"]["character"] + len(symbol.encode("utf-16-le")) // 2)
+        expected = type_key(expected)
+        raw_types = [text[2:] for text in (label(h).strip() for h in result if h["position"] == end)
+                     if text.startswith(": ")]
+        if not raw_types or "file" not in p:
+            return any(_nil_last(type_key(t)) == _nil_last(expected) for t in raw_types)
+        file = root / p["file"]
+        source = file.read_text(encoding="utf-8")
+        if "edit" in p:
+            source = edited(source, p["edit"])
+        namespace, declared, type_vars, params = _scope_info(source, **p["pos"])
+        if namespace:
+            project = _project_declarations(root, namespace.partition("::")[0])
+            declared = declared.union(name for name, files in project.items() if files.keys() - {file})
+            scope = namespace
+            while scope:
+                other = (v for path, v in project.get(scope, {}).items() if path != file)
+                type_vars = type_vars.union(params[scope]) if scope in params else type_vars.union(*other)
+                scope = scope.rpartition("::")[0]
+        candidates = type_vars.intersection(re.findall(TYPE_PATH, expected)) - declared
+        declared = declared.union(name for name in candidates
+                                  if _project_declarations(root, name).get(name, {}).keys() - {file}
+                                  or name in _project_declarations(stdlib(), name))
+        return any(relative_type_matches(type_key(t, inlay=True), expected, namespace, declared, type_vars) for t in raw_types)
     if method == "references":
         edits = [(item["uri"], item) for item in result]
     elif method == "rename":

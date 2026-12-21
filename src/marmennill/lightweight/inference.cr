@@ -32,14 +32,14 @@ module Marmennill::Lightweight
     def initialize(@source : String, @line : Int32, @column : Int32, @query : Query, @filename : String? = nil, @read_source : Proc(String, String?)? = nil, *, @eager_args : Bool = false)
     end
 
-    def run(ast : Crystal::ASTNode? = nil) : self?
+    def run(ast : Crystal::ASTNode? = nil, *, generic_records = false) : self?
       ast ||= begin
         parser = Crystal::Parser.new(@source)
         parser.wants_doc = false
         parser.parse
       end
       @ast = ast
-      locate_context(ast)
+      locate_context(ast, generic_records: generic_records)
       infer_locals(ast)
       self
     rescue Crystal::SyntaxException
@@ -209,6 +209,9 @@ module Marmennill::Lightweight
         return {frames.flat_map(&.self_types[0]).uniq, class_method_context?}
       end
       if type_name = @yield_receiver || @result_self_type || @current_type_name
+        if !@yield_receiver && !@result_self_type && type_name.includes?('(') && (types = specialized_body_types(type_name))
+          return {types, class_method_context?}
+        end
         {[type_name], class_method_context?}
       else
         {[] of String, false}
@@ -227,15 +230,28 @@ module Marmennill::Lightweight
     end
 
     def receiver_types(node : Crystal::ASTNode) : Array(String)
-      @query.receiver_arms(normalized_types(infer_types(node)).reject! { |name| type_parameter?(name) })
+      types = normalized_types(infer_types(node)).reject! { |name| type_parameter?(name) }
+      @query.receiver_arms(types.map!(&.lchop("::")).uniq)
     end
 
     def type_parameter?(name : String) : Bool
       @query.type_parameter?(name, @current_type_name, @current_def.try(&.free_vars))
     end
 
+    def specialized_type_parameter?(name : String) : Bool
+      @variant_frames.try { |frames| return frames.all? { |frame| frame.specialized_type_parameter?(name) } }
+      return true if @method_body.try { |body| !body.bindings.empty? && body.bindings.all?(&.has_key?(name)) }
+      return false unless owner = @current_type_name
+      @query.generic_bindings_for(owner).fetch(name, name) != name
+    end
+
+    private def local_type_name(type)
+      bare = type.lchop("::")
+      type != bare && (type_parameter?(bare) || specialized_type_parameter?(bare)) ? type : bare
+    end
+
     private def normalized_types(types : Array(String)) : Array(String)
-      types.flat_map { |type| TypeUtils.expand_type_names(type) }.map(&.lchop("::")).reject!(&.==("_")).uniq
+      types.flat_map { |type| TypeUtils.expand_type_names(type) }.reject!(&.==("_")).map! { |type| local_type_name(type) }.uniq
     end
 
     def class_receiver?(node : Crystal::ASTNode?) : Bool
@@ -471,7 +487,7 @@ module Marmennill::Lightweight
         return unless !apply_cursor_bounds || starts_before_or_at_cursor?(node)
 
         proc_def = node.def
-        seed_declared_arg_types(proc_def)
+        seed_proc_parameters(proc_def)
         process_node(proc_def.body, apply_cursor_bounds: apply_cursor_bounds)
       when Crystal::UninitializedVar
         if var = node.var.as?(Crystal::Var)
@@ -527,12 +543,11 @@ module Marmennill::Lightweight
         # names the proc type, so proc-typed locals resolve. The params
         # and body are proc-local: derive the body's value on a saved
         # state so nothing leaks into the enclosing scope.
-        proc_def = node.def
-        inputs = proc_def.args.compact_map do |arg|
-          arg.restriction.try(&.to_s)
+        with_saved_state do
+          inputs = seed_proc_parameters(node.def)
+          output = infer_expression_result_types(node.def.body).first? || "Nil"
+          ["Proc(#{inputs.join(", ")}, #{output})"]
         end
-        output = proc_literal_output_types(node).first? || "Nil"
-        ["Proc(#{inputs.join(", ")}, #{output})"]
       when Crystal::ProcPointer
         # `x.try &->URI.parse(String)` — the `&->` form passes a proc
         # pointer (not a block): its value is the pointed-to method's
@@ -581,7 +596,10 @@ module Marmennill::Lightweight
         if type_name = @query.resolve_type_name(node.to_s, namespace: @current_type_name, free_vars: @current_def.try(&.free_vars))
           if (type = @query.find_type_info(type_name)) && type.kind == TypeKind::Constant
             if values = @query.constant_types(type_name)
-              resolve_type_names(values, type_name.rpartition("::").first?)
+              values.flat_map do |name|
+                roots = root_bindings(name, constant: true)
+                TypeUtils.expand_type_names(roots ? TypeUtils.substitute_generic_params(name, roots) : name)
+              end
             else
               types_for(node.to_s)
             end
@@ -678,15 +696,31 @@ module Marmennill::Lightweight
       end
     end
 
-    # The value a proc literal produces when called — its body's last
-    # expression on a saved state (the params and body are proc-local and
-    # must not leak into the enclosing scope). Used by the `Proc(...)`
-    # literal typing and by `x.try &->...` call sites, which yield the
-    # proc's result rather than the proc itself.
-    private def proc_literal_output_types(node : Crystal::ProcLiteral) : Array(String)
-      with_saved_state do
-        seed_declared_arg_types(node.def)
-        infer_expression_result_types(node.def.body)
+    private def proc_parameter_type(node : Crystal::ASTNode) : String
+      case node
+      when Crystal::Path
+        return node.to_s if node.global?
+      when Crystal::Union
+        return node.types.join(" | ") { |type| proc_parameter_type(type) }
+      when Crystal::Generic
+        base = proc_parameter_type(node.name).partition('(').first
+        args = node.type_vars.map { |type| proc_parameter_type(type) }
+        node.named_args.try &.each { |arg| args << "#{arg.name}: #{proc_parameter_type(arg.value)}" }
+        return "#{base}(#{args.join(", ")})"
+      when Crystal::ProcNotation
+        args = node.inputs.try(&.map { |type| proc_parameter_type(type) }) || [] of String
+        args << (node.output.try { |type| proc_parameter_type(type) } || "Nil")
+        return "Proc(#{args.join(", ")})"
+      end
+      body_type_names(node.to_s).join(" | ")
+    end
+
+    private def seed_proc_parameters(definition : Crystal::Def) : Array(String)
+      definition.args.compact_map do |arg|
+        next unless restriction = arg.restriction
+        type = proc_parameter_type(restriction)
+        set_local_types(arg.name, TypeUtils.expand_type_names(type))
+        type
       end
     end
 
@@ -734,12 +768,8 @@ module Marmennill::Lightweight
 
         case target
         when Crystal::Var
-          resolved_types = types.map { |type_name|
-            @query.resolve_type_name(type_name, namespace: @current_type_name) || type_name
-          }.uniq
-          resolved_exact = (value_exact[index]? || Set(String).new).map { |type_name|
-            @query.resolve_type_name(type_name, namespace: @current_type_name) || type_name
-          }.to_set
+          resolved_types = types.flat_map { |type| body_type_names(type) }.uniq
+          resolved_exact = value_exact[index]?.try { |exact| exact.flat_map { |type| body_type_names(type) }.to_set }
           set_local_types(target.name, resolved_types, resolved_types.empty? ? nil : resolved_exact)
         when Crystal::InstanceVar
           @instance_var_types[target.name] = types
@@ -899,13 +929,24 @@ module Marmennill::Lightweight
       unless type_vars.empty?
         bindings = infer_free_var_bindings(method, call, type_vars, receiver)
         if call.block || call.block_arg || !bindings.empty?
-          return @query.expand_return(return_type, receiver, namespace, type_vars, bindings)
+          return @query.expand_return(return_type, receiver, namespace, type_vars, root_bindings(return_type, bindings))
         end
         return_type = TypeUtils.substitute_free_vars(return_type, method.free_vars, receiver).not_nil!
       end
-      types = @query.expand_return(return_type, receiver, namespace)
+      types = @query.expand_return(return_type, receiver, namespace, bindings: root_bindings(return_type))
       return types unless method.abstract_def
       types.map { |type| @query.virtual_type_name(type, abstract_only: true) }
+    end
+
+    private def root_bindings(template, bindings = nil, *, constant = false)
+      {@current_def.try(&.free_vars), @current_type_name.try { |owner| @query.generic_parameters(owner) }}.each do |params|
+        params.try &.each do |name|
+          next unless template.includes?(name)
+          root = "::#{name}"
+          (bindings ||= {} of String => String)[constant ? name : root] = root
+        end
+      end
+      bindings
     end
 
     private def returned_argument_types(method, call, receiver, returns)
@@ -1169,14 +1210,14 @@ module Marmennill::Lightweight
           scoped = @query.methods_named(receiver, node.name, class_method: scope.ends_with?(".class")).select(&.accepts?(node))
           return resolved_call_return_types(scoped, node, receiver) unless scoped.empty?
         end
-        if (type_name = @yield_receiver || @current_type_name) && !node.global?
+        receivers = node.global? ? [] of String : self_types[0]
+        receivers.each do |type_name|
           found = @query.methods_named(type_name, node.name, class_method: class_method_context?)
           applicable = applicable_methods(found, type_name, node)
-          local_method = applicable.first if applicable.size == 1
-          return_types.concat(resolved_call_return_types(applicable, node, type_name))
-          if return_types.empty? && !class_method_context?
-            return_types.concat(dispatched_call_return_types(type_name, node))
-          end
+          local_method = applicable.first if receivers.size == 1 && applicable.size == 1
+          types = resolved_call_return_types(applicable, node, type_name)
+          types = dispatched_call_return_types(type_name, node) if types.empty? && !class_method_context?
+          return_types.concat(types)
         end
 
         if !local_method && return_types.empty?
@@ -1355,7 +1396,7 @@ module Marmennill::Lightweight
 
     private def resolve_type_names(type_names : Array(String), namespace : String? = @current_type_name, free_vars : Array(String)? = nil) : Array(String)
       type_names.map do |type_name|
-        @query.resolve_type_name_deep(type_name, namespace, free_vars)
+        @query.resolve_type_name_deep(type_name, namespace, free_vars, bindings: root_bindings(type_name))
       end
     end
 
@@ -1572,7 +1613,7 @@ module Marmennill::Lightweight
       normalized_types(type_names).join(" | ")
     end
 
-    private def locate_context(node : Crystal::ASTNode)
+    private def locate_context(node : Crystal::ASTNode, *, generic_records = false)
       walker = uninitialized Proc(Crystal::ASTNode, String?, Crystal::ASTNode?, Nil)
       walker = ->(current : Crystal::ASTNode, type_name : String?, type_body : Crystal::ASTNode?) do
         case current
@@ -1587,8 +1628,8 @@ module Marmennill::Lightweight
             walker.call(current.body, qualified_name, current.body)
           end
         when Crystal::Call
-          if (block = current.block) && contains_cursor?(block.body) && (path = Lightweight.record_type_path(current))
-            qualified_name = Inference.qualify_type_name(path.to_s, type_name)
+          if (block = current.block) && contains_cursor?(block.body) && Lightweight.record_type_path(current, generic: generic_records)
+            qualified_name = Inference.qualify_type_name(current.args.first.to_s, type_name)
             @current_type_name = qualified_name
             @current_type_body = block.body
             walker.call(block.body, qualified_name, block.body)
@@ -1766,7 +1807,7 @@ module Marmennill::Lightweight
       return unless body.bindings.any? { |map| TypeUtils.substitute_generic_params(name, map) != name }
       free_vars = @current_def.try(&.free_vars)
       body.bindings.flat_map do |mapping|
-        TypeUtils.expand_type_names(@query.resolve_type_name_deep(name, @current_type_name, free_vars, bindings: mapping))
+        TypeUtils.expand_type_names(@query.resolve_type_name_deep(name, @current_type_name, free_vars, bindings: root_bindings(name, mapping.dup)))
       end.uniq
     end
 
@@ -1841,7 +1882,7 @@ module Marmennill::Lightweight
       current_types = reference_types(node)
       return unless current_types
 
-      remaining_types = current_types.reject { |type_name| excluded_type_names.includes?(type_name) }
+      remaining_types = current_types.reject { |type_name| excluded_type_names.includes?(local_type_name(type_name)) }
       return if remaining_types == current_types
 
       if remaining_types.empty?
@@ -1926,8 +1967,7 @@ module Marmennill::Lightweight
     end
 
     protected def self.qualify_type_name(name : String, parent_type_name : String?) : String
-      return name.lchop("::") if name.includes?("::") || parent_type_name.nil?
-      "#{TypeUtils.lexical_namespace(parent_type_name)}::#{name}"
+      Lightweight.qualify_type_name(name, parent_type_name)
     end
 
     private def contains_cursor?(node : Crystal::ASTNode)
