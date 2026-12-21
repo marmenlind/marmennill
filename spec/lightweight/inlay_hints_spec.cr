@@ -1285,20 +1285,114 @@ describe Marmennill::Lightweight::InlayHints do
       "NamedTuple(Item: Symbol, b: App::Item, c: Symbol::Nested)")
   end
 
-  it "leaves a constant's own generic parameter unbound" do
+  it "keeps constant values distinct from a generic class parameter through specialization and edits" do
     source = <<-CRYSTAL
       struct Item
-        def greet : String; "root"; end
+        def greet : String; "hello"; end
       end
-      class Box(Item)
-        OWN : Item = Item.new
-        def check
-          own = OWN
-          guessed = own.greet
+      struct Actual
+        def greet : Int32; 42; end
+      end
+      class MyBox(Item)
+        ROOT_TYPED : ::Item = ::Item.new
+        ROOT_UNTYPED = ::Item.new
+        ROOT_ARR : Array(::Item) = [::Item.new]
+        ROOT_TUP : Tuple(Int32, ::Item) = {1, ::Item.new}
+        def check(own : Item)
+          rt = ROOT_TYPED
+          rtg = rt.greet
+          ru = ROOT_UNTYPED
+          rug = ru.greet
+          ra = ROOT_ARR.first
+          rag = ra.greet
+          _, tup_r = ROOT_TUP
+          tr = tup_r
+          trg = tup_r.greet
+          {rt, rtg, ru, rug, ra, rag, tr, trg, own}
+        end
+      end
+      module App
+        class Item
+          def greet : Bool; true; end
+        end
+        class MyBox(Item)
+          LOCAL_CONST = App::Item.new
+          ROOT_CONST = ::Item.new
+          def check(own : Item)
+            local = LOCAL_CONST
+            lg = local.greet
+            root = ROOT_CONST
+            rg = root.greet
+            {local, lg, root, rg, own}
+          end
         end
       end
       CRYSTAL
-    inlay_hints(source).map(&.label).should eq([": Item"])
+    expected = [": ::Item", ": String"] * 4 + [": App::Item", ": Bool", ": ::Item", ": String"]
+    specialized = source + "\nMyBox(Actual).new.check(Actual.new)\nApp::MyBox(Actual).new.check(Actual.new)"
+    inlay_hints(source, prelude: true).map(&.label).should eq(expected)
+    with_workspace_document(specialized) do |server, workspace, uri|
+      check = ->(text : String) {
+        hints = workspace.inlay_hints(uri, hint_range).select(&.kind.==(1))
+        hints.map(&.label).should eq(expected)
+        hints.zip(expected).each do |hint, label|
+          row = hint.position.line
+          line = text.lines[row]
+          name = line.partition(" = ").first.strip
+          pos = LSP::Position.new(line: row, character: line.index!(name))
+          hover = workspace.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value
+          hover.should contain("#{name} #{label}\n")
+        end
+      }
+      check.call(specialized)
+      workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
+      check.call(specialized)
+      changed = specialized.gsub(/\b(rt|ru|ra|tr|local|root)\b/) { |name| "#{name}2" }
+      change_diagnostics_document(server, workspace, uri.to_s, changed, 2)
+      check.call(changed)
+    ensure
+      workspace.shutdown
+    end
+  end
+
+  it "resolves bare constant initializers in the enclosing module in a source overlay" do
+    constants = <<-CRYSTAL
+      struct Item; end
+      module App
+        class Item; end
+        class MyBox(Item)
+          LOCAL_CONST = ::Item.new
+          ROOT_CONST = ::Item.new
+        end
+      end
+      CRYSTAL
+    source = <<-CRYSTAL
+      require "./constants"
+      module App
+        class MyBox(Item)
+          def check
+            local = LOCAL_CONST
+            root = ROOT_CONST
+          end
+        end
+      end
+      App::MyBox(Symbol).new.check
+      CRYSTAL
+    edited = constants.sub("LOCAL_CONST = ::Item.new", "LOCAL_CONST = Item.new")
+    expected = [": App::Item", ": ::Item"]
+    inlay_hints(source.sub(%(require "./constants"), edited)).map(&.label).should eq(expected)
+    with_workspace_document(source) do |server, workspace, uri|
+      path = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "constants.cr")
+      File.write(path, constants)
+      workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
+      workspace.inlay_hints(uri, hint_range).map(&.label).should eq([": ::Item", ": ::Item"])
+      other = Marmennill::Utils.path_to_uri(path)
+      open_diagnostics_document(server, workspace, other, constants)
+      change_diagnostics_document(server, workspace, other, edited, 2)
+      workspace.inlay_hints(uri, hint_range).map(&.label).should eq(expected)
+    ensure
+      workspace.shutdown
+    end
   end
 
   it "keeps explicit roots distinct from lexical types in clean and dirty generic scopes" do

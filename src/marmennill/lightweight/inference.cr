@@ -597,7 +597,7 @@ module Marmennill::Lightweight
           if (type = @query.find_type_info(type_name)) && type.kind == TypeKind::Constant
             if values = @query.constant_types(type_name)
               values.flat_map do |name|
-                roots = root_bindings(name, constant_namespace: type_name.rpartition("::").first)
+                roots = root_bindings(name, constant: true)
                 TypeUtils.expand_type_names(roots ? TypeUtils.substitute_generic_params(name, roots) : name)
               end
             else
@@ -938,12 +938,12 @@ module Marmennill::Lightweight
       types.map { |type| @query.virtual_type_name(type, abstract_only: true) }
     end
 
-    private def root_bindings(template, bindings = nil, *, constant_namespace = nil)
+    private def root_bindings(template, bindings = nil, *, constant = false)
       {@current_def.try(&.free_vars), @current_type_name.try { |owner| @query.generic_parameters(owner) }}.each do |params|
         params.try &.each do |name|
-          next if !template.includes?(name) || (constant_namespace && @query.type_parameter?(name, constant_namespace))
+          next unless template.includes?(name)
           root = "::#{name}"
-          (bindings ||= {} of String => String)[constant_namespace ? name : root] = root
+          (bindings ||= {} of String => String)[constant ? name : root] = root
         end
       end
       bindings

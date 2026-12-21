@@ -1098,7 +1098,7 @@ module Marmennill::Lightweight
       name = if name.starts_with?("::")
                name.lchop("::")
              elsif namespace
-               "#{namespace}::#{name}"
+               "#{TypeUtils.lexical_namespace(namespace)}::#{name}"
              else
                name
              end
@@ -1107,12 +1107,8 @@ module Marmennill::Lightweight
       if namespace && (parent = @types[namespace]?)
         parent.subtypes << name unless parent.subtypes.includes?(name)
       end
-      if node.is_a?(Crystal::TypeDeclaration)
-        value_type = node.declared_type.to_s
-      else
-        index_constant_factory(type_info, node.value)
-        value_type = constant_value_type_name(node.value)
-      end
+      index_constant_factory(type_info, node.value) if node.is_a?(Crystal::Assign)
+      value_type = node.is_a?(Crystal::TypeDeclaration) ? node.declared_type.to_s : constant_value_type_name(node.value)
       if value_type && !type_info.parent_types.includes?(value_type)
         type_info.parent_types << value_type
       end

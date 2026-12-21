@@ -365,6 +365,7 @@ module Marmennill::Lightweight
     getter? dirty = false
     @docs = Set(String).new
     @sites : CompiledSiteIndex?
+    @index : Index?
 
     def initialize(@operation, @snapshot_id, @epoch, @stamps)
     end
@@ -395,6 +396,7 @@ module Marmennill::Lightweight
 
     def authorize(snapshot)
       @sites = snapshot.compiled_sites if @vetoes.empty?
+      @index = snapshot.index if @sites
     end
 
     def eligible?
@@ -457,6 +459,11 @@ module Marmennill::Lightweight
 
     def hover(path, position, token)
       match = lookup(path, position.line, position.character, token) || return
+      variant = match.variants.first
+      if variant.role.var? && (scope = owner(variant.owner)) && scope.includes?('(') && (index = @index)
+        roots = Query.new(index).generic_bindings_for(scope).keys.to_h { |name| {name, "::#{name}"} }
+        match.type_names.map! { |type| TypeUtils.substitute_generic_params(type, roots) }
+      end
       hover = @sites.try(&.hover(match)) || return miss(:feature)
       @hits += 1
       hover

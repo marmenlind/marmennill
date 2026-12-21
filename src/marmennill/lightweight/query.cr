@@ -404,13 +404,12 @@ module Marmennill::Lightweight
 
     def constant_types(name : String) : Array(String)?
       return unless (constant = find_type_info(name)) && constant.kind.constant?
-      namespace = name.rpartition("::").first
       unless constant.parent_types.empty?
         return constant.parent_types if compiled_type?(constant)
-        return constant.parent_types.map { |type| resolve_type_name_deep(type, namespace) }
+        return constant.parent_types.map { |type| resolve_type_name_deep(type, constant.name) }
       end
       return unless factory = constant.constant_factory
-      return unless owner = resolve_type_name(factory[0], namespace: namespace)
+      return unless owner = resolve_type_name(factory[0], namespace: name.rpartition("::").first)
       return if find_type_info(owner).try(&.kind.constant?)
       methods = methods_named(owner, factory[1], class_method: true)
       return if methods.empty?
