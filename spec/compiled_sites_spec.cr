@@ -617,4 +617,61 @@ describe SiteTable do
     hover_lines.call(1).should eq(["# Marmennill::CompletionContext", "macro tag(name)"])
     hover_lines.call(2).should eq(["def open(x : Int32) : String"])
   end
+
+  it "qualifies unexecuted constant constructor types in compiled snapshots" do
+    source = <<-CRYSTAL
+      module App
+        class Box(T)
+        end
+
+        class Config
+          INSTANCE = Config.new
+          BOX = Box(Config).new
+
+          def error_handlers : Int32
+            1
+          end
+        end
+
+        def self.config
+          App::Config::INSTANCE
+        end
+
+        class CLI
+          def initialize
+            @config = App.config
+          end
+
+          def inspect_handlers
+            @config.error_handlers
+          end
+        end
+
+        module Shadowed
+          class Int32
+          end
+
+          ROOT_NUM = ::Int32.new(1)
+          LOCAL_NUM = Int32.new
+          LITERAL_NUM = 1
+        end
+      end
+      CRYSTAL
+    with_compiled_site(source) do |server, workspace, uri, snapshot, _root|
+      snapshot.index.types["App::Config::INSTANCE"].parent_types.should eq(["App::Config"])
+      snapshot.index.types["App::Config::BOX"].parent_types.should eq(["App::Box(App::Config)"])
+      snapshot.index.types["App::Shadowed::ROOT_NUM"].parent_types.should eq(["Int32"])
+      snapshot.index.types["App::Shadowed::LOCAL_NUM"].parent_types.should eq(["App::Shadowed::Int32"])
+      snapshot.index.types["App::Shadowed::LITERAL_NUM"].parent_types.should eq(["Int32"])
+
+      const_hover = workspace.hover(server, uri, compiled_site_position(source, 14, "INSTANCE")).not_nil!
+      const_hover.contents.as(LSP::MarkupContent).value.should contain("App::Config")
+
+      ivar_type = workspace.type_definitions(server, uri, compiled_site_position(source, 23, "@config")).not_nil!
+      ivar_type.first.as(LSP::Location).range.start.line.should eq(4)
+
+      call_def = workspace.definitions(server, uri, compiled_site_position(source, 23, "error_handlers")).not_nil!
+      call_def.first.as(LSP::Location).range.start.line.should eq(8)
+    end
+  end
 end

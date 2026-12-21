@@ -187,9 +187,49 @@ module Marmennill::Lightweight
       # instead of the class-method view on the empty shell.
       if type.is_a?(Crystal::Const)
         index_constant_factory(type_info, type.value)
-        if value_type_name = type.value.try(&.type?).try { |value| extraction.display(value) } || type.value.try { |value| constant_value_type_name(value) }
+        if value_type_name = type.value.try(&.type?).try { |value| extraction.display(value) } ||
+                             type.value.try { |value| compiled_constant_value_type_name(type.namespace, value, extraction) }
           type_info.parent_types << value_type_name unless type_info.parent_types.includes?(value_type_name)
         end
+      end
+    end
+
+    private def compiled_constant_value_type_name(scope : Crystal::Type, node : Crystal::ASTNode, extraction : SnapshotExtraction) : String?
+      if node.is_a?(Crystal::Call) && node.name == "new" && (obj = node.obj)
+        return resolve_compiled_type_node(scope, obj, extraction) if obj.is_a?(Crystal::Path) || obj.is_a?(Crystal::Generic)
+        return nil
+      end
+      constant_value_type_name(node)
+    end
+
+    private def resolve_compiled_type_node(scope : Crystal::Type, node : Crystal::ASTNode, extraction : SnapshotExtraction) : String
+      case node
+      when Crystal::Path
+        resolved = scope.lookup_path(node)
+        if resolved.is_a?(Crystal::Type) && !resolved.is_a?(Crystal::Const)
+          extraction.display(resolved)
+        else
+          node.to_s
+        end
+      when Crystal::Generic
+        base_node = node.name
+        base_resolved = base_node.is_a?(Crystal::Path) ? scope.lookup_path(base_node) : nil
+        base = if base_resolved.is_a?(Crystal::Type) && !base_resolved.is_a?(Crystal::Const)
+                 extraction.display(base_resolved).partition('(').first
+               else
+                 base_node.to_s
+               end
+        parts = node.type_vars.map { |arg| resolve_compiled_type_node(scope, arg, extraction) }
+        if named = node.named_args
+          named.each { |arg| parts << "#{arg.name}: #{resolve_compiled_type_node(scope, arg.value, extraction)}" }
+        end
+        "#{base}(#{parts.join(", ")})"
+      when Crystal::Union
+        node.types.map { |part| resolve_compiled_type_node(scope, part, extraction) }.join(" | ")
+      when Crystal::Metaclass
+        "#{resolve_compiled_type_node(scope, node.name, extraction)}.class"
+      else
+        node.to_s
       end
     end
   end
