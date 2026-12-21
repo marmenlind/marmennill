@@ -17,6 +17,9 @@
   "categories": [
     "Programming Languages"
   ],
+  "extensionKind": [
+    "workspace"
+  ],
   "main": "./dist/extension.js",
   "activationEvents": [
     "onLanguage:crystal"
@@ -140,7 +143,7 @@
           "type": "string",
           "default": "",
           "description": "Optional path for server logs. Leave empty to log to the Marmennill output channel.",
-          "scope": "resource"
+          "scope": "machine-overridable"
         },
         "marmennill.maxSnapshotMB": {
           "type": "integer",

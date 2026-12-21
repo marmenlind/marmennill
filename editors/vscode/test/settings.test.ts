@@ -42,3 +42,12 @@ test("package.json contributes marmennill.maxSnapshotMB without a client default
   assert.equal("default" in prop, false);
   assert.match(String(prop.description), /256/);
 });
+
+test("package.json keeps remote workspace placement and machine-scoped host paths", () => {
+  const pkg = JSON.parse(readFileSync(resolve(__dirname, "../../package.json"), "utf8"));
+  const props = pkg.contributes.configuration.properties;
+  assert.deepEqual(pkg.extensionKind, ["workspace"]);
+  assert.equal(props["marmennill.server.path"].scope, "machine-overridable");
+  assert.equal(props["marmennill.server.autoDownload"].scope, "machine");
+  assert.equal(props["marmennill.logFile"].scope, "machine-overridable");
+});
