@@ -312,7 +312,7 @@ module Marmennill::Lightweight
 
       if resolved = resolve_type_name(trimmed, namespace: namespace, free_vars: free_vars, bindings: bindings)
         return virtual_type_name(resolved) if resolved.ends_with?(".class")
-        return resolved if find_type_info(resolved).try(&.kind) != TypeKind::Constant
+        return bindings.try(&.["::#{resolved}"]?) || resolved if find_type_info(resolved).try(&.kind) != TypeKind::Constant
       end
       return trimmed if trimmed.ends_with?(".class") && type_parameter?(trimmed, namespace, free_vars)
       if namespace && !trimmed.starts_with?("::")

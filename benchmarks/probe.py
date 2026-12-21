@@ -46,7 +46,7 @@ def fixture(project):
 
 
 def read_suite(path):
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(data, list):
         return {"probes": data}
     if not isinstance(data, dict) or data.get("suite_version") != SUITE_VERSION:
@@ -68,7 +68,7 @@ def load(root, project, fixture_path=None):
     if data.get("project", project) != project:
         raise ValueError(f"{path}: expected project {project}")
     probes = data["probes"]
-    files = {f: (root / f).read_text() for f in sorted({p["file"] for p in probes})}
+    files = {f: (root / f).read_text(encoding="utf-8") for f in sorted({p["file"] for p in probes})}
     for p in probes:
         source = files[p["file"]]
         if "edit" in p:
@@ -77,7 +77,7 @@ def load(root, project, fixture_path=None):
         if p["method"] in ("references", "rename"):
             p["sites"] = []
             for f, line, column in p["expect"]:
-                text = files[f] if f in files else (root / f).read_text()
+                text = files[f] if f in files else (root / f).read_text(encoding="utf-8")
                 pos = coordinate(text, line, column, p["symbol"])
                 p["sites"].append((root / f, pos["line"], pos["character"]))
     return probes, files
@@ -164,34 +164,22 @@ def _scope_binary():
 
 
 @functools.lru_cache(maxsize=128)
-def _scope_info(source, line, character):
+def _scope_info(source, line=0, character=0):
     result = json.loads(subprocess.check_output([_scope_binary(), str(line), str(character)], input=source.encode()))
-    return result["namespace"], frozenset(result["declared"]), frozenset(result["type_vars"])
-
-
-def lexical_namespace(source, pos):
-    return _scope_info(source, pos["line"], pos["character"])[:2]
+    return result["namespace"], frozenset(result["declared"]), frozenset(result["type_vars"]), result["params"]
 
 
 @functools.lru_cache(maxsize=128)
 def _project_declarations(root, head):
-    pattern = re.compile(rf"\b{re.escape(head)}\b")
     names = {}
+    pattern = re.compile(rf"\b{re.escape(head)}\b")
     for path in root.rglob("*.cr"):
-        if not path.is_file():
-            continue
-        source = path.read_text(encoding="utf-8", errors="ignore")
-        if pattern.search(source):
-            for name in _scope_info(source, 0, 0)[1]:
+        if path.is_file() and pattern.search(source := path.read_text(encoding="utf-8", errors="ignore")):
+            _, declared, _, params = _scope_info(source)
+            for name in declared:
                 if name.partition("::")[0] == head:
-                    names.setdefault(name, set()).add(path)
+                    names.setdefault(name, {})[path] = params.get(name, ())
     return names
-
-
-@functools.lru_cache(maxsize=128)
-def _stdlib_declared(name):
-    return any(name in _scope_info(source, 0, 0)[1] for path in stdlib().rglob("*.cr")
-               if re.search(rf"\b{name}\b", source := path.read_text(encoding="utf-8", errors="ignore")))
 
 
 def _nil_last(text):
@@ -219,9 +207,7 @@ def relative_type_matches(got, expected, namespace, declared, type_vars=()):
             continue
         full = full.removeprefix("::")
         bare = short.removeprefix("::")
-        if short != bare and bare in type_vars and bare not in declared:
-            return False
-        if short == "Nil" and full != "Nil":
+        if (short != bare and bare in type_vars and bare not in declared) or (short == "Nil" and full != "Nil"):
             return False
         prefix = namespace if short == bare else ""
         while prefix:
@@ -278,16 +264,22 @@ def matches(root, p, result):
         if not raw_types or "file" not in p:
             return any(_nil_last(type_key(t)) == _nil_last(expected) for t in raw_types)
         file = root / p["file"]
-        source = file.read_text()
+        source = file.read_text(encoding="utf-8")
         if "edit" in p:
             source = edited(source, p["edit"])
-        namespace, declared, type_vars = _scope_info(source, p["pos"]["line"], p["pos"]["character"])
+        namespace, declared, type_vars, params = _scope_info(source, **p["pos"])
         if namespace:
             project = _project_declarations(root, namespace.partition("::")[0])
-            declared = declared.union(name for name, files in project.items() if files != {file})
+            declared = declared.union(name for name, files in project.items() if files.keys() - {file})
+            scope = namespace
+            while scope:
+                other = (v for path, v in project.get(scope, {}).items() if path != file)
+                type_vars = type_vars.union(params[scope]) if scope in params else type_vars.union(*other)
+                scope = scope.rpartition("::")[0]
         candidates = type_vars.intersection(re.findall(TYPE_PATH, expected)) - declared
         declared = declared.union(name for name in candidates
-                                  if _project_declarations(root, name).get(name, set()) - {file} or _stdlib_declared(name))
+                                  if _project_declarations(root, name).get(name, {}).keys() - {file}
+                                  or name in _project_declarations(stdlib(), name))
         return any(relative_type_matches(type_key(t, inlay=True), expected, namespace, declared, type_vars) for t in raw_types)
     if method == "references":
         edits = [(item["uri"], item) for item in result]

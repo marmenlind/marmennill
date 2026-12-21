@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from probe import HERE, coordinate, edited, fixture, lexical_namespace, load, matches, params, position, read_suite
+from probe import HERE, _scope_info, coordinate, edited, fixture, load, matches, params, position, read_suite
 from projects import PINS, PROJECTS, discover_main
 from run_benchmarks import (FEATURES, MICROLITE_CONFIGS, SERVERS, cursor, markdown, measure, percentile,
                             response, schedule, score, summarize, time_command)
@@ -33,9 +33,9 @@ targets:
 dependencies:
   lib:
     main: src/driver.cr
-""")
+""", encoding="utf-8")
         for file in ("sample", "app", "other", "driver"):
-            (self.root / f"src/{file}.cr").write_text("value = 1\n")
+            (self.root / f"src/{file}.cr").write_text("value = 1\n", encoding="utf-8")
 
     def test_discovery_and_override(self):
         self.assertEqual(discover_main(self.root, "src/driver.cr"), "src/driver.cr")
@@ -51,12 +51,12 @@ dependencies:
             discover_main(self.root)
 
     def test_targetless_library(self):
-        (self.root / "shard.yml").write_text("name: sample\n")
+        (self.root / "shard.yml").write_text("name: sample\n", encoding="utf-8")
         self.assertEqual(discover_main(self.root), "src/sample.cr")
         self.assertEqual(discover_main(self.root, "src/driver.cr"), "src/driver.cr")
 
     def test_inline_target(self):
-        (self.root / "shard.yml").write_text("name: sample\ntargets:\n  sample: {main: 'src/app.cr'}\n")
+        (self.root / "shard.yml").write_text("name: sample\ntargets:\n  sample: {main: 'src/app.cr'}\n", encoding="utf-8")
         self.assertEqual(discover_main(self.root), "src/app.cr")
 
     def test_envelope_and_legacy_load(self):
@@ -72,10 +72,10 @@ dependencies:
             load(self.root, "different", path)
         for change in (dict(suite_version="v2"), dict(probe_count=0), dict(probes={}), dict(seed="7"),
                        dict(repo_commit=None)):
-            path.write_text(json.dumps(dict(data, **change)))
+            path.write_text(json.dumps(dict(data, **change)), encoding="utf-8")
             with self.assertRaises(ValueError, msg=change):
                 load(self.root, "sample", path)
-        path.write_text(json.dumps(probes))
+        path.write_text(json.dumps(probes), encoding="utf-8")
         self.assertEqual(loaded, load(self.root, "sample", path))
 
     def test_small_repository_and_seed(self):
@@ -155,10 +155,10 @@ class ProbeTest(unittest.TestCase):
     def check_inlay(self, source, symbol, expected, good, *bad, other=None, other_file="types.cr"):
         with self.subTest(symbol=symbol, expected=expected, source=source), tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "main.cr").write_text(source)
+            (root / "main.cr").write_text(source, encoding="utf-8")
             if other:
                 (root / other_file).parent.mkdir(parents=True, exist_ok=True)
-                (root / other_file).write_text(other)
+                (root / other_file).write_text(other, encoding="utf-8")
             line = next(i for i, row in enumerate(source.splitlines(), 1) if symbol + " =" in row)
             pos = position(source, line, symbol)
             probe = dict(method="inlayHint", file="main.cr", symbol=symbol, pos=pos, expect=expected)
@@ -258,9 +258,8 @@ class ProbeTest(unittest.TestCase):
         self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
 
     def test_inlay_end_fields_and_interpolation_comments(self):
-        self.check_after_worker("record Span,\n start : Int32,\n end : Int32")
-        self.check_after_worker("def foo(\n end : Int32\n); end")
-        self.check_after_worker('s = "#{1 # "\n}"')
+        for body in ("record Span,\n start : Int32,\n end : Int32", "def foo(\n end : Int32\n); end", 's = "#{1 # "\n}"'):
+            self.check_after_worker(body)
         for accessor in "getter? getter! setter property? property! class_getter class_property".split():
             self.check_after_worker(f"{accessor} end : Bool")
 
@@ -282,13 +281,13 @@ class ProbeTest(unittest.TestCase):
     def test_inlay_ignores_unexpanded_macro_declarations(self):
         for body in ("class Options; end", "{% if flag?(:x) %} class Box; end {% else %} struct Box; end {% end %}"):
             source = f"module DB\nclass Worker\nmacro make\n{body}\nend\nfound = connect\nend\nend"
-            self.assertEqual(lexical_namespace(source, position(source, 6, "found")), ("DB::Worker", {"DB", "DB::Worker"}))
+            self.assertEqual(_scope_info(source, **position(source, 6, "found"))[:2], ("DB::Worker", {"DB", "DB::Worker"}))
             self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
 
     def test_inlay_scope_utf16_and_invalid_syntax(self):
         source = 'module DB; "' + "🍒" * 24 + '"; found = connect; end'
         self.check_inlay(source, "found", "DB::Options", "Options", "Worker::Options")
-        self.assertEqual(lexical_namespace(source[:-3], position(source, 1, "found")), ("", set()))
+        self.assertEqual(_scope_info(source[:-3], **position(source, 1, "found"))[:2], ("", set()))
 
     def test_inlay_named_tuple_labels_are_not_type_paths(self):
         source = "module App; class Item; end; class Scope; end; found = connect; end"
@@ -331,9 +330,10 @@ class ProbeTest(unittest.TestCase):
 
     def test_inlay_reopened_type_parameters(self):
         for kind in ("class", "struct", "module"):
-            source = (f"module App; struct Payload; end; {kind} Box(Payload); end; {kind} Box\n"
-                      "def run; unsaved = [App::Payload.new].first\n proof : Payload = 1; unsaved; end\nend; end")
-            self.check_inlay(source, "unsaved", "App::Payload", "App::Payload", "Payload")
+            types = f"module App; struct Payload; end; {kind} Box(Payload); end; end"
+            source = f"module App; {kind} Box; def run; unsaved = [App::Payload.new].first; end; end; end"
+            for prefix, other in ((types, None), ('require "./types"', types)):
+                self.check_inlay(prefix + "\n" + source, "unsaved", "App::Payload", "App::Payload", "Payload", other=other)
 
     def test_inlay_forall_and_proc_arguments(self):
         source = ("class Payload; end; struct Item; end; module App; struct Item; end; struct Nil; end; struct Payload; end\n"
@@ -347,9 +347,7 @@ class ProbeTest(unittest.TestCase):
     def test_inlay_forward_shadowing_after_expression_blocks(self):
         for prefix in ("return ", "value = "):
             for expr in ("case found\nwhen DB::Options\n1\nelse\n2", "if found\n1", "unless found\n1", "begin\n1"):
-                expr += "\nend"
-                if prefix == "return " and expr.startswith(("if ", "unless ")):
-                    expr = f"({expr})"
+                expr = f"({expr}\nend)" if prefix == "return " and expr.startswith(("if ", "unless ")) else expr + "\nend"
                 for decl in ("alias Options = String", "class Options; end", "Options = 1"):
                     source = ("module DB; class Options; end; class Worker; def run; found = [DB::Options.new].first\n"
                               f"{prefix}{expr}\nend\n{decl}\nend; end")
@@ -490,7 +488,7 @@ class ProbeTest(unittest.TestCase):
 class ReportTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = json.loads((HERE / "results/0.21.0.json").read_text())
+        cls.report = json.loads((HERE / "results/0.21.0.json").read_text(encoding="utf-8"))
 
     MARMENNILL_LABELS = (
         "marmennill (lightweight)",

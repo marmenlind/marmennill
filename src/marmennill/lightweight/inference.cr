@@ -124,7 +124,7 @@ module Marmennill::Lightweight
               else
                 @local_types[name]? || [] of String
               end
-      types = normalized_types(types, preserve_roots: true)
+      types = expanded_types(types).map! { |type| local_type_name(type) }.uniq
       @variant_frames ? TypeUtils.join_results(types) : types
     end
 
@@ -208,11 +208,11 @@ module Marmennill::Lightweight
       if frames = @variant_frames
         return {frames.flat_map(&.self_types[0]).uniq, class_method_context?}
       end
-      if type_name = @yield_receiver || @result_self_type
+      if type_name = @yield_receiver || @result_self_type || @current_type_name
+        if !@yield_receiver && !@result_self_type && type_name.includes?('(') && (types = specialized_body_types(type_name))
+          return {types, class_method_context?}
+        end
         {[type_name], class_method_context?}
-      elsif owner = @current_type_name
-        receivers = specialized_body_types(owner) if owner.includes?('(')
-        {receivers || [owner], class_method_context?}
       else
         {[] of String, false}
       end
@@ -239,9 +239,7 @@ module Marmennill::Lightweight
     end
 
     def specialized_type_parameter?(name : String) : Bool
-      if frames = @variant_frames
-        return frames.all? { |frame| frame.specialized_type_parameter?(name) }
-      end
+      @variant_frames.try { |frames| return frames.all? { |frame| frame.specialized_type_parameter?(name) } }
       if (body = @method_body) && !body.bindings.empty?
         return true if body.bindings.all? { |mapping| mapping.has_key?(name) }
       end
@@ -253,15 +251,13 @@ module Marmennill::Lightweight
       types.flat_map { |type| TypeUtils.expand_type_names(type) }.reject!(&.==("_"))
     end
 
-    private def type_parameter_in_scope?(name)
-      type_parameter?(name) || specialized_type_parameter?(name)
+    private def local_type_name(type)
+      bare = type.lchop("::")
+      type != bare && (type_parameter?(bare) || specialized_type_parameter?(bare)) ? type : bare
     end
 
-    private def normalized_types(types : Array(String), *, preserve_roots = false) : Array(String)
-      expanded_types(types).map! do |type|
-        bare = type.lchop("::")
-        preserve_roots && type != bare && type_parameter_in_scope?(bare) ? type : bare
-      end.uniq
+    private def normalized_types(types : Array(String)) : Array(String)
+      expanded_types(types).map!(&.lchop("::")).uniq
     end
 
     def class_receiver?(node : Crystal::ASTNode?) : Bool
@@ -605,7 +601,11 @@ module Marmennill::Lightweight
         end
         if type_name = @query.resolve_type_name(node.to_s, namespace: @current_type_name, free_vars: @current_def.try(&.free_vars))
           if (type = @query.find_type_info(type_name)) && type.kind == TypeKind::Constant
-            @query.constant_types(type_name).try(&.flat_map { |name| TypeUtils.expand_type_names(name) }) || types_for(node.to_s)
+            if values = @query.constant_types(type_name)
+              values.flat_map { |name| TypeUtils.expand_type_names(name) }
+            else
+              types_for(node.to_s)
+            end
           else
             [type_name]
           end
@@ -936,16 +936,24 @@ module Marmennill::Lightweight
       unless type_vars.empty?
         bindings = infer_free_var_bindings(method, call, type_vars, receiver)
         if call.block || call.block_arg || !bindings.empty?
-          return @query.expand_return(return_type, receiver, namespace, type_vars, bindings)
+          return expand_method_return(return_type, receiver, namespace, type_vars, bindings)
         end
         return_type = TypeUtils.substitute_free_vars(return_type, method.free_vars, receiver).not_nil!
       end
-      types = @query.expand_return(return_type, receiver, namespace)
-      if return_type.starts_with?("::") && types.size == 1 && type_parameter_in_scope?(types.first)
-        types[0] = "::#{types.first}"
-      end
+      types = expand_method_return(return_type, receiver, namespace)
       return types unless method.abstract_def
       types.map { |type| @query.virtual_type_name(type, abstract_only: true) }
+    end
+
+    private def expand_method_return(template, receiver, namespace, vars = nil, bindings = nil)
+      {@current_def.try(&.free_vars), @current_type_name.try { |owner| @query.generic_parameters(owner) }}.each do |params|
+        params.try &.each do |name|
+          next unless template.includes?(name)
+          root = "::#{name}"
+          (bindings ||= {} of String => String)[root] = root
+        end
+      end
+      @query.expand_return(template, receiver, namespace, vars, bindings)
     end
 
     private def returned_argument_types(method, call, receiver, returns)
@@ -1883,7 +1891,8 @@ module Marmennill::Lightweight
       current_types = reference_types(node)
       return unless current_types
 
-      remaining_types = current_types.reject { |type_name| excluded_type_names.includes?(type_name) }
+      excluded = excluded_type_names.map(&.lchop("::"))
+      remaining_types = current_types.reject { |type_name| excluded.includes?(type_name.lchop("::")) }
       return if remaining_types == current_types
 
       if remaining_types.empty?

@@ -13,12 +13,7 @@ class ScopeInfo < Crystal::Visitor
   end
 
   def result
-    scope = @namespace
-    until scope.empty?
-      (@active[scope]? || @defaults[scope]?).try { |names| @free.concat(names) }
-      scope = scope.rpartition("::").first
-    end
-    {namespace: @namespace, declared: @declared, type_vars: @free}
+    {namespace: @namespace, declared: @declared, type_vars: @free, params: @defaults.merge(@active)}
   end
 
   private def declare(path)

@@ -762,6 +762,104 @@ describe Marmennill::Lightweight::InlayHints do
     ])
   end
 
+  {"lightweight", "dirty", "copied proc"}.each do |mode|
+    it "narrows shadowed roots in both branches of is_a? and case (#{mode})" do
+      source = <<-CRYSTAL
+        class Payload
+          def greet : String; "hello"; end
+        end
+        module App
+          class Payload; end
+          def self.root_only : ::Payload; ::Payload.new; end
+          class Box(Payload)
+            def check(flag : Bool)
+              placeholder = 1
+            end
+          end
+        end
+        CRYSTAL
+      source += "\nApp::Box(Int32).new.check(true)" if mode == "dirty"
+      body = <<-CRYSTAL
+        x = flag ? App.root_only : "hi"
+        if x.is_a?(::Payload)
+          y_isa = x
+          m_isa = x.greet
+        else
+          z_isa = x
+          u_isa = x.upcase
+          d_isa = u_isa.downcase
+        end
+        case x
+        when ::Payload
+          y_case = x
+          m_case = x.greet
+        else
+          z_case = x
+          u_case = x.upcase
+          d_case = u_case.downcase
+        end
+        CRYSTAL
+      if mode == "copied proc"
+        body = "direct = ->(p : ::Payload) { p }\ncopy = direct\n" + body.sub("App.root_only", "copy.call(::Payload.new)")
+      end
+      changed = source.sub("placeholder = 1", body)
+      with_workspace_document(mode == "dirty" ? source : changed) do |server, workspace, uri|
+        if mode == "dirty"
+          workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
+          change_diagnostics_document(server, workspace, uri.to_s, changed, 2)
+        end
+        hints = workspace.inlay_hints(uri, hint_range).select(&.kind.==(1))
+        branch = [": ::Payload", ": String", ": String", ": String", ": String"]
+        procs = mode == "copied proc" ? [": Proc(::Payload, ::Payload)"] * 2 : [] of String
+        hints.map(&.label).should eq(procs + [": ::Payload | String"] + branch + branch)
+        changed.lines.each_with_index do |line, row|
+          next unless col = line.index("downcase")
+          pos = LSP::Position.new(line: row, character: col)
+          hover = workspace.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value
+          hover.should contain("String")
+          hover.should contain("downcase")
+          defs = workspace.definitions(server, uri, pos).as(Array(LSP::Location))
+          defs.map(&.uri.ends_with?("/string.cr")).should eq([true])
+        end
+      ensure
+        workspace.shutdown
+      end
+    end
+  end
+
+  it "keeps shadowed roots in compound and implicit method returns before compilation" do
+    source = <<-CRYSTAL
+      class Payload
+        def greet : String; "hello"; end
+      end
+      class RootProvider
+        def self.implicit_root : Payload; Payload.new; end
+      end
+      module App
+        class Payload; end
+        def self.either_root(flag : Bool) : ::Payload | String; flag ? ::Payload.new : "hi"; end
+        def self.maybe_root : ::Payload?; ::Payload.new; end
+        def self.array_root : Array(::Payload); [::Payload.new]; end
+        class Box(Payload)
+          def passthrough(v : Payload) : Payload; v; end
+          def check(flag : Bool, v : Payload)
+            local = passthrough(v)
+            unknown = local.greet
+            eu = App.either_root(flag)
+            mn = App.maybe_root
+            ar = App.array_root
+            ag = ar.first.greet
+            imp = RootProvider.implicit_root
+            ig = imp.greet
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source, prelude: true).map(&.label).should eq([
+      ": Payload", ": ::Payload | String", ": ::Payload?", ": Array(::Payload)", ": String", ": ::Payload", ": String",
+    ])
+  end
+
   it "resolves references, definitions and hints for a shadowed virtual block receiver" do
     source = <<-CRYSTAL
       abstract class BasePayload
