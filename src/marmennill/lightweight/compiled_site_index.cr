@@ -1,4 +1,5 @@
 require "./detached_snapshot"
+require "./hover_format"
 
 module Marmennill::Lightweight
   # The only compiler-facing part is Extractor. All coordinates in these
@@ -133,8 +134,8 @@ module Marmennill::Lightweight
 
     def hover(match : Match) : LSP::Hover?
       names = match.type_names
-      ambiguous = match.ambiguous?
-      labels = [] of String
+      aggregate_call = names.size > 1 && match.variants.size > 1
+      entries = [] of {String?, String}
       docs = [] of String
       match.variants.each do |variant|
         name = string(variant.name)
@@ -142,31 +143,36 @@ module Marmennill::Lightweight
         # Written aliases have separate type and value position rules in Hover.
         return if variant.role.path? && !variant.type_id.zero? && @types[variant.type_id - 1].written_alias
         if variant.role.def? || variant.role.macro?
-          labels << signature if signature
+          if signature
+            owner = string(variant.owner)
+            entries << {owner && owner != "::" ? owner : nil, signature}
+          end
         elsif expansion = string(variant.expanded)
-          labels << expansion
+          entries << {nil, expansion}
         elsif !names.empty?
           result = names.join(" | ")
-          if variant.role.call? && !ambiguous && (owner = string(variant.owner)) && name
-            args = string(variant.parameters) || "()"
-            separator = variant.class_method ? "." : "#"
-            prefix = owner == "::" ? "" : "#{owner}#{separator}"
-            forall = signature.try(&.match(/ forall [\w, ]+\z/)).try(&.[0])
-            labels << "#{prefix}#{name}#{args} : #{result}#{forall}"
+          if variant.role.call? && (owner = string(variant.owner)) && name
+            if aggregate_call
+              entries << {nil, "#{name} : #{result}"}
+              types = variant_types(variant)
+              result = types.size == 1 ? types.first : nil
+            end
+            entries << {owner == "::" ? nil : owner, call_signature(variant, name, signature, result)}
           elsif variant.role.parameter? && name
             # Present declarations as writable Crystal type restrictions.
             # Keep virtual dispatch information on the same hover as well
             # as in the structured receiver and the parameter's read sites.
             restriction = names.map { |type| TypeUtils.lookup_name(type) }.uniq.join(" | ")
-            labels << "#{name} : #{restriction}"
+            entries << {nil, "#{name} : #{restriction}"}
             docs << "Dispatch type `#{result}`" if restriction != result
           elsif variant.role.path? || !name
-            labels << result
+            entries << {nil, result}
           else
-            labels << "#{name} : #{result}"
+            entries << {nil, "#{name} : #{result}"}
           end
         elsif variant.role.call? && signature
-          labels << signature
+          owner = string(variant.owner)
+          entries << {owner && owner != "::" ? owner : nil, signature}
         end
         doc = string(variant.doc)
         if !doc && !variant.type_id.zero? && variant.role.path?
@@ -174,10 +180,19 @@ module Marmennill::Lightweight
         end
         docs << doc if doc
       end
-      return if labels.empty?
-      text = "```crystal\n#{labels.uniq.join('\n')}\n```"
+      return if entries.empty?
+      text = "```crystal\n#{Lightweight.format_hover_entries(entries).join('\n')}\n```"
       text += "\n----------\n#{docs.uniq.join("\n\n")}" unless docs.empty?
       LSP::Hover.new(contents: LSP::MarkupContent.new(kind: LSP::MarkupKind::MarkDown, value: text))
+    end
+
+    private def call_signature(variant, name, signature, result)
+      return signature if !result && signature
+      args = string(variant.parameters) || "()"
+      free_vars = signature.try(&.match(/ forall ([\w, ]+)\z/)).try(&.[1])
+      Lightweight.format_hover_method(
+        name, args, class_method: variant.class_method, return_type: result, free_vars: free_vars
+      )
     end
 
     private def receivers(type_id)

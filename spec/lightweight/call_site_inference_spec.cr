@@ -347,7 +347,7 @@ describe "Lexical parameter evidence" do
     end
     {6 => 9, 7 => 4}.each do |row, col|
       hover = Marmennill::Lightweight::Hover.hover(source, row, col, query, filename: path)
-      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("Message#content()")
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("# Message\ndef content()")
       targets = Marmennill::Lightweight::TypeDefinition.type_definitions(source, uri, row, col, query, filename: path)
       targets.not_nil!.map(&.range.start.line).should eq([0])
     end

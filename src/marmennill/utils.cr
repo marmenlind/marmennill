@@ -222,13 +222,22 @@ module Marmennill::Utils
     str << ')'
   end
 
-  # Format a method definition or macro.
   def self.format_def(d : Crystal::Def | Crystal::Macro)
     String.build { |str|
-      str << d.visibility.to_s.downcase
-      str << ' '
+      case d.visibility
+      when .private?
+        str << "private "
+      when .protected?
+        str << "protected "
+      end
+      if d.is_a?(Crystal::Def)
+        str << "abstract " if d.abstract?
+        str << "def "
+        str << "self." if d.receiver || d.owner?.try(&.metaclass?)
+      else
+        str << "macro "
+      end
       str << d.name
-      str << ' '
 
       if d.args.size > 0 || d.block_arg || d.double_splat
         append_parameters(str, d)

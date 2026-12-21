@@ -644,7 +644,7 @@ describe Marmennill::Lightweight::Definitions do
       { {7, "try", "String | Nil"}, {8, "customer", "Customer"}, {10, "try", "String"},
        {11, "present", "String"}, {13, "tried", "String"}, {23, "try", "Nil"}, {24, "ticket", "Int32"} }.each do |row, name, type|
         hover = Marmennill::Lightweight::Hover.hover(source, row, source.lines[row].rindex!(name), query)
-        hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should match(/ : #{Regex.escape(type)}$/), source.lines[row]
+        hover.try(&.contents.as(LSP::MarkupContent).value.lines.find { |entry| !entry.starts_with?("```") && !entry.starts_with?("# ") }).should match(/ : #{Regex.escape(type)}$/), source.lines[row]
       end
     end
   end
@@ -1367,11 +1367,11 @@ describe "indexed call dispatch" do
         locations.try(&.map { |location| {File.basename(location.uri), location.range.start.line + 1} }).should eq([{filename, expected}]), line
         if row == 34
           hover = Marmennill::Lightweight::Hover.hover(source, row - 1, column, query).not_nil!
-          hover.contents.as(LSP::MarkupContent).value.should contain("#around(&) : Int32")
+          hover.contents.as(LSP::MarkupContent).value.should contain("def around(&) : Int32")
         end
         next unless name == "label"
         hover = Marmennill::Lightweight::Hover.hover(source, row - 1, column, query)
-        (hover.try(&.contents.as(LSP::MarkupContent).value) || "").should contain("#label() : String"), line
+        (hover.try(&.contents.as(LSP::MarkupContent).value) || "").should contain("def label() : String"), line
         context = Marmennill::CompletionContext.detect(line, column + 1, nil).not_nil!
         items = Marmennill::Lightweight::Completion.complete(source, row - 1, context, query)
         items.try(&.any? { |item| item.filter_text == name }).should be_true, line

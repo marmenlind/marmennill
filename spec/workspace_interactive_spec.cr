@@ -154,7 +154,7 @@ describe Marmennill::Workspace do
 
       hover = workspace.hover(server, uri, position)
       hover.should_not be_nil
-      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("String#upcase")
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("# String\ndef upcase")
     end
   end
 
@@ -212,7 +212,7 @@ describe Marmennill::Workspace do
 
       hover = workspace.hover(server, uri, position)
       hover.should_not be_nil
-      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("Greeter#whisper() : String")
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("# Greeter\ndef whisper() : String")
     end
   end
 
@@ -441,7 +441,7 @@ describe Marmennill::Workspace do
 
       hover = workspace.hover(server, uri, position)
       hover.should_not be_nil
-      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("String#upcase")
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("# String\ndef upcase")
     end
   end
 
@@ -503,7 +503,7 @@ describe Marmennill::Workspace do
 
       hover = workspace.hover(server, uri, position)
       hover.should_not be_nil
-      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("String#upcase")
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("# String\ndef upcase")
     end
   end
 
@@ -545,7 +545,7 @@ describe Marmennill::Workspace do
 
       hover = workspace.hover(server, uri, position)
       hover.should_not be_nil
-      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("Channel(String)#receive()")
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("# Channel(String)\ndef receive()")
     end
   end
 
@@ -583,7 +583,7 @@ describe Marmennill::Workspace do
 
       hover = workspace.hover(server, uri, position)
       hover.should_not be_nil
-      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("String#upcase")
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("# String\ndef upcase")
     end
   end
 
@@ -921,7 +921,7 @@ describe Marmennill::Workspace do
       line_number = lines.index! { |line| line.includes?("message.params") }
       character = lines[line_number].rindex("params").not_nil! + 2
       hover = workspace.hover(server, uri, LSP::Position.new(line: line_number, character: character))
-      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("Message#params")
+      hover.not_nil!.contents.as(LSP::MarkupContent).value.should contain("# Message\ndef params")
     end
   end
 
@@ -981,7 +981,7 @@ describe Marmennill::Workspace do
       position = LSP::Position.new(line: 1, character: 9)
       locations = workspace.definitions(server, uri, position).as(Array(LSP::Location))
       locations.map { |loc| {File.basename(loc.uri), loc.range.start.line + 1} }.should eq([{"string.cr", 1416}])
-      workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.should contain("String#upcase")
+      workspace.hover(server, uri, position).not_nil!.contents.as(LSP::MarkupContent).value.should contain("# String\ndef upcase")
     end
   end
 
@@ -1172,7 +1172,7 @@ describe Marmennill::Workspace do
 
       member_col = Marmennill::PositionUtils.char_to_utf16_index(orig_label, orig_label.index!("beacon_fingerprint") + 2)
       hover = workspace.hover(server, uri, LSP::Position.new(line: label_row, character: member_col)).not_nil!
-      hover.contents.as(LSP::MarkupContent).value.should contain("BeaconLedger#beacon_fingerprint")
+      hover.contents.as(LSP::MarkupContent).value.should contain("# BeaconLedger\ndef beacon_fingerprint")
 
       defs = workspace.definitions(server, uri, LSP::Position.new(line: label_row, character: member_col)).as(Array(LSP::Location))
       defs.map { |loc| loc.range.start.line + 1 }.should eq([2])
@@ -1491,7 +1491,7 @@ describe Marmennill::Workspace do
       hover_line = ->(u : URI, src : String, needle : String, token : String) do
         row = src.lines.index!(&.includes?(needle))
         col = src.lines[row].index!(token)
-        workspace.hover(server, u, LSP::Position.new(line: row, character: col)).try(&.contents.as(LSP::MarkupContent).value.lines[1])
+        workspace.hover(server, u, LSP::Position.new(line: row, character: col)).try(&.contents.as(LSP::MarkupContent).value.split("```")[1].lines.skip(1).join("\n"))
       end
 
       tdef_lines = ->(u : URI, src : String, needle : String, token : String) do
@@ -1510,8 +1510,8 @@ describe Marmennill::Workspace do
       hover_line.call(main_uri, main_source, "has_aud = list.includes?", "includes?").not_nil!.should contain(": Bool")
       hover_line.call(main_uri, main_source, "maybe_tag = pipe.non_exhaustive_tag", "maybe_tag").should eq("maybe_tag : String | Nil")
       hover_line.call(main_uri, main_source, "pipe.close_with_ensure", "close_with_ensure").not_nil!.should contain(": Nil")
-      hover_line.call(helper_uri, helper_source, "@sink.settle(1_u64)", "settle").should eq("AbstractSink#settle(tag : UInt64) : Nil")
-      hover_line.call(helper_uri, helper_source, "@sink.ambiguous(1_u64)", "ambiguous").should eq("AbstractSink#ambiguous(tag : UInt64)")
+      hover_line.call(helper_uri, helper_source, "@sink.settle(1_u64)", "settle").should eq("# AbstractSink\ndef settle(tag : UInt64) : Nil")
+      hover_line.call(helper_uri, helper_source, "@sink.ambiguous(1_u64)", "ambiguous").should eq("# AbstractSink\ndef ambiguous(tag : UInt64)")
       hover_line.call(main_uri, main_source, "picked = items.find(&.active?)", "active?").not_nil!.should contain(": Bool")
       hover_line.call(main_uri, main_source, "picked = items.find(&.active?)", "picked").should eq("picked : Array(String) | Nil")
       hover_line.call(main_uri, main_source, "raw_code = code.value", "raw_code").should eq("raw_code : UInt16")

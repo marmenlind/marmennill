@@ -118,7 +118,10 @@ class ProbeTest(unittest.TestCase):
     def test_exact_type_and_completion(self):
         probe = {"method": "hover", "symbol": "conn", "expect": "DB::Connection"}
         for label, ok in [("conn : DB::Connection+", True), ("DB::Connection", True),
-                          ("DB::Session#conn() : DB::Connection", True), ("other : DB::Connection", False),
+                          ("DB::Session#conn() : DB::Connection", True),
+                          ("# DB::Session\ndef conn() : DB::Connection", True),
+                          ("# DB::Session\ndef self.conn() : DB::Connection", True),
+                          ("other : DB::Connection", False),
                           ("conn : DB::Connection | Nil", False), ("conn : DB::ConnectionBuilder", False),
                           ("conn : ~DB::Connection", False)]:
             reply = {"contents": {"kind": "markdown", "value": f"```crystal\n{label}\n```"}}

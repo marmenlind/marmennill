@@ -50,7 +50,7 @@ describe "yielded receivers" do
       hover = Marmennill::Lightweight::Hover.hover(source, row, line.index!("stream"), query)
       hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should eq("stream : String::Builder")
       member_hover = Marmennill::Lightweight::Hover.hover(source, row, line.rindex!("<<"), query)
-      member_hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should match(/^IO#<<.* : String::Builder$/)
+      member_hover.try(&.contents.as(LSP::MarkupContent).value.lines[1..2].join("\n")).should match(/\A# IO\ndef <<.* : String::Builder\z/)
       operator = Marmennill::Lightweight::Definitions.definitions(source, uri, row, line.rindex!("<<"), query)
       operator.try(&.map { |loc| {File.basename(loc.uri), loc.range.start.line + 1} }).should eq([{"io.cr", 178}])
 

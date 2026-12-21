@@ -274,7 +274,7 @@ describe "completion ranking" do
       PolishBuffer.new(defs + body).hover.should eq("```crystal\nacct : Account\n```")
     end
     source = "class Mail(T)\n  def take : T?; end\nend\nMail(Nil).new.ta‸ke"
-    PolishBuffer.new(source).hover.lines[1].should end_with(" : Nil")
+    PolishBuffer.new(source).hover.lines[1..2].should eq(["# Mail(Nil)", "def take() : Nil"])
   end
 
   it "outlines authored record members, accessors, constants, macro branches, libraries and top-level functions" do

@@ -84,13 +84,13 @@ describe Marmennill::Lightweight::Hover do
     method_column = lines[method_line].index("lookup_label").not_nil! + 2
     method_hover = Marmennill::Lightweight::Hover.hover(source, method_line, method_column, query)
     method_hover.should_not be_nil
-    hover_value(method_hover.not_nil!).lines[1].should eq("Example::Contact#lookup_label() : String | Nil")
+    hover_value(method_hover.not_nil!).lines[1..2].should eq(["# Example::Contact", "def lookup_label() : String | Nil"])
 
     identity_line = lines.index! { |line| line.includes?("def identity") }
     identity_column = lines[identity_line].index("identity").not_nil! + 2
     identity_hover = Marmennill::Lightweight::Hover.hover(source, identity_line, identity_column, query)
     identity_hover.should_not be_nil
-    hover_value(identity_hover.not_nil!).lines[1].should eq("Example::Contact#identity() : Example::Nil")
+    hover_value(identity_hover.not_nil!).lines[1..2].should eq(["# Example::Contact", "def identity() : Example::Nil"])
 
     selected_line = lines.index! { |line| line.strip == "selected" }
     selected_column = lines[selected_line].index("selected").not_nil! + 2
@@ -127,7 +127,7 @@ describe Marmennill::Lightweight::Hover do
     call_line = lines.index! { |line| line.includes?("selected = fetch") }
     call_hover = Marmennill::Lightweight::Hover.hover(source, call_line, lines[call_line].index("fetch").not_nil! + 2, query)
     call_hover.should_not be_nil
-    hover_value(call_hover.not_nil!).lines[1].should eq("Factory::Parent#fetch() : Factory::Packet | Nil")
+    hover_value(call_hover.not_nil!).lines[1..2].should eq(["# Factory::Parent", "def fetch() : Factory::Packet | Nil"])
 
     value_line = lines.index! { |line| line.strip == "selected" }
     value_hover = Marmennill::Lightweight::Hover.hover(source, value_line, lines[value_line].index("selected").not_nil! + 2, query)
@@ -295,7 +295,7 @@ describe Marmennill::Lightweight::Hover do
 
     hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
-    hover_value(hover.not_nil!).should contain("Greeter#greet(name : String) : String")
+    hover_value(hover.not_nil!).should contain("# Greeter\ndef greet(name : String) : String")
   end
 
   it "hovers class methods from constant receivers" do
@@ -318,7 +318,7 @@ describe Marmennill::Lightweight::Hover do
 
     hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
-    hover_value(hover.not_nil!).should contain("Greeter.build(name : String) : Greeter")
+    hover_value(hover.not_nil!).should contain("# Greeter\ndef self.build(name : String) : Greeter")
   end
 
   it "hovers type names from the lightweight index" do
@@ -370,7 +370,7 @@ describe Marmennill::Lightweight::Hover do
 
     hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
-    hover_value(hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(hover.not_nil!).should contain("# Greeter\ndef shout() : String")
   end
 
   it "hovers self and instance variables from lightweight inference" do
@@ -418,13 +418,13 @@ describe Marmennill::Lightweight::Hover do
     self_method_column_number = lines[self_method_line_number].rindex("hello").not_nil! + 2
     self_method_hover = Marmennill::Lightweight::Hover.hover(source, self_method_line_number, self_method_column_number, query)
     self_method_hover.should_not be_nil
-    hover_value(self_method_hover.not_nil!).should contain("Wrapper#hello() : String")
+    hover_value(self_method_hover.not_nil!).should contain("# Wrapper\ndef hello() : String")
 
     ivar_method_line_number = lines.index! { |item| item.strip == "@greeter.shout" }
     ivar_method_column_number = lines[ivar_method_line_number].rindex("shout").not_nil! + 2
     ivar_method_hover = Marmennill::Lightweight::Hover.hover(source, ivar_method_line_number, ivar_method_column_number, query)
     ivar_method_hover.should_not be_nil
-    hover_value(ivar_method_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(ivar_method_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
   end
 
   it "hovers helper and container receiver methods" do
@@ -449,13 +449,13 @@ describe Marmennill::Lightweight::Hover do
     first_column_number = lines[first_line_number].rindex("shout").not_nil! + 2
     first_hover = Marmennill::Lightweight::Hover.hover(source, first_line_number, first_column_number, query)
     first_hover.should_not be_nil
-    hover_value(first_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(first_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
 
     not_nil_line_number = lines.index! { |item| item.strip == "candidate.not_nil!.shout" }
     not_nil_column_number = lines[not_nil_line_number].rindex("shout").not_nil! + 2
     not_nil_hover = Marmennill::Lightweight::Hover.hover(source, not_nil_line_number, not_nil_column_number, query)
     not_nil_hover.should_not be_nil
-    hover_value(not_nil_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(not_nil_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
   end
 
   it "hovers methods in standalone syntax-only files" do
@@ -476,7 +476,7 @@ describe Marmennill::Lightweight::Hover do
 
     hover = Marmennill::Lightweight::Hover.hover(source, line_number, column_number, query)
     hover.should_not be_nil
-    hover_value(hover.not_nil!).should contain("Clazz#method1(num : Int32)")
+    hover_value(hover.not_nil!).should contain("# Clazz\ndef method1(num : Int32)")
   end
 
   it "hovers block arguments inferred from helpers" do
@@ -585,19 +585,19 @@ describe Marmennill::Lightweight::Hover do
     tuple_column_number = lines[tuple_line_number].rindex("shout").not_nil! + 2
     tuple_hover = Marmennill::Lightweight::Hover.hover(source, tuple_line_number, tuple_column_number, query)
     tuple_hover.should_not be_nil
-    hover_value(tuple_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(tuple_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
 
     tuple_map_line_number = lines.index! { |item| item.strip == "tuple_pair.map" }
     tuple_map_column_number = lines[tuple_map_line_number].rindex("map").not_nil! + 2
     tuple_map_hover = Marmennill::Lightweight::Hover.hover(source, tuple_map_line_number, tuple_map_column_number, query)
     tuple_map_hover.should_not be_nil
-    hover_value(tuple_map_hover.not_nil!).should contain("Tuple(Int32, String)#map(& : Int32 | String ->)")
+    hover_value(tuple_map_hover.not_nil!).should contain("# Tuple(Int32, String)\ndef map(& : Int32 | String ->)")
 
     named_line_number = lines.index! { |item| item.strip == "named.greeter.shout" }
     named_column_number = lines[named_line_number].rindex("shout").not_nil! + 2
     named_hover = Marmennill::Lightweight::Hover.hover(source, named_line_number, named_column_number, query)
     named_hover.should_not be_nil
-    hover_value(named_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(named_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
   end
 
   it "hovers helper chains that preserve collection receiver shapes" do
@@ -622,19 +622,19 @@ describe Marmennill::Lightweight::Hover do
     select_column_number = lines[select_line_number].rindex("shout").not_nil! + 2
     select_hover = Marmennill::Lightweight::Hover.hover(source, select_line_number, select_column_number, query)
     select_hover.should_not be_nil
-    hover_value(select_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(select_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
 
     find_line_number = lines.index! { |item| item.strip == "items.find.not_nil!.shout" }
     find_column_number = lines[find_line_number].rindex("shout").not_nil! + 2
     find_hover = Marmennill::Lightweight::Hover.hover(source, find_line_number, find_column_number, query)
     find_hover.should_not be_nil
-    hover_value(find_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(find_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
 
     try_line_number = lines.index! { |item| item.strip == "candidate.try &.shout" }
     try_column_number = lines[try_line_number].rindex("shout").not_nil! + 2
     try_hover = Marmennill::Lightweight::Hover.hover(source, try_line_number, try_column_number, query)
     try_hover.should_not be_nil
-    hover_value(try_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(try_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
   end
 
   it "hovers richer hash and reducer helper flows" do
@@ -740,61 +740,61 @@ describe Marmennill::Lightweight::Hover do
     collected_column_number = lines[collected_line_number].rindex("upcase").not_nil! + 2
     collected_hover = Marmennill::Lightweight::Hover.hover(source, collected_line_number, collected_column_number, query)
     collected_hover.should_not be_nil
-    hover_value(collected_hover.not_nil!).should contain("String#upcase(")
+    hover_value(collected_hover.not_nil!).should contain("# String\ndef upcase(")
 
     mapped_line_number = lines.index! { |item| item.strip == "mapped.first.upcase" }
     mapped_column_number = lines[mapped_line_number].rindex("upcase").not_nil! + 2
     mapped_hover = Marmennill::Lightweight::Hover.hover(source, mapped_line_number, mapped_column_number, query)
     mapped_hover.should_not be_nil
-    hover_value(mapped_hover.not_nil!).should contain("String#upcase(")
+    hover_value(mapped_hover.not_nil!).should contain("# String\ndef upcase(")
 
     flat_mapped_line_number = lines.index! { |item| item.strip == "flat_mapped.first.upcase" }
     flat_mapped_column_number = lines[flat_mapped_line_number].rindex("upcase").not_nil! + 2
     flat_mapped_hover = Marmennill::Lightweight::Hover.hover(source, flat_mapped_line_number, flat_mapped_column_number, query)
     flat_mapped_hover.should_not be_nil
-    hover_value(flat_mapped_hover.not_nil!).should contain("String#upcase(")
+    hover_value(flat_mapped_hover.not_nil!).should contain("# String\ndef upcase(")
 
     compacted_line_number = lines.index! { |item| item.strip == "compacted.first.upcase" }
     compacted_column_number = lines[compacted_line_number].rindex("upcase").not_nil! + 2
     compacted_hover = Marmennill::Lightweight::Hover.hover(source, compacted_line_number, compacted_column_number, query)
     compacted_hover.should_not be_nil
-    hover_value(compacted_hover.not_nil!).should contain("String#upcase(")
+    hover_value(compacted_hover.not_nil!).should contain("# String\ndef upcase(")
 
     indexed_line_number = lines.index! { |item| item.strip == "indexed[\"primary\"].shout" }
     indexed_column_number = lines[indexed_line_number].rindex("shout").not_nil! + 2
     indexed_hover = Marmennill::Lightweight::Hover.hover(source, indexed_line_number, indexed_column_number, query)
     indexed_hover.should_not be_nil
-    hover_value(indexed_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(indexed_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
 
     grouped_line_number = lines.index! { |item| item.strip == "grouped[\"primary\"].first.shout" }
     grouped_column_number = lines[grouped_line_number].rindex("shout").not_nil! + 2
     grouped_hover = Marmennill::Lightweight::Hover.hover(source, grouped_line_number, grouped_column_number, query)
     grouped_hover.should_not be_nil
-    hover_value(grouped_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(grouped_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
 
     found_value_line_number = lines.index! { |item| item.strip == "found_value.not_nil!.upcase" }
     found_value_column_number = lines[found_value_line_number].rindex("upcase").not_nil! + 2
     found_value_hover = Marmennill::Lightweight::Hover.hover(source, found_value_line_number, found_value_column_number, query)
     found_value_hover.should_not be_nil
-    hover_value(found_value_hover.not_nil!).should contain("String#upcase(")
+    hover_value(found_value_hover.not_nil!).should contain("# String\ndef upcase(")
 
     resolved_line_number = lines.index! { |item| item.strip == "resolved.not_nil!.upcase" }
     resolved_column_number = lines[resolved_line_number].rindex("upcase").not_nil! + 2
     resolved_hover = Marmennill::Lightweight::Hover.hover(source, resolved_line_number, resolved_column_number, query)
     resolved_hover.should_not be_nil
-    hover_value(resolved_hover.not_nil!).should contain("String#upcase(")
+    hover_value(resolved_hover.not_nil!).should contain("# String\ndef upcase(")
 
     dig_line_number = lines.index! { |item| item.strip == "lookup.dig.shout" }
     dig_column_number = lines[dig_line_number].rindex("shout").not_nil! + 2
     dig_hover = Marmennill::Lightweight::Hover.hover(source, dig_line_number, dig_column_number, query)
     dig_hover.should_not be_nil
-    hover_value(dig_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(dig_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
 
     find_bang_line_number = lines.index! { |item| item.strip == "items.find!.shout" }
     find_bang_column_number = lines[find_bang_line_number].rindex("shout").not_nil! + 2
     find_bang_hover = Marmennill::Lightweight::Hover.hover(source, find_bang_line_number, find_bang_column_number, query)
     find_bang_hover.should_not be_nil
-    hover_value(find_bang_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(find_bang_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
 
     inherited_line_number = lines.index! { |item| item.strip == "items.compact_map" }
     inherited_column_number = lines[inherited_line_number].rindex("compact_map").not_nil! + 2
@@ -830,13 +830,13 @@ describe Marmennill::Lightweight::Hover do
     new_column_number = lines[new_line_number].rindex("shout").not_nil! + 2
     new_hover = Marmennill::Lightweight::Hover.hover(source, new_line_number, new_column_number, query)
     new_hover.should_not be_nil
-    hover_value(new_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(new_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
 
     build_line_number = lines.index! { |item| item.strip == "factory.build(\"hi\").shout" }
     build_column_number = lines[build_line_number].rindex("shout").not_nil! + 2
     build_hover = Marmennill::Lightweight::Hover.hover(source, build_line_number, build_column_number, query)
     build_hover.should_not be_nil
-    hover_value(build_hover.not_nil!).should contain("Greeter#shout() : String")
+    hover_value(build_hover.not_nil!).should contain("# Greeter\ndef shout() : String")
   end
 
   it "hovers namespace-relative type names" do
@@ -1017,18 +1017,18 @@ describe Marmennill::Lightweight::Hover do
     untyped_line = lines.index! { |line| line.strip == "u+1" }
 
     {
-      {chain_line, lines[chain_line].index("<<").not_nil!, "Parent#<<(other) : Outer::Buffer"},
-      {chain_line, lines[chain_line].rindex("<<").not_nil!, "Parent#<<(other) : Outer::Buffer"},
-      {compact_line, lines[compact_line].index("+").not_nil!, "Parent#+(other : Int32) : Child"},
-      {spaced_line, lines[spaced_line].index("+").not_nil!, "Parent#+(other : Int32) : Child"},
-      {grouped_line, lines[grouped_line].index("+").not_nil!, "Parent#+(other : Int32) : Child"},
-      {grouped_line, lines[grouped_line].rindex("+").not_nil!, "Parent#+(other : Int32) : Child"},
-      {multiline_line, lines[multiline_line].index("+").not_nil!, "Parent#+(other : Int32) : Child"},
-      {multiline_line, lines[multiline_line].rindex("+").not_nil!, "Parent#+(other : Int32) : Child"},
-      {override_line, lines[override_line].index("+").not_nil!, "OverrideChild#+(other : Int32) : OverrideChild"},
-      {override_line, lines[override_line].rindex("+").not_nil!, "OverrideChild#+(other : Int32) : OverrideChild"},
-      {overload_line, lines[overload_line].index("+").not_nil!, "Parent#+(other : Int32) : OverloadChild"},
-      {overload_line, lines[overload_line].rindex("+").not_nil!, "OverloadChild#+(other : String) : String"},
+      {chain_line, lines[chain_line].index("<<").not_nil!, "# Parent\ndef <<(other) : Outer::Buffer"},
+      {chain_line, lines[chain_line].rindex("<<").not_nil!, "# Parent\ndef <<(other) : Outer::Buffer"},
+      {compact_line, lines[compact_line].index("+").not_nil!, "# Parent\ndef +(other : Int32) : Child"},
+      {spaced_line, lines[spaced_line].index("+").not_nil!, "# Parent\ndef +(other : Int32) : Child"},
+      {grouped_line, lines[grouped_line].index("+").not_nil!, "# Parent\ndef +(other : Int32) : Child"},
+      {grouped_line, lines[grouped_line].rindex("+").not_nil!, "# Parent\ndef +(other : Int32) : Child"},
+      {multiline_line, lines[multiline_line].index("+").not_nil!, "# Parent\ndef +(other : Int32) : Child"},
+      {multiline_line, lines[multiline_line].rindex("+").not_nil!, "# Parent\ndef +(other : Int32) : Child"},
+      {override_line, lines[override_line].index("+").not_nil!, "# OverrideChild\ndef +(other : Int32) : OverrideChild"},
+      {override_line, lines[override_line].rindex("+").not_nil!, "# OverrideChild\ndef +(other : Int32) : OverrideChild"},
+      {overload_line, lines[overload_line].index("+").not_nil!, "# Parent\ndef +(other : Int32) : OverloadChild"},
+      {overload_line, lines[overload_line].rindex("+").not_nil!, "# OverloadChild\ndef +(other : String) : String"},
     }.each do |line_num, col, expected|
       hover = Marmennill::Lightweight::Hover.hover(source, line_num, col, query)
       hover.should_not be_nil
@@ -1080,16 +1080,16 @@ describe Marmennill::Lightweight::Hover do
     cold_query = Marmennill::Lightweight::Query.new(cold_index, secondary: early_index)
     cold_result = Marmennill::Lightweight::Hover.hover(source, result_line, lines[result_line].index("run").not_nil!, cold_query)
     if cold_result
-      hover_value(cold_result).should contain("Product#run() : String")
-      hover_value(cold_result).should_not contain("Builder#run")
+      hover_value(cold_result).should contain("# Product\ndef run() : String")
+      hover_value(cold_result).should_not contain("# Builder\ndef run")
     end
     cold_to_s = Marmennill::Lightweight::Hover.hover(source, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, cold_query)
     if cold_to_s
-      hover_value(cold_to_s).should_not contain("String#to_s")
+      hover_value(cold_to_s).should_not contain("# String\ndef to_s")
     end
     cold_plus = Marmennill::Lightweight::Hover.hover(source, count_plus_line, lines[count_plus_line].index("+").not_nil!, cold_query)
     if cold_plus
-      hover_value(cold_plus).should_not contain("String#+")
+      hover_value(cold_plus).should_not contain("# String\ndef +")
     end
 
     compiled_index = Marmennill::Lightweight::Index.from_source(source).not_nil!
@@ -1101,17 +1101,17 @@ describe Marmennill::Lightweight::Hover do
 
     result_hover = Marmennill::Lightweight::Hover.hover(dirty_source, result_line, lines[result_line].index("run").not_nil!, dirty_query)
     result_hover.should_not be_nil
-    hover_value(result_hover.not_nil!).should contain("Product#run() : String")
-    hover_value(result_hover.not_nil!).should_not contain("Builder#run")
+    hover_value(result_hover.not_nil!).should contain("# Product\ndef run() : String")
+    hover_value(result_hover.not_nil!).should_not contain("# Builder\ndef run")
 
     to_s_hover = Marmennill::Lightweight::Hover.hover(dirty_source, count_to_s_line, lines[count_to_s_line].index("to_s").not_nil!, dirty_query)
     if to_s_hover
-      hover_value(to_s_hover).should_not contain("String#to_s")
+      hover_value(to_s_hover).should_not contain("# String\ndef to_s")
     end
 
     plus_hover = Marmennill::Lightweight::Hover.hover(dirty_source, count_plus_line, lines[count_plus_line].index("+").not_nil!, dirty_query)
     if plus_hover
-      hover_value(plus_hover).should_not contain("String#+")
+      hover_value(plus_hover).should_not contain("# String\ndef +")
     end
   end
 
@@ -1517,13 +1517,13 @@ describe Marmennill::Lightweight::Hover do
           row = source.lines.index!(&.includes?(fragment))
           col = source.lines[row].index!(token)
           value = Marmennill::Lightweight::Hover.hover(source, row, col, query, filename: path)
-          value.try { |h| hover_value(h).lines[1] }
+          value.try { |h| hover_value(h).split("```")[1].lines.skip(1).join("\n") }
         end
         hover.call("@item : T", "@item").should eq("@item : T")
         hover.call("@right : V", "@right").should eq("@right : V")
         hover.call("@value : Payload", "@value").should eq("@value : Payload")
         hover.call("@value : Payload", "Payload").should be_nil
-        hover.call("def read", "read").should eq("App::Box(Payload)#read() : Payload")
+        hover.call("def read", "read").should eq("# App::Box(Payload)\ndef read() : Payload")
         hover.call("@value.mark", "mark").should be_nil
         hover.call("def echo", "item").should eq("item : Tag")
         hover.call("def echo", "Tag").should be_nil
@@ -1634,7 +1634,7 @@ describe Marmennill::Lightweight::Hover do
         row = source.lines.index!(&.includes?(fragment))
         col = source.lines[row].index!(token)
         value = Marmennill::Lightweight::Hover.hover(source, row, col, query, filename: path)
-        value.try { |h| hover_value(h).lines[1] }
+        value.try { |h| hover_value(h).split("```")[1].lines.skip(1).join("\n") }
       end
 
       hover.call("def initialize(@resource", "@resource").should eq("@resource : Resource+")
@@ -1642,9 +1642,9 @@ describe Marmennill::Lightweight::Hover do
       hover.call("value = @pool", "value").should eq("value : Resource+")
       hover.call("@total.first", "@total").should eq("@total : Array(Item)")
       hover.call("@contents.each", "@contents").should eq("@contents : Hash(String, T)")
-      hover.call("resource.closed?", "closed?").should eq("Resource#closed?() : Bool")
+      hover.call("resource.closed?", "closed?").should eq("# Resource\ndef closed?() : Bool")
       hover.call("snapshots = @cache", "snapshots").should eq("snapshots : Array(Hash(String, Resource))")
-      hover.call("snapshots = @cache", "copies").should eq("Cache(Resource)#copies() : Array(Hash(String, Resource))")
+      hover.call("snapshots = @cache", "copies").should eq("# Cache(Resource)\ndef copies() : Array(Hash(String, Resource))")
       query.methods_named("Cache(Resource)", "copies", class_method: false).first.return_type.should eq("Array(Hash(String, Resource+))")
       query.instance_var_types_for("Cache(Resource)", "@contents").should eq(["Hash(String, Resource+)"])
       query.instance_var_types_for("Cache(String)", "@contents").should eq(["Hash(String, String)"])
@@ -1652,7 +1652,7 @@ describe Marmennill::Lightweight::Hover do
 
       close = source.lines.index!(&.includes?("def close"))
       {"@resource.close", "@total.each", "@cache.each_value"}.each do |fragment|
-        hover.call(fragment, "close").should eq("Resource#close() : Bool | Nil")
+        hover.call(fragment, "close").should eq("# Resource\ndef close() : Bool | Nil")
         row = source.lines.index!(&.includes?(fragment))
         line = source.lines[row]
         col = line.index!("close")
@@ -1707,7 +1707,7 @@ describe Marmennill::Lightweight::Hover do
       unused = contents.lines.index!(&.includes?("def unused")) + 1
       col = contents.lines[visit].index!("ping")
       selected = Marmennill::Lightweight::Hover.hover(contents, visit, col, query, filename: path)
-      selected.try { |h| hover_value(h).lines[1] }.should eq("Part#ping() : Bool"), constructor
+      selected.try { |h| hover_value(h).lines[1..2] }.should eq(["# Part", "def ping() : Bool"]), constructor
       Marmennill::Lightweight::Hover.hover(contents, unused, col, query, filename: path).should be_nil
     end
 
@@ -1748,10 +1748,10 @@ describe "Virtual value reads" do
     summary.types["Worker"] = worker
     {source, source + "\nclass MailJob < Job\nend\n"}.each_with_index do |text, index|
       query = member_hover_query(text, path, nil, summary)
-      {"@job" => "@job : Job#{index == 0 ? "" : "+"}", "job" => "Worker#job() : Job+"}.each do |token, expected|
+      {"@job" => "@job : Job#{index == 0 ? "" : "+"}", "job" => "# Worker\ndef job() : Job+"}.each do |token, expected|
         row = text.lines.index!(&.includes?("consume(#{token})"))
         hover = Marmennill::Lightweight::Hover.hover(text, row, text.lines[row].index!(token), query, filename: path)
-        hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should eq(expected)
+        hover.try(&.contents.as(LSP::MarkupContent).value.split("```")[1].lines.skip(1).join("\n")).should eq(expected)
       end
     end
     worker.instance_vars["@job"].should eq(["Job+"])
@@ -1802,13 +1802,13 @@ describe "Virtual value reads" do
     lines = source.lines
     {
       {"next_item : Item", "Item", "Item"},
-      {"current = next_item", "next_item", "Item#next_item() : Item+"},
+      {"current = next_item", "next_item", "# Item\ndef next_item() : Item+"},
       {"consume(current)", "current", "current : Item+"},
       {"observe(frame)", "frame", "frame : Frame+"},
-      {"kind = frame.class", "class", "Object#class() : Frame+.class"},
+      {"kind = frame.class", "class", "# Object\ndef class() : Frame+.class"},
       {"kind = frame.class", "kind", "kind : Frame+.class"},
       {"publish(frame)", "frame", "frame : Packet"},
-      {"concrete = frame.class", "class", "Object#class() : Packet.class"},
+      {"concrete = frame.class", "class", "# Object\ndef class() : Packet.class"},
       {"decode(frame)", "frame", "frame : Header"},
       {"error : Exception", "Exception", "Exception.class"},
       {"report(error)", "error", "error : Exception+"},
@@ -1816,7 +1816,81 @@ describe "Virtual value reads" do
       row = lines.index!(&.includes?(fragment))
       column = lines[row].index!(name)
       hover = Marmennill::Lightweight::Hover.hover(source, row, column, query, filename: path)
-      hover.try(&.contents.as(LSP::MarkupContent).value.lines[1]).should eq(expected)
+      hover.try(&.contents.as(LSP::MarkupContent).value.split("```")[1].lines.skip(1).join("\n")).should eq(expected)
     end
+  end
+
+  it "formats union, overload, class, macro, and top-level method hovers as valid Crystal syntax" do
+    source = <<-CRYSTAL
+      class Dog
+        def speak : String
+          "woof"
+        end
+      end
+
+      class Cat
+        def speak : String
+          "meow"
+        end
+      end
+
+      class Printer
+        def print(x : Int32) : Nil
+        end
+
+        def print(x : String) : Nil
+        end
+
+        def self.version : String
+          "1"
+        end
+
+        macro tag(name)
+        end
+      end
+
+      def top_helper(x : Int32) : String
+        x.to_s
+      end
+
+      def demo(pet : Dog | Cat, printer : Printer, unknown)
+        pet.speak
+        printer.print(unknown)
+        Printer.version
+        Printer.tag(ok)
+        top_helper(1)
+      end
+      CRYSTAL
+    query = build_syntax_hover_query(source)
+    lines = source.lines
+    code_block = ->(fragment : String, token : String) do
+      row = lines.index!(&.includes?(fragment))
+      col = lines[row].rindex!(token)
+      hover = Marmennill::Lightweight::Hover.hover(source, row, col, query).not_nil!
+      hover_value(hover).split("```")[1].lines.skip(1)
+    end
+
+    code_block.call("pet.speak", "speak").should eq([
+      "# Dog",
+      "def speak() : String",
+      "# Cat",
+      "def speak() : String",
+    ])
+    code_block.call("printer.print(unknown)", "print").should eq([
+      "# Printer",
+      "def print(x : Int32) : Nil",
+      "def print(x : String) : Nil",
+    ])
+    code_block.call("Printer.version", "version").should eq([
+      "# Printer",
+      "def self.version() : String",
+    ])
+    code_block.call("Printer.tag(ok)", "tag").should eq([
+      "# Printer",
+      "macro tag(name)",
+    ])
+    code_block.call("top_helper(1)", "top_helper").should eq([
+      "def top_helper(x : Int32) : String",
+    ])
   end
 end

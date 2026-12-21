@@ -140,7 +140,7 @@ describe "a superclass declared in another file" do
       locations = Marmennill::Lightweight::Definitions.definitions(source, uri, row, column, query).not_nil!
       locations.map { |loc| {Marmennill::Utils.uri_to_path(loc.uri), loc.range.start.line + 1} }.should eq([{base, 2}])
       hover = Marmennill::Lightweight::Hover.hover(source, row, column, query).not_nil!
-      hover.contents.as(LSP::MarkupContent).value.should contain("Base#to_s() : String")
+      hover.contents.as(LSP::MarkupContent).value.should contain("# Base\ndef to_s() : String")
     end
   end
 end
