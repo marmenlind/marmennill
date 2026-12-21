@@ -250,7 +250,7 @@ describe Marmennill::WorkerProtocol do
     limits = Marmennill::SnapshotLimits.new
     s, m = limits.snapshot_bytes, limits.metadata_bytes
     c = Wire::MAX_CHUNK_BYTES.to_i64
-    Wire::VERSION.should eq(3)
+    Wire::VERSION.should eq(4)
     Wire::MsgKind::BeginSnapshot.value.should eq(8)
     Wire.encode(Wire::WorkerReady.new(1_i64, 2_i64)).size.should eq(Wire::READY_BYTES)
     Wire.encode(Wire::AckCredit.new(1_u32, 1_u32)).size.should eq(Wire::ACK_BYTES)
@@ -446,11 +446,11 @@ describe Marmennill::WorkerProtocol do
   it "identifies both versions and the selected executable override" do
     io = IO::Memory.new
     worker_client_header(io)
-    io.to_slice[4] = 2_u8
+    io.to_slice[4] = 3_u8
     io.rewind
     error = expect_raises(Marmennill::SnapshotError) { Wire::Stream.new(io, 123_u64, true).read }
     error.issue.code.should eq("worker_protocol_mismatch")
-    error.issue.message.should contain("expected version 3, observed 2")
+    error.issue.message.should contain("expected version #{Wire::VERSION}, observed 3")
     error.message.not_nil!.should contain("MARMENNILL_WORKER_BIN") if ENV.has_key?("MARMENNILL_WORKER_BIN")
   end
 end
@@ -494,7 +494,7 @@ end
           fmt = IO::ByteFormat::LittleEndian
           def frame(kind, gen, seq, payload, fmt)
             STDOUT << "MARW"
-            STDOUT.write_bytes(3_u16, fmt)
+            STDOUT.write_bytes(#{Wire::VERSION}_u16, fmt)
             STDOUT.write_bytes(kind.to_u16, fmt)
             STDOUT.write_bytes(gen, fmt)
             STDOUT.write_bytes(seq.to_u32, fmt)
