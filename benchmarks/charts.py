@@ -242,8 +242,8 @@ def render_crystal_scorecard(crystal_report, theme_name, *, only_lavinmq=False):
         projects_meta = [
             ("lavinmq", "33.4k LOC app"),
             ("marmennill", "32.4k LOC LSP"),
-            ("kemal", "web library"),
-            ("crystal-db", "DB library"),
+            ("kemal", "1.8k LOC lib"),
+            ("crystal-db", "2.4k LOC lib"),
         ]
         feature_list = (
             ("definition", "Definition", "35 probes"),
@@ -584,11 +584,11 @@ def render_cross_language_scorecard(xlang_report, theme_name):
 
     workloads = [
         ("crystal", "marmennill", "lavinmq"),
-        ("crystal_marmennill", "marmennill", "marmennill"),
+        ("crystal_marmennill", "marmennill", "self"),
         ("go", "gopls", "coredns"),
         ("rust", "rust-analyzer", "rumqtt"),
-        ("zig", "zls", "zls"),
-        ("typescript", "ts-langserver", "hono"),
+        ("zig", "zls", "self"),
+        ("typescript", "tsserver", "hono"),
         ("python", "pyright", "aiohttp"),
     ]
     p_data = [xlang_report["projects"][k] for k, _, _ in workloads]
@@ -597,28 +597,28 @@ def render_cross_language_scorecard(xlang_report, theme_name):
     svg.rect(24, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
     svg.rect(468, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
 
-    svg.text(38, panel_y + 22, "Cold first cross-file navigation (seconds)", size=12.5, weight="600")
-    svg.text(38, panel_y + 37, "Process launch to first verified cross-file definition (lower is better)", size=10.5, fill=t["muted"])
+    svg.text(38, panel_y + 22, "Cold first navigation", size=12.5, weight="600")
+    svg.text(38, panel_y + 37, "Launch to first verified cross-file jump (lower is better)", size=10.5, fill=t["muted"])
 
     max_nav_ms = 16000.0
     for idx, ((key, srv, proj), d) in enumerate(zip(workloads, p_data)):
         ry = panel_y + 52 + idx * 18.5
         is_m = idx < 2
         ms = d["cold"]["first_ms"]
-        label = f"{srv} ({proj})" if is_m else srv
-        svg.text(154, ry + 9.5, label, size=10, fill=t["text"] if is_m else t["muted"],
+        label = f"{srv} ({proj})"
+        svg.text(162, ry + 9.5, label, size=9.4, fill=t["text"] if is_m else t["muted"],
                  weight="600" if is_m else "400", anchor="end")
-        bar_x = 162
-        bar_max = 216
+        bar_x = 168
+        bar_max = 210
         svg.rect(bar_x, ry, bar_max, 11, fill=t["bar_track"], rx=1.5)
         bw = bar_max * min(1.0, ms / max_nav_ms)
         svg.rect(bar_x, ry, max(2.5, bw), 11, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1.5)
         val_txt = f"{ms:.0f} ms" if ms < 1000 else f"{ms / 1000:.2f} s"
-        svg.text(bar_x + bar_max + 7, ry + 9.5, val_txt, size=10,
+        svg.text(bar_x + bar_max + 7, ry + 9.5, val_txt, size=9.6,
                  fill=t["text"] if is_m else t["muted"], weight="700" if idx == 0 else ("600" if is_m else "400"), mono=True)
 
-    svg.text(482, panel_y + 22, "Process-tree memory: Steady vs. Peak (GB)", size=12.5, weight="600")
-    svg.text(482, panel_y + 37, "Solid: steady tree RSS after workload. Shaded: peak tree RSS.", size=10.5, fill=t["muted"])
+    svg.text(482, panel_y + 22, "Process-tree memory", size=12.5, weight="600")
+    svg.text(482, panel_y + 37, "Solid: steady tree RSS. Shaded: peak tree RSS (lower is better).", size=10.5, fill=t["muted"])
 
     max_tree_mb = 3900.0
     for idx, ((key, srv, proj), d) in enumerate(zip(workloads, p_data)):
@@ -626,11 +626,11 @@ def render_cross_language_scorecard(xlang_report, theme_name):
         is_m = idx < 2
         steady_mb = d["cold"]["tree_mb"]
         peak_mb = d["cold"]["peak_tree_mb"]
-        label = f"{srv} ({proj})" if is_m else srv
-        svg.text(598, ry + 9.5, label, size=10, fill=t["text"] if is_m else t["muted"],
+        label = f"{srv} ({proj})"
+        svg.text(606, ry + 9.5, label, size=9.4, fill=t["text"] if is_m else t["muted"],
                  weight="600" if is_m else "400", anchor="end")
-        bar_x = 606
-        bar_max = 186
+        bar_x = 612
+        bar_max = 180
         svg.rect(bar_x, ry, bar_max, 11, fill=t["bar_track"], rx=1.5)
         pw = bar_max * min(1.0, peak_mb / max_tree_mb)
         sw = bar_max * min(1.0, steady_mb / max_tree_mb)
@@ -639,7 +639,7 @@ def render_cross_language_scorecard(xlang_report, theme_name):
                  stroke=t["bar_primary_stroke"] if is_m else t["bar_peer"],
                  stroke_width=0.75, rx=1.5, opacity=0.34)
         svg.rect(bar_x, ry, max(2.5, sw), 11, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1.5)
-        svg.text(bar_x + bar_max + 7, ry + 9.5, f"{steady_mb / 1000:.2f} / {peak_mb / 1000:.2f} GB", size=9.8,
+        svg.text(bar_x + bar_max + 7, ry + 9.5, f"{steady_mb / 1000:.2f} / {peak_mb / 1000:.2f} GB", size=9.4,
                  fill=t["text"] if is_m else t["muted"], weight="600" if is_m else "400", mono=True)
 
     # Bottom 7-column Scorecard Table
@@ -780,7 +780,7 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
     t = svg.t
 
     svg.text(24, 30, "Marmennill 0.21.0 — Benchmark Overview", size=16.5, weight="700")
-    svg.text(24, 48, "Left: 3 Crystal LSPs on 760 randomly sampled v1 probes. Right: 6-language startup & process-tree memory (25k–44k LOC).", size=11.1, fill=t["muted"])
+    svg.text(24, 48, "Left: 3 Crystal LSPs on 760 randomly sampled v1 probes. Right: 6-language startup & process-tree memory.", size=11.1, fill=t["muted"])
 
     panel_y = 62
     panel_h = 282
@@ -794,8 +794,8 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
     projs = [
         ("lavinmq", "33.4k LOC"),
         ("marmennill", "32.4k LOC"),
-        ("kemal", "library"),
-        ("crystal-db", "library"),
+        ("kemal", "1.8k LOC"),
+        ("crystal-db", "2.4k LOC"),
     ]
     bar_secondary = t["bar_secondary"]
     for p_idx, (proj, p_tag) in enumerate(projs):
@@ -836,17 +836,17 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
                      fill=t["text"] if is_m else t["muted"], weight="700" if is_top else ("600" if is_m else "400"), mono=is_top)
 
     # Right: Cross-language Cold First Navigation (top) + Steady/Peak Memory (bottom)
-    svg.text(482, panel_y + 22, "Cross-language — Cold 1st nav & Memory", size=12.5, weight="600")
-    svg.text(482, panel_y + 37, "Top: launch to 1st cross-file def. Bottom: steady / peak tree RAM.", size=10.5, fill=t["muted"])
+    svg.text(482, panel_y + 22, "Cross-language — Startup & memory", size=12.5, weight="600")
+    svg.text(482, panel_y + 37, "6 languages, 7 repos — 1st jump & steady/peak tree RAM", size=10.5, fill=t["muted"])
 
     x_items = [
-        ("crystal", "marmennill (lavinmq)"),
-        ("crystal_marmennill", "marmennill (self)"),
-        ("python", "pyright (aiohttp)"),
-        ("typescript", "ts-langserver (hono)"),
-        ("go", "gopls (coredns)"),
-        ("rust", "rust-analyzer (rumqtt)"),
-        ("zig", "zls (zls)"),
+        ("crystal", "marmennill (lavinmq, 33.4k)"),
+        ("crystal_marmennill", "marmennill (self, 32.4k)"),
+        ("go", "gopls (coredns, 38.5k)"),
+        ("rust", "rust-analyzer (rumqtt, 21.6k)"),
+        ("zig", "zls (self, 27.5k)"),
+        ("typescript", "tsserver (hono, 23.4k)"),
+        ("python", "pyright (aiohttp, 22.9k)"),
     ]
     svg.text(482, panel_y + 55, "Cold first navigation (lower is better)", size=10.2, weight="600", fill=t["muted"])
     for idx, (key, label) in enumerate(x_items):
@@ -854,44 +854,35 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
         is_m = key.startswith("crystal")
         ms = d["cold"]["first_ms"]
         ry = panel_y + 62 + idx * 13.5
-        svg.text(612, ry + 8.5, label, size=9.3, fill=t["text"] if is_m else t["muted"],
+        svg.text(632, ry + 8.5, label, size=8.8, fill=t["text"] if is_m else t["muted"],
                  weight="600" if is_m else "400", anchor="end")
-        bx = 618
-        bm = 194
+        bx = 638
+        bm = 160
         svg.rect(bx, ry, bm, 9, fill=t["bar_track"], rx=1)
         svg.rect(bx, ry, max(2.0, bm * min(1.0, ms / 16000.0)), 9, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1)
         vtxt = f"{ms:.0f} ms" if ms < 1000 else f"{ms / 1000:.2f} s"
-        svg.text(bx + bm + 6, ry + 8.5, vtxt, size=9.3, fill=t["text"] if is_m else t["muted"],
+        svg.text(bx + bm + 6, ry + 8.5, vtxt, size=9.1, fill=t["text"] if is_m else t["muted"],
                  weight="700" if idx == 0 else "400", mono=True)
 
-    mem_items = [
-        ("zig", "zls (zls)"),
-        ("python", "pyright (aiohttp)"),
-        ("crystal", "marmennill (lavinmq)"),
-        ("crystal_marmennill", "marmennill (self)"),
-        ("typescript", "ts-langserver (hono)"),
-        ("rust", "rust-analyzer (rumqtt)"),
-        ("go", "gopls (coredns)"),
-    ]
     base_y = panel_y + 170
-    svg.text(482, base_y, "Steady / Peak process-tree RAM (lower is better)", size=10.2, weight="600", fill=t["muted"])
-    for idx, (key, label) in enumerate(mem_items):
+    svg.text(482, base_y, "Process-tree memory: steady / peak (lower is better)", size=10.2, weight="600", fill=t["muted"])
+    for idx, (key, label) in enumerate(x_items):
         d = xlang_report["projects"][key]
         is_m = key.startswith("crystal")
         st = d["cold"]["tree_mb"]
         pk = d["cold"]["peak_tree_mb"]
         ry = base_y + 7 + idx * 13.5
-        svg.text(612, ry + 8.5, label, size=9.3, fill=t["text"] if is_m else t["muted"],
+        svg.text(632, ry + 8.5, label, size=8.8, fill=t["text"] if is_m else t["muted"],
                  weight="600" if is_m else "400", anchor="end")
-        bx = 618
-        bm = 176
+        bx = 638
+        bm = 160
         svg.rect(bx, ry, bm, 9, fill=t["bar_track"], rx=1)
         svg.rect(bx, ry, max(2.0, bm * min(1.0, pk / 3900.0)), 9,
                  fill=t["bar_primary_peak"] if is_m else t["bar_peer_peak"],
                  stroke=t["bar_primary_stroke"] if is_m else t["bar_peer"],
                  stroke_width=0.7, rx=1, opacity=0.34)
         svg.rect(bx, ry, max(2.0, bm * min(1.0, st / 3900.0)), 9, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1)
-        svg.text(bx + bm + 6, ry + 8.5, f"{st / 1000:.2f}/{pk / 1000:.2f}G", size=9.1,
+        svg.text(bx + bm + 6, ry + 8.5, f"{st / 1000:.2f}/{pk / 1000:.2f}G", size=9.0,
                  fill=t["text"] if is_m else t["muted"], weight="600" if is_m else "400", mono=True)
 
     svg.text(24, height - 12, "crystal-db microlite (cfg) uses src/db.cr (default in RESULTS.md). Full tables & raw JSON traces: RESULTS.md and CROSS_LANGUAGE.md.", size=10.0, fill=t["muted"])
