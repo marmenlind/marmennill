@@ -7,6 +7,22 @@ const ready: ProjectStatus = {
 };
 const file = "/app/main.cr";
 
+test("a workspace target stays busy until the first project status on startup and restart", () => {
+  const statuses = new ProjectStatuses();
+  const describe = () => statuses.describe({ workspaceRoot: "/repo" }, false);
+  for (const root of ["/repo", "/repo/app"]) {
+    statuses.transition("starting");
+    const starting = describe();
+    assert.equal(starting.text, "Crystal · Starting");
+    assert.equal(starting.busy, true);
+    statuses.transition("running");
+    assert.deepEqual(describe(), starting);
+    statuses.update({ ...ready, root });
+    assert.equal(describe().text, "$(check) Crystal");
+    assert.equal(describe().busy, false);
+  }
+});
+
 test("only an idle, clean project with a live server reports up to date", () => {
   const statuses = new ProjectStatuses();
   const status = (dirty = false) => statuses.describe(file, dirty);
@@ -48,6 +64,34 @@ test("sequence numbers are per root and nested folders match on path boundaries"
   assert.equal(statuses.describe(file, false).text, "$(check) Crystal");
 });
 
+test("closest project lookup respects Windows drives, separators and path boundaries", () => {
+  const statuses = new ProjectStatuses();
+  statuses.transition("running");
+  statuses.update({ ...ready, root: "C:\\repo" });
+  statuses.update({ ...ready, root: "C:\\repo\\app", state: "modified" });
+  assert.equal(statuses.describe("c:\\repo\\app\\src\\main.cr", false).text, "Crystal · Modified");
+  assert.equal(statuses.describe("c:/repo/app-other/main.cr", false).text, "$(check) Crystal");
+  assert.equal(statuses.describe("C:\\repo-other\\main.cr", false).text, "Crystal · Starting");
+  assert.equal(statuses.describe("D:\\repo\\app\\main.cr", false).text, "Crystal · Starting");
+});
+
+test("only external lookups can fall back to a child inside the selected folder", () => {
+  for (const [workspaceRoot, child, sibling, unmatched] of [
+    ["/repo", "/repo/app", "/repo-other/app", "/repo/tools/main.cr"],
+    ["c:\\repo", "C:\\repo\\app", "C:\\repo-other\\app", "C:\\repo\\tools\\main.cr"],
+  ]) {
+    const statuses = new ProjectStatuses();
+    statuses.transition("running");
+    statuses.update({ ...ready, root: child });
+    assert.equal(statuses.describe({ workspaceRoot }, false).text, "$(check) Crystal");
+    assert.equal(statuses.describe(unmatched, false).text, "Crystal · Starting");
+    statuses.transition("starting");
+    statuses.transition("running");
+    statuses.update({ ...ready, root: sibling });
+    assert.equal(statuses.describe({ workspaceRoot }, false).text, "Crystal · External file");
+  }
+});
+
 test("a stopped or crashed client cannot retain ready or suppress a new session", () => {
   const statuses = new ProjectStatuses();
   statuses.transition("running");
@@ -74,7 +118,7 @@ test("the native item follows unsaved documents even outside the active tab", ()
   const listen = (callback: () => void) => { refresh = callback; };
   const host = {
     languages: { createLanguageStatusItem: () => item },
-    window: { activeTextEditor: { document: { fileName: file } }, onDidChangeActiveTextEditor: listen },
+    window: { onDidChangeActiveTextEditor: listen },
     workspace: {
       textDocuments: docs, onDidOpenTextDocument: listen, onDidChangeTextDocument: listen,
       onDidSaveTextDocument: listen, onDidCloseTextDocument: listen,
@@ -82,7 +126,7 @@ test("the native item follows unsaved documents even outside the active tab", ()
     LanguageStatusSeverity: { Information: 0, Warning: 1, Error: 2 },
     Disposable: { from: () => ({ dispose() {} }) },
   } as unknown as typeof import("vscode");
-  const status = createStatusItem(host, () => statuses);
+  const status = createStatusItem(host, dirty => statuses.describe(file, dirty));
   status.render();
   assert.equal(item.command?.command, "marmennill.showMenu");
   assert.equal(item.text, "$(check) Crystal");
