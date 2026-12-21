@@ -1186,71 +1186,119 @@ describe Marmennill::Lightweight::InlayHints do
     "forall Item"         => {"def self.check(own : Item) forall Item", "end", "App.check(:ok)"},
     "unbound forall Item" => {"def self.check(own : Item) forall Item", "end", ""},
   }.each do |scope, parts|
-    it "preserves compiled constant roots in a dirty #{scope} method" do
-      constants = <<-CRYSTAL
+    constants = <<-CRYSTAL
+      struct Item
+        def greet : String; "root"; end
+      end
+      module App
         struct Item
-          def greet : String; "root"; end
+          def greet : Int32; 42; end
         end
-        module App
-          struct Item
-            def greet : Int32; 42; end
+        UNTYPED_ROOT = ::Item.new
+        TYPED_ROOT : ::Item = ::Item.new
+        C_TUPLE : Tuple(Item, ::Item) = {Item.new, ::Item.new}
+        C_NAMED : NamedTuple(a: Item, b: ::Item) = {a: Item.new, b: ::Item.new}
+        C_KEY : NamedTuple(Item: App::Item, b: ::Item) = {Item: App::Item.new, b: ::Item.new}
+      end
+      CRYSTAL
+    header, footer, invocation = parts
+    source = <<-CRYSTAL
+      require "./constants"
+      used = {App::UNTYPED_ROOT, App::TYPED_ROOT, App::C_TUPLE, App::C_NAMED, App::C_KEY}
+      module App
+        #{header}
+          own
+        #{footer}
+      end
+      #{invocation}
+      CRYSTAL
+    body = <<-CRYSTAL
+      u = UNTYPED_ROOT
+      t = TYPED_ROOT
+      left, right = C_TUPLE
+      cr = right
+      nb = C_NAMED[:b]
+      cl = left
+      na = C_NAMED[:a]
+      gu = u.greet
+      gt = t.greet
+      gr = right.greet
+      gnb = nb.greet
+      direct = C_NAMED[:b].greet
+      ck = C_KEY
+      ck_item = C_KEY[:Item]
+      ck_item_g = ck_item.greet
+      ck_b = C_KEY[:b]
+      ck_b_g = ck_b.greet
+      CRYSTAL
+    {"compiled", "lightweight", "same-file", "overlay"}.each do |mode|
+      it "preserves constant roots and named tuple keys in #{scope} (#{mode})" do
+        initial = mode == "same-file" ? source.sub(%(require "./constants"), constants) : source
+        with_workspace_document(initial) do |server, workspace, uri|
+          path = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "constants.cr")
+          File.write(path, constants) unless mode == "same-file"
+          unless mode == "lightweight"
+            workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
           end
-          UNTYPED_ROOT = ::Item.new
-          TYPED_ROOT : ::Item = ::Item.new
-          C_TUPLE : Tuple(Item, ::Item) = {Item.new, ::Item.new}
-          C_NAMED : NamedTuple(a: Item, b: ::Item) = {a: Item.new, b: ::Item.new}
-        end
-        CRYSTAL
-      header, footer, invocation = parts
-      source = <<-CRYSTAL
-        require "./constants"
-        used = {App::UNTYPED_ROOT, App::TYPED_ROOT, App::C_TUPLE, App::C_NAMED}
-        module App
-          #{header}
-            own
-          #{footer}
-        end
-        #{invocation}
-        CRYSTAL
-      body = <<-CRYSTAL
-        u = UNTYPED_ROOT
-        t = TYPED_ROOT
-        left, right = C_TUPLE
-        cr = right
-        nb = C_NAMED[:b]
-        cl = left
-        na = C_NAMED[:a]
-        gu = u.greet
-        gt = t.greet
-        gr = right.greet
-        gnb = nb.greet
-        direct = C_NAMED[:b].greet
-        CRYSTAL
-      with_workspace_document(source) do |server, workspace, uri|
-        File.write(File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "constants.cr"), constants)
-        workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
-        changed = source.sub("    own", "#{body}\n    own")
-        change_diagnostics_document(server, workspace, uri.to_s, changed, 2)
-        hints = workspace.inlay_hints(uri, hint_range(2)).select(&.kind.==(1))
-        hints.map(&.label).should eq([
-          ": ::Item", ": ::Item", ": ::Item", ": ::Item", ": App::Item", ": App::Item",
-          ": String", ": String", ": String", ": String", ": String",
-        ])
-        changed.lines.each_with_index do |line, row|
-          if col = line.index("greet")
-            pos = LSP::Position.new(line: row, character: col)
-            hover = workspace.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value
-            hover.should match(/\n(?:# )?::Item(?=[#\n])/)
-            hover.should contain("greet() : String")
-          elsif %w(u t cr nb).includes?(name = line.partition(" = ").first)
+          if mode == "overlay"
+            other = Marmennill::Utils.path_to_uri(path)
+            open_diagnostics_document(server, workspace, other, constants)
+            change_diagnostics_document(server, workspace, other, constants.sub("42", "43"), 2)
+          end
+          changed = initial.sub("    own", "#{body}\n    own")
+          change_diagnostics_document(server, workspace, uri.to_s, changed, 2)
+          start = changed.lines.index!("u = UNTYPED_ROOT")
+          hints = workspace.inlay_hints(uri, hint_range(start)).select(&.kind.==(1))
+          expected = [
+            "::Item", "::Item", "::Item", "::Item", "App::Item", "App::Item",
+            "String", "String", "String", "String", "String",
+            "NamedTuple(Item: App::Item, b: ::Item)", "App::Item", "Int32", "::Item", "String",
+          ]
+          hints.map(&.label).should eq(expected.map { |type| ": #{type}" })
+          hints.zip(expected).each do |hint, type|
+            row = hint.position.line
+            line = changed.lines[row]
+            name = line.partition(" = ").first
             pos = LSP::Position.new(line: row, character: 0)
-            workspace.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.should contain("#{name} : ::Item\n")
+            workspace.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.should contain("#{name} : #{type}\n")
+            if col = line.index("greet")
+              token = LSP::Position.new(line: row, character: col)
+              hover = workspace.hover(server, uri, token).not_nil!.contents.as(LSP::MarkupContent).value
+              hover.should contain("greet() : #{type}")
+              if type == "Int32"
+                hover.should contain("App::Item")
+              elsif mode == "compiled"
+                hover.should match(/\n(?:# )?::Item(?=[#\n])/)
+              end
+            end
           end
+        ensure
+          workspace.shutdown
         end
-      ensure
-        workspace.shutdown
       end
     end
+  end
+
+  it "specializes named tuple values without replacing matching field keys" do
+    type = "NamedTuple(Item: Item, b: App::Item, c: Item::Nested)"
+    Marmennill::Lightweight::TypeUtils.substitute_generic_params(type, {"Item" => "Symbol"}).should eq(
+      "NamedTuple(Item: Symbol, b: App::Item, c: Symbol::Nested)")
+  end
+
+  it "leaves a constant's own generic parameter unbound" do
+    source = <<-CRYSTAL
+      struct Item
+        def greet : String; "root"; end
+      end
+      class Box(Item)
+        OWN : Item = Item.new
+        def check
+          own = OWN
+          guessed = own.greet
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map(&.label).should eq([": Item"])
   end
 
   it "keeps explicit roots distinct from lexical types in clean and dirty generic scopes" do
