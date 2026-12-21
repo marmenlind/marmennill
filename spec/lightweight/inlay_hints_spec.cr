@@ -1180,6 +1180,79 @@ describe Marmennill::Lightweight::InlayHints do
     end
   end
 
+  {
+    "Box(Symbol)"         => {"class Box(Item)\n  def check(own : Item)", "end\nend", "App::Box(Symbol).new.check(:ok)"},
+    "UnboundBox"          => {"class UnboundBox(Item)\n  def check(own : Item)", "end\nend", ""},
+    "forall Item"         => {"def self.check(own : Item) forall Item", "end", "App.check(:ok)"},
+    "unbound forall Item" => {"def self.check(own : Item) forall Item", "end", ""},
+  }.each do |scope, parts|
+    it "preserves compiled constant roots in a dirty #{scope} method" do
+      constants = <<-CRYSTAL
+        struct Item
+          def greet : String; "root"; end
+        end
+        module App
+          struct Item
+            def greet : Int32; 42; end
+          end
+          UNTYPED_ROOT = ::Item.new
+          TYPED_ROOT : ::Item = ::Item.new
+          C_TUPLE : Tuple(Item, ::Item) = {Item.new, ::Item.new}
+          C_NAMED : NamedTuple(a: Item, b: ::Item) = {a: Item.new, b: ::Item.new}
+        end
+        CRYSTAL
+      header, footer, invocation = parts
+      source = <<-CRYSTAL
+        require "./constants"
+        used = {App::UNTYPED_ROOT, App::TYPED_ROOT, App::C_TUPLE, App::C_NAMED}
+        module App
+          #{header}
+            own
+          #{footer}
+        end
+        #{invocation}
+        CRYSTAL
+      body = <<-CRYSTAL
+        u = UNTYPED_ROOT
+        t = TYPED_ROOT
+        left, right = C_TUPLE
+        cr = right
+        nb = C_NAMED[:b]
+        cl = left
+        na = C_NAMED[:a]
+        gu = u.greet
+        gt = t.greet
+        gr = right.greet
+        gnb = nb.greet
+        direct = C_NAMED[:b].greet
+        CRYSTAL
+      with_workspace_document(source) do |server, workspace, uri|
+        File.write(File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "constants.cr"), constants)
+        workspace.compile(server, uri, wants_doc: true).not_nil!.outcome.complete_semantic?.should be_true
+        changed = source.sub("    own", "#{body}\n    own")
+        change_diagnostics_document(server, workspace, uri.to_s, changed, 2)
+        hints = workspace.inlay_hints(uri, hint_range(2)).select(&.kind.==(1))
+        hints.map(&.label).should eq([
+          ": ::Item", ": ::Item", ": ::Item", ": ::Item", ": App::Item", ": App::Item",
+          ": String", ": String", ": String", ": String", ": String",
+        ])
+        changed.lines.each_with_index do |line, row|
+          if col = line.index("greet")
+            pos = LSP::Position.new(line: row, character: col)
+            hover = workspace.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value
+            hover.should match(/\n(?:# )?::Item(?=[#\n])/)
+            hover.should contain("greet() : String")
+          elsif %w(u t cr nb).includes?(name = line.partition(" = ").first)
+            pos = LSP::Position.new(line: row, character: 0)
+            workspace.hover(server, uri, pos).not_nil!.contents.as(LSP::MarkupContent).value.should contain("#{name} : ::Item\n")
+          end
+        end
+      ensure
+        workspace.shutdown
+      end
+    end
+  end
+
   it "keeps explicit roots distinct from lexical types in clean and dirty generic scopes" do
     body = <<-CRYSTAL
       def extra(r : ::Payload, a : Array(::Payload), own : App::Payload)

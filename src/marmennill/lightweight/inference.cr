@@ -240,9 +240,7 @@ module Marmennill::Lightweight
 
     def specialized_type_parameter?(name : String) : Bool
       @variant_frames.try { |frames| return frames.all? { |frame| frame.specialized_type_parameter?(name) } }
-      if (body = @method_body) && !body.bindings.empty?
-        return true if body.bindings.all? { |mapping| mapping.has_key?(name) }
-      end
+      return true if @method_body.try { |body| !body.bindings.empty? && body.bindings.all?(&.has_key?(name)) }
       return false unless owner = @current_type_name
       @query.generic_bindings_for(owner).fetch(name, name) != name
     end
@@ -598,7 +596,10 @@ module Marmennill::Lightweight
         if type_name = @query.resolve_type_name(node.to_s, namespace: @current_type_name, free_vars: @current_def.try(&.free_vars))
           if (type = @query.find_type_info(type_name)) && type.kind == TypeKind::Constant
             if values = @query.constant_types(type_name)
-              values.flat_map { |name| TypeUtils.expand_type_names(name) }
+              values.flat_map do |name|
+                roots = root_bindings(name, compiled: true) if @query.compiled_type?(type)
+                TypeUtils.expand_type_names(roots ? TypeUtils.substitute_generic_params(name, roots) : name)
+              end
             else
               types_for(node.to_s)
             end
@@ -937,12 +938,12 @@ module Marmennill::Lightweight
       types.map { |type| @query.virtual_type_name(type, abstract_only: true) }
     end
 
-    private def root_bindings(template, bindings = nil)
+    private def root_bindings(template, bindings = nil, *, compiled = false)
       {@current_def.try(&.free_vars), @current_type_name.try { |owner| @query.generic_parameters(owner) }}.each do |params|
         params.try &.each do |name|
           next unless template.includes?(name)
           root = "::#{name}"
-          (bindings ||= {} of String => String)[root] = root
+          (bindings ||= {} of String => String)[compiled ? name : root] = root
         end
       end
       bindings

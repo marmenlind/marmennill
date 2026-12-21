@@ -221,6 +221,10 @@ module Marmennill::Lightweight
               arm_results << types if single_target
               inferred_return = types.join(" | ") if (specialize || source_result) && !types.empty?
             end
+            owner = method.original_owner || method.owner
+            if inference.type_parameter?(owner) || inference.specialized_type_parameter?(owner)
+              method = method.copy_with(original_owner: "::#{owner}") if @query.find_type(owner).try { |type| @query.compiled_type?(type) }
+            end
           end
           {method, inferred_return}
         end
@@ -581,7 +585,7 @@ module Marmennill::Lightweight
     private def constant_hover_type(type : TypeInfo, raw_name : String, analysis_column : Int32 = -1) : String?
       parents = @query.parent_types_for(type.name)
       if raw_value_type = parents.first?
-        return raw_value_type if @query.compiled_constant?(type)
+        return raw_value_type if @query.compiled_type?(type)
         return format_constant_value_type(raw_value_type, enclosing_namespace(type.name))
       end
 

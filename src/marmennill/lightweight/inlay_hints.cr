@@ -333,10 +333,9 @@ module Marmennill::Lightweight
         {label, shortened ? full : nil}
       end
 
-      private def scoped_call_types(context, call, namespace)
-        return if call.global?
+      private def scoped_call_types(context, call, owner)
+        return if call.global? || !owner
         return if (obj = call.obj) && !(obj.is_a?(Crystal::Var) && obj.name == "self")
-        owner = namespace || return
         side = !context.current_def || context.class_method_context?
         if context.current_def
           return if context.current_type_name.try(&.includes?('('))
@@ -351,9 +350,8 @@ module Marmennill::Lightweight
         active = vars = binding.free_vars
         scope = binding.namespace
         while scope && !scope.empty?
-          if params = binding.params[scope]? || @query.generic_parameters(scope)
-            vars = vars ? vars | params : params
-          end
+          params = binding.params[scope]? || @query.generic_parameters(scope)
+          vars = vars ? vars | params : params if params
           active = vars if scope == binding.namespace
           scope = scope.rpartition("::").first
         end
@@ -362,10 +360,8 @@ module Marmennill::Lightweight
 
       private def format_path(type, path, namespace, free_vars, unbound)
         return {path, path} if unbound.try(&.includes?(type))
-        full = path
-        if shadowed_in_scope?(path, namespace, free_vars) && (type.starts_with?("::") || @query.resolve_type_name("::#{path}"))
-          full = "::#{path}"
-        end
+        shadowed = shadowed_in_scope?(path, namespace, free_vars)
+        full = shadowed && (type.starts_with?("::") || @query.resolve_type_name("::#{path}")) ? "::#{path}" : path
         prefix = namespace if path.includes?("::")
         while prefix && !prefix.empty?
           if path.starts_with?("#{prefix}::")
@@ -387,9 +383,8 @@ module Marmennill::Lightweight
         scope = namespace || return false
         target_head = stop_prefix.empty? ? head : "#{stop_prefix}::#{head}"
         while !scope.empty? && scope != stop_prefix
-          if found = @query.reference_path_item(head, scope, lexical: false, lookup_self: scope == namespace)
-            return true if found.partition('(').first != target_head
-          end
+          found = @query.reference_path_item(head, scope, lexical: false, lookup_self: scope == namespace)
+          return true if found && found.partition('(').first != target_head
           return true if @query.resolve_type_name("::#{scope}::#{head}")
           return true if path != head && @query.resolve_type_name("::#{scope}::#{path}")
           scope = scope.rpartition("::").first
@@ -401,28 +396,24 @@ module Marmennill::Lightweight
         types = types.map { |type| type == "::Nil" ? "Nil" : type }.uniq
         nilable = types.size == 2 && types.includes?("Nil")
         shortened = false
-        short_arms = [] of String
-        full_arms = [] of String
-        types.each do |type|
+        arms = types.map do |type|
           base = type.partition('(').first.lchop("::")
           short, full = format_path(type, base, namespace, free_vars, unbound)
           shortened ||= short != full
           if type != base && (args = TypeUtils.generic_type_arguments(type, base, nil))
             rendered = args.map do |arg|
               field, value = field_value(base, arg)
-              parts = TypeUtils.expand_type_names(value).uniq
-              nested_short, nested_full, stripped = format_union(parts, namespace, free_vars, unbound)
+              nested_short, nested_full, stripped = format_union(TypeUtils.expand_type_names(value), namespace, free_vars, unbound)
               shortened ||= stripped
               {field + nested_short, field + nested_full}
             end
             short = "#{short}(#{rendered.join(", ", &.[0])})"
             full = "#{full}(#{rendered.join(", ", &.[1])})"
           end
-          short_arms << short unless nilable && type == "Nil"
-          full_arms << full
+          {short, full}
         end
-        label = short_arms.join(" | ")
-        {nilable ? "#{label}?" : label, full_arms.join(" | "), shortened}
+        non_nil = types.first == "Nil" ? arms.last : arms.first if nilable
+        {non_nil ? "#{non_nil[0]}?" : arms.join(" | ", &.[0]), arms.join(" | ", &.[1]), shortened}
       end
 
       private def field_value(base, arg)
