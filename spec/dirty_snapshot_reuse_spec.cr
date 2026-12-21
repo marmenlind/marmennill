@@ -682,6 +682,52 @@ describe "read views" do
     end
   end
 
+  it "preserves explicit roots alongside specialized parameters in dirty tuples and unions" do
+    source = <<-CRYSTAL
+      class Payload
+        def greet : String; "root"; end
+      end
+      class Actual
+        def greet : Int32; 42; end
+      end
+      module App
+        class Payload; end
+        class Box(Payload)
+          def run(own : Payload)
+            seed = own
+            seed
+          end
+        end
+      end
+      App::Box(Actual).new.run(Actual.new)
+      CRYSTAL
+    with_dirty_read(source) do |app, _, main|
+      inserted = <<-CRYSTAL
+        arr_tup = [] of Tuple(::Payload, Payload)
+        a_left, a_right = arr_tup.first
+        a_first = a_left
+        a_second = a_right
+        a_greet = a_left.greet
+        elem = ([] of Payload | ::Payload).first
+        if elem.is_a?(::Payload)
+          pos_elem = elem
+        else
+          neg_elem = elem
+        end
+        h = {} of Payload => ::Payload
+        copy_h = h
+        CRYSTAL
+      app.change(main, DirtyReadWorkspace::CONSUMER + "\n" + source.sub("seed = own", inserted + "\nseed = own"))
+      hints = app.hints(main)
+      %w[a_first a_second a_greet pos_elem neg_elem].map do |name|
+        row = app.at(main, "#{name} =", name).line
+        hints.find { |h| h.position.line == row }.try(&.label)
+      end.should eq([": ::Payload", ": Actual", ": String", ": ::Payload", ": Actual"])
+      app.hover(main, "elem = (", "elem").should contain("elem : Actual | ::Payload")
+      app.hover(main, "copy_h =", "copy_h").should contain("copy_h : Hash(Actual, ::Payload)")
+    end
+  end
+
   it "qualifies a constant's root type when only a specialized parameter shadows it" do
     source = <<-CRYSTAL
       class Payload; end

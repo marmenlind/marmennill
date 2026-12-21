@@ -1806,7 +1806,7 @@ module Marmennill::Lightweight
       return unless body.bindings.any? { |map| TypeUtils.substitute_generic_params(name, map) != name }
       free_vars = @current_def.try(&.free_vars)
       body.bindings.flat_map do |mapping|
-        TypeUtils.expand_type_names(@query.resolve_type_name_deep(name, @current_type_name, free_vars, bindings: mapping))
+        TypeUtils.expand_type_names(@query.resolve_type_name_deep(name, @current_type_name, free_vars, bindings: root_bindings(name, mapping.dup)))
       end.uniq
     end
 

@@ -41,7 +41,7 @@ module Marmennill::Lightweight
   def self.record_type_path(call : Crystal::Call, *, generic = false) : Crystal::Path?
     return if call.obj || call.name != "record"
     name = call.args.first?
-    name = name.name if generic && call.block && name.is_a?(Crystal::Generic)
+    name = name.name if generic && name.is_a?(Crystal::Generic)
     name.as?(Crystal::Path)
   end
 

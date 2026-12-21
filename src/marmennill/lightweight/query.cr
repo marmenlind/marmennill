@@ -324,15 +324,16 @@ module Marmennill::Lightweight
     end
 
     def type_parameter?(name : String, namespace : String?, free_vars : Array(String)? = nil) : Bool
-      return false unless free_vars.try(&.any?) || namespace.try(&.includes?('('))
       head = name.rchop(".class").partition("::").first
       return true if free_vars.try(&.includes?(head))
       return false unless namespace && enclosing_generic_params(namespace).includes?(head)
+      return true unless namespace.includes?('(')
       template = generic_template_name(namespace.partition('(').first)
       !template || namespace == template || generic_bindings_for(namespace)[head]? == head
     end
 
     private def enclosing_generic_params(namespace : String) : Array(String)
+      namespace = generic_template_name(namespace) || namespace unless namespace.includes?('(')
       return [] of String unless (open = namespace.byte_index('(')) && TypeUtils.simple_generic_suffix?(namespace, open)
       args = namespace.byte_slice(open + 1, namespace.bytesize - open - 2)
       TypeUtils.split_top_level(args, ',').map(&.lchop('*'))
@@ -1332,6 +1333,9 @@ module Marmennill::Lightweight
             result[name] = types
           end
         end
+      end
+      if !type_name.includes?('(') && (template = generic_template_name(type_name))
+        result = vars_for(template, class_var: class_var, inherited: inherited).merge(result)
       end
       result
     end

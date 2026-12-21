@@ -597,7 +597,9 @@ describe Marmennill::Lightweight::InlayHints do
 
   it "uses indexed parameters when a generic receiver is reopened in another file" do
     library = <<-CRYSTAL
-      class Payload; end
+      class Payload
+        def fetch : String; "root"; end
+      end
       class App::Box(Payload)
         getter stored : Payload
         @items : Array(Payload)
@@ -607,6 +609,8 @@ describe Marmennill::Lightweight::InlayHints do
     source = <<-CRYSTAL
       class App::Box
         def extra(p : Payload)
+          copy_p = p
+          guessed = p.fetch
           b = id_param(p)
           explicit = self.id_param(p)
           value = stored
@@ -621,7 +625,63 @@ describe Marmennill::Lightweight::InlayHints do
       secondary = Marmennill::Lightweight::Index.from_source(library, "/tmp/box.cr")
       Marmennill::Lightweight::InlayHints::Context.new(Marmennill::Lightweight::Query.new(index, secondary: secondary), document.path)
     end
-    hints.map(&.label).should eq([": Payload", ": Payload", ": Payload", ": Payload", ": Array(Payload)"])
+    hints.map(&.label).should eq([": Payload"] * 5 + [": Array(Payload)"])
+  end
+
+  it "keeps a reopened class parameter unbound until its method is specialized" do
+    source = <<-CRYSTAL
+      class Payload
+        def fetch : String; "root"; end
+      end
+      class Actual
+        def fetch : Int32; 42; end
+      end
+      module App
+        class Payload
+          def fetch : Symbol; :app; end
+        end
+        class Box(Payload)
+          def initialize(@x : Payload); end
+        end
+        class Box
+          def extra(p : Payload)
+            copy_p = p
+            guessed = p.fetch
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source).map { |h| {h.label, h.tooltip} }.should eq([{": Payload", nil}])
+    specialized = source + "\nApp::Box(Actual).new(Actual.new).extra(Actual.new)"
+    compiled_inlay_hints(specialized).map(&.label).should eq([": Actual", ": Int32"])
+  end
+
+  it "indexes a blockless generic record for its reopening and getter" do
+    source = <<-CRYSTAL
+      module App
+        struct Payload; end
+        record Box(Payload), item : Payload
+        struct Box
+          def check
+            found = [App::Payload.new].first
+            got = item
+            iv = @item
+            {found, got, iv}
+          end
+        end
+      end
+      b = App::Box(Int32).new(7)
+      v = b.item
+      CRYSTAL
+    expected = [
+      {": App::Payload", nil}, {": Payload", nil}, {": Payload", nil}, {"item:", nil}, {": Int32", nil},
+    ]
+    inlay_hints(source, prelude: true).map { |h| {h.label, h.tooltip} }.should eq(expected)
+    with_workspace_document(source) do |_, workspace, uri|
+      workspace.inlay_hints(uri, hint_range).map { |h| {h.label, h.tooltip} }.should eq(expected)
+    ensure
+      workspace.shutdown
+    end
   end
 
   it "respects shadowed names, global paths and type parameters inside record bodies" do
