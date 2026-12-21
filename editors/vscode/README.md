@@ -1,57 +1,52 @@
 # Marmennill for VS Code
 
-Open a trusted Crystal project and a `.cr` file for completion, hover, navigation,
-rename, formatting and live diagnostics. Disable any other Crystal language
-server for this workspace. Crystal compilation can execute project macros.
+> Documented by an AI assistant on behalf of Olle Marmenlind.
+
+Standalone VS Code extension for Crystal and ECR. It bundles syntax highlighting for `.cr` files, `.ecr` templates, and Markdown Crystal code blocks alongside completion, hover, navigation, implementation lookup, inlay hints, rename, formatting, and diagnostics from Marmennill.
+
+Open trusted Crystal projects only (Crystal compilation can run macros), and disable other Crystal language servers for the workspace.
 
 ## Quick start
 
-1. Install `marmennill-0.21.0.vsix` with **Extensions: Install from VSIX…** or
-   `code --install-extension marmennill-0.21.0.vsix`.
-2. Open the folder containing `shard.yml`. Have Crystal and your shards available
-   in your shell or in the project's Devbox environment.
-3. Open a Crystal file. Run **Marmennill: Run Environment Doctor** to check
-   the compiler, active target, flags and dependencies in the Marmennill output channel.
+1. Install `marmennill-0.21.0.vsix` via **Extensions: Install from VSIX...** or `code --install-extension marmennill-0.21.0.vsix`.
+2. Open the folder containing `shard.yml`, with Crystal and your shards installed locally or in Devbox.
+3. Open a `.cr` file and run **Marmennill: Run Environment Doctor** to check the compiler, active target, flags, and dependencies in the Marmennill output channel.
 
-The extension uses `marmennill.server.path` first, then searches `PATH`. If neither
-is configured, it downloads the matching [GitHub release](https://github.com/marmenlind/marmennill/releases)
-into VS Code's global extension storage. Linux x64, macOS Apple silicon and
-Windows x64 have prebuilt binaries. Extraction uses `tar` (Windows includes
-bsdtar). On other systems, [build from source](https://github.com/marmenlind/marmennill#build-from-source)
-and set the executable path.
+The extension looks for `marmennill.server.path` first, then searches `PATH`. If neither finds a binary and `marmennill.server.autoDownload` is enabled, it downloads the matching [GitHub Release](https://github.com/marmenlind/marmennill/releases) (Linux x64, macOS Apple silicon, Windows x64) into VS Code's extension storage and unpacks it with `tar` (`bsdtar` on Windows). On other platforms, [build from source](https://github.com/marmenlind/marmennill#build-from-source) and set `marmennill.server.path`.
+
+When a workspace folder is open, jumping into external files such as Crystal's standard library reuses the active workspace server instead of starting a new server per directory.
 
 ## Project status
 
-Click the language status indicator to see Marmennill actions. **Starting**
-restores analysis or refreshes macro inputs. **Analyzing** means the compiler
-is running. **Modified** means checks are pending a save. A check mark means
-the server reports current full checks and there are no unsaved Crystal files.
-**Limited** keeps syntax checks and navigation available. Set a main file or
-target to enable full project checks when possible.
+Click the Crystal status item in the status bar to open Marmennill actions:
 
-Use **Marmennill: Restart Language Server** after changing the environment and
-**Marmennill: Show Server Logs** to inspect startup and server messages.
+- **Starting:** Restoring a cached snapshot or checking macro inputs.
+- **Analyzing:** Running the background `--analyze` compiler worker.
+- **Modified:** You have unsaved edits; full project type diagnostics refresh on save.
+- **Ready (check mark):** Analysis is up to date and all Crystal files are saved.
+- **Limited:** Syntax checks and lightweight navigation are running; set `main` or `target` to enable full project checks.
+
+Run **Marmennill: Restart Language Server** after changing your toolchain or environment, and **Marmennill: Show Server Logs** to view server output.
 
 ## Settings
 
 | Setting | Default | Effect |
-| --- | --- | --- |
-| `marmennill.server.path` | `""` | Absolute or workspace-relative server path |
-| `marmennill.server.autoDownload` | `true` | Download the release if the executable is missing |
-| `marmennill.devbox.mode` | `"auto"` | Select `auto`, `always` or `never` for the server and doctor |
-| `marmennill.logLevel` | `"info"` | Choose `debug`, `info`, `warn` or `error`. Debug logs can contain source code |
-| `marmennill.logFile` | `""` | Redirect server logs to a file |
-| `marmennill.flags` | `[]` | Supply names without `-D`. Omit to inherit project flags. An explicit `[]` clears them |
-| `marmennill.main` | `""` | Override the entrypoint, e.g. `src/app.cr` |
-| `marmennill.target` | `""` | Select a target from `shard.yml` |
+| :--- | :--- | :--- |
+| `marmennill.server.path` | `""` | Absolute or workspace-relative path to the `marmennill` binary. |
+| `marmennill.server.autoDownload` | `true` | Download the matching release when `marmennill` is not on `PATH`. |
+| `marmennill.devbox.mode` | `"auto"` | Choose `auto`, `always`, or `never` for running commands through `devbox run --`. |
+| `marmennill.logLevel` | `"info"` | Set `debug`, `info`, `warn`, or `error`. Debug logs can include source code. |
+| `marmennill.logFile` | `""` | Write server logs to a file instead of the output channel. |
+| `marmennill.maxSnapshotMB` | unset (`256` MiB on server) | Maximum project snapshot size in MiB (`1`–`512`); leave unset to inherit env or project config. |
+| `marmennill.flags` | `[]` | Crystal compile flags without `-D`. Leave unset to inherit project flags; an explicit `[]` clears them. |
+| `marmennill.main` | `""` | Override the project entrypoint (for example, `src/app.cr`). |
+| `marmennill.target` | `""` | Select a named target from `shard.yml`. |
 
-Auto mode runs `devbox run -- <server> …` in a folder containing `devbox.json`
-when `devbox` is on the host PATH and `crystal` is absent. Use `always` to
-prefer a project's Devbox toolchain even if Crystal is installed globally.
+In `"auto"` mode, the extension wraps the server with `devbox run --` when `devbox.json` exists, `devbox` is on `PATH`, and `crystal` is missing. Set `"always"` to prefer Devbox even when Crystal is installed globally.
 
 ## Build the VSIX
 
-With Node.js 22 or later, run the following in `editors/vscode`.
+Requires Node.js 22 or later. From `editors/vscode`:
 
 ```sh
 npm ci
@@ -59,6 +54,4 @@ npm test
 npm run package
 ```
 
-Packaging typechecks the source, bundles the client into `dist/extension.js`
-and runs VSCE without dependencies. Set `SOURCE_DATE_EPOCH` to a fixed Unix
-timestamp for reproducible archive timestamps.
+Packaging typechecks the TypeScript code, bundles `dist/extension.js`, and runs `vsce package --no-dependencies`. Set `SOURCE_DATE_EPOCH` to a Unix timestamp if you want reproducible archive timestamps.

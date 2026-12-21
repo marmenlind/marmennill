@@ -1,8 +1,8 @@
 # Marmennill for Neovim
 
-[Install the server](../README.md). Place the module on your runtime path
-by copying `editors/neovim/lua/marmennill` into your Neovim configuration's
-`lua/` directory, or run this command from the repository root.
+> Documented by an AI assistant on behalf of Olle Marmenlind.
+
+[Install the server binary](../README.md), then copy `editors/neovim/lua/marmennill` onto your Neovim runtime path (or run from the repository root):
 
 ```sh
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/nvim/lua"
@@ -11,8 +11,7 @@ cp -R editors/neovim/lua/marmennill "${XDG_CONFIG_HOME:-$HOME/.config}/nvim/lua/
 
 ## Neovim 0.11+
 
-Add this to `init.lua`. Setup calls `vim.lsp.config("marmennill", ...)` and
-`vim.lsp.enable("marmennill")` for you.
+Add this to `init.lua`. `setup` calls `vim.lsp.config("marmennill", ...)` and `vim.lsp.enable("marmennill")`:
 
 ```lua
 local marmennill = require("marmennill")
@@ -29,23 +28,19 @@ marmennill.setup({
 
 ## Neovim 0.10
 
-The same snippet uses `vim.lsp.start` on 0.10 without external plugins.
+The same snippet falls back to `vim.lsp.start` on Neovim 0.10 without external plugins.
 
 ## Usage
 
-Open a `.cr` file. The nearest `.marmennill.yml`, `shard.yml` or `.git`
-selects the root. Files under `lib/` and external standard-library files
-reuse an active workspace client instead of starting extra servers. Auto
-mode runs the server and doctor through Devbox when that root contains
-`devbox.json`, Devbox is on PATH and Crystal is missing. Use
-`devbox = "always"` to prefer Devbox or `"never"` to run directly.
+Open a `.cr` file. The nearest `.marmennill.yml`, `shard.yml`, or `.git` selects the workspace root. Files inside `lib/` and external standard library files reuse an active workspace client instead of spawning extra servers.
 
-- `:MarmennillDoctor` shows the compiler environment and selected main.
-- `:MarmennillStatus` shows the latest project state and counts.
-- `:MarmennillRestart` restarts the server and reattaches its open buffers.
+In `devbox = "auto"` mode, the module wraps the server and doctor command with `devbox run --` when the root contains `devbox.json`, `devbox` is on `PATH`, and `crystal` is absent. Use `devbox = "always"` to prefer Devbox or `"never"` to run directly.
 
-For lualine, add this function to a section. The full notification is also
-available in `vim.b.marmennill_status`.
+- `:MarmennillDoctor` prints the compiler environment and selected `main`.
+- `:MarmennillStatus` prints the latest project state and diagnostic counts.
+- `:MarmennillRestart` restarts the server and reattaches open buffers.
+
+For lualine, add this function to a statusline section (the full notification payload is also stored in `vim.b.marmennill_status`):
 
 ```lua
 function()
@@ -54,5 +49,8 @@ function()
 end
 ```
 
-To test against a local build, run
-`nvim --headless -u NONE -l editors/neovim/test/headless.lua` at the repository root.
+To run the headless integration test against a local build from the repository root:
+
+```sh
+nvim --headless -u NONE -l editors/neovim/test/headless.lua
+```

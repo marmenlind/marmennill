@@ -1,12 +1,16 @@
-# Cross-language LSP benchmark · Marmennill 0.21.0
+# Cross-language LSP benchmark (Marmennill 0.21.0)
 
-**18 December 2026** · [Raw timings, outcomes, progress events and RSS samples](./cross_language/results/0.21.0.json) · [Probe definitions](./cross_language/probes/) · [Runner](./cross_language/run_cross_language.py)
+18 December 2026 / [Raw JSON traces](./cross_language/results/0.21.0.json) / [Probe fixtures](./cross_language/probes/) / [Runner](./cross_language/run_cross_language.py)
+
+> Documented by an AI assistant on behalf of Olle Marmenlind. Tables below are verified against [cross_language/results/0.21.0.json](./cross_language/results/0.21.0.json) by `benchmarks/test_cross_language.py`.
 
 ## Scope and caveats
 
-This run measures startup, request latency and resident memory on seven workloads across six languages. Each row covers one server, one toolchain and one project. Marmennill runs on both LavinMQ and Marmennill. The other servers each run on one project. The source trees contain 25,097–44,162 lines of production code.
+This benchmark measures startup, request latency, and resident memory across seven workloads in six languages (25,097–44,162 lines of production code each). Marmennill runs on both `lavinmq` and `marmennill`; every other server runs on one project in its own language.
 
-The [response checks](#workload-response-verification) filter which replies enter the timing distributions. Readiness signals and background work vary by server, and the first correct definition can arrive before full analysis finishes. Single run per server and project.
+- Each row pairs a different language, compiler toolchain, and codebase, so these numbers give ecosystem context rather than an apples-to-apples server ranking.
+- [Workload response checks](#workload-response-verification) act as a validity gate so empty or wrong replies never enter timing distributions.
+- Readiness signals and background work differ by server, and the first valid definition can arrive before full analysis completes. Single run per workload.
 
 ## Source trees
 
@@ -20,16 +24,14 @@ The [response checks](#workload-response-verification) filter which replies ente
 | TypeScript | [honojs/hono](https://github.com/honojs/hono/tree/aa9467bcdbb4fc82e2b94c12d6d7cf2692c432d6) | `aa9467bcdbb4fc82e2b94c12d6d7cf2692c432d6` | 157 | 23,360 | 25,528 |
 | Python | [aio-libs/aiohttp](https://github.com/aio-libs/aiohttp/tree/9d1c5ca7d5c4d3b33cdaa044e655a92d7b598993) | `9d1c5ca7d5c4d3b33cdaa044e655a92d7b598993` | 51 | 22,931 | 27,214 |
 
-CoreDNS is the Go project. The Rust source count covers the MQTT client and broker. The editor opens the workspace root. ZLS itself is the Zig project and built successfully with the selected Zig release.
-
-[Counting rules](./cross_language/workload.py) use Git-tracked files with the language extension. Roots are `src/` for LavinMQ, Marmennill, ZLS and Hono, the module root for Go, `rumqttc/src/` and `rumqttd/src/` for Rust, and `aiohttp/` for Python. The same path filter omits tests, fixtures, examples, benchmarks, fuzz targets and vendored trees. The Go count also excludes two standalone generators. Inline Rust test modules and Zig test blocks and named test helpers are removed using the pinned files' indentation. Counts include comments and checked-in generated production source. Nonblank lines contain at least one non-whitespace character. These counts describe the projects. Servers can also load tests, dependencies, generated files and standard libraries.
+[Counting rules](./cross_language/workload.py) include Git-tracked files under `src/` (LavinMQ, Marmennill, ZLS, Hono), the module root (CoreDNS), `rumqttc/src/` and `rumqttd/src/` (rumqtt), and `aiohttp/` (aiohttp). Tests, fixtures, examples, benchmarks, fuzz targets, vendored code, inline Rust `#[cfg(test)]` modules, Zig `test` blocks, and two CoreDNS generators are excluded. Counts include comments and checked-in generated source; servers can still load tests, dependencies, and standard libraries.
 
 ## Performance and memory
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/cross-language-scorecard-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="./assets/cross-language-scorecard-light.svg">
-  <img alt="Cross-language LSP benchmark scorecard and startup/memory bars" src="./assets/cross-language-scorecard-light.svg" width="100%">
+  <img alt="Cross-language LSP benchmark scorecard and startup and memory bars" src="./assets/cross-language-scorecard-light.svg" width="100%">
 </picture>
 
 Bold values mark the best result in each numeric column.
@@ -44,19 +46,21 @@ Bold values mark the best result in each numeric column.
 | typescript-language-server | hono | 2,124.81 | **2.294** | 2,170.40 | 2,340.44 | 1.54 | 43.18 | 16.98 | 21.15 | 69.1 | 1,089.1 |
 | pyright | aiohttp | 1,257.46 | 2.386 | 1,344.10 | 2,382.10 | 0.48 | 34.09 | 56.23 | 77.15 | 336.7 | **336.7** |
 
-**First navigation** runs from process launch to the first correct cross-file definition. The client initializes, opens the five probe files and requests the first fixture's definition. It retries a miss or error after 100 ms until success or a final attempt after readiness. The measurement includes polling delay. The JSON retains all attempts. The scored definition is requested again after analysis.
+### Trade-offs in these numbers
 
-**Cold analysis** runs from launch to the signal described below. The client waits for outstanding progress to end and 750 ms of quiet before scoring. The quiet interval is excluded from reported readiness. A missing signal fails the run. The same criteria apply on reopen.
+- **Where Marmennill does well:** Cold first cross-file jump (`402 ms` on LavinMQ, `617 ms` on Marmennill via the pre-compile engine), fast warm snapshot reopen (`174–238 ms`), and moderate steady parent RAM (`365–476 MB`, far below `gopls` at `3,563 MB` and `rust-analyzer` at `1,645 MB`).
+- **Where mature peers win:** `gopls`, `zls`, `pyright`, and `typescript-language-server` answer steady requests in `0.39–1.54 ms` median (compared to `17–25 ms` on Marmennill `3301877`), and `gopls`, `rust-analyzer`, `typescript-language-server`, and `pyright` publish live cross-file type errors while typing on unsaved edits (Marmennill refreshes full project type diagnostics on save).
 
-- Marmennill reports `marmennill/projectStatus` with `ready` or ends its `workspace/compile` progress token. Warm ready counts the first usable snapshot. Both projects reported `warm_stale` and refreshed in the background.
+### Timing and readiness rules
 
-- gopls runs with `verboseWorkDoneProgress` enabled. The runner waits for workspace setup, initial diagnostics and opened-file diagnostics to end, including any overlapping progress.
-- rust-analyzer must report `experimental/serverStatus` with `quiescent: true` and finish both indexing and `cargo check`.
-- ZLS must publish diagnostics for all five files and report a successful build configuration load. The runner also waits for compiler subprocess activity to settle. ZLS can launch more work during queries. Pyright and typescript-language-server must publish diagnostics for all five files and finish active progress. These signals do not imply a whole-project type check.
-
-**Steady latency** covers verified replies from 24 serial requests after analysis. The two rename previews are checked separately. **Dirty latency** covers verified replies to four unsaved changes. Each change inserts three lines, including a local initialized by a project call. The client sends a full-text `didChange`, then a hover on the local and a definition request three lines below the original call position. Both clocks start immediately before the change. The client restores the original text after both replies.
-
-Percentiles use nearest rank over correct responses only. An empty, incorrect or error reply contributes no latency sample. A correct reply in a partly successful dirty pair contributes its own time. The pair counts as verified only if both replies pass. The JSON records the sample count for each percentile pair. With eight correct dirty replies, p95 is the maximum.
+- **First navigation:** Launch to the first verified cross-file definition. After opening the five probe files, the runner polls every 100 ms until success or a final attempt after readiness.
+- **Cold analysis and warm ready:** Launch to the server's completion signal plus 750 ms of quiet (quiet window excluded). Missing signals fail the run:
+  - **Marmennill:** `marmennill/projectStatus` (`ready`) or `workspace/compile` progress end; warm ready counts the first usable snapshot (`warm_stale` on both projects, refreshed in the background).
+  - **gopls:** `verboseWorkDoneProgress` enabled; waits for workspace setup, initial diagnostics, and opened-file diagnostics.
+  - **rust-analyzer:** `experimental/serverStatus` (`quiescent: true`) plus indexing and `cargo check` progress completion.
+  - **ZLS:** Diagnostics for all five files, build configuration load success, and compiler subprocess quiet.
+  - **Pyright and typescript-language-server:** Diagnostics for all five files and no active progress (does not imply a whole-project type check).
+- **Steady and dirty latency:** Nearest-rank percentiles over correct replies only. Steady covers 24 serial requests after analysis, while 2 rename previews are verified separately. Dirty covers 4 unsaved 3-line insertions, timing a hover on the new local and a definition 3 lines below from right before `didChange`, then restoring the buffer (with 8 correct dirty replies, `p95` is the maximum).
 
 | Server | Project | Steady tree MB | Peak parent MB | Peak single child MB | Peak children MB | Peak tree MB |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -68,13 +72,11 @@ Percentiles use nearest rank over correct responses only. An empty, incorrect or
 | typescript-language-server | hono | 1,089.1 | 69.1 | 720.7 | 1,020.1 | 1,089.1 |
 | pyright | aiohttp | 336.7 | 336.7 | **9.7** | **9.7** | **336.7** |
 
-**Memory** is decimal MB. The sampler targets a 25 ms interval for reading Linux `/proc/<pid>/stat` from spawn through shutdown. It includes the process group, session and recursive descendants, even when a worker starts its own group. Steady is one simultaneous sample after the cold workload. Peak children is the maximum sum of all workers at one sample. Peak tree uses the parent and children at the same instant. Separate maxima can occur at different times. RSS can double count shared pages and miss short peaks. Each JSON trace row contains elapsed milliseconds, parent bytes, largest child bytes and summed child bytes.
+Memory is reported in decimal MB, sampled every 25 ms from Linux `/proc/<pid>/stat` across the process group, session, and recursive descendants. `Steady tree MB` is one simultaneous sample after the cold workload; `Peak tree MB` is the largest simultaneous sum of parent plus children (separate peak columns can occur at different instants). Shared pages can count more than once, and sub-25 ms peaks can be missed.
 
 ## Workload response verification
 
-The 30 hand-selected probes per project serve as a response-validity gate. A fast empty result fails. Timed navigation must resolve a real cross-file target, hover must identify a concrete type and reference sets must include uses in other files. The checks also cover completions, local rename previews and edits to unsaved buffers.
-
-The totals cover only these 30 sites and are not cross-language accuracy ceilings. gopls uses Go's `go/types` and tsserver uses the TypeScript compiler behind `tsc`, both with explicit package or module boundaries. rust-analyzer runs an independent inference engine whose `{unknown}` rate depends on procedural macros and trait resolution. ZLS leaves some `comptime` expressions unevaluated, and Pyright depends on annotation density. Crystal infers types across the whole program and expands macros, so the chosen entry point affects which methods get concrete types. See the [760-probe Crystal comparison](./RESULTS.md) for a shared-compiler accuracy benchmark.
+The 30 hand-selected probes per workload gate which responses count as valid. These totals are not cross-language accuracy ceilings: `gopls` and `tsserver` build on explicit package or module boundaries, `rust-analyzer`'s `{unknown}` rate depends on proc-macros and traits, ZLS leaves some `comptime` unevaluated, Pyright depends on annotations, and Crystal infers types across the whole program from an entry point. See [RESULTS.md](./RESULTS.md) for the 760-probe shared-compiler Crystal comparison.
 
 | Server | Project | Definition | Hover | Type definition | References | Completion | Rename | Dirty pairs | Total |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -86,14 +88,14 @@ The totals cover only these 30 sites and are not cross-language accuracy ceiling
 | typescript-language-server | hono | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | **30/30** |
 | pyright | aiohttp | 6/6 | 6/6 | 4/4 | 4/4 | 4/4 | 2/2 | 4/4 | **30/30** |
 
-The [seven fixtures](./cross_language/probes/) use one-based source lines and identifier anchors converted to UTF-16 positions. The runner verifies anchors against the clean pinned checkout before launching each pair. The expectations were checked against source declarations, signatures and call sites. In the JSON fixtures, `@std/` resolves to the pinned toolchain library or bundled stubs. The `below` line is the original source line.
+The [seven fixtures](./cross_language/probes/) anchor one-based lines and symbols converted to UTF-16 offsets and verified against each clean checkout before launch:
 
-- **Definition and type definition** require the expected file and declaration line in a location or location link. Each suite includes a standard library or dependency jump. Either concrete target of LavinMQ's union dispatch is accepted.
-- **Hover** requires the expected concrete type in the signature or type block. A name alone, `any`, `unknown` or a wider union misses. Rust's `ConnectionId` is a `usize` alias.
-- **References** require the exact multiset of production identifier ranges across files, including the declaration. **Rename** requires all and only the listed local ranges and the requested replacement text. The client previews the edits.
-- **Completion** requires the expected member among the items at the dot before an existing call. **Dirty pairs** require both the inferred type of the new local and the correct definition below the insertion. The JSON separates the two outcomes.
+- **Definition and type definition:** Require the expected file and declaration line (`@std/` resolves to toolchain stdlib or stubs; either concrete target of LavinMQ's union dispatch passes).
+- **Hover:** Requires the expected concrete type in the signature or type block (`any`, `unknown`, bare names, or wider unions fail).
+- **References and rename:** Require exact production identifier range multisets across files (including declaration) and exact requested replacement text on previewed local renames.
+- **Completion and dirty pairs:** Require the expected member in dot completion; dirty pairs require both the new local's inferred type and the shifted definition below the edit.
 
-Six workloads passed all 30 checks. On ZLS, probe 13 returned no type definition for `handle`. Probes 17–20 returned references only in `src/DocumentStore.zig`, omitting uses in other files. The steady percentiles for ZLS use 19 replies. All seven workloads passed both checks on each of the four edits.
+Six workloads passed `30/30`. On ZLS, probe 13 returned no type definition for `handle`, and probes 17–20 omitted cross-file references outside `src/DocumentStore.zig`, leaving 19 steady latency samples.
 
 ## Diagnostics and editor features
 
@@ -107,28 +109,25 @@ Six workloads passed all 30 checks. On ZLS, probe 13 returned no type definition
 | typescript-language-server | hono | 398.64 | yes | — | yes | yes | yes | yes | 26.8 + 124.7 Node |
 | pyright | aiohttp | 698.95 | yes | — | — | — | — | — | 19.5 + 124.7 Node |
 
-**Type error** is a separate observation after warm analysis. The client changes an argument to an incompatible type at a call declared in another file, keeps the arity unchanged and waits up to three seconds for a published error on that line. The JSON includes the error message. A dash means no matching error before the deadline. The initial diagnostics are recorded separately. Pyright reported existing type issues in aiohttp. TypeScript reported suggestions in Hono.
-
-The diagnostics and action requests run separately from the 30 probes. Marmennill refreshes full project type diagnostics on save. While typing it checks syntax and some argument counts.
-
-Hierarchy and implementation columns record advertised LSP providers. For the other three columns, the client selects a statement for extraction, inserts an unimported name, and checks quick fixes and the matching completion's additional text edits without applying them. A dash means no matching offer. The warm session's `actions` object records the exact input and returned titles.
-
-**Disk MB** counts the native server executable, or the installed npm package files (including TypeScript) plus Node shown separately. It excludes compilers, system libraries, project dependencies, and caches.
+- **Type error ms:** Separate warm observation after analysis. Replaces one argument at a cross-file call with an incompatible type (same arity) and waits up to 3 seconds for an error diagnostic on that line (`—` means no error arrived in time). Marmennill runs full project type diagnostics on save rather than while typing.
+- **Hierarchy and implementation:** Recorded from advertised LSP server capabilities.
+- **Import fix, import completion, and extract function:** Checked via code actions and completion additional text edits without applying changes (`—` means no matching offer).
+- **Disk MB:** Native server binary size, or installed npm package files plus Node shown separately (excluding compilers, system libraries, dependencies, and caches).
 
 ## Environment and reproduction
 
-Ubuntu 26.04.1 LTS x86-64, Linux 6.6.114.1 under WSL2, AMD Ryzen 5 5600X, container quota of six CPUs and 8 GiB of RAM. The JSON records the versions and SHA-256 hashes of the server entry points.
+Ubuntu 26.04.1 LTS x86-64, Linux 6.6.114.1 (WSL2), AMD Ryzen 5 5600X, 6-CPU container quota, 8 GiB RAM limit. Full SHA-256 digests are in [cross_language/results/0.21.0.json](./cross_language/results/0.21.0.json).
 
-- Marmennill `0.21.0+3301877`, Crystal 1.22.3 (`3462c0774`), LLVM 22.1.3, Shards 0.20.0 (`b2b98ca`), built cleanly with `-O2 --no-debug` from commit `3301877` (`f944eb48f7615223063b95a228ca975800f18aa8e3aef41850f6a0717e363696`).
-- Go 1.27.5 and gopls v0.25.0.
-- rustup 1.29.3, rustc 1.100.1 (`20ddd0171`), Cargo 1.100.1 (`3acc79c0c`), matching rust-src and rust-analyzer 0.3.3154-standalone from 2026-12-14.
-- Zig 0.14.0 and ZLS 0.14.0. Initialization sets both the Zig executable and library paths.
-- Node 22.22.2, npm 9.2.0, pnpm 12.6.0, typescript-language-server 6.1.0 and Hono's TypeScript 6.0.3 tsserver.
-- Python 3.14.4 and Pyright 1.1.414 (`pyright-langserver --stdio`) with the project dependencies in a virtual environment.
+- **Crystal:** Marmennill `0.21.0+3301877` (`-O2 --no-debug`, SHA `f944eb48...`), Crystal 1.22.3 (`3462c0774`), LLVM 22.1.3, Shards 0.20.0.
+- **Go:** Go 1.27.5, `gopls` v0.25.0.
+- **Rust:** rustup 1.29.3, rustc 1.100.1, Cargo 1.100.1, `rust-src`, `rust-analyzer` `0.3.3154-standalone` (2026-12-14).
+- **Zig:** Zig 0.14.0, ZLS 0.14.0.
+- **TypeScript:** Node 22.22.2, npm 9.2.0, pnpm 12.6.0, `typescript-language-server` 6.1.0, TypeScript 6.0.3 (`tsserver`).
+- **Python:** Python 3.14.4, Pyright 1.1.414 (`pyright-langserver --stdio`).
 
-Use a disposable Linux x86-64 environment with procfs, cgroup v2, permission to install a process-local seccomp filter, Git, curl, Bash, tar, gzip, Python 3.14, Node 22 with npm, a C/C++ toolchain, pkg-config, OpenSSL development files, Crystal, Shards and matching LLVM development files. Run only trusted source trees. Compiler macros, package installation and build scripts can execute code.
+### Run locally (Linux x86-64)
 
-From the repository root, build the server and run the suite.
+Requires a disposable Linux x86-64 host with `/proc`, cgroup v2, seccomp support, Git, curl, Bash, tar, gzip, Python 3.14, Node 22 with npm, C/C++ build tools, `pkg-config`, OpenSSL dev headers, Crystal, Shards, and matching LLVM dev files. Only run trusted sources.
 
 ```sh
 shards install
@@ -139,8 +138,6 @@ python3 benchmarks/cross_language/run_cross_language.py --output /tmp/cross-lang
 python3 -m unittest discover -s benchmarks
 ```
 
-[Setup](./cross_language/setup_ecosystem.sh) uses `/tmp/xlang-tools` and `/tmp/xlang-corpora`. Start with those paths unused. Setup uses a detached local worktree for Marmennill when the pinned commit is available and can reuse the checkout's locked shards. It checks out the pinned commits and runs frozen production Shards installation, `go mod download`, locked Cargo fetches for the workspace and rust-src, Zig fetch and build, Hono's frozen pnpm install and aiohttp's locked runtime requirements. The runner blocks IPv4 and IPv6 socket creation for itself and its descendants and requests offline package resolution. No dependency download is timed.
+`setup_ecosystem.sh` populates `/tmp/xlang-tools` and `/tmp/xlang-corpora` (start with both paths empty) and installs all frozen dependencies offline before timing starts. `run_cross_language.py` installs a seccomp filter blocking IPv4 and IPv6 socket creation for itself and child processes so no network downloads occur during measurement.
 
-The runner launches a cold and a warm process for each workload. Each pair gets a fresh home, XDG caches, Crystal and snapshot caches, Go build cache, Cargo target directory and Zig build caches. Only Zig's downloaded packages are linked into its new global cache. Installed dependencies, toolchains and OS page cache remain available. Warm means a new process immediately after shutdown on the same workspace and caches. The [Crystal-only run](./RESULTS.md) uses separate cache controls and a different workload.
-
-The runner prints the tables and writes raw JSON. Use `--language crystal` for LavinMQ, `--language crystal_marmennill` for Marmennill or `--verbose` to inspect startup events and missed replies. The tests compare the published tables, fixture hashes, counts, latency summaries and sampled peaks with the checked-in JSON. They run without the projects or language servers.
+Each workload runs a cold process with empty caches followed immediately by a warm process reusing the workspace and caches on disk. Pass `--language crystal`, `--language crystal_marmennill`, or `--verbose` to filter workloads or inspect startup events and misses.

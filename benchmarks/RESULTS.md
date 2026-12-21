@@ -1,18 +1,24 @@
-# Crystal LSP comparison · Marmennill 0.21.0
+# Crystal LSP comparison (Marmennill 0.21.0)
 
-18 December 2026 · [Reproduction and scoring](./README.md) · [Raw samples and hashes](./results/0.21.0.json) · [Separate cross-language run](./CROSS_LANGUAGE.md)
+18 December 2026 / [Methodology and CLI](./README.md) / [Raw JSON and hashes](./results/0.21.0.json) / [Cross-language benchmark](./CROSS_LANGUAGE.md)
 
-The comparison covers four pinned projects. The stock Crystal compiler supplied the candidates and reference answers. Each project has 190 `v1` probes randomly sampled across features with seed `20261217`. All 760 probes passed compiler verification, including 80 independently compiled edits. The sample covers code instantiated by the selected entry points.
+> Documented by an AI assistant on behalf of Olle Marmenlind. Tables below are generated from [results/0.21.0.json](./results/0.21.0.json) and checked by `benchmarks/test_benchmarks.py`.
 
-Marmennill is measured in three modes: `marmennill (lightweight)` queries the pre-compile AST engine immediately without running `--analyze`, `marmennill (cold compile)` starts with an empty cache and completes a full background compile, and `marmennill (disk cache)` reopens with the compiled snapshot already cached on disk. Across `cold compile` sessions, Marmennill matched 604/680 steady requests and 74/80 edits (`537/680` steady and `62/80` edits in `lightweight` without compiling). All 604 correct steady replies arrived in under 200 ms. In the opening batches it matched 67/80, with none under 200 ms. Local references matched 39/40 and cross-file references 24/40. Local renames matched 28/28 and cross-file renames 17/32.
+This run evaluates Crystal language servers on four pinned repositories using 760 `v1` probes (190 per project, seed `20261217`) sampled from stock `Crystal::Compiler`, including 80 independently compiled unsaved edits.
 
-**Accuracy** uses 35 definitions, 25 type definitions, 35 hovers, 20 reference sets, 25 completions, 15 rename previews, 15 inlay hints and 20 unsaved edits per project. Ten reference sets and eight renames span source files. Both require exact identifier ranges under `src/`, including the declaration (edits and uses outside `src/` are ignored; extra `src/` locations fail even if another entry point would resolve them). A dash means an unadvertised provider. Misses, errors and unattempted probes remain in the denominator for each advertised feature.
+Marmennill is tested in three modes:
 
-**Latency** uses correct replies only; a dash means no sample or event. The opening batch pipelines ten definitions and ten hovers immediately after opening the queried files, so latency includes queueing and can extend past compilation. The under-200-ms columns divide correct replies below 200 ms by all 20 opening or 170 steady requests, including unsupported requests. Steady requests are serial. Dirty time starts with the unsaved change.
+- **`marmennill (lightweight)`:** Pre-compile AST engine only (`--analyze` disabled).
+- **`marmennill (cold compile)`:** Empty cache, completing a full background compile.
+- **`marmennill (disk cache)`:** Restarted on the snapshot cache written by `cold compile`.
 
-**Process measurements** run from launch to the end of reported compiler progress for analysis, and from launch to the first usable cached state for reopen (a provisional restore can also trigger a refresh). RSS shows the parent after the steady pass and the largest simultaneous sum for the process tree sampled every 25 ms, in decimal MB. Shared pages can count more than once. Status fractions count replies received in the interrupted phase over all scheduled cases there. Shutdown timeouts are separate from request and session timeouts.
+### Headline totals across all 4 projects (`results/0.21.0.json`)
 
-Three tools are excluded (`ameba-ls`, lint-only; Larimar, early Tree-sitter prototype; Liger, unmaintained upstream of Lattice), and three legacy servers (`crystalino`, `lattice`, `cr-analyzer`) were retired from the main table after `5518887` due to repeated crashes and timeouts. `microlite --stdio --macros` was tested separately (including waiting for its background `crystal build --no-codegen` to exit) and matched `microlite --stdio` on 32/32 accuracy cells while increasing peak tree RAM to 1,367 MB on LavinMQ and 2,505 MB on Marmennill. On `crystal-db`, Microlite appears twice: out of the box (where its `src/<folder-name>.cr` heuristic misses `src/db.cr` inside `crystal-db/`, `shard.yml` `name: db`) and with `.microlite.json` pointing to `src/db.cr`. All `Errors` counts in this table are intentional rename refusals (`-32803` for Microlite, `-32602` for Marmennill), not crashes.
+- **`marmennill (cold compile)`:** `607/680` steady (`606` under 200 ms), `77/80` dirty edits, `67/80` opening (`0` under 200 ms). References: `39/40` local, `24/40` cross-file. Renames: `28/28` local, `17/32` cross-file.
+- **`marmennill (disk cache)`:** Same `607/680` steady (`607` under 200 ms) and `77/80` dirty edits, lifting opening batches to `73/80` (`25` under 200 ms).
+- **`marmennill (lightweight)`:** `540/680` steady (`537` under 200 ms) and `64/80` dirty edits without running the compiler.
+- **`microlite`:** `441/680` steady and `49/80` dirty edits out of the box, rising to `497/680` steady and `57/80` dirty edits when configured with `.microlite.json` pointing to `src/db.cr` on `crystal-db`.
+- **`crystalline`:** `216/680` steady and `51/80` dirty edits across its three advertised providers (definition, hover, completion).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/crystal-lavinmq-scorecard-dark.svg">
@@ -30,7 +36,22 @@ Three tools are excluded (`ameba-ls`, lint-only; Larimar, early Tree-sitter prot
 </picture>
 </details>
 
-Bold values mark the best result in each column (among completed sessions in the performance tables). `marmennill (cold compile)` and `marmennill (disk cache)` evaluate steady probes against the same compiled snapshot once ready and differ in the startup, reopen, latency and memory columns.
+### Trade-offs in these numbers
+
+- **Steady and dirty latency, cold index time, and memory:** With `crystal-db` configured (`src/db.cr`), `microlite` is much faster than Marmennill's `3301877` compiled build on steady (`0.67–1.59 ms` median vs. `9.0–27.0 ms`) and dirty (`2.34–12.96 ms` vs. `14.0–62.7 ms`) latency. It also cold-indexes in `2.7–4.7 s`, stays flat at `100–178 MB` RAM with no compiler spike, beats Marmennill on `kemal` references (`80%` vs. `75%`) and completion (`92%` vs. `84%`), and beats Marmennill's `lightweight` mode on `marmennill` definition (`91.4%` vs. `82.9%`), type definition (`92%` vs. `84%`), and completion (`88%` vs. `72%`).
+- **Cold compile time and peak RAM:** `marmennill (cold compile)` takes `22.6 s` on `lavinmq` and `26.6 s` on `marmennill`, with `Peak tree MB` peaking at `1,961 MB` and `3,307 MB` during `--analyze` before the worker exits and resident memory drops back to `404–505 MB`.
+- **Cold opening batches:** `marmennill (cold compile)` hits `0%` under 200 ms on the immediate 20-request opening batch while compiling (`disk cache` recovers `30–55%` on `lavinmq`, `kemal`, and `crystal-db`). `crystalline` responds faster on cold opening batches (`20–35%` under 200 ms) at lower overall accuracy and coverage.
+
+### How to read the tables
+
+- **Accuracy:** Per project: 35 definitions, 25 type definitions, 35 hovers, 20 reference sets, 25 completions, 15 rename previews, 15 inlay hints, and 20 unsaved edits. `references` (10 cross-file, 10 local) and `rename` (8 cross-file, 7 local) require exact identifier range multisets under `src/`; extra `src/` hits fail even if reachable from another entry point. A dash (`—`) means the server does not advertise that provider.
+- **Latency:** Correct replies only (`—` means no correct sample). Opening batches pipeline 10 definitions and 10 hovers right after opening files. `<200ms %` divides correct sub-200 ms replies by all 20 opening or 170 steady probes. Steady requests run serially; dirty time starts right before `didChange`.
+- **Lifecycle and memory:** `Analysis s` measures launch to progress end; `Reopen ms` measures launch to the first usable cached state (`ready` or `warm_stale`). `Parent MB` is read after the steady pass; `Peak tree MB` is the largest simultaneous sum across the server and descendants sampled every 25 ms in decimal MB.
+- **Excluded and retired servers:** `ameba-ls` (lint-only), `larimar` (early prototype), and `liger` (unmaintained upstream of Lattice) are excluded. Three older servers (`crystalino`, `lattice`, `cr-analyzer`) were retired after commit `5518887` due to repeated crashes and timeouts.
+- **Microlite flags and `crystal-db`:** `microlite --stdio --macros` was tested separately (waiting for its background `crystal build --no-codegen`) and matched `microlite --stdio` on all 32 accuracy cells while raising peak tree RAM to `1,367 MB` on LavinMQ and `2,505 MB` on Marmennill. On `crystal-db`, Microlite appears both out of the box (where its `src/<folder>.cr` lookup misses `src/db.cr`) and with `.microlite.json` pointing to `src/db.cr`.
+- **Errors column:** Every error count in these tables is an intentional rename refusal (`-32803` for Microlite, `-32602` for Marmennill), not a crash.
+
+Bold values mark the best result in each column among completed sessions.
 
 ## lavinmq
 
@@ -115,25 +136,17 @@ Bold values mark the best result in each column (among completed sessions in the
 | kemal | `src/kemal/param_parser.cr:27:22` | warm_stale | **129.16** | 1,088.65 | 8.43× |
 | crystal-db | `src/db/connection.cr:156:49` | exact | 133.66 | — | — |
 
-Each pair uses the same parameter position in separate processes. Cache preparation and validation are outside the timed interval. The ratio divides context wall time by hover wall time. Context lists variables in scope and hover describes one token.
+Each pair queries the same parameter position in separate processes after untimed cache warming (`marmennill query status --wait`). `Snapshot` reports `marmennill --doctor .`, where `warm_stale` is a provisional snapshot and `exact` is a validated match.
 
-The snapshot column reports `marmennill --doctor .` after an untimed `query status --wait`. `WarmStale` is a provisional snapshot and `ExactHit` is a validated match. The LavinMQ and Marmennill hovers used compiled snapshots; the two library hovers used lightweight inference with a cache present.
-
-On the Marmennill checkout, the LSP restored a provisional snapshot in 439.24 ms and completed its background refresh at 22.503 s. The separate CLI process reported `compiled_snapshot` and returned the hover in 419.91 ms.
-
-## Session outcomes
-
-- Crystalline completed all four projects. On the Marmennill checkout it matched 34/35 definitions and 16/20 edits. Marmennill matched 35/35 and 17/20 respectively.
-- Crystalino exited with code 11 during LavinMQ steady requests, reached three consecutive request timeouts on Marmennill, exited with code 11 on Kemal and completed crystal-db.
-- Lattice completed three projects. On LavinMQ its parent used 61.0 MB after steady requests and its tree peaked at 1,282.2 MB. On Marmennill, eight opening requests were still pending at the deadline.
-- cr-analyzer exited with code 11 while opening LavinMQ and received SIGSEGV while opening Marmennill and during the crystal-db opening batch. It finished the Kemal workload and exceeded the shutdown deadline.
+`crystal tool context` lists every variable in scope while `marmennill query hover` describes one token. On `crystal-db`, `crystal tool context` failed because the sampled method is uncalled under the driver. LavinMQ and Marmennill hovers used `compiled_snapshot`, while both library hovers used `lightweight_fallback`.
 
 ## Run conditions
 
-Ubuntu 26.04.1 x86-64 on Linux 6.6.114.1 (WSL2), AMD Ryzen 5 5600X, six-CPU container quota and 8 GiB memory limit. Python 3.14.4, Crystal 1.22.3 (`3462c0774`), LLVM 22.1.3 and Shards 0.20.0. Each fresh process used a separate project copy and XDG cache; the reopen process reused the preceding Marmennill cache. The OS page cache and installed compiler cache persisted. Single run per configuration.
-
-The [pinned projects](./README.md#inputs) were LavinMQ `21a0b11`, Marmennill `44b5394`, Kemal `75d5ef1` and crystal-db `358bd4a`. The two libraries were opened as shipped in every LSP session. The compiler and context command used standalone drivers to instantiate library code. The resulting answer keys may include specializations unavailable to an editor opening the library alone. Marmennill is also one of the measured projects.
-
-Executable SHA-256 digests are in the [raw report](./results/0.21.0.json). The [Marmennill](https://github.com/marmenlind/marmennill) binary reported `0.21.0+3301877`, built cleanly with `-O2 --no-debug` from commit `3301877` (`f944eb48f7615223063b95a228ca975800f18aa8e3aef41850f6a0717e363696`). The measured project stayed at `44b5394`. The comparison binaries were prebuilt. Their accompanying checkouts were [Crystalline 0.20.0](https://github.com/elbywan/crystalline/tree/a5f6f1bb9d55decf507138da7b2c47628ee15328), [Crystalino 0.20.0](https://github.com/renich/crystalino/tree/53e3692b52d77bb56fea84c1a2e739d448fd46eb), [Lattice 0.9.3](https://codeberg.org/DaZhi-the-Revelator/lattice/src/commit/f252ec15048bf2951218f2182674e6a363cd17f0) and [cr-analyzer 0.1.0](https://github.com/mikeoz32/cr-analyzer/tree/f6b5dc1e480ca87f8de29cd74d1bc327927946ce).
-
-Servers ran over stdio with default flags. The run used a 30-second startup deadline, 15 seconds per serial request, a limit of three consecutive request timeouts and a 180-second session cap. See the [commands and measurement rules](./README.md#reproduce). Pull requests with reproducible server flags, newer commits or corrections are welcome.
+- **Host and limits:** Ubuntu 26.04.1 x86-64 on Linux 6.6.114.1 (WSL2), AMD Ryzen 5 5600X, 6-CPU container quota, 8 GiB memory cap. Single run per configuration.
+- **Toolchain:** Python 3.14.4, Crystal 1.22.3 (`3462c0774`), LLVM 22.1.3, Shards 0.20.0. Fresh project copy and XDG cache per cold process; `disk cache` reused the preceding Marmennill snapshot cache while OS page cache and compiler cache persisted.
+- **Pinned repositories:** LavinMQ `21a0b11`, Marmennill `44b5394`, Kemal `75d5ef1`, crystal-db `358bd4a`. Libraries opened as shipped in every LSP session; compiler sampling and `crystal tool context` used standalone drivers. Marmennill is also one of the four measured projects.
+- **Tested binaries (full SHA-256 digests in [results/0.21.0.json](./results/0.21.0.json)):**
+  - [Marmennill](https://github.com/marmenlind/marmennill) `0.21.0+3301877` (`-O2 --no-debug`, SHA `f944eb48...`)
+  - [Microlite](https://github.com/nobodywasishere/microlite) `v0.42.3` (`2fac97e`, release build, SHA `2e629f93...`)
+  - [Crystalline](https://github.com/elbywan/crystalline/tree/a5f6f1bb9d55decf507138da7b2c47628ee15328) `0.20.0` (SHA `1b5c7b9e...`)
+- **Timeouts:** 30 s startup, 15 s per serial request, 3 consecutive serial timeouts limit, 180 s session cap. See [README.md](./README.md) for commands and scoring rules.

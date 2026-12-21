@@ -1,10 +1,10 @@
 # Marmennill for Sublime Text
 
-1. [Install Marmennill](../README.md) and run `marmennill --doctor .` in your project.
-2. Install **LSP** and a Crystal syntax package with Package Control. Check that
-   **Tools → Developer → Show Scope Name** shows `source.crystal` in a `.cr` file.
-3. Open **Preferences → Browse Packages**. Merge this into
-   `User/LanguageServers.sublime-settings` and open your project folder.
+> Documented by an AI assistant on behalf of Olle Marmenlind.
+
+1. [Install Marmennill](../README.md) and verify the workspace with `marmennill --doctor .`.
+2. Install **LSP** and a Crystal syntax package via Package Control. Confirm **Tools -> Developer -> Show Scope Name** reports `source.crystal` in a `.cr` file.
+3. Open **Preferences -> Browse Packages**, merge this entry into `User/LanguageServers.sublime-settings`, and open your project folder:
 
 ```json
 {
@@ -17,11 +17,6 @@
 }
 ```
 
-For older LSP versions, put the same `marmennill` entry under `clients` in
-`User/LSP.sublime-settings`. The [settings file](LSP-marmennill.sublime-settings)
-contains the inner object for either location. Use an absolute executable path
-if Sublime Text starts with a different PATH.
+On older LSP package versions, place the same `marmennill` object under `clients` in `User/LSP.sublime-settings`. The bundled [LSP-marmennill.sublime-settings](LSP-marmennill.sublime-settings) file holds the inner object for either format. Use an absolute executable path if Sublime Text starts with a different `PATH`.
 
-For a Devbox project, open the folder containing `devbox.json` and replace
-`command` with `["devbox", "run", "--", "marmennill", "--stdio"]`.
-Run **LSP: Restart Server** after changes and **LSP: Toggle Log Panel** for logs.
+For a Devbox workspace, open the folder containing `devbox.json` and change `command` to `["devbox", "run", "--", "marmennill", "--stdio"]`. Use **LSP: Restart Server** after config changes and **LSP: Toggle Log Panel** for logs.

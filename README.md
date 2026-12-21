@@ -4,17 +4,41 @@
   <img alt="Marmennill logo" src="./assets/logo-light.svg" width="160" align="right">
 </picture>
 
-# Marmennill 0.21.0
+# Marmennill
 
-Marmennill is a Crystal language server with built-in MCP and CLI query modes. It provides definition, type definition, hover, references, completion, signature help, inlay hints, rename, formatting, symbols, semantic tokens, and code actions from a single binary.
+Crystal language server with built-in MCP and one-shot CLI query modes.
 
-Full semantic analysis runs in a short-lived `--analyze` subprocess that writes a compact snapshot and exits, returning compiler memory to the OS. During startup, unsaved edits, and targetless library sessions, the parent process reuses verified snapshot sites, infers edited method bodies from compiler specializations, and falls back to lightweight AST analysis when syntax is incomplete.
+[Install](#install) / [Editors](#editors) / [MCP and CLI](#mcp-and-cli) / [Benchmarks](#benchmarks) / [Configuration](./docs/CONFIGURATION.md) / [Architecture](./docs/ARCHITECTURE.md) / [Contributing](./CONTRIBUTING.md)
 
-Install Crystal and your project's shards locally or in Devbox. Open trusted projects only, since Crystal compilation can run macros and shell commands.
+> Documentation drafted by an AI assistant on behalf of Olle Marmenlind.
+
+Marmennill ships definition, type definition, implementation, hover, references, completion, signature help, inlay hints, rename, formatting, symbols, semantic tokens, and code actions in one binary.
+
+Crystal's compiler infers exact types across a whole program, yet keeping it alive inside an editor holds gigabytes of RAM. Marmennill runs the compiler in a short-lived worker process that writes a compact snapshot to disk and exits so the OS gets that memory back. While you type or reopen a workspace, the editor process answers from that cached snapshot and falls back to a fast AST analyzer when syntax is half-written.
+
+**Project status:** Early 0.x release. Install Crystal and your project's shards locally or in Devbox, and open trusted projects only (Crystal compilation can run macros and shell commands).
+
+## Benchmarks
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./benchmarks/assets/readme-overview-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./benchmarks/assets/readme-overview-light.svg">
+  <img alt="Marmennill 0.21.0 benchmark overview across Crystal LSPs and 6 languages" src="./benchmarks/assets/readme-overview-light.svg" width="100%">
+</picture>
+
+The [Crystal comparison](./benchmarks/RESULTS.md) benchmarks three Crystal language servers (Marmennill in `lightweight`, `cold compile`, and `disk cache` modes alongside Microlite and Crystalline) across four pinned repositories using 760 compiler-sampled `v1` probes (seed `20261217`). Latency percentiles count correct replies only.
+
+The [cross-language comparison](./benchmarks/CROSS_LANGUAGE.md) compares startup, verified latency, and whole-tree memory across seven 25k–44k LOC projects in six languages. The standalone audit fuzzer and benchmark suite also live in [marmennill-lsp-bench](https://github.com/marmenlind/marmennill-lsp-bench).
 
 ## Install
 
-Linux x64 and macOS Apple silicon:
+| Crystal | Marmennill |
+| :--- | :--- |
+| 1.22.x (tested on 1.22.3) | 0.21.0 |
+
+Keep Marmennill and your local Crystal compiler on the same minor series.
+
+### Linux x64 and macOS Apple silicon
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/marmenlind/marmennill/v0.21.0/scripts/install.sh -o install.sh
@@ -22,18 +46,18 @@ sh install.sh --version v0.21.0
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Windows x64 (PowerShell 5.1+):
+### Windows x64 (PowerShell 5.1+)
 
 ```powershell
 Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/marmenlind/marmennill/v0.21.0/scripts/install.ps1 -OutFile install.ps1
 .\install.ps1 -Version v0.21.0
 ```
 
-You can also unpack a [release archive](https://github.com/marmenlind/marmennill/releases/tag/v0.21.0) onto `PATH` (on Windows, keep the companion `.dll` files beside `marmennill.exe`). See [editors/README.md](./editors/README.md) for offline installs and installer flags.
+Prebuilt archives are published on [GitHub Releases](https://github.com/marmenlind/marmennill/releases/tag/v0.21.0) (on Windows, keep the companion `.dll` files next to `marmennill.exe`). See [editors/README.md](./editors/README.md) for offline installs and installer flags.
 
 ### Build from source
 
-Requires Crystal 1.22.x (tested on 1.22.3), Shards, and matching LLVM development files. On macOS, set `LLVM_CONFIG` to Homebrew's `llvm-config` if it is not on `PATH`.
+Requires Crystal 1.22.x (tested on 1.22.3), Shards, and matching LLVM development files. Building takes a few minutes because it embeds the Crystal compiler. On macOS, point `LLVM_CONFIG` to Homebrew's `llvm-config` if it is not on `PATH`.
 
 ```sh
 git clone --branch v0.21.0 https://github.com/marmenlind/marmennill.git
@@ -44,42 +68,39 @@ shards build marmennill --release --no-debug
 
 ## Editors
 
-Open the directory containing `shard.yml` and disable other Crystal language servers for the workspace.
+Open the directory containing `shard.yml` and disable other Crystal language servers for that workspace.
 
 | Editor | Setup |
 | :--- | :--- |
-| [VS Code](./editors/vscode/) | Install `marmennill-0.21.0.vsix` from Releases (`code --install-extension marmennill-0.21.0.vsix`). |
-| [Neovim](./editors/neovim/) | Copy `editors/neovim/lua/marmennill` to your runtime path and call `require("marmennill").setup({ devbox = "auto" })`. |
+| [VS Code](./editors/vscode/) | Install `marmennill-0.21.0.vsix` from Releases (`code --install-extension marmennill-0.21.0.vsix`). Bundles Crystal and ECR syntax highlighting and downloads the server binary automatically. |
+| [Neovim](./editors/neovim/) | Copy `editors/neovim/lua/marmennill` onto your runtime path and call `require("marmennill").setup({ devbox = "auto" })`. |
 | [Sublime Text](./editors/sublime/) | Install **LSP** and a Crystal syntax package, then merge the provided `source.crystal` entry into `LanguageServers.sublime-settings`. |
 | [Zed](./editors/zed/) | Install Crystal syntax support, load `editors/zed` as a dev extension, and select `marmennill`. |
 
-Other LSP clients can run `marmennill --stdio`. For `.marmennill.yml` targets, `-D` flags, nested shards, Devbox, and troubleshooting, see [docs/CONFIGURATION.md](./docs/CONFIGURATION.md).
+Other LSP clients can launch `marmennill --stdio`. See [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) for `.marmennill.yml` targets, `-D` flags, snapshot limits, nested shards, Devbox, and troubleshooting.
 
 ## MCP and CLI
 
-Run `marmennill --mcp --workspace /path/to/repo` for stdio MCP, or `marmennill query <command>` for one-shot shell queries reusing the disk snapshot cache. See [docs/MCP.md](./docs/MCP.md) for client configs, tools, and CLI usage.
+Run `marmennill --mcp --workspace /path/to/repo` for a stdio MCP server, or `marmennill query <command>` for one-shot shell queries reusing the disk snapshot cache. See [docs/MCP.md](./docs/MCP.md) for client configs, all eight tools, and CLI usage.
 
-## Benchmarks
+## Limitations
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./benchmarks/assets/readme-overview-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="./benchmarks/assets/readme-overview-light.svg">
-  <img alt="Marmennill 0.21.0 benchmark overview across Crystal LSPs and 6 languages" src="./benchmarks/assets/readme-overview-light.svg" width="100%">
-</picture>
+- **On-save type diagnostics:** Full project type diagnostics run on save. Syntax errors and provable call-arity checks run while typing.
+- **Temporary compile memory spikes:** Peak process-tree RAM still spikes during full analysis (around 2.0 GB on LavinMQ and 3.3 GB on Marmennill) before the worker exits and memory drops back to the parent process.
+- **Uncalled library methods:** Unannotated, uncalled methods (`def add(x, y)`) have no concrete type in Crystal until called. Point `main` in `.marmennill.yml` at a program or spec to specialize a library.
+- **Dynamic macros:** Macros that run external commands or read untracked environment variables require background revalidation on reopen (saving an unchanged `.cr` file skips redundant recompiles for opaque commands).
+- **Missing LSP methods:** `callHierarchy` and `typeHierarchy` are not implemented yet.
+- **Compiler coupling:** Marmennill embeds Crystal's semantic compiler, so keep Marmennill and your local Crystal compiler on the same minor series.
 
-The [Crystal comparison](./benchmarks/RESULTS.md) tests five Crystal language servers on four pinned projects using 760 randomly sampled, compiler-verified `v1` probes (`190` per project, seed `20261217`). Marmennill is measured in three modes (`lightweight`, `cold compile`, and `disk cache`), and latency percentiles cover correct replies only.
+## Development and license
 
-The [cross-language report](./benchmarks/CROSS_LANGUAGE.md) compares startup, correct-reply latency, and whole-tree memory across seven 25k–44k LOC projects in six languages. See also [benchmarking your own project](./benchmarks/README.md#benchmark-your-own-crystal-project) and [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
+```sh
+mkdir -p bin
+crystal build src/marmennill.cr -o bin/marmennill -O2 --no-debug
+bash scripts/spec-batches.sh
+crystal tool format --check src spec
+```
 
-## Known limitations
+Read [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for a walkthrough of the internals and [CONTRIBUTING.md](./CONTRIBUTING.md) before opening an issue or pull request.
 
-- Full project type diagnostics run on save; syntax checks and provable call-arity checks run while typing.
-- Uncalled, unannotated methods (`def add(x, y)`) have no single concrete type in Crystal until called. Marmennill shows instantiated types once called and leaves unconstrained library code symbolic; set `main` to a program or spec to specialize a library.
-- Macros that run shell commands or read untracked environment state trigger background revalidation; affected requests fall back to source inference during refresh.
-- `callHierarchy`, `typeHierarchy`, and `textDocument/implementation` are not implemented.
-
-## Development
-
-Build with `mkdir -p bin && crystal build src/marmennill.cr -o bin/marmennill -O2 --no-debug`, run `bash scripts/spec-batches.sh`, and format with `crystal tool format src spec`.
-
-[MIT](./LICENSE). Built on Julien Elbaz's [Crystalline](https://github.com/elbywan/crystalline), inspired by [Scry](https://github.com/crystal-lang-tools/scry). Named after the prophetic sea-being of Old Norse folklore; header uses a public-domain woodcut.
+Licensed under the [MIT License](./LICENSE). Forked from Julien Elbaz's [Crystalline](https://github.com/elbywan/crystalline) and inspired by [Scry](https://github.com/crystal-lang-tools/scry). Named after the prophetic sea-being of Old Norse folklore.

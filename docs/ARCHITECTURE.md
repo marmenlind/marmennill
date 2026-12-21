@@ -1,71 +1,92 @@
-# How Marmennill 0.21.0 answers a query
+# Architecture
 
-An editor can ask for the type of a variable while the project is compiling, or halfway through changing the method that defines it. Marmennill keeps the current source text and the last compiler result separate. Each request checks which compiler facts still describe the text under the cursor.
+> Documented by an AI assistant on behalf of Olle Marmenlind.
+
+Crystal compiles a whole program at once to infer types. That makes the compiler accurate, and it also makes it heavy: a medium codebase like LavinMQ takes roughly 2 GB of RAM during semantic analysis, and Marmennill itself takes over 3 GB. If a language server keeps that `Crystal::Program` alive inside the editor process, every open window sits on gigabytes of memory forever and stalls whenever a file changes.
+
+Marmennill splits the work in two. A short-lived worker process runs the real compiler, extracts plain facts into a snapshot, and exits so the OS gets the memory back. The long-lived server process holds open buffers, serves queries from that snapshot, and uses a lightweight AST analyzer whenever the code in front of you has moved ahead of the last build.
+
+Types and modules below are named in backticks instead of hyperlinked so paths do not rot. Jump to them with workspace symbol search.
+
+## Bird's-eye view
 
 ```text
 Editor (LSP) ── Controller ─┐
-                           ├─ Workspace ── Project ── ProjectSnapshot ⇄ SnapshotCache
-Agent (MCP) ── Session ────┘      │             ▲
-                                  │             │ commit a complete generation
-                       TextDocument + ReadView  │
-                                  │        CompileScheduler
-                           Lightweight          │
-                                          --analyze worker
+                            ├─ Workspace ── Project ── ProjectSnapshot ⇄ SnapshotCache
+Agent (MCP) ── Session ─────┘      │             ▲
+                                   │             │ commit a complete generation
+                        TextDocument + ReadView  │
+                                   │        CompileScheduler
+                            Lightweight          │
+                                           --analyze worker
 ```
 
-## From the editor to the workspace
+Requests arrive through `Controller` (for LSP clients) or `Mcp::Session` (for MCP and `marmennill query`). Both ask `Workspace` for a consistent `ReadView` of the open buffers and the latest `ProjectSnapshot`. When a save or project change requires a fresh type check, `CompileScheduler` runs `--analyze` in the background and swaps in the new snapshot once it finishes.
 
-[The LSP reader](../src/marmennill/ext/lsp_server.cr) reads Content-Length framed JSON-RPC on stdin. Stdout carries protocol messages. Logs go to stderr or the configured file. The reader applies open, change, save, close, watcher and configuration notifications in order. A hover sent just after `didChange` therefore sees that edit. [Controller](../src/marmennill/controller.cr) dispatches requests concurrently and tracks cancellation by request ID. Shutdown and EOF release the workspace and its workers.
+## Codemap
 
-[Workspace](../src/marmennill/workspace.cr) owns the open buffers. Each opening gets a new token so reopening a file at version 1 cannot revive results for a previous version 1. `TextDocument`, `PositionUtils` and `DocumentFacts` translate between UTF-16 LSP coordinates, Crystal character columns and byte offsets. Watchers can invalidate dependencies on disk while an open editor buffer remains authoritative.
+### Protocol and dispatch (`ext/lsp_server.cr`, `Controller`)
 
-[Project](../src/marmennill/project.cr) selects the nearest shard, resolves its primary entrypoint and records compiler flags and dependency paths. Editor settings take precedence over `.marmennill.yml` and then manifest settings. Changes to project inputs can advance the project epoch. A generation records the epoch, target, flags and sources used for one analysis.
+`ext/lsp_server.cr` reads Content-Length framed JSON-RPC messages from stdin and writes replies to stdout. Logs always go to stderr or `--log-file` so they never corrupt the protocol stream.
 
-## Compiler boundary and publication
+Notifications that mutate state (`didOpen`, `didChange`, `didSave`, `didClose`, file watchers, config changes) are applied strictly in order. A hover sent right after an edit always sees that edit. `Controller` dispatches read requests concurrently, tracks cancellations by request ID, and replies with `InvalidParams` (`-32602`) on malformed requests instead of crashing.
 
-[CompileScheduler](../src/marmennill/compile_scheduler.cr) prioritizes interactive work, saves, dependency discovery and startup. Newer work for the same target can supersede an older generation. The parent starts the same executable with `--analyze` for prelude, top-level, full-project or overlay work. Only the worker builds the compiler's semantic graph. It can supply in-memory overrides for files in an overlay.
+### Buffers and projects (`Workspace`, `TextDocument`, `Project`)
 
-[WorkerProtocol](../src/marmennill/worker_protocol.cr) transports bounded binary chunks, provisional diagnostics, a `BeginSnapshot` size header (checked before allocating the receive buffer), a final commit, and one reserved terminal error frame exempt from normal stream quota (accepted even mid-continuation). A [ProjectSnapshot](../src/marmennill/lightweight/project_snapshot.cr) contains the declaration index, type summary, compiled cursor sites, references, dependency resolutions, detached source facts and call checks. These are values independent of the worker's `Crystal::Program`. The worker exits, releasing compiler memory to the OS. Process groups on Unix and job objects on Windows help clean up cancelled work.
+`Workspace` owns every open document in memory. Each time a file is opened, it gets a fresh opening token so closing and reopening a file at version 1 cannot mix with stale work from an earlier version 1. `TextDocument`, `PositionUtils`, and `DocumentFacts` handle converting between LSP's UTF-16 columns, Crystal character columns, and byte offsets.
 
-[SnapshotCodec](../src/marmennill/lightweight/snapshot_codec.cr) writes **MPRJ v6** in little-endian order with a shared UTF-8 string pool and an interned dictionary for ordered definition-location lists. Indices replace repeated names and repeated span lists while preserving order and `nil` versus empty lists. Readers validate header bounds and counts against the configured `max_snapshot_mb` budget (default 256 MiB, range 1–512) and can defer decoding expensive tables until first use. The worker protocol (`MARW` v3) and disk wrapper (`MSNP` v5) carry their own format versions.
+`Project` finds the nearest `shard.yml`, resolves the build target and `-D` flags (editor settings first, then `.marmennill.yml`, then `shard.yml`), and tracks a monotonic project epoch whenever inputs change.
 
-Before installing a result, the workspace checks the generation, configuration and outstanding invalidations. Under the project lock, it swaps the snapshot and associated dependency information together. An older generation or a late top-level result cannot replace a newer full analysis.
+### Out-of-process compiler worker (`CompileScheduler`, `WorkerProtocol`)
 
-## Reopening a project
+`CompileScheduler` queues background compiles (prioritizing interactive work and saves over startup) and drops stale jobs when a newer edit arrives for the same target.
 
-Startup attempts [SnapshotCache](../src/marmennill/lightweight/snapshot_cache.cr) restoration before scheduling fresh analysis. Only complete semantic results qualify for persistence. The writer checks that the snapshot is still current, writes a temporary file and renames it atomically. The store keeps up to 16 snapshots. Checksums and format checks reject damaged entries; valid files larger than a lower configured limit are skipped as `oversize` and left on disk.
+To run a compile, the parent launches the `marmennill` binary itself with `--analyze`. Only this child process builds a `Crystal::Program`. It streams diagnostics and a serialized snapshot back over `WorkerProtocol` (`MARW` v3), then exits so the OS reclaims the compiler heap. Cancelled workers are torn down cleanly using Unix process groups or Windows job objects.
 
-The cache key includes the compiler and server versions, codec, root, entrypoint and flags. Validation also considers the manifest, lockfile, search paths, source digests, resolved requires (including globs), macro file reads, environment lookups and file-existence tests.
+### Snapshots and disk cache (`ProjectSnapshot`, `SnapshotCodec`, `SnapshotCache`)
 
-- An exact hit acquires a fresh session identity and skips the startup compile.
-- A compatible snapshot that needs revalidation can enter `warm_stale`. For example, LavinMQ computes its version with a shell command. Verified navigation can become available before a background compiler finishes. Changed inputs prevent affected compiler facts from being trusted.
-- A missing or incompatible entry starts with source indexing and dependency discovery. The prelude has a separate cache.
+A `ProjectSnapshot` holds everything extracted from a compile as plain Crystal values with zero AST pointers: declarations, type summaries, resolved call and cursor sites, references, require edges, and call checks.
 
-Clients can opt into `marmennill/projectStatus` with `initializationOptions.projectStatus`. Each notification includes `root`, increasing `seq`, `epoch`, `activeCompiles`, `dirtyDocs`, and `state`, along with `limitBytes`, `limitSource`, `snapshotBytes`, `lastFailure`, `bodySeeds`, `cacheLoad`, and `cacheSave`. [The benchmark](../benchmarks/README.md) measures the first restored state and the end of compilation separately.
+`SnapshotCodec` encodes snapshots in `MPRJ` v6 format using a shared string pool and interned definition lists so large projects stay around 25–90 MiB on disk. `SnapshotCache` (`MSNP` v5) stores up to 16 validated snapshots atomically so reopening a project restores navigation in a few hundred milliseconds instead of waiting for a full compile.
 
-## Typing inside a method
+On warm requests, `ProjectSnapshot` needs to confirm none of the project's files changed on disk. On POSIX systems, it caches verified `stat` metadata (`VerifiedStat`, skipping files modified within the last 2 seconds to avoid timestamp races) so unchanged warm requests avoid re-hashing hundreds of files on every hover.
 
-Suppose a developer adds `broker = amqp_server` inside a listener method and then hovers over `broker`. A saved cursor location cannot describe this new local. A method farther down the file may simply have shifted by one line.
+### Answering while you type (`ReadView`, `DirtySnapshotReuse`, `LineDeltaRemapper`, `CompilerBodySeed`, `Lightweight::Query`)
 
-1. [ReadView](../src/marmennill/workspace_read_view.cr) captures the operation, snapshot ID, epoch and each open buffer's token, version and digest. It checks disk inputs and overlays and rechecks the captured state before returning. A concurrent change can expire the request.
-2. [DirtySnapshotReuse](../src/marmennill/lightweight/dirty_snapshot_reuse.cr) compares structural digests of the saved and live ASTs. It checks the ordered declaration surface, signatures, visibility and method bodies. A hash hit still requires structural equality. Changes to interfaces, macro-sensitive inputs or effects can rule out reuse.
-3. [LineDeltaRemapper](../src/marmennill/lightweight/line_delta_remapper.cr) maps unchanged spans directly between the saved and live texts. It excludes edited bodies, verifies the authored token and maps navigation targets back into editor coordinates. A cursor inside a changed body cannot pick up the old token at that offset.
-4. For one aligned body edit, [CompilerBodySeed](../src/marmennill/lightweight/compiler_body_seed.cr) can supply the receiver, argument types, generic bindings and field information from compiler specializations. Inference replays the **new** body with these inputs. It can infer the type of `broker` even if `amqp_server` has no annotation. The old return value is unsafe for the changed method. Ambiguous families and definitions with more than 12 distinct specializations are capped. If the seed table does not fit in the remaining snapshot budget, the whole table is omitted (rolling back its unique strings) and recorded as `omitted_size_limit`.
+Suppose you add a local variable inside a method and hover over it without saving, while another method lower down in the file shifts by two lines. Four small pieces handle that without running the compiler:
 
-### Lightweight inference and library mode
+1. `ReadView` captures the active snapshot ID, project epoch, and each open buffer's token, version, and digest before a query runs. It checks the same state again before returning.
+2. `DirtySnapshotReuse` compares structural AST digests of the saved file against your live buffer. If a declaration's signature or visibility changed, reuse is declined for that area.
+3. `LineDeltaRemapper` maps unchanged spans across line shifts, so a method pushed down two lines still resolves straight from the compiled snapshot.
+4. `CompilerBodySeed` handles edits inside a single method body. It feeds the compiler's recorded receiver, parameter, generic, and field types back into the new method body (capped at 12 specializations per definition) so new locals still get real types.
 
-[Lightweight::Query](../src/marmennill/lightweight/query.cr) combines the project index, live source overlays, prelude and eligible semantic summaries. The resolver follows assignments, branch narrowing, overloads and block arguments. For incomplete syntax, [BrokenSourceFixer](../src/marmennill/broken_source_fixer.cr) can repair a temporary parse for a query. The original source still drives syntax diagnostics. Features that require exact ranges, such as rename, have stricter checks.
+During cold startup, in targetless libraries, or when syntax is half-typed, queries fall back to `Lightweight::Query`. If the buffer does not parse yet, `BrokenSourceFixer` builds a temporary repaired parse for the query while keeping real syntax errors intact. `Lightweight` also drives `textDocument/implementation`, valid-`def` hover formatting, and scope-shortened inlay hints with full-type tooltips.
 
-A library such as crystal-db can have a `src/db.cr` root and no executable target. Compiling it discovers declarations without instantiating every generic method. Lightweight inference uses annotations, method bodies and a bounded search for callers. Pointing `main` at a program or spec that invokes the code gives the compiler concrete specializations.
+### Diagnostics (`DiagnosticStore`)
 
-## Diagnostics during edits
+`DiagnosticStore` keeps saved compiler errors, live syntax errors, locally proven call-arity checks, and overlay results in separate buckets tagged with epoch and opening token. Syntax errors take priority while typing. Once syntax is valid again, still-valid saved compiler diagnostics can resurface until the next save refreshes full project checks.
 
-[DiagnosticStore](../src/marmennill/diagnostic_store.cr) separates saved compiler reports by target, syntax errors, locally proven errors and overlay results. A dispatch records the epoch and document tokens and versions. An overlay must match its opening and version. Provisional worker reports can be promoted on commit or rolled back on cancellation. Closing and reopening, switching targets or making another edit prevents a late report from overwriting newer diagnostics.
+### MCP and CLI (`Mcp::Server`, `Mcp::Session`)
 
-Syntax errors take precedence. After a repair, a matching overlay or still-valid saved reports can surface again. Live project call checks catch provable errors such as a wrong argument count. Saving refreshes full project type diagnostics.
+`marmennill --mcp` and `marmennill query` run on top of the exact same `Workspace` and disk cache. Before each tool call, `Mcp::Session` checks file digests on disk and refreshes changed files. Because it runs in its own process, it cannot see unsaved buffers open in another editor.
 
-## MCP and one-shot queries
+## Invariants
 
-`marmennill --mcp` runs a [stdio server](../src/marmennill/mcp/server.cr) with a [session](../src/marmennill/mcp/session.cr) backed by the same workspace. Before tool calls it compares disk content digests, updates changed files and schedules refreshes. It has no access to another editor process's unsaved buffers. MCP uses one-based positions or symbol names. `marmennill query` runs one tool in a new session and can reuse the same disk cache.
+- The parent process never builds or holds a `Crystal::Program`. Only `--analyze` compiles Crystal code.
+- Stdout in `--stdio` and `--mcp` modes carries only protocol frames. Logs never write to stdout.
+- A `ReadView` never mixes results across buffer edits or project epochs. If only the published snapshot swapped mid-read, it retries once cleanly; any other concurrent change expires the read.
+- Existing disk cache files larger than a lowered `max_snapshot_mb` limit are skipped as `oversize` and never deleted.
+- Startup cache reconciliation never overwrites an unsaved edit. It applies only to unedited first opens with trailing blank or `#` comment lines and unchanged inputs.
+- Open, edit, save, close, watcher, and config notifications always apply in order before later read requests.
 
-Where available, the source header distinguishes `compiled_snapshot`, `dirty_snapshot_reused`, `compiler_seeded_body` and `lightweight_fallback`. Use `wait_for_compile` when freshness matters. The [tool schema](../src/marmennill/mcp/schema.cr) defines the eight tools, argument types and limits.
+## Boundaries
+
+- **Worker boundary:** Nothing from the compiler's live AST crosses `WorkerProtocol`. The snapshot is pure data, validated against the configured `max_snapshot_mb` budget before the parent allocates the receive buffer.
+- **Cache boundary:** Cache keys include compiler and server versions, codec version, project root, entrypoint, and flags. Validation checks `shard.yml`, `shard.lock`, search paths, source digests, resolved requires and globs, macro file reads, and env lookups. Exact matches skip startup compile; compatible stale snapshots enter `warm_stale` and serve navigation while refreshing in the background. Saving a `.cr` file with unchanged bytes skips recompiling even when backtick macros like `` `shards version` `` are present.
+- **Reuse boundary:** Interface, signature, visibility, or macro-input changes veto `DirtySnapshotReuse` and send the query to `Lightweight::Query`.
+
+## Cross-cutting notes
+
+- **Snapshot size budget (`max_snapshot_mb`):** Defaults to 256 MiB (range 1–512). If the base snapshot fits while optional `body_seeds` overflow, the seed table is dropped cleanly (`omitted_size_limit`) and rebuilt once a higher limit allows it.
+- **Coordinates:** LSP uses zero-based UTF-16 code units, MCP and CLI queries use one-based lines and columns (or symbol lookup), and internal indexes use character and byte offsets.
+- **Observability:** Editors can opt into `marmennill/projectStatus` (`initializationOptions.projectStatus`) for build state, snapshot sizes, and cache outcomes. `marmennill --doctor .`, `--log-file`, and MCP `[source: ...]` headers expose the same details directly.
