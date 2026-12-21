@@ -130,6 +130,7 @@ module Marmennill::Lightweight
     end
 
     private def matches_case_type?(type, name, bare = false) : Bool
+      return name == "Object" if type_parameter?(type)
       type = type.lchop("::")
       name = TypeUtils.lookup_name(name).lchop("::")
       return true if type == name || name == "Object"

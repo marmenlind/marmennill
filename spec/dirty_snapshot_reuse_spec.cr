@@ -781,8 +781,7 @@ describe "read views" do
       {"c3_e" => "Array(::Payload)", "c4_e" => "Hash(String, ::Payload)", "fn_e" => "Proc(::Payload, ::Payload)"}.each do |name, type|
         row = app.at(main, name, name).line
         hints.find { |h| h.position.line == row }.try(&.label).should eq(": #{type}")
-        hover_type = name == "fn_e" ? type : type.gsub("::Payload", "Payload")
-        app.hover(main, name, name).should contain("#{name} : #{hover_type}")
+        app.hover(main, name, name).should contain("#{name} : #{type}")
       end
     end
   end

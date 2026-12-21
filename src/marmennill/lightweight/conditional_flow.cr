@@ -231,7 +231,7 @@ module Marmennill::Lightweight
 
     private def refine_is_a(node : Crystal::IsA, *, truthy : Bool)
       target_type_names = TypeUtils.expand_type_names(node.const.to_s).map { |name|
-        next name if truthy && local_type_name(name).starts_with?("::")
+        next name if local_type_name(name).starts_with?("::")
         @query.resolve_type_name(name, namespace: @current_type_name) || name
       }.uniq
       return if target_type_names.empty?

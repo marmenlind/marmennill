@@ -298,7 +298,6 @@ module Marmennill::Lightweight
       private def type_label(binding)
         var = binding.var
         loc = var.location || return
-        vars = effective_type_vars(binding)
         names = compiled(loc, var.name).try(&.type_names)
         value = binding.value
         if (!names || names.empty?) && value.is_a?(Crystal::Call) && (name_loc = value.name_location)
@@ -320,9 +319,8 @@ module Marmennill::Lightweight
         types = names.map { |name| TypeUtils.lookup_name(name) }.uniq
         label = types.join(" | ")
         return if label.matches?(/\b(?:Unknown|_|NoReturn)\b|[^\w:(), |?]|\( *,|, *[,)]/)
-        if vars && context && (active = effective_type_vars(binding, ancestors: false))
-          unbound = active.reject { |name| context.specialized_type_parameter?(name) }
-        end
+        vars, active = effective_type_vars(binding)
+        unbound = active.reject { |name| context.specialized_type_parameter?(name) } if active && context
         return unless types.all? { |type| clean_type?(type, unbound) }
 
         if value.is_a?(Crystal::Call) && value.name == "new" && (obj = value.obj).is_a?(Crystal::Path | Crystal::Generic)
@@ -349,39 +347,37 @@ module Marmennill::Lightweight
         context.method_return_types(methods.first, call, owner) if methods.size == 1
       end
 
-      private def effective_type_vars(binding, *, ancestors = true) : Array(String)?
-        vars = binding.free_vars
-        scope = binding.namespace || return vars
-        until scope.empty?
+      private def effective_type_vars(binding)
+        active = vars = binding.free_vars
+        scope = binding.namespace
+        while scope && !scope.empty?
           if params = binding.params[scope]? || @query.generic_parameters(scope)
             vars = vars ? vars | params : params
           end
-          break unless ancestors
+          active = vars if scope == binding.namespace
           scope = scope.rpartition("::").first
         end
-        vars
+        {vars, active}
       end
 
-      private def shorten(path, namespace, free_vars, full)
-        return full unless namespace && path.includes?("::")
-        prefix = namespace
-        until prefix.empty?
+      private def format_path(type, path, namespace, free_vars, unbound)
+        return {path, path} if unbound.try(&.includes?(type))
+        full = path
+        if shadowed_in_scope?(path, namespace, free_vars) && (type.starts_with?("::") || @query.resolve_type_name("::#{path}"))
+          full = "::#{path}"
+        end
+        prefix = namespace if path.includes?("::")
+        while prefix && !prefix.empty?
           if path.starts_with?("#{prefix}::")
             candidate = path[(prefix.size + 2)..]
             if candidate != "Nil" && !shadowed_in_scope?(candidate, namespace, free_vars, prefix) &&
                @query.resolve_type_name(candidate, namespace, free_vars: free_vars).try(&.partition('(').first) == path
-              return candidate
+              return {candidate, full}
             end
           end
           prefix = prefix.rpartition("::").first
         end
-        full
-      end
-
-      private def qualify_root(base, type, namespace, free_vars, unbound)
-        return base if type == base && unbound.try(&.includes?(base))
-        return base unless shadowed_in_scope?(base, namespace, free_vars)
-        type.starts_with?("::") || @query.resolve_type_name("::#{base}") ? "::#{base}" : base
+        {full, full}
       end
 
       private def shadowed_in_scope?(path, namespace, free_vars, stop_prefix = "") : Bool
@@ -409,8 +405,7 @@ module Marmennill::Lightweight
         full_arms = [] of String
         types.each do |type|
           base = type.partition('(').first.lchop("::")
-          full = qualify_root(base, type, namespace, free_vars, unbound)
-          short = shorten(base, namespace, free_vars, full)
+          short, full = format_path(type, base, namespace, free_vars, unbound)
           shortened ||= short != full
           if type != base && (args = TypeUtils.generic_type_arguments(type, base, nil))
             rendered = args.map do |arg|

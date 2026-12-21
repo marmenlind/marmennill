@@ -388,6 +388,7 @@ module Marmennill::Lightweight
       {@index, @overlay, @secondary}.each do |layer|
         next unless layer
         if candidate = layer.generic_template_for(base_name)
+          next if @overlay && !reference_type_name(candidate)
           best = candidate if best.nil? || candidate.size < best.size
         end
       end
@@ -1798,6 +1799,7 @@ module Marmennill::Lightweight
           candidates.concat(matches)
         end
       end
+      candidates.reject! { |name| @index.types.has_key?(name) && !reference_type_name(name) } if @overlay
       cache[base_name] = candidates.uniq!
     end
 

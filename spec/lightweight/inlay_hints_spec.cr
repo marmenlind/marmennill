@@ -762,6 +762,128 @@ describe Marmennill::Lightweight::InlayHints do
     ])
   end
 
+  {"class", "forall"}.each do |scope|
+    it "keeps root types in literals, block results and generic calls under a #{scope} parameter" do
+      body = <<-CRYSTAL
+        root = [::Payload.new]
+        g1 = root.first.greet
+        arr = [] of ::Payload
+        copy = arr
+        g2 = copy.first.greet
+        h = {} of String => ::Payload
+        copy_h = h
+        tup = [{App::Payload.new, ::Payload.new}].first
+        mapped = [1].map { ::Payload.new }
+        echoed = id(::Payload.new)
+        g3 = echoed.greet
+        mixed = [v, ::Payload.new]
+        left, right = tup
+        second = right
+        g4 = second.greet
+        CRYSTAL
+      source = <<-CRYSTAL
+        class Payload
+          def greet : String; "root"; end
+        end
+        module App
+          class Payload; end
+          class Box(Payload)
+            def id(x : U) : U forall U; x; end
+            def run(v : Payload)
+              #{body}
+            end
+          end
+        end
+        CRYSTAL
+      if scope == "forall"
+        source = source.sub("Box(Payload)", "Box").sub("def id", "def self.id")
+          .sub("def run(v : Payload)", "def self.run(v : Payload) forall Payload")
+      end
+      inlay_hints(source, prelude: true).select(&.kind.==(1)).map(&.label).should eq([
+        ": Array(::Payload)", ": String", ": Array(::Payload)", ": String", ": Hash(String, ::Payload)",
+        ": Tuple(App::Payload, ::Payload)", ": Array(::Payload)", ": ::Payload", ": String",
+        ": Array(Payload | ::Payload)", ": ::Payload", ": String",
+      ])
+    end
+  end
+
+  it "excludes only the root arm when a union also contains the unbound parameter" do
+    source = <<-CRYSTAL
+      class Payload; end
+      module App
+        class Payload; end
+        def self.root_only : ::Payload; ::Payload.new; end
+        class Box(Payload)
+          def check(v : Payload, f1 : Bool, f2 : Bool)
+            tri = f1 ? v : (f2 ? App.root_only : "hi")
+            if tri.is_a?(::Payload)
+              isa_pos = tri
+            else
+              isa_neg = tri
+            end
+            case tri
+            when ::Payload
+              case_pos = tri
+            else
+              case_neg = tri
+            end
+            mix = f1 ? v : App.root_only
+            unless mix.is_a?(::Payload)
+              other = mix
+            end
+            case mix
+            when ::Payload
+              concrete = mix
+            else
+              generic = mix
+            end
+          end
+        end
+      end
+      CRYSTAL
+    inlay_hints(source, prelude: true).map(&.label).should eq([
+      ": Payload | ::Payload | String", ": ::Payload", ": Payload | String", ": ::Payload", ": Payload | String",
+      ": Payload | ::Payload", ": Payload", ": ::Payload", ": Payload",
+    ])
+  end
+
+  {"Box(T)" => "Box(Payload)", "Box(Payload)" => "Box"}.each do |before, after|
+    it "uses unsaved changes from #{before} to #{after} in a reopened class" do
+      source = <<-CRYSTAL
+        require "./types"
+        module App
+          class Box
+            def run
+              x = fetch
+              found = [App::Payload.new].first
+            end
+          end
+        end
+        CRYSTAL
+      types = <<-CRYSTAL
+        module App
+          struct Payload; end
+          class #{before}
+            def fetch : App::Payload; App::Payload.new; end
+          end
+        end
+        CRYSTAL
+      with_workspace_document(source) do |server, workspace, uri|
+        path = File.join(File.dirname(Marmennill::Utils.uri_to_path(uri)), "types.cr")
+        File.write(path, types)
+        other = Marmennill::Utils.path_to_uri(path)
+        open_diagnostics_document(server, workspace, other, types)
+        [before, after].each_with_index do |name, i|
+          change_diagnostics_document(server, workspace, other, types.sub(before, after), 2) if i == 1
+          expected = name == "Box(Payload)" ? {": App::Payload", nil} : {": Payload", "App::Payload"}
+          workspace.inlay_hints(uri, hint_range).map { |h| {h.label, h.tooltip} }.should eq([expected, expected])
+        end
+      ensure
+        workspace.shutdown
+      end
+    end
+  end
+
   {"lightweight", "dirty", "copied proc"}.each do |mode|
     it "narrows shadowed roots in both branches of is_a? and case (#{mode})" do
       source = <<-CRYSTAL
