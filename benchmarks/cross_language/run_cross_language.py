@@ -32,11 +32,11 @@ COMMANDS = {
 ACTIONS = {
     "crystal": ("src/lavinmq/launcher.cr", 76, 'CSV.parse("a,b")', "CSV"),
     "crystal_marmennill": ("src/marmennill/cli.cr", 143, 'CSV.parse("a,b")', "CSV"),
-    "go": ("plugin/forward/forward.go", 138, 'fmt.Println(state)', "fmt"),
-    "rust": ("rumqttd/src/main.rs", 89, "let _ = Duration::from_secs(5);", "Duration"),
+    "go": ("irc/channelmanager.go", 97, 'fmt.Println(name)', "fmt"),
+    "rust": ("crates/core/main.rs", 108, "let _ = Duration::from_secs(5);", "Duration"),
     "zig": ("src/main.zig", 344, "_ = DocumentStore;", "DocumentStore"),
-    "typescript": ("src/hono-base.ts", 354, "void new HTTPException(400)", "HTTPException"),
-    "python": ("aiohttp/web.py", 302, 'Path("example")', "Path"),
+    "typescript": ("src/lib/application.ts", 469, "void DefaultTheme", "DefaultTheme"),
+    "python": ("src/_pytest/runner.py", 199, 'Path("example")', "Path"),
 }
 
 
@@ -541,7 +541,7 @@ def metadata(languages):
                     "go": ("go", "version"), "rustc": ("rustc", "-V"), "cargo": ("cargo", "-V"),
                     "zig": ("zig", "version"), "node": ("node", "-v"), "npm": ("npm", "-v"),
                     "pnpm": (TOOLS / "pnpm/node_modules/.bin/pnpm", "--version"),
-                    "typescript": (CORPORA / "hono/node_modules/.bin/tsc", "--version")}
+                    "typescript": (CORPORA / "typedoc/node_modules/.bin/tsc", "--version")}
         versions = {k: version(*cmd) for k, cmd in commands.items()}
         versions["python"] = platform.python_version()
         hashes = {}
@@ -557,11 +557,11 @@ def metadata(languages):
             if lang in ("python", "typescript"):
                 folders = [NODE / name]
                 if lang == "typescript":
-                    folders.append(CORPORA / "hono/node_modules/typescript")
+                    folders.append(CORPORA / "typedoc/node_modules/typescript")
                 sizes[name] = sum(f.stat().st_size for folder in folders for f in folder.rglob("*") if f.is_file())
             else:
                 sizes[name] = binary.stat().st_size
-        extra = {"node": NODE / ".bin/node", "tsserver": CORPORA / "hono/node_modules/typescript/lib/_tsserver.js",
+        extra = {"node": NODE / ".bin/node", "tsserver": CORPORA / "typedoc/node_modules/typescript/lib/_tsserver.js",
                  "pyright-internal": NODE / "pyright/dist/pyright-internal.js"}
         for k, f in extra.items():
             hashes[k] = digest(f)

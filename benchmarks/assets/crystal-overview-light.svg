@@ -1,0 +1,614 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 1329" width="960" height="1329" role="img">
+  <rect x="0.50" y="0.50" width="959.00" height="1328.00" fill="#FFFFFF" rx="2" stroke="#D4CFC4"/>
+  <text x="24.00" y="32.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700">Crystal LSP overview</text>
+  <text x="24.00" y="51.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0">1,265 compiler-sampled probes across LavinMQ, Marmennill, Kemal, and crystal-db (suite v2, seed 20261217)</text>
+  <rect x="716.00" y="22.00" width="11.00" height="11.00" fill="#F3E7B0" rx="1" stroke="#171513"/>
+  <text x="732.00" y="31.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Marmennill best</text>
+  <rect x="838.00" y="22.00" width="11.00" height="11.00" fill="#ECE8DF" rx="1" stroke="#C8C2B6"/>
+  <text x="854.00" y="31.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Peer best</text>
+  <rect x="24.00" y="66.00" width="448.00" height="250.00" fill="#F7F5EF" rx="2" stroke="#D4CFC4"/>
+  <rect x="488.00" y="66.00" width="448.00" height="250.00" fill="#F7F5EF" rx="2" stroke="#D4CFC4"/>
+  <text x="38.00" y="88.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600">Saved-file accuracy under 200 ms</text>
+  <text x="38.00" y="103.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.3">LavinMQ and Marmennill (270 steady probes each, higher is better)</text>
+  <text x="38.00" y="122.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700">lavinmq (33.4k LOC)</text>
+  <text x="148.00" y="135.50" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (compiled)</text>
+  <rect x="154.00" y="127.00" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="127.00" width="251.22" height="9.50" fill="#171513" rx="1"/>
+  <text x="458.00" y="135.50" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" font-weight="700" text-anchor="end">94.4%</text>
+  <text x="148.00" y="148.70" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (AST-only)</text>
+  <rect x="154.00" y="140.20" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="140.20" width="218.71" height="9.50" fill="#666057" rx="1"/>
+  <text x="458.00" y="148.70" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" font-weight="600" text-anchor="end">82.2%</text>
+  <text x="148.00" y="161.90" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">clear-ls (hybrid)</text>
+  <rect x="154.00" y="153.40" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="153.40" width="216.74" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="458.00" y="161.90" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">81.5%</text>
+  <text x="148.00" y="175.10" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">clear-ls (no compiler)</text>
+  <rect x="154.00" y="166.60" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="166.60" width="216.74" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="458.00" y="175.10" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">81.5%</text>
+  <text x="148.00" y="188.30" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">microlite (static)</text>
+  <rect x="154.00" y="179.80" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="179.80" width="197.04" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="458.00" y="188.30" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">74.1%</text>
+  <text x="148.00" y="201.50" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">crystalline (compiled)</text>
+  <rect x="154.00" y="193.00" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="193.00" width="93.59" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="458.00" y="201.50" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">35.2%</text>
+  <text x="38.00" y="220.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700">marmennill (32.4k LOC)</text>
+  <text x="148.00" y="233.50" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (compiled)</text>
+  <rect x="154.00" y="225.00" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="225.00" width="251.22" height="9.50" fill="#171513" rx="1"/>
+  <text x="458.00" y="233.50" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" font-weight="700" text-anchor="end">94.4%</text>
+  <text x="148.00" y="246.70" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (AST-only)</text>
+  <rect x="154.00" y="238.20" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="238.20" width="214.77" height="9.50" fill="#666057" rx="1"/>
+  <text x="458.00" y="246.70" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" font-weight="600" text-anchor="end">80.7%</text>
+  <text x="148.00" y="259.90" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">clear-ls (hybrid)</text>
+  <rect x="154.00" y="251.40" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="251.40" width="227.58" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="458.00" y="259.90" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">85.6%</text>
+  <text x="148.00" y="273.10" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">clear-ls (no compiler)</text>
+  <rect x="154.00" y="264.60" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="264.60" width="226.59" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="458.00" y="273.10" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">85.2%</text>
+  <text x="148.00" y="286.30" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">microlite (static)</text>
+  <rect x="154.00" y="277.80" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="277.80" width="223.64" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="458.00" y="286.30" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">84.1%</text>
+  <text x="148.00" y="299.50" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">crystalline (compiled)</text>
+  <rect x="154.00" y="291.00" width="266.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="154.00" y="291.00" width="101.47" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="458.00" y="299.50" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">38.1%</text>
+  <text x="502.00" y="88.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600">Steady parent vs. peak process-tree memory</text>
+  <text x="502.00" y="103.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.1">Solid: resident parent after queries. Shaded: session peak (5 GB scale).</text>
+  <text x="502.00" y="122.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700">lavinmq (33.4k LOC)</text>
+  <text x="612.00" y="135.50" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (compiled)</text>
+  <rect x="618.00" y="127.00" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="127.00" width="91.73" height="9.50" fill="#8A8377" rx="1" stroke="#3D3933" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="127.00" width="21.43" height="9.50" fill="#171513" rx="1"/>
+  <text x="922.00" y="135.50" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" font-weight="700" text-anchor="end">0.50 / 2.14 GB</text>
+  <text x="612.00" y="148.70" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (AST-only)</text>
+  <rect x="618.00" y="140.20" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="140.20" width="19.21" height="9.50" fill="#8A8377" rx="1" stroke="#3D3933" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="140.20" width="18.43" height="9.50" fill="#666057" rx="1"/>
+  <text x="922.00" y="148.70" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" font-weight="600" text-anchor="end">0.43 / 0.45 GB</text>
+  <text x="612.00" y="161.90" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">clear-ls (hybrid)</text>
+  <rect x="618.00" y="153.40" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="153.40" width="69.39" height="9.50" fill="#C4BFB4" rx="1" stroke="#ADA79C" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="153.40" width="23.75" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="922.00" y="161.90" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" text-anchor="end">0.55 / 1.62 GB</text>
+  <text x="612.00" y="175.10" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">clear-ls (no compiler)</text>
+  <rect x="618.00" y="166.60" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="166.60" width="22.37" height="9.50" fill="#C4BFB4" rx="1" stroke="#ADA79C" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="166.60" width="18.05" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="922.00" y="175.10" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" text-anchor="end">0.42 / 0.52 GB</text>
+  <text x="612.00" y="188.30" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">microlite (static)</text>
+  <rect x="618.00" y="179.80" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="179.80" width="8.80" height="9.50" fill="#C4BFB4" rx="1" stroke="#ADA79C" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="179.80" width="8.75" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="922.00" y="188.30" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" text-anchor="end">0.20 / 0.21 GB</text>
+  <text x="612.00" y="201.50" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">crystalline (compiled)</text>
+  <rect x="618.00" y="193.00" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="193.00" width="170.57" height="9.50" fill="#C4BFB4" rx="1" stroke="#ADA79C" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="193.00" width="88.79" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="922.00" y="201.50" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" text-anchor="end">2.07 / 3.99 GB</text>
+  <text x="502.00" y="220.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700">marmennill (32.4k LOC)</text>
+  <text x="612.00" y="233.50" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (compiled)</text>
+  <rect x="618.00" y="225.00" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="225.00" width="174.77" height="9.50" fill="#8A8377" rx="1" stroke="#3D3933" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="225.00" width="36.28" height="9.50" fill="#171513" rx="1"/>
+  <text x="922.00" y="233.50" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" font-weight="700" text-anchor="end">0.85 / 4.08 GB</text>
+  <text x="612.00" y="246.70" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (AST-only)</text>
+  <rect x="618.00" y="238.20" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="238.20" width="23.85" height="9.50" fill="#8A8377" rx="1" stroke="#3D3933" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="238.20" width="23.84" height="9.50" fill="#666057" rx="1"/>
+  <text x="922.00" y="246.70" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" font-weight="600" text-anchor="end">0.56 / 0.56 GB</text>
+  <text x="612.00" y="259.90" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">clear-ls (hybrid)</text>
+  <rect x="618.00" y="251.40" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="251.40" width="125.33" height="9.50" fill="#C4BFB4" rx="1" stroke="#ADA79C" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="251.40" width="19.82" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="922.00" y="259.90" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" text-anchor="end">0.46 / 2.93 GB</text>
+  <text x="612.00" y="273.10" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">clear-ls (no compiler)</text>
+  <rect x="618.00" y="264.60" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="264.60" width="21.97" height="9.50" fill="#C4BFB4" rx="1" stroke="#ADA79C" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="264.60" width="17.95" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="922.00" y="273.10" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" text-anchor="end">0.42 / 0.51 GB</text>
+  <text x="612.00" y="286.30" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">microlite (static)</text>
+  <rect x="618.00" y="277.80" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="277.80" width="8.58" height="9.50" fill="#C4BFB4" rx="1" stroke="#ADA79C" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="277.80" width="8.14" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="922.00" y="286.30" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" text-anchor="end">0.19 / 0.20 GB</text>
+  <text x="612.00" y="299.50" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">crystalline (compiled)</text>
+  <rect x="618.00" y="291.00" width="214.00" height="9.50" fill="#E7E3D8" rx="1"/>
+  <rect x="618.00" y="291.00" width="214.00" height="9.50" fill="#C4BFB4" rx="1" stroke="#ADA79C" stroke-width="0.75" opacity="0.34"/>
+  <rect x="618.00" y="291.00" width="185.79" height="9.50" fill="#ADA79C" rx="1"/>
+  <text x="922.00" y="299.50" fill="#5C564E" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.9" text-anchor="end">4.34 / 8.61 GB</text>
+  <rect x="258.00" y="336.00" width="226.00" height="48.00" fill="#F7F5EF" rx="2"/>
+  <text x="110.00" y="364.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.3" font-weight="600">Category / Metric</text>
+  <text x="314.50" y="352.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" font-weight="700" text-anchor="middle">marmennill</text>
+  <text x="314.50" y="365.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.6" font-weight="600" text-anchor="middle">compiled</text>
+  <text x="314.50" y="377.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle">disk cache</text>
+  <text x="427.50" y="352.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" font-weight="700" text-anchor="middle">marmennill</text>
+  <text x="427.50" y="365.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.6" font-weight="600" text-anchor="middle">AST-only</text>
+  <text x="427.50" y="377.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle">no compiler run</text>
+  <text x="540.50" y="352.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" font-weight="600" text-anchor="middle">clear-ls</text>
+  <text x="540.50" y="365.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.6" text-anchor="middle">hybrid</text>
+  <text x="540.50" y="377.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle">0.28.0, cache</text>
+  <text x="653.50" y="352.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" font-weight="600" text-anchor="middle">clear-ls</text>
+  <text x="653.50" y="365.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.6" text-anchor="middle">no compiler</text>
+  <text x="653.50" y="377.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle">0.28.0</text>
+  <text x="766.50" y="352.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" font-weight="600" text-anchor="middle">microlite</text>
+  <text x="766.50" y="365.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.6" text-anchor="middle">static</text>
+  <text x="766.50" y="377.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle">0.44.1, Rust index</text>
+  <text x="879.50" y="352.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" font-weight="600" text-anchor="middle">crystalline</text>
+  <text x="879.50" y="365.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.6" text-anchor="middle">compiled</text>
+  <text x="879.50" y="377.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle">0.20.0, cold build</text>
+  <line x1="24.00" y1="384.00" x2="936.00" y2="384.00" stroke="#C8C2B6" stroke-width="1.2"/>
+  <rect x="258.50" y="384.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="26.00" y="399.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.3" font-weight="700">Totals</text>
+  <text x="26.00" y="412.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.1">4 repos</text>
+  <text x="112.00" y="399.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Opening under 200 ms</text>
+  <text x="112.00" y="412.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">80 startup queries</text>
+  <text x="314.50" y="399.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">75%</text>
+  <text x="314.50" y="412.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">60/80 (1.2% cold)</text>
+  <text x="427.50" y="399.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">1.2%</text>
+  <text x="427.50" y="412.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">1/80</text>
+  <text x="540.50" y="399.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">33.8%</text>
+  <text x="540.50" y="412.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">27/80 (57.5% cold)</text>
+  <text x="653.50" y="399.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">60%</text>
+  <text x="653.50" y="412.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">48/80</text>
+  <text x="766.50" y="399.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">0%</text>
+  <text x="766.50" y="412.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">0/80</text>
+  <text x="879.50" y="399.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">20%</text>
+  <text x="879.50" y="412.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">16/80</text>
+  <line x1="110.00" y1="417.00" x2="936.00" y2="417.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="417.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="432.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Saved-file under 200 ms</text>
+  <text x="112.00" y="445.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">1,073 saved probes</text>
+  <text x="314.50" y="432.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">89.7%</text>
+  <text x="314.50" y="445.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">962/1,073</text>
+  <text x="427.50" y="432.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">81.6%</text>
+  <text x="427.50" y="445.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">876/1,073</text>
+  <text x="540.50" y="432.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">81.5%</text>
+  <text x="540.50" y="445.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">874/1,073</text>
+  <text x="653.50" y="432.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">81.2%</text>
+  <text x="653.50" y="445.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">871/1,073</text>
+  <text x="766.50" y="432.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">77.8%</text>
+  <text x="766.50" y="445.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">835/1,073</text>
+  <text x="879.50" y="432.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">28.4%</text>
+  <text x="879.50" y="445.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">305/1,073</text>
+  <line x1="110.00" y1="450.00" x2="936.00" y2="450.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="450.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="465.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Edit-based accuracy</text>
+  <text x="112.00" y="478.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">192 unsaved probes</text>
+  <text x="314.50" y="465.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">95.3%</text>
+  <text x="314.50" y="478.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">183/192</text>
+  <text x="427.50" y="465.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">83.3%</text>
+  <text x="427.50" y="478.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">160/192</text>
+  <text x="540.50" y="465.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">77.6%</text>
+  <text x="540.50" y="478.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">149/192</text>
+  <text x="653.50" y="465.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">77.1%</text>
+  <text x="653.50" y="478.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">148/192</text>
+  <text x="766.50" y="465.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">57.8%</text>
+  <text x="766.50" y="478.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">111/192</text>
+  <text x="879.50" y="465.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">47.4%</text>
+  <text x="879.50" y="478.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">91/192</text>
+  <line x1="24.00" y1="483.00" x2="936.00" y2="483.00" stroke="#C8C2B6" stroke-width="1.15"/>
+  <rect x="258.50" y="483.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="26.00" y="498.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.3" font-weight="700">Core LSP</text>
+  <text x="26.00" y="511.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.1">semantic</text>
+  <text x="112.00" y="498.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Definition</text>
+  <text x="112.00" y="511.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">140 probes</text>
+  <text x="314.50" y="498.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">98.6%</text>
+  <text x="314.50" y="511.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">138/140</text>
+  <text x="427.50" y="498.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">85%</text>
+  <text x="427.50" y="511.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">119/140</text>
+  <text x="540.50" y="498.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">90%</text>
+  <text x="540.50" y="511.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">126/140</text>
+  <text x="653.50" y="498.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">89.3%</text>
+  <text x="653.50" y="511.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">125/140</text>
+  <text x="766.50" y="498.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">87.9%</text>
+  <text x="766.50" y="511.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">123/140</text>
+  <text x="879.50" y="498.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">55%</text>
+  <text x="879.50" y="511.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">77/140</text>
+  <line x1="110.00" y1="516.00" x2="936.00" y2="516.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="516.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="531.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Type definition</text>
+  <text x="112.00" y="544.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">100 probes</text>
+  <text x="314.50" y="531.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">90%</text>
+  <text x="314.50" y="544.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">90/100</text>
+  <text x="427.50" y="531.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">80%</text>
+  <text x="427.50" y="544.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">80/100</text>
+  <text x="540.50" y="531.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">73%</text>
+  <text x="540.50" y="544.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">73/100</text>
+  <text x="653.50" y="531.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">71%</text>
+  <text x="653.50" y="544.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">71/100</text>
+  <text x="766.50" y="531.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">79%</text>
+  <text x="766.50" y="544.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">79/100</text>
+  <text x="879.50" y="537.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" text-anchor="middle">—</text>
+  <line x1="110.00" y1="549.00" x2="936.00" y2="549.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="549.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="564.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Implementation</text>
+  <text x="112.00" y="577.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">33 probes</text>
+  <text x="314.50" y="564.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">93.9%</text>
+  <text x="314.50" y="577.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">31/33</text>
+  <text x="427.50" y="564.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">87.9%</text>
+  <text x="427.50" y="577.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">29/33</text>
+  <text x="540.50" y="564.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">75.8%</text>
+  <text x="540.50" y="577.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">25/33</text>
+  <text x="653.50" y="564.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">75.8%</text>
+  <text x="653.50" y="577.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">25/33</text>
+  <text x="766.50" y="564.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">78.8%</text>
+  <text x="766.50" y="577.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">26/33</text>
+  <text x="879.50" y="570.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" text-anchor="middle">—</text>
+  <line x1="110.00" y1="582.00" x2="936.00" y2="582.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="582.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="597.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Hover</text>
+  <text x="112.00" y="610.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">140 probes</text>
+  <text x="314.50" y="597.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">85%</text>
+  <text x="314.50" y="610.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">119/140</text>
+  <text x="427.50" y="597.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">70%</text>
+  <text x="427.50" y="610.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">98/140</text>
+  <text x="540.50" y="597.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">60.7%</text>
+  <text x="540.50" y="610.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">85/140</text>
+  <text x="653.50" y="597.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">60%</text>
+  <text x="653.50" y="610.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">84/140</text>
+  <text x="766.50" y="597.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">57.1%</text>
+  <text x="766.50" y="610.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">80/140</text>
+  <text x="879.50" y="597.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">51.4%</text>
+  <text x="879.50" y="610.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">72/140</text>
+  <line x1="110.00" y1="615.00" x2="936.00" y2="615.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="615.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="710.50" y="615.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="112.00" y="630.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">References</text>
+  <text x="112.00" y="643.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">40 cross, 40 local</text>
+  <text x="314.50" y="630.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">73.8%</text>
+  <text x="314.50" y="643.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">59/80</text>
+  <text x="427.50" y="630.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">70%</text>
+  <text x="427.50" y="643.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">56/80</text>
+  <text x="540.50" y="630.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">68.8%</text>
+  <text x="540.50" y="643.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">55/80</text>
+  <text x="653.50" y="630.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">68.8%</text>
+  <text x="653.50" y="643.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">55/80</text>
+  <text x="766.50" y="630.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">73.8%</text>
+  <text x="766.50" y="643.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">59/80</text>
+  <text x="879.50" y="636.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" text-anchor="middle">—</text>
+  <line x1="110.00" y1="648.00" x2="936.00" y2="648.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="648.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="663.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Completion</text>
+  <text x="112.00" y="676.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">100 dot probes</text>
+  <text x="314.50" y="663.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">96%</text>
+  <text x="314.50" y="676.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">96/100</text>
+  <text x="427.50" y="663.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">80%</text>
+  <text x="427.50" y="676.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">80/100</text>
+  <text x="540.50" y="663.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">88%</text>
+  <text x="540.50" y="676.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">88/100</text>
+  <text x="653.50" y="663.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">88%</text>
+  <text x="653.50" y="676.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">88/100</text>
+  <text x="766.50" y="663.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">89%</text>
+  <text x="766.50" y="676.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">89/100</text>
+  <text x="879.50" y="663.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">60%</text>
+  <text x="879.50" y="676.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">60/100</text>
+  <line x1="110.00" y1="681.00" x2="936.00" y2="681.00" stroke="#E7E3DA"/>
+  <rect x="597.50" y="681.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="112.00" y="696.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Completion rank</text>
+  <text x="112.00" y="709.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">Top-1 / Top-5 (MRR)</text>
+  <text x="314.50" y="696.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">6% / 35%</text>
+  <text x="314.50" y="709.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">MRR 0.210</text>
+  <text x="427.50" y="696.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">19% / 33%</text>
+  <text x="427.50" y="709.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">MRR 0.268</text>
+  <text x="540.50" y="696.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">21% / 36%</text>
+  <text x="540.50" y="709.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">MRR 0.291</text>
+  <text x="653.50" y="696.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">21% / 36%</text>
+  <text x="653.50" y="709.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">MRR 0.291</text>
+  <text x="766.50" y="696.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">0% / 1%</text>
+  <text x="766.50" y="709.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">MRR 0.034</text>
+  <text x="879.50" y="696.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">3% / 19%</text>
+  <text x="879.50" y="709.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">MRR 0.103</text>
+  <line x1="110.00" y1="714.00" x2="936.00" y2="714.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="714.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="729.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Rename</text>
+  <text x="112.00" y="742.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">32 cross, 28 local</text>
+  <text x="314.50" y="729.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">70%</text>
+  <text x="314.50" y="742.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">42/60</text>
+  <text x="427.50" y="729.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">68.3%</text>
+  <text x="427.50" y="742.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">41/60</text>
+  <text x="540.50" y="729.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">65%</text>
+  <text x="540.50" y="742.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">39/60</text>
+  <text x="653.50" y="729.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">65%</text>
+  <text x="653.50" y="742.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">39/60</text>
+  <text x="766.50" y="729.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">65%</text>
+  <text x="766.50" y="742.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">39/60</text>
+  <text x="879.50" y="735.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" text-anchor="middle">—</text>
+  <line x1="110.00" y1="747.00" x2="936.00" y2="747.00" stroke="#E7E3DA"/>
+  <rect x="484.50" y="747.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="597.50" y="747.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="112.00" y="762.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Prepare rename</text>
+  <text x="112.00" y="775.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">60 probes</text>
+  <text x="314.50" y="762.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">90%</text>
+  <text x="314.50" y="775.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">54/60</text>
+  <text x="427.50" y="762.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">91.7%</text>
+  <text x="427.50" y="775.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">55/60</text>
+  <text x="540.50" y="762.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="540.50" y="775.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">60/60</text>
+  <text x="653.50" y="762.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="653.50" y="775.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">60/60</text>
+  <text x="766.50" y="762.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">88.3%</text>
+  <text x="766.50" y="775.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">53/60</text>
+  <text x="879.50" y="768.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" text-anchor="middle">—</text>
+  <line x1="110.00" y1="780.00" x2="936.00" y2="780.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="780.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="795.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Inlay hints</text>
+  <text x="112.00" y="808.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">60 probes</text>
+  <text x="314.50" y="795.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">76.7%</text>
+  <text x="314.50" y="808.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">46/60</text>
+  <text x="427.50" y="795.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">55%</text>
+  <text x="427.50" y="808.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">33/60</text>
+  <text x="540.50" y="795.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">60%</text>
+  <text x="540.50" y="808.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">36/60</text>
+  <text x="653.50" y="795.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">58.3%</text>
+  <text x="653.50" y="808.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">35/60</text>
+  <text x="766.50" y="795.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">46.7%</text>
+  <text x="766.50" y="808.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">28/60</text>
+  <text x="879.50" y="801.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" text-anchor="middle">—</text>
+  <line x1="110.00" y1="813.00" x2="936.00" y2="813.00" stroke="#E7E3DA"/>
+  <rect x="484.50" y="813.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="112.00" y="828.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Signature help</text>
+  <text x="112.00" y="841.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">60 probes</text>
+  <text x="314.50" y="828.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">91.7%</text>
+  <text x="314.50" y="841.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">55/60</text>
+  <text x="427.50" y="828.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">86.7%</text>
+  <text x="427.50" y="841.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">52/60</text>
+  <text x="540.50" y="828.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">93.3%</text>
+  <text x="540.50" y="841.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">56/60</text>
+  <text x="653.50" y="828.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">91.7%</text>
+  <text x="653.50" y="841.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">55/60</text>
+  <text x="766.50" y="828.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">86.7%</text>
+  <text x="766.50" y="841.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">52/60</text>
+  <text x="879.50" y="828.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">43.3%</text>
+  <text x="879.50" y="841.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">26/60</text>
+  <line x1="24.00" y1="846.00" x2="936.00" y2="846.00" stroke="#C8C2B6" stroke-width="1.15"/>
+  <rect x="258.50" y="846.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="371.50" y="846.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="484.50" y="846.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="597.50" y="846.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="710.50" y="846.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="26.00" y="861.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.3" font-weight="700">Structural</text>
+  <text x="26.00" y="874.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.1">&amp; format</text>
+  <text x="112.00" y="861.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Document symbol</text>
+  <text x="112.00" y="874.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">40 files</text>
+  <text x="314.50" y="861.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="314.50" y="874.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="427.50" y="861.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="427.50" y="874.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="540.50" y="861.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="540.50" y="874.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="653.50" y="861.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="653.50" y="874.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="766.50" y="861.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="766.50" y="874.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="879.50" y="861.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">85%</text>
+  <text x="879.50" y="874.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">34/40</text>
+  <line x1="110.00" y1="879.00" x2="936.00" y2="879.00" stroke="#E7E3DA"/>
+  <rect x="371.50" y="879.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="484.50" y="879.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="597.50" y="879.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="710.50" y="879.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="112.00" y="894.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Workspace symbol</text>
+  <text x="112.00" y="907.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">40 queries</text>
+  <text x="314.50" y="894.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">92.5%</text>
+  <text x="314.50" y="907.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">37/40</text>
+  <text x="427.50" y="894.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="427.50" y="907.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="540.50" y="894.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="540.50" y="907.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="653.50" y="894.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="653.50" y="907.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="766.50" y="894.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="766.50" y="907.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="879.50" y="894.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">82.5%</text>
+  <text x="879.50" y="907.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">33/40</text>
+  <line x1="110.00" y1="912.00" x2="936.00" y2="912.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="912.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="371.50" y="912.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="710.50" y="912.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="112.00" y="927.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Doc highlight</text>
+  <text x="112.00" y="940.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">40 locals</text>
+  <text x="314.50" y="927.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">97.5%</text>
+  <text x="314.50" y="940.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">39/40</text>
+  <text x="427.50" y="927.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">97.5%</text>
+  <text x="427.50" y="940.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">39/40</text>
+  <text x="540.50" y="927.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">95%</text>
+  <text x="540.50" y="940.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">38/40</text>
+  <text x="653.50" y="927.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">95%</text>
+  <text x="653.50" y="940.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">38/40</text>
+  <text x="766.50" y="927.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">97.5%</text>
+  <text x="766.50" y="940.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">39/40</text>
+  <text x="879.50" y="927.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">82.5%</text>
+  <text x="879.50" y="940.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">33/40</text>
+  <line x1="110.00" y1="945.00" x2="936.00" y2="945.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="945.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="371.50" y="945.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="484.50" y="945.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="597.50" y="945.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="112.00" y="960.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Semantic tokens</text>
+  <text x="112.00" y="973.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">20 files</text>
+  <text x="314.50" y="960.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="314.50" y="973.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="427.50" y="960.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="427.50" y="973.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="540.50" y="960.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="540.50" y="973.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="653.50" y="960.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="653.50" y="973.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="766.50" y="966.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" text-anchor="middle">—</text>
+  <text x="879.50" y="960.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">80%</text>
+  <text x="879.50" y="973.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">16/20</text>
+  <line x1="110.00" y1="978.00" x2="936.00" y2="978.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="978.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="371.50" y="978.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="484.50" y="978.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="597.50" y="978.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="710.50" y="978.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="112.00" y="993.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Folding range</text>
+  <text x="112.00" y="1006.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">20 files</text>
+  <text x="314.50" y="993.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="314.50" y="1006.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="427.50" y="993.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="427.50" y="1006.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="540.50" y="993.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="540.50" y="1006.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="653.50" y="993.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="653.50" y="1006.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="766.50" y="993.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="766.50" y="1006.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="879.50" y="993.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">85%</text>
+  <text x="879.50" y="1006.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">17/20</text>
+  <line x1="110.00" y1="1011.00" x2="936.00" y2="1011.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="1011.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="371.50" y="1011.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="484.50" y="1011.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="597.50" y="1011.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="710.50" y="1011.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="112.00" y="1026.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Selection range</text>
+  <text x="112.00" y="1039.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">40 nested sites</text>
+  <text x="314.50" y="1026.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="314.50" y="1039.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="427.50" y="1026.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="427.50" y="1039.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="540.50" y="1026.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="540.50" y="1039.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="653.50" y="1026.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="653.50" y="1039.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="766.50" y="1026.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="766.50" y="1039.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="879.50" y="1026.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">2.5%</text>
+  <text x="879.50" y="1039.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">1/40</text>
+  <line x1="110.00" y1="1044.00" x2="936.00" y2="1044.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="1044.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="371.50" y="1044.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="484.50" y="1044.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="597.50" y="1044.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="112.00" y="1059.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Formatting</text>
+  <text x="112.00" y="1072.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">20 edited files</text>
+  <text x="314.50" y="1059.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="314.50" y="1072.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="427.50" y="1059.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="427.50" y="1072.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="540.50" y="1059.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="540.50" y="1072.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="653.50" y="1059.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="653.50" y="1072.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="766.50" y="1065.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" text-anchor="middle">—</text>
+  <text x="879.50" y="1059.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">75%</text>
+  <text x="879.50" y="1072.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">15/20</text>
+  <line x1="110.00" y1="1077.00" x2="936.00" y2="1077.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="1077.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="371.50" y="1077.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="484.50" y="1077.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <rect x="597.50" y="1077.50" width="112.00" height="32.00" fill="#ECE8DF"/>
+  <text x="112.00" y="1092.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Range formatting</text>
+  <text x="112.00" y="1105.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">20 edited blocks</text>
+  <text x="314.50" y="1092.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="314.50" y="1105.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="427.50" y="1092.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="427.50" y="1105.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="540.50" y="1092.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="540.50" y="1105.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="653.50" y="1092.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="653.50" y="1105.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">20/20</text>
+  <text x="766.50" y="1098.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" text-anchor="middle">—</text>
+  <text x="879.50" y="1092.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">75%</text>
+  <text x="879.50" y="1105.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">15/20</text>
+  <line x1="24.00" y1="1110.00" x2="936.00" y2="1110.00" stroke="#C8C2B6" stroke-width="1.15"/>
+  <rect x="258.50" y="1110.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="371.50" y="1110.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="26.00" y="1125.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.3" font-weight="700">Editing</text>
+  <text x="26.00" y="1138.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.1">&amp; safety</text>
+  <text x="112.00" y="1125.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Code actions</text>
+  <text x="112.00" y="1138.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">16 diagnostic fixes</text>
+  <text x="314.50" y="1125.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">68.8%</text>
+  <text x="314.50" y="1138.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">11/16</text>
+  <text x="427.50" y="1125.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">68.8%</text>
+  <text x="427.50" y="1138.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">11/16</text>
+  <text x="540.50" y="1125.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">0%</text>
+  <text x="540.50" y="1138.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">0/16</text>
+  <text x="653.50" y="1125.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">0%</text>
+  <text x="653.50" y="1138.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">0/16</text>
+  <text x="766.50" y="1125.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">0%</text>
+  <text x="766.50" y="1138.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">0/16</text>
+  <text x="879.50" y="1131.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.6" text-anchor="middle">—</text>
+  <line x1="110.00" y1="1143.00" x2="936.00" y2="1143.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="1143.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="1158.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Unsaved edits</text>
+  <text x="112.00" y="1171.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">80 valid unsaved</text>
+  <text x="314.50" y="1158.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">95%</text>
+  <text x="314.50" y="1171.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">76/80</text>
+  <text x="427.50" y="1158.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">85%</text>
+  <text x="427.50" y="1171.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">68/80</text>
+  <text x="540.50" y="1158.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">75%</text>
+  <text x="540.50" y="1171.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">60/80</text>
+  <text x="653.50" y="1158.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">73.8%</text>
+  <text x="653.50" y="1171.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">59/80</text>
+  <text x="766.50" y="1158.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">76.2%</text>
+  <text x="766.50" y="1171.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">61/80</text>
+  <text x="879.50" y="1158.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">58.8%</text>
+  <text x="879.50" y="1171.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">47/80</text>
+  <line x1="110.00" y1="1176.00" x2="936.00" y2="1176.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="1176.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="1191.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Broken syntax</text>
+  <text x="112.00" y="1204.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">40 mid-keystroke</text>
+  <text x="314.50" y="1191.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="314.50" y="1204.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">40/40</text>
+  <text x="427.50" y="1191.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">85%</text>
+  <text x="427.50" y="1204.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">34/40</text>
+  <text x="540.50" y="1191.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">90%</text>
+  <text x="540.50" y="1204.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">36/40</text>
+  <text x="653.50" y="1191.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">90%</text>
+  <text x="653.50" y="1204.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">36/40</text>
+  <text x="766.50" y="1191.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">90%</text>
+  <text x="766.50" y="1204.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">36/40</text>
+  <text x="879.50" y="1191.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">35%</text>
+  <text x="879.50" y="1204.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">14/40</text>
+  <line x1="110.00" y1="1209.00" x2="936.00" y2="1209.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="1209.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="1224.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Cross-file dirty</text>
+  <text x="112.00" y="1237.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">16 unsaved shifts</text>
+  <text x="314.50" y="1224.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">100%</text>
+  <text x="314.50" y="1237.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">16/16</text>
+  <text x="427.50" y="1224.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">43.8%</text>
+  <text x="427.50" y="1237.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">7/16</text>
+  <text x="540.50" y="1224.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">81.2%</text>
+  <text x="540.50" y="1237.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">13/16</text>
+  <text x="653.50" y="1224.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">81.2%</text>
+  <text x="653.50" y="1237.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">13/16</text>
+  <text x="766.50" y="1224.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">87.5%</text>
+  <text x="766.50" y="1237.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">14/16</text>
+  <text x="879.50" y="1224.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">0%</text>
+  <text x="879.50" y="1237.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">0/16</text>
+  <line x1="110.00" y1="1242.00" x2="936.00" y2="1242.00" stroke="#E7E3DA"/>
+  <rect x="258.50" y="1242.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <rect x="371.50" y="1242.50" width="112.00" height="32.00" fill="#F3E7B0"/>
+  <text x="112.00" y="1257.00" fill="#171513" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.0" font-weight="500">Non-symbol sites</text>
+  <text x="112.00" y="1270.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.9">40 negative checks</text>
+  <text x="314.50" y="1257.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">97.5%</text>
+  <text x="314.50" y="1270.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">39/40</text>
+  <text x="427.50" y="1257.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" font-weight="700" text-anchor="middle">97.5%</text>
+  <text x="427.50" y="1270.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">39/40</text>
+  <text x="540.50" y="1257.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">92.5%</text>
+  <text x="540.50" y="1270.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">37/40</text>
+  <text x="653.50" y="1257.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">92.5%</text>
+  <text x="653.50" y="1270.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">37/40</text>
+  <text x="766.50" y="1257.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">90%</text>
+  <text x="766.50" y="1270.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">36/40</text>
+  <text x="879.50" y="1257.00" fill="#171513" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.6" text-anchor="middle">56.2%</text>
+  <text x="879.50" y="1270.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle">9/16</text>
+  <line x1="24.00" y1="1275.00" x2="936.00" y2="1275.00" stroke="#C8C2B6" stroke-width="1.2"/>
+  <line x1="710.00" y1="336.00" x2="710.00" y2="1275.00" stroke="#E7E3DA"/>
+  <line x1="823.00" y1="336.00" x2="823.00" y2="1275.00" stroke="#E7E3DA"/>
+  <line x1="371.00" y1="336.00" x2="371.00" y2="1275.00" stroke="#B8B09E" stroke-width="0.75" stroke-dasharray="3,3"/>
+  <rect x="258.00" y="336.00" width="226.00" height="939.00" fill="none" rx="2" stroke="#171513" stroke-width="1.5"/>
+  <text x="24.00" y="1297.00" fill="#5C564E" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.8">Main columns use warm disk cache and configured library entry points for clear-ls and Microlite. Crystalline crashed on crystal-db (SIGSEGV).</text>
+  <text x="24.00" y="1313.00" fill="#736C63" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.7">Capabilities, diagnostics, save cycles, library configs, CLI hover, and per-repository breakdowns follow below in RESULTS.md.</text>
+</svg>

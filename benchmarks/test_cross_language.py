@@ -191,10 +191,25 @@ class PublicationTest(unittest.TestCase):
                         self.assertGreaterEqual(session["probes"][0]["at_ms"], session["analysis_ms"])
                         self.assertGreaterEqual(session["peak_tree_mb"], session["tree_mb"])
 
-    def test_published_tables(self):
-        def rows(text):
-            return [line for line in text.splitlines() if line.startswith("|")]
-        self.assertEqual(rows(markdown(self.report)), rows((SUITE.parent / "CROSS_LANGUAGE.md").read_text()))
+    def test_published_charts_and_markdown(self):
+        published = (SUITE.parent / "CROSS_LANGUAGE.md").read_text(encoding="utf-8")
+        self.assertFalse(any(line.startswith("|") for line in published.splitlines()))
+        for stem in ("cross-language-scorecard", "cross-language-features"):
+            for theme in ("light", "dark"):
+                self.assertIn(f"./assets/{stem}-{theme}.svg", published)
+
+        md_rows = [line for line in markdown(self.report).splitlines() if line.startswith("|")]
+        self.assertEqual(len(md_rows), 5 * (len(PROJECTS) + 2))
+
+        sys.path.insert(0, str(SUITE.parent))
+        import charts
+        generated = charts.build_all(xlang_report=self.report)
+        scorecard = generated["cross-language-scorecard-light.svg"]
+        features = generated["cross-language-features-light.svg"]
+        for needle in ("474.1 ms", "1,934.8 MB", "3,352.3 MB", "1,691.4 MB"):
+            self.assertIn(needle, scorecard)
+        for needle in ("30/30", "25/30", "127.1 ms", "42.2 MB", "17.4 MB", "21a0b11", "6a3d2ad", "3e85c6c", "6d8c856", "d1be912"):
+            self.assertIn(needle, features)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
 
 Crystal compiles a whole program at once to infer types. That makes the compiler accurate, and it also makes it heavy: a medium codebase like LavinMQ takes roughly 2 GB of RAM during semantic analysis, and Marmennill itself takes over 3 GB. If a language server keeps that `Crystal::Program` alive inside the editor process, every open window sits on gigabytes of memory forever and stalls whenever a file changes.
 
-Marmennill splits the work in two. A short-lived worker process runs the real compiler, extracts plain facts into a snapshot, and exits so the OS gets the memory back. The long-lived server process holds open buffers, serves queries from that snapshot, and uses a lightweight AST analyzer whenever the code in front of you has moved ahead of the last build.
+Marmennill splits the work in two. A short-lived worker process runs the real compiler, extracts plain facts into a snapshot, and exits so the OS gets the memory back. The long-lived server process holds open buffers, serves queries from that snapshot, and uses an AST analyzer whenever the code in front of you has moved ahead of the last build.
 
 Types and modules below are named in backticks instead of hyperlinked so paths do not rot. Jump to them with workspace symbol search.
 

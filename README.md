@@ -1,14 +1,24 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="./assets/logo-light.svg">
-  <img alt="Marmennill logo" src="./assets/logo-light.svg" width="160" align="right">
-</picture>
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/logo-light.svg">
+    <img alt="Marmennill logo" src="./assets/logo-light.svg" width="120">
+  </picture>
 
-# Marmennill
+  <h1>Marmennill</h1>
 
-Crystal language server with built-in MCP and one-shot CLI query modes.
+  <p>Crystal language server with built-in MCP and one-shot CLI query modes.</p>
 
-[Install](#install) / [Editors](#editors) / [MCP and CLI](#mcp-and-cli) / [Benchmarks](#benchmarks) / [Configuration](./docs/CONFIGURATION.md) / [Architecture](./docs/ARCHITECTURE.md) / [Contributing](./CONTRIBUTING.md)
+  <p>
+    <a href="#install">Install</a> /
+    <a href="#editors">Editors</a> /
+    <a href="#mcp-and-cli">MCP and CLI</a> /
+    <a href="#benchmarks">Benchmarks</a> /
+    <a href="./docs/CONFIGURATION.md">Configuration</a> /
+    <a href="./docs/ARCHITECTURE.md">Architecture</a> /
+    <a href="./CONTRIBUTING.md">Contributing</a>
+  </p>
+</div>
 
 > Documentation drafted by an AI assistant on behalf of Olle Marmenlind.
 
@@ -26,15 +36,15 @@ Crystal's compiler infers exact types across a whole program, yet keeping it ali
   <img alt="Marmennill 0.21.0 benchmark overview across Crystal LSPs and 6 languages" src="./benchmarks/assets/readme-overview-light.svg" width="100%">
 </picture>
 
-The [Crystal comparison](./benchmarks/RESULTS.md) benchmarks three Crystal language servers (Marmennill in `lightweight`, `cold compile`, and `disk cache` modes alongside Microlite and Crystalline) across four pinned repositories using 760 compiler-sampled `v1` probes (seed `20261217`). Latency percentiles count correct replies only.
+The [Crystal comparison](./benchmarks/RESULTS.md) benchmarks four Crystal language servers (Marmennill in `AST-only`, `cold compile`, and `disk cache` modes alongside `clear-ls` in hybrid and no-compiler modes, Microlite in static and `--macros` modes, and Crystalline) across four pinned repositories using 1,265 compiler-sampled probes (suite `v2`, seed `20261217`) covering all 18 standard LSP providers Marmennill advertises (plus `prepareRename`) alongside 26 tracked providers, completion ranking, broken-syntax recovery, cross-file unsaved edits, non-symbol sites, live diagnostics, and save cycles. Latency percentiles count correct replies only.
 
-The [cross-language comparison](./benchmarks/CROSS_LANGUAGE.md) compares startup, verified latency, and whole-tree memory across seven 25k–44k LOC projects in six languages. The standalone audit fuzzer and benchmark suite also live in [marmennill-lsp-bench](https://github.com/marmenlind/marmennill-lsp-bench).
+The [cross-language comparison](./benchmarks/CROSS_LANGUAGE.md) compares startup, verified latency, and whole-tree memory across seven 27.5k–37.4k nonblank LOC projects in six languages. The standalone audit fuzzer and benchmark suite also live in [marmennill-lsp-bench](https://github.com/marmenlind/marmennill-lsp-bench).
 
 ## Install
 
-| Crystal | Marmennill |
-| :--- | :--- |
-| 1.22.x (tested on 1.22.3) | 0.21.0 |
+| Crystal                   | Marmennill |
+| :------------------------ | :--------- |
+| 1.22.x (tested on 1.22.3) | 0.21.0     |
 
 Keep Marmennill and your local Crystal compiler on the same minor series.
 
@@ -70,22 +80,23 @@ shards build marmennill --release --no-debug
 
 Open the directory containing `shard.yml` and disable other Crystal language servers for that workspace.
 
-| Editor | Setup |
-| :--- | :--- |
-| [VS Code](./editors/vscode/) | Install `marmennill-0.21.0.vsix` from Releases (`code --install-extension marmennill-0.21.0.vsix`). Bundles Crystal and ECR syntax highlighting and downloads the server binary automatically. |
-| [Neovim](./editors/neovim/) | Copy `editors/neovim/lua/marmennill` onto your runtime path and call `require("marmennill").setup({ devbox = "auto" })`. |
-| [Sublime Text](./editors/sublime/) | Install **LSP** and a Crystal syntax package, then merge the provided `source.crystal` entry into `LanguageServers.sublime-settings`. |
-| [Zed](./editors/zed/) | Install Crystal syntax support, load `editors/zed` as a dev extension, and select `marmennill`. |
+| Editor                             | Setup                                                                                                                                                                                          |
+| :--------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [VS Code](./editors/vscode/)       | Install `marmennill-0.21.0.vsix` from Releases (`code --install-extension marmennill-0.21.0.vsix`). Bundles Crystal and ECR syntax highlighting and downloads the server binary automatically. |
+| [Neovim](./editors/neovim/)        | Copy `editors/neovim/lua/marmennill` onto your runtime path and call `require("marmennill").setup({ devbox = "auto" })`.                                                                       |
+| [Sublime Text](./editors/sublime/) | Install **LSP** and a Crystal syntax package, then merge the provided `source.crystal` entry into `LanguageServers.sublime-settings`.                                                          |
+| [Zed](./editors/zed/)              | Install Crystal syntax support, load `editors/zed` as a dev extension, and select `marmennill`.                                                                                                |
 
 Other LSP clients can launch `marmennill --stdio`. See [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) for `.marmennill.yml` targets, `-D` flags, snapshot limits, nested shards, Devbox, and troubleshooting.
 
 ## MCP and CLI
 
-Run `marmennill --mcp --workspace /path/to/repo` for a stdio MCP server, or `marmennill query <command>` for one-shot shell queries reusing the disk snapshot cache. See [docs/MCP.md](./docs/MCP.md) for client configs, all eight tools, and CLI usage.
+Run `marmennill --mcp --workspace /path/to/repo` for a stdio MCP server, or `marmennill query <command>` for one-shot shell queries reusing the disk snapshot cache. Install `marmennill` on `PATH` for terminal and MCP use (VS Code's auto-downloaded binary stays inside extension storage). See [docs/MCP.md](./docs/MCP.md) for client configs, all eight tools, and CLI usage.
 
 ## Limitations
 
 - **On-save type diagnostics:** Full project type diagnostics run on save. Syntax errors and provable call-arity checks run while typing.
+- **Separate LSP, MCP, and CLI processes:** LSP, `--mcp`, and `marmennill query` run in separate processes that share the disk snapshot cache rather than live memory. MCP and CLI queries read saved files from disk, and shared targets or `-D` flags need to be in `.marmennill.yml` so all modes hit the same cache.
 - **Temporary compile memory spikes:** Peak process-tree RAM still spikes during full analysis (around 2.0 GB on LavinMQ and 3.3 GB on Marmennill) before the worker exits and memory drops back to the parent process.
 - **Uncalled library methods:** Unannotated, uncalled methods (`def add(x, y)`) have no concrete type in Crystal until called. Point `main` in `.marmennill.yml` at a program or spec to specialize a library.
 - **Dynamic macros:** Macros that run external commands or read untracked environment variables require background revalidation on reopen (saving an unchanged `.cr` file skips redundant recompiles for opaque commands).

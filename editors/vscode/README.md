@@ -24,7 +24,7 @@ Click the Crystal status item in the status bar to open Marmennill actions:
 - **Analyzing:** Running the background `--analyze` compiler worker.
 - **Modified:** You have unsaved edits; full project type diagnostics refresh on save.
 - **Ready (check mark):** Analysis is up to date and all Crystal files are saved.
-- **Limited:** Syntax checks and lightweight navigation are running; set `main` or `target` to enable full project checks.
+- **Limited:** Syntax checks and AST navigation are running; set `main` or `target` to enable full project checks.
 
 Run **Marmennill: Restart Language Server** after changing your toolchain or environment, and **Marmennill: Show Server Logs** to view server output.
 

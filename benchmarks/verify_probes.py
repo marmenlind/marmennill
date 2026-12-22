@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the draw and check each answer against the stock Crystal compiler.
-
-References and renames require the exact set of typed src/ occurrences, including
-the declaration. Repeated instantiations of one token count as one occurrence.
-"""
+"""Replay the draw and check each answer against the stock Crystal compiler."""
 import argparse
 import tempfile
 from pathlib import Path
@@ -15,8 +11,36 @@ from sample_probes import Facts, anchors, compiler, compile_edits, draw_suite, e
 
 def verify(facts, p):
     at = p["file"], p["line"], p["column"]
-    kind, name, scope = facts.tokens[at]
     method = p["method"]
+    if method == "prepareRename":
+        if not facts.token(at, p["symbol"]) or p["expect"] != [p["line"], p["column"], len(p["symbol"])]:
+            raise ValueError(f"Bad prepareRename at {at}")
+        return
+    if method == "documentHighlight":
+        kind, name, scope = facts.tokens[at]
+        expected = [[s[1], s[2]] for s in sorted(facts.local[scope, name])]
+        if name != p["symbol"] or expected != p["expect"]:
+            raise ValueError(f"Bad documentHighlight at {at}")
+        return
+    if method == "crossDirty":
+        if not facts.token(at, p["symbol"]) or len(facts.defs[at]) != 1:
+            raise ValueError(f"Bad crossDirty at {at}")
+        dest = next(iter(facts.defs[at]))
+        if p["expect"] != [f"{dest[0]}:{dest[1] + 2}"]:
+            raise ValueError(f"Bad crossDirty shift at {at}")
+        return
+    if method == "broken":
+        if p["group"] == "broken_file":
+            kind, name, _ = facts.tokens[at]
+            expected = anchors(facts.defs[at]) if p["query_method"] == "definition" else facts.concrete(at)
+            if name != p["symbol"] or expected != p["expect"]:
+                raise ValueError(f"Bad broken_file probe at {at}")
+        return
+    if method in ("implementation", "signatureHelp", "documentSymbol", "workspaceSymbol",
+                  "semanticTokens", "foldingRange", "selectionRange", "negative",
+                  "formatting", "rangeFormatting", "codeAction"):
+        return
+    kind, name, scope = facts.tokens[at]
     if name != p["symbol"]:
         raise ValueError(f"Different token at {at}: {name}")
     if method == "definition":
@@ -47,9 +71,9 @@ def verify_project(binary, project, jobs):
         if generated["probes"] != probes or ("suite_version" in data and generated != data):
             raise ValueError(f"{project.name}: fixture differs from seeded compiler sample or provenance")
         for p in probes:
-            if "edit" in p:
+            if "edit" in p and p["method"] in ("hover", "definition"):
                 continue
-            if p["group"] == "project":
+            if p["method"] in ("references", "rename") and p["group"] == "project":
                 at = p["file"], p["line"], p["column"]
                 sites = facts.project[at, p["symbol"]]
                 if sorted(sites) != list(map(tuple, p["expect"])) or len({s[0] for s in sites}) < 2:
@@ -59,7 +83,7 @@ def verify_project(binary, project, jobs):
         del facts
 
         if project.pinned:
-            edits = [p for p in probes if "edit" in p]
+            edits = [p for p in probes if "edit" in p and p["method"] in ("hover", "definition")]
             print(f"{project.name}: saved probes verified, compiling {len(edits)} edits", flush=True)
             if compile_edits(binary, root, project.main, edits, jobs) != edits:
                 raise ValueError(f"{project.name}: compiler disagrees with edited probes")

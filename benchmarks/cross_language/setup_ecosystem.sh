@@ -53,7 +53,7 @@ python3 -m tarfile -e zls.tar.xz
 ./zls --version
 
 npm install --prefix "$T/node" --no-fund --no-audit --save-exact node@22.22.2
-# TS 6 ships the JS tsserver used by this adapter and Hono's lockfile.
+# TS 6 ships the JS tsserver used by this adapter and TypeDoc's lockfile.
 npm install --prefix "$T/node" --no-fund --no-audit --save-exact \
     typescript@6.0.3 typescript-language-server@6.1.0 pyright@1.1.414
 npm install --prefix "$T/pnpm" --no-fund --no-audit --save-exact pnpm@12.6.0
@@ -90,19 +90,20 @@ checkout marmenlind/marmennill 44b539426cb5745591663a13b2b3f6b5cc8ceb93
 if [[ ! -f marmennill/lib/.shards.info ]] || ! (cd marmennill && shards check --production --frozen); then
     (cd marmennill && shards install --production --frozen)
 fi
-checkout coredns/coredns 33e3c3a6dc9dfcd22d8f556e614c2f7afe271b7e
-checkout bytebeamio/rumqtt e886a788935d1b78a666b45124b9036cd6d14002
+checkout ergochat/ergo 6a3d2ad8206d5db7aff105ecad3356ff4a0770fc
+checkout BurntSushi/ripgrep 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f
 checkout zigtools/zls 7485feeeda45d1ad09422ae83af73307ab9e6c9e
-checkout honojs/hono aa9467bcdbb4fc82e2b94c12d6d7cf2692c432d6
-checkout aio-libs/aiohttp 9d1c5ca7d5c4d3b33cdaa044e655a92d7b598993
+checkout TypeStrong/typedoc 6d8c856bbb46b089371952981f113c3e318818fd
+checkout pytest-dev/pytest d1be9125e96cf00b919825f2a764d5de7f2ca8e0
 
 (cd lavinmq && shards install --production --frozen)
-(cd coredns && go mod download && GOPROXY=off go list -deps -test ./... >/dev/null)
-(cd rumqtt && cargo fetch --locked)
+(cd ergo && go mod download && GOPROXY=off go list -deps -test ./... >/dev/null)
+(cd ripgrep && cargo fetch --locked)
 # Only for parsing the rust-src workspace's unstable Cargo profile keys.
 RUSTC_BOOTSTRAP=1 cargo fetch --locked --manifest-path "$(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.toml"
 (cd zls && zig build --fetch && zig build --system "$T/zig-cache/p" -j2)
-(cd hono && "$T/pnpm/node_modules/.bin/pnpm" install --store-dir "$T/store" --frozen-lockfile)
+(cd typedoc && "$T/pnpm/node_modules/.bin/pnpm" install --store-dir "$T/store" --frozen-lockfile --ignore-scripts)
 PYTHONPATH="$T/$wheel" "$T/venv/bin/python" -m pip install --disable-pip-version-check \
-    --no-cache-dir --only-binary=:all: -r aiohttp/requirements/runtime-deps.txt
-(cd aiohttp && "$T/venv/bin/python" -B -c 'import aiohttp')
+    --no-cache-dir --only-binary=:all: iniconfig packaging pluggy pygments
+printf 'version = "0.0.0"\nversion_tuple = (0, 0, 0)\n' > pytest/src/_pytest/_version.py
+(cd pytest && PYTHONPATH=src "$T/venv/bin/python" -B -c 'import pytest')

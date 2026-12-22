@@ -15,17 +15,17 @@ NODE = TOOLS / "node/node_modules"
 PROJECTS = {
     "crystal": ("lavinmq", "cr", ["src"], "marmennill"),
     "crystal_marmennill": ("marmennill", "cr", ["src"], "marmennill"),
-    "go": ("coredns", "go", ["."], "gopls"),
-    "rust": ("rumqtt", "rs", ["rumqttc/src", "rumqttd/src"], "rust-analyzer"),
+    "go": ("ergo", "go", ["."], "gopls"),
+    "rust": ("ripgrep", "rs", ["crates"], "rust-analyzer"),
     "zig": ("zls", "zig", ["src"], "zls"),
-    "typescript": ("hono", "ts", ["src"], "typescript-language-server"),
-    "python": ("aiohttp", "py", ["aiohttp"], "pyright"),
+    "typescript": ("typedoc", "ts", ["src"], "typescript-language-server"),
+    "python": ("pytest", "py", ["src/_pytest"], "pyright"),
 }
 STANDARD = {
     "go": TOOLS / "go/src",
     "rust": TOOLS / "rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library",
     "zig": TOOLS / "zig/lib",
-    "typescript": CORPORA / "hono/node_modules/typescript/lib",
+    "typescript": CORPORA / "typedoc/node_modules/typescript/lib",
     "python": NODE / "pyright/dist/typeshed-fallback/stdlib",
 }
 STEADY = ("definition", "hover", "typeDefinition", "references", "completion")
@@ -39,8 +39,7 @@ def language_id(workload):
 
 def production(file, ext, roots):
     return (any(root == "." or file.startswith(root + "/") for root in roots)
-            and file.endswith("." + ext) and not EXCLUDE.search(file)
-            and file not in ("directives_generate.go", "owners_generate.go"))
+            and file.endswith("." + ext) and not EXCLUDE.search(file))
 
 
 def production_lines(lines, ext):
