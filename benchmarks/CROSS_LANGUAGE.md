@@ -2,14 +2,13 @@
 
 21 December 2026 / [Raw JSON traces](./cross_language/results/0.21.0.json) / [Probe fixtures](./cross_language/probes/) / [Runner](./cross_language/run_cross_language.py)
 
-> Documented by an AI assistant on behalf of Olle Marmenlind. All charts below are generated directly from [cross_language/results/0.21.0.json](./cross_language/results/0.21.0.json) by [charts.py](./charts.py) and verified by [test_cross_language.py](./test_cross_language.py).
-
 ## Scope and caveats
 
-This benchmark measures startup, request latency, and resident memory across seven workloads in six languages (27.5k–37.4k nonblank production LOC, or 31,297–41,920 total lines each). Marmennill runs on both `lavinmq` and `marmennill`; every other server runs on one project in its own language.
+This benchmark measures startup, request latency, and resident memory across seven workloads in six languages (27.5k–37.4k nonblank production LOC, or 31,297–41,920 total lines each).
 
-- Each column pairs a different language, compiler toolchain, and codebase, so these numbers give ecosystem context rather than an apples-to-apples server ranking.
-- The 30 hand-selected probes per workload act as a response validity gate so empty or wrong replies never enter timing distributions. See [RESULTS.md](./RESULTS.md) for the 1,265-probe shared-compiler Crystal comparison.
+- Each column pairs a different language, compiler toolchain, and codebase, so these numbers give ecosystem context. They're not apples-to-apples comparisons! Equal codebase size does not necessarily mean equal codebase complexity or shape.
+- The 30 hand-selected probes per workload act as a response validity gate so empty or wrong replies never enter timing distributions. They're NOT a metric of accuracy.
+- See [RESULTS.md](./RESULTS.md) for the 1,265-probe shared-compiler Crystal comparison.
 - Readiness signals and background work differ by server, and the first valid definition can arrive before full analysis completes. Single run per workload.
 
 ## Performance and memory

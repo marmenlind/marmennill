@@ -7,9 +7,10 @@
 
   <h1>Marmennill</h1>
 
-  <p>Crystal language server with built-in MCP and one-shot CLI query modes.</p>
+  <p>Fast and accurate Crystal language server with built-in MCP and one-shot CLI query modes.</p>
 
   <p>
+    <a href="#about">About</a> /
     <a href="#install">Install</a> /
     <a href="#editors">Editors</a> /
     <a href="#mcp-and-cli">MCP and CLI</a> /
@@ -20,13 +21,13 @@
   </p>
 </div>
 
-> Documentation drafted by an AI assistant on behalf of Olle Marmenlind.
+## About
+Marmennill is an LSP that performs full semantic analysis with high accuracy while staying fast and low on memory, even on large repos.
 
-Marmennill ships definition, type definition, implementation, hover, references, completion, signature help, inlay hints, rename, formatting, symbols, semantic tokens, and code actions in one binary.
+Available on Linux, macOS, and Windows—for your editor, terminal, or coding agent.
 
-Crystal's compiler infers exact types across a whole program, yet keeping it alive inside an editor holds gigabytes of RAM. Marmennill runs the compiler in a short-lived worker process that writes a compact snapshot to disk and exits so the OS gets that memory back. While you type or reopen a workspace, the editor process answers from that cached snapshot and falls back to a fast AST analyzer when syntax is half-written.
 
-**Project status:** Early 0.x release. Install Crystal and your project's shards locally or in Devbox, and open trusted projects only (Crystal compilation can run macros and shell commands).
+**Project status:** Early 0.21 release. Install Crystal and your project's shards locally or in Devbox, and open trusted projects only (Crystal compilation can run macros and shell commands).
 
 ## Benchmarks
 
@@ -36,9 +37,9 @@ Crystal's compiler infers exact types across a whole program, yet keeping it ali
   <img alt="Marmennill 0.21.0 benchmark overview across Crystal LSPs and 6 languages" src="./benchmarks/assets/readme-overview-light.svg" width="100%">
 </picture>
 
-The [Crystal comparison](./benchmarks/RESULTS.md) benchmarks four Crystal language servers (Marmennill in `AST-only`, `cold compile`, and `disk cache` modes alongside `clear-ls` in hybrid and no-compiler modes, Microlite in static and `--macros` modes, and Crystalline) across four pinned repositories using 1,265 compiler-sampled probes (suite `v2`, seed `20261217`) covering all 18 standard LSP providers Marmennill advertises (plus `prepareRename`) alongside 26 tracked providers, completion ranking, broken-syntax recovery, cross-file unsaved edits, non-symbol sites, live diagnostics, and save cycles. Latency percentiles count correct replies only.
+This project's benchmarking suite compares four Crystal language servers (Marmennill in `AST-only`, `cold compile`, and `disk cache` modes alongside `clear-ls` in hybrid and no-compiler modes, Microlite in static and `--macros` modes, and Crystalline) across four pinned repositories using 1,265 compiler-sampled probes (suite `v2`, seed `20261217`) covering all 18 standard LSP providers Marmennill currently advertises alongside 26 tracked providers and other metrics. Read more at [RESULTS.md](./benchmarks/RESULTS.md).
 
-The [cross-language comparison](./benchmarks/CROSS_LANGUAGE.md) compares startup, verified latency, and whole-tree memory across seven 27.5k–37.4k nonblank LOC projects in six languages. The standalone audit fuzzer and benchmark suite also live in [marmennill-lsp-bench](https://github.com/marmenlind/marmennill-lsp-bench).
+The [cross-language comparison](./benchmarks/CROSS_LANGUAGE.md) compares startup, verified latency, and whole-tree memory across seven 27.5k–37.4k nonblank LOC projects in six languages. The standalone audit fuzzer and benchmark suite also live in the separate [marmennill-lsp-bench](https://github.com/marmenlind/marmennill-lsp-bench) repo.
 
 ## Install
 
