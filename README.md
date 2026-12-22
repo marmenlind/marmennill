@@ -26,6 +26,7 @@ Marmennill is an LSP that performs full semantic analysis with high accuracy whi
 
 Available on Linux, macOS, and Windows—for your editor, terminal, or coding agent.
 
+For more details, see [About Marmennill](https://marmennill.com/about).
 
 **Project status:** Early 0.21 release. Install Crystal and your project's shards locally or in Devbox, and open trusted projects only (Crystal compilation can run macros and shell commands).
 
@@ -81,12 +82,12 @@ shards build marmennill --release --no-debug
 
 Open the directory containing `shard.yml`, and disable other Crystal language servers for that workspace to avoid duplicate diagnostics, completions, and redundant builds.
 
-| Editor                             | Setup                                                                                                                                                                                          |
-| :--------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Editor                             | Setup                                                                                                                                                                                                                                                                                                   |
+| :--------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [VS Code](./editors/vscode/)       | Install `marmennill-0.21.0.vsix` from Releases (`code --install-extension marmennill-0.21.0.vsix`). Bundles Crystal and ECR syntax highlighting and downloads the server binary automatically, so disable the Crystal Language extension (`crystal-lang`) to avoid overlapping syntax and LSP features. |
-| [Neovim](./editors/neovim/)        | Copy `editors/neovim/lua/marmennill` onto your runtime path and call `require("marmennill").setup({ devbox = "auto" })`.                                                                       |
-| [Sublime Text](./editors/sublime/) | Install **LSP** and a Crystal syntax package, then merge the provided `source.crystal` entry into `LanguageServers.sublime-settings`.                                                          |
-| [Zed](./editors/zed/)              | Install Crystal syntax support, load `editors/zed` as a dev extension, and select `marmennill`.                                                                                                |
+| [Neovim](./editors/neovim/)        | Copy `editors/neovim/lua/marmennill` onto your runtime path and call `require("marmennill").setup({ devbox = "auto" })`.                                                                                                                                                                                |
+| [Sublime Text](./editors/sublime/) | Install **LSP** and a Crystal syntax package, then merge the provided `source.crystal` entry into `LanguageServers.sublime-settings`.                                                                                                                                                                   |
+| [Zed](./editors/zed/)              | Install Crystal syntax support, load `editors/zed` as a dev extension, and select `marmennill`.                                                                                                                                                                                                         |
 
 Other LSP clients can launch `marmennill --stdio`. See [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) for `.marmennill.yml` targets, `-D` flags, snapshot limits, nested shards, Devbox, and troubleshooting.
 
