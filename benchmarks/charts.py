@@ -104,13 +104,12 @@ LOGO_DIAMOND = (
     "M229.8 110.1L220.4 121.4L224.4 135.5L229.8 110.1Z"
 )
 
-CRYSTAL_COLS = [
-    ("marmennill (disk cache)", "marmennill", "compiled", "disk cache"),
-    ("marmennill (lightweight)", "marmennill", "AST-only", "no compiler run"),
-    ("clear-ls (disk cache)", "clear-ls", "hybrid", "0.28.0, cache"),
-    ("microlite", "microlite", "static", "0.44.1, Rust index"),
-    ("crystalline", "crystalline", "compiled", "0.20.0, cold build"),
-]
+CRYSTAL_VERSIONS = {
+    "marmennill": "0.21.0",
+    "clear-ls": "0.28.0",
+    "microlite": "0.44.1",
+    "crystalline": "0.20.0",
+}
 
 XLANG_WORKLOADS = [
     ("crystal", "marmennill", "lavinmq", "Crystal"),
@@ -121,6 +120,32 @@ XLANG_WORKLOADS = [
     ("typescript", "tsserver", "typedoc", "TypeScript"),
     ("python", "pyright", "pytest", "Python"),
 ]
+
+
+def _crystal_ver(crystal_report):
+    m = re.search(r"Crystal\s+(\d+\.\d+\.\d+)", crystal_report.get("crystal", ""))
+    return m.group(1) if m else "1.22.3"
+
+
+def _xlang_ver(xlang_report, key):
+    versions = xlang_report.get("versions") or {}
+    vkey = {
+        "crystal": "marmennill",
+        "crystal_marmennill": "marmennill",
+        "go": "gopls",
+        "rust": "rust-analyzer",
+        "zig": "zls",
+        "typescript": "typescript",
+        "python": "pyright",
+    }.get(key, key)
+    raw = str(versions.get(vkey, ""))
+    m = re.search(r"(\d+\.\d+\.\d+)", raw)
+    return m.group(1) if m else ""
+
+
+def _srv_ver_label(srv):
+    ver = CRYSTAL_VERSIONS.get(srv)
+    return f"{srv} {ver}" if ver else srv
 
 CAP_MATRIX = [
     ("definition", "Def", True),
@@ -172,16 +197,16 @@ def _microlite_macros_differs(crystal_report):
 def build_crystal_cols(crystal_report):
     labels = {s["label"] for sess in crystal_report["projects"].values() for s in sess}
     cols = [
-        ("marmennill (disk cache)", "marmennill", "compiled", "disk cache"),
-        ("marmennill (lightweight)", "marmennill", "AST-only", "no compiler run"),
-        ("clear-ls (disk cache)", "clear-ls", "hybrid", "0.28.0, cache"),
+        ("marmennill (disk cache)", _srv_ver_label("marmennill"), "compiled", "disk cache"),
+        ("marmennill (lightweight)", _srv_ver_label("marmennill"), "AST-only", "no compiler run"),
+        ("clear-ls (disk cache)", _srv_ver_label("clear-ls"), "hybrid", "disk cache"),
     ]
     if "clear-ls (no compiler)" in labels:
-        cols.append(("clear-ls (no compiler)", "clear-ls", "no compiler", "0.28.0"))
-    cols.append(("microlite", "microlite", "static", "0.44.1, Rust index"))
+        cols.append(("clear-ls (no compiler)", _srv_ver_label("clear-ls"), "no compiler", "no compiler run"))
+    cols.append(("microlite", _srv_ver_label("microlite"), "static", "Rust index"))
     if "microlite (--macros)" in labels and _microlite_macros_differs(crystal_report):
-        cols.append(("microlite (--macros)", "microlite", "--macros", "0.44.1"))
-    cols.append(("crystalline", "crystalline", "compiled", "0.20.0, cold build"))
+        cols.append(("microlite (--macros)", _srv_ver_label("microlite"), "--macros", "compiler macros"))
+    cols.append(("crystalline", _srv_ver_label("crystalline"), "compiled", "cold build"))
     return cols
 
 
@@ -337,7 +362,7 @@ def draw_scorecard_table(svg, *, left_x, cat_w, metric_w, table_top, col_specs, 
     for c_idx, (title, mode_lbl, sub_lbl) in enumerate(col_specs):
         cx = data_x + c_idx * col_w + col_w / 2
         is_acc = c_idx < accent_cols
-        svg.text(cx, table_top + 16, title, size=10.6, weight="700" if is_acc else "600", fill=t["text"], anchor="middle")
+        svg.text(cx, table_top + 16, title, size=10.1, weight="700" if is_acc else "600", fill=t["text"], anchor="middle")
         svg.text(cx, table_top + 29, mode_lbl, size=9.6, weight="600" if is_acc else "400",
                  fill=t["accent_text"] if is_acc else t["muted"], anchor="middle")
         if sub_lbl:
@@ -545,7 +570,8 @@ def render_crystal_overview(crystal_report, theme_name):
 
     svg.text(24, 32, "Crystal LSP overview", size=16.5, weight="700")
     svg.text(24, 51, "1,265 compiler-sampled probes across LavinMQ, Marmennill, Kemal, and crystal-db (suite v2, seed 20261217)", size=11.0, fill=t["muted"])
-    draw_legend_pill(svg, 684, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
+    marm_best_label = f"Marmennill {CRYSTAL_VERSIONS['marmennill']} best"
+    draw_legend_pill(svg, 644, 31, t["accent_fill"], t["accent_border"], marm_best_label)
     draw_legend_pill(svg, 806, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
     svg.logo(width - 24 - 38, 14, 38)
 
@@ -556,15 +582,15 @@ def render_crystal_overview(crystal_report, theme_name):
     svg.text(38, panel_y + 37, "LavinMQ and Marmennill (270 steady probes each, higher is better)", size=10.3, fill=t["muted"])
 
     server_order = [
-        ("marmennill (disk cache)", "marmennill (compiled)"),
-        ("marmennill (lightweight)", "marmennill (AST-only)"),
-        ("clear-ls (disk cache)", "clear-ls (hybrid)"),
+        ("marmennill (disk cache)", f'{_srv_ver_label("marmennill")} (compiled)'),
+        ("marmennill (lightweight)", f'{_srv_ver_label("marmennill")} (AST-only)'),
+        ("clear-ls (disk cache)", f'{_srv_ver_label("clear-ls")} (hybrid)'),
     ]
     if has_no_compiler:
-        server_order.append(("clear-ls (no compiler)", "clear-ls (no compiler)"))
+        server_order.append(("clear-ls (no compiler)", f'{_srv_ver_label("clear-ls")} (no compiler)'))
     server_order.extend([
-        ("microlite", "microlite (static)"),
-        ("crystalline", "crystalline (compiled)"),
+        ("microlite", f'{_srv_ver_label("microlite")} (static)'),
+        ("crystalline", f'{_srv_ver_label("crystalline")} (compiled)'),
     ])
     grp_step = 98 if has_no_compiler else 85
     bar_step = 13.2 if has_no_compiler else 13.5
@@ -580,8 +606,8 @@ def render_crystal_overview(crystal_report, theme_name):
             is_lw = key == "marmennill (lightweight)"
             q = r["latency_ms"]["steady"]
             pct = 100.0 * q["under_200"] / q["total"]
-            bar_x, bar_max = 154, 266
-            svg.text(148, ry + 8.5, disp, size=9.0, fill=t["text"] if is_m else t["muted"],
+            bar_x, bar_max = 180, 238
+            svg.text(174, ry + 8.5, disp, size=8.4, fill=t["text"] if is_m else t["muted"],
                      weight="600" if is_m else "400", anchor="end")
             svg.rect(bar_x, ry, bar_max, 9.5, fill=t["bar_track"], rx=1)
             bw = bar_max * (pct / 100.0)
@@ -607,8 +633,8 @@ def render_crystal_overview(crystal_report, theme_name):
             is_lw = key == "marmennill (lightweight)"
             parent = r.get("parent_mb") or 0.0
             peak = r["peak_tree_mb"]
-            bar_x, bar_max = 618, 214
-            svg.text(612, ry + 8.5, disp, size=9.0, fill=t["text"] if is_m else t["muted"],
+            bar_x, bar_max = 644, 188
+            svg.text(638, ry + 8.5, disp, size=8.4, fill=t["text"] if is_m else t["muted"],
                      weight="600" if is_m else "400", anchor="end")
             svg.rect(bar_x, ry, bar_max, 9.5, fill=t["bar_track"], rx=1)
             pw = bar_max * min(1.0, peak / max_mb)
@@ -633,8 +659,8 @@ def render_crystal_overview(crystal_report, theme_name):
 
     cryst_fail = short_failure(by_proj["crystal-db"]["crystalline"]) or "crash"
     svg.text(24, table_bottom + 22,
-             f"Main columns use warm disk cache and configured library entry points for clear-ls and Microlite. Crystalline crashed on crystal-db ({cryst_fail}).",
-             size=9.8, fill=t["muted"])
+             f"Main columns use warm disk cache and configured library entry points for clear-ls 0.28.0 and Microlite 0.44.1. Crystalline 0.20.0 crashed on crystal-db ({cryst_fail}).",
+             size=9.7, fill=t["muted"])
     svg.text(24, table_bottom + 38,
              "Capabilities, diagnostics, save cycles, library configs, CLI hover, and per-repository breakdowns follow below in RESULTS.md.",
              size=9.7, fill=t["subtle"])
@@ -794,7 +820,8 @@ def render_crystal_systems(crystal_report, theme_name):
 
     svg.text(24, 32, "Capabilities, diagnostics, saves, configs, and CLI", size=16.2, weight="700")
     svg.text(24, 51, "26 tracked LSP capabilities, release binary sizes, diagnostic and save timings, library configs, and CLI hover (suite v2)", size=10.8, fill=t["muted"])
-    draw_legend_pill(svg, 684, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
+    marm_best_label = f"Marmennill {CRYSTAL_VERSIONS['marmennill']} best"
+    draw_legend_pill(svg, 644, 31, t["accent_fill"], t["accent_border"], marm_best_label)
     draw_legend_pill(svg, 806, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
     svg.logo(width - 24 - 38, 14, 38)
 
@@ -813,11 +840,11 @@ def render_crystal_systems(crystal_report, theme_name):
 
     servers = tuple(crystal_report["bytes"])
 
-    mat_x = 204
-    cell_w = 25.9
+    mat_x = 216
+    cell_w = 25.4
     hdr_y = sec_a_y + 58
     svg.text(38, hdr_y, "Server", size=10.0, weight="600", fill=t["muted"])
-    svg.text(104, hdr_y, "Binary (MB)", size=10.0, weight="600", fill=t["muted"])
+    svg.text(138, hdr_y, "Binary (MB)", size=9.4, weight="600", fill=t["muted"])
     for idx_c, (_, short_lbl, _) in enumerate(CAP_MATRIX):
         cx = mat_x + idx_c * cell_w + cell_w / 2
         svg.text(cx, hdr_y, short_lbl, size=7.8, weight="600", fill=t["muted"], anchor="middle")
@@ -833,12 +860,12 @@ def render_crystal_systems(crystal_report, theme_name):
         caps_set = set(raw_list if raw_list is not None else by_srv[srv]["capabilities"])
         if s_idx > 0:
             svg.line(38, ry - 13, 922, ry - 13, stroke=t["grid"], stroke_width=0.8)
-        svg.text(38, ry, srv, size=10.4, weight="700" if is_m else "500", fill=t["text"])
-        bx, bm = 104, 52
+        svg.text(38, ry, _srv_ver_label(srv), size=9.4, weight="700" if is_m else "500", fill=t["text"])
+        bx, bm = 138, 36
         svg.rect(bx, ry - 8.5, bm, 9.5, fill=t["bar_track"], rx=1)
         svg.rect(bx, ry - 8.5, max(2.0, bm * (crystal_report["bytes"][srv] / max_bytes)), 9.5,
                  fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1)
-        svg.text(192, ry, f"{sz_mb:.1f}", size=9.2, weight="600" if is_m else "400",
+        svg.text(206, ry, f"{sz_mb:.1f}", size=9.0, weight="600" if is_m else "400",
                  fill=t["text"] if is_m else t["muted"], anchor="end", mono=True)
         hit_caps = 0
         for idx_c, (ckey, _, in_legacy) in enumerate(CAP_MATRIX):
@@ -866,7 +893,7 @@ def render_crystal_systems(crystal_report, theme_name):
     svg.rect(488, sec_c_y, 448, sec_c_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
 
     svg.text(38, sec_c_y + 22, "Library configs and optional flags", size=12.2, weight="600")
-    svg.text(38, sec_c_y + 37, "Setting an entry point in libraries with no target, or enabling Microlite --macros", size=9.2, fill=t["muted"])
+    svg.text(38, sec_c_y + 37, "Setting an entry point in libraries with no target, or enabling Microlite 0.44.1 --macros", size=8.8, fill=t["muted"])
 
     db_m_raw = by_proj["crystal-db"]["microlite"]
     db_m_cfg = by_proj["crystal-db"]["microlite (src/db.cr)"]
@@ -892,7 +919,7 @@ def render_crystal_systems(crystal_report, theme_name):
     )
     cfg_groups = [
         (
-            "crystal-db (microlite)",
+            f'crystal-db ({_srv_ver_label("microlite")})',
             "saved-file accuracy",
             [
                 ("no config", _steady_pct_val(db_m_raw), 100.0, fmt_pct(db_m_raw["latency_ms"]["steady"]["under_200"], db_m_raw["latency_ms"]["steady"]["total"]), False),
@@ -900,7 +927,7 @@ def render_crystal_systems(crystal_report, theme_name):
             ],
         ),
         (
-            "kemal (clear-ls)",
+            f'kemal ({_srv_ver_label("clear-ls")})',
             f'peak RAM, {km_c_raw["diagnostics"]["clean_errors"]} to {km_c_cfg["diagnostics"]["clean_errors"]} errors',
             [
                 ("no config", km_c_raw["peak_tree_mb"], ram_scale, _fmt_gb_mb(km_c_raw["peak_tree_mb"]), False),
@@ -908,7 +935,7 @@ def render_crystal_systems(crystal_report, theme_name):
             ],
         ),
         (
-            "crystal-db (clear-ls)",
+            f'crystal-db ({_srv_ver_label("clear-ls")})',
             f'peak RAM, {db_c_raw["diagnostics"]["clean_errors"]} to {db_c_cfg["diagnostics"]["clean_errors"]} errors',
             [
                 ("no config", db_c_raw["peak_tree_mb"], ram_scale, _fmt_gb_mb(db_c_raw["peak_tree_mb"]), False),
@@ -918,7 +945,7 @@ def render_crystal_systems(crystal_report, theme_name):
     ]
     if lv_mm is not None:
         cfg_groups.append((
-            "lavinmq (microlite)",
+            f'lavinmq ({_srv_ver_label("microlite")})',
             "peak RAM, 0 accuracy gain",
             [
                 ("default", lv_mi["peak_tree_mb"], ram_scale, _fmt_gb_mb(lv_mi["peak_tree_mb"]), True),
@@ -964,15 +991,16 @@ def render_crystal_systems(crystal_report, theme_name):
         if ratio:
             svg.text(922, gy, f"{ratio:,.1f}× faster", size=8.8, fill=t["accent_text"], weight="600", anchor="end")
 
+        c_ver = _crystal_ver(crystal_report)
         cli_bars = [
-            ("marmennill query", hm, fmt_ms(hm), True),
-            ("crystal tool context", cm or 0.0, fmt_ms(cm) if cm else "—", False),
+            (f'{_srv_ver_label("marmennill")} query', hm, fmt_ms(hm), True),
+            (f"crystal {c_ver} context", cm or 0.0, fmt_ms(cm) if cm else "—", False),
         ]
         for b_idx, (b_lbl, b_val, b_txt, is_m) in enumerate(cli_bars):
             by = gy + 6 + b_idx * 13
-            svg.text(606, by + 8.0, b_lbl, size=8.6, fill=t["text"] if is_m else t["muted"],
+            svg.text(612, by + 8.0, b_lbl, size=8.2, fill=t["text"] if is_m else t["muted"],
                      weight="600" if is_m else "400", anchor="end")
-            bx, bm = 612, 248
+            bx, bm = 618, 240
             svg.rect(bx, by, bm, 9.0, fill=t["bar_track"], rx=1)
             if b_val > 0:
                 svg.rect(bx, by, max(2.5, bm * min(1.0, b_val / max_cli_ms)), 9.0,
@@ -1152,7 +1180,8 @@ def render_crystal_projects(crystal_report, theme_name):
 
     svg.text(24, 32, "Per-repository breakdown", size=16.5, weight="700")
     svg.text(24, 51, "Opening, saved-file, and edit latency, core accuracy, build timing, and memory per repository (suite v2, seed 20261217)", size=10.8, fill=t["muted"])
-    draw_legend_pill(svg, 684, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
+    marm_best_label = f"Marmennill {CRYSTAL_VERSIONS['marmennill']} best"
+    draw_legend_pill(svg, 644, 31, t["accent_fill"], t["accent_border"], marm_best_label)
     draw_legend_pill(svg, 806, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
     svg.logo(width - 24 - 38, 14, 38)
 
@@ -1223,8 +1252,9 @@ def render_cross_language_scorecard(xlang_report, theme_name):
 
     svg.text(24, 32, "Cross-language performance and memory", size=16.0, weight="700")
     svg.text(24, 51, "Seven codebases across six languages — offline seccomp run, verified-only latency, Linux /proc RSS", size=11.0, fill=t["muted"])
-    draw_legend_pill(svg, 644, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
-    draw_legend_pill(svg, 766, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    marm_best_label = f"Marmennill {_xlang_ver(xlang_report, 'marmennill')} best"
+    draw_legend_pill(svg, 608, 31, t["accent_fill"], t["accent_border"], marm_best_label)
+    draw_legend_pill(svg, 768, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
     svg.logo(width - 24 - 38, 14, 38)
 
     svg.rect(24, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
@@ -1234,34 +1264,36 @@ def render_cross_language_scorecard(xlang_report, theme_name):
     svg.text(38, panel_y + 37, "Launch to first verified cross-file jump (lower is better)", size=10.5, fill=t["muted"])
 
     max_nav_ms = 13000.0
-    for idx, ((_, srv, proj, _), d) in enumerate(zip(XLANG_WORKLOADS, p_data)):
+    for idx, ((key, srv, proj, _), d) in enumerate(zip(XLANG_WORKLOADS, p_data)):
         ry = panel_y + 52 + idx * 18.5
         is_m = idx < 2
         ms = d["cold"]["first_ms"]
-        bar_lbl = f'{srv} ({proj}, {d["nonblank"] / 1000:.1f}k)'
-        svg.text(182, ry + 9.5, bar_lbl, size=8.8, fill=t["text"] if is_m else t["muted"],
+        ver = _xlang_ver(xlang_report, key)
+        bar_lbl = f'{srv} {ver} ({proj}, {d["nonblank"] / 1000:.1f}k)'
+        svg.text(216, ry + 9.5, bar_lbl, size=8.2, fill=t["text"] if is_m else t["muted"],
                  weight="600" if is_m else "400", anchor="end")
-        bar_x, bar_max = 188, 202
+        bar_x, bar_max = 222, 170
         svg.rect(bar_x, ry, bar_max, 11, fill=t["bar_track"], rx=1.5)
         svg.rect(bar_x, ry, max(2.5, bar_max * min(1.0, ms / max_nav_ms)), 11,
                  fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1.5)
         val_txt = f"{ms:.0f} ms" if ms < 1000 else f"{ms / 1000:.2f} s"
-        svg.text(438, ry + 9.5, val_txt, size=9.4,
+        svg.text(438, ry + 9.5, val_txt, size=9.0,
                  fill=t["text"] if is_m else t["muted"], weight="700" if idx == 0 else ("600" if is_m else "400"), anchor="end", mono=True)
 
     svg.text(482, panel_y + 22, "Process-tree memory", size=12.5, weight="600")
     svg.text(482, panel_y + 37, "Solid: steady tree RSS. Shaded: peak tree RSS (lower is better).", size=10.5, fill=t["muted"])
 
     max_tree_mb = 4000.0
-    for idx, ((_, srv, proj, _), d) in enumerate(zip(XLANG_WORKLOADS, p_data)):
+    for idx, ((key, srv, proj, _), d) in enumerate(zip(XLANG_WORKLOADS, p_data)):
         ry = panel_y + 52 + idx * 18.5
         is_m = idx < 2
         steady_mb = d["cold"]["tree_mb"]
         peak_mb = d["cold"]["peak_tree_mb"]
-        bar_lbl = f'{srv} ({proj}, {d["nonblank"] / 1000:.1f}k)'
-        svg.text(626, ry + 9.5, bar_lbl, size=8.8, fill=t["text"] if is_m else t["muted"],
+        ver = _xlang_ver(xlang_report, key)
+        bar_lbl = f'{srv} {ver} ({proj}, {d["nonblank"] / 1000:.1f}k)'
+        svg.text(660, ry + 9.5, bar_lbl, size=8.2, fill=t["text"] if is_m else t["muted"],
                  weight="600" if is_m else "400", anchor="end")
-        bar_x, bar_max = 632, 166
+        bar_x, bar_max = 666, 136
         svg.rect(bar_x, ry, bar_max, 11, fill=t["bar_track"], rx=1.5)
         svg.rect(bar_x, ry, max(2.5, bar_max * min(1.0, peak_mb / max_tree_mb)), 11,
                  fill=t["bar_primary_peak"] if is_m else t["bar_peer_peak"],
@@ -1269,10 +1301,10 @@ def render_cross_language_scorecard(xlang_report, theme_name):
                  stroke_width=0.75, rx=1.5, opacity=0.34)
         svg.rect(bar_x, ry, max(2.5, bar_max * min(1.0, steady_mb / max_tree_mb)), 11,
                  fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1.5)
-        svg.text(882, ry + 9.5, f"{steady_mb / 1000:.2f} / {peak_mb / 1000:.2f} GB", size=9.0,
+        svg.text(882, ry + 9.5, f"{steady_mb / 1000:.2f} / {peak_mb / 1000:.2f} GB", size=8.6,
                  fill=t["text"] if is_m else t["muted"], weight="600" if is_m else "400", anchor="end", mono=True)
 
-    col_specs = [(srv, proj, f'{d["nonblank"] / 1000:.1f}k LOC') for (_, srv, proj, _), d in zip(XLANG_WORKLOADS, p_data)]
+    col_specs = [(srv, _xlang_ver(xlang_report, key), f'{proj}, {d["nonblank"] / 1000:.1f}k') for (key, srv, proj, _), d in zip(XLANG_WORKLOADS, p_data)]
     table_bottom = draw_scorecard_table(
         svg, left_x=24, cat_w=88, metric_w=142, table_top=table_top,
         col_specs=col_specs, rows_spec=rows_spec, row_h=row_h, header_h=header_h, accent_cols=2, total_data_w=640.5,
@@ -1362,11 +1394,12 @@ def render_cross_language_features(xlang_report, theme_name):
 
     svg.text(24, 32, "Cross-language repositories, response gate, and editor features", size=15.5, weight="700")
     svg.text(24, 51, "Pinned source trees (27.5k–37.4k nonblank LOC), 30-probe validity gate, diagnostics, capabilities, and disk size", size=10.8, fill=t["muted"])
-    draw_legend_pill(svg, 644, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
-    draw_legend_pill(svg, 766, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    marm_best_label = f"Marmennill {_xlang_ver(xlang_report, 'marmennill')} best"
+    draw_legend_pill(svg, 608, 31, t["accent_fill"], t["accent_border"], marm_best_label)
+    draw_legend_pill(svg, 768, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
     svg.logo(width - 24 - 38, 14, 38)
 
-    col_specs = [(srv, lang, proj) for (_, srv, proj, lang) in XLANG_WORKLOADS]
+    col_specs = [(srv, _xlang_ver(xlang_report, key), proj) for (key, srv, proj, _) in XLANG_WORKLOADS]
     table_bottom = draw_scorecard_table(
         svg, left_x=24, cat_w=88, metric_w=142, table_top=table_top,
         col_specs=col_specs, rows_spec=rows_spec, row_h=row_h, header_h=header_h, accent_cols=2, total_data_w=640.5,
@@ -1418,17 +1451,17 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
             q = r["latency_ms"]["steady"]
             return 100.0 * q["under_200"] / q["total"]
 
-        clr_name = "clear-ls (cfg)" if clr_r.get("mode") == "configured" else "clear-ls"
-        mic_name = "microlite (cfg)" if mic_r.get("mode") == "configured" else "microlite"
-        cry_name = "crystalline*" if cry_r.get("failure") else "crystalline"
+        clr_name = f'{_srv_ver_label("clear-ls")} (cfg)' if clr_r.get("mode") == "configured" else _srv_ver_label("clear-ls")
+        mic_name = f'{_srv_ver_label("microlite")} (cfg)' if mic_r.get("mode") == "configured" else _srv_ver_label("microlite")
+        cry_name = f'{_srv_ver_label("crystalline")}*' if cry_r.get("failure") else _srv_ver_label("crystalline")
 
         svg.text(38, gy + 11, proj, size=11, weight="700")
         svg.text(38, gy + 24, p_tag, size=9.3, fill=t["subtle"])
 
-        bar_x, bar_max = 108, 198
+        bar_x, bar_max = 108, 172
         entries = [
-            ("compiled", steady_pct(m_r), t["bar_primary"], True, True),
-            ("AST-only", steady_pct(lw_r), t["bar_secondary"], True, False),
+            (f'{_srv_ver_label("marmennill")} (compiled)', steady_pct(m_r), t["bar_primary"], True, True),
+            (f'{_srv_ver_label("marmennill")} (AST-only)', steady_pct(lw_r), t["bar_secondary"], True, False),
             (clr_name, steady_pct(clr_r), t["bar_peer"], False, False),
             (mic_name, steady_pct(mic_r), t["bar_peer"], False, False),
             (cry_name, steady_pct(cry_r), t["bar_peer_alt"], False, False),
@@ -1439,20 +1472,15 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
             if epct > 0:
                 svg.rect(bar_x, ry, max(2.0, bar_max * epct / 100.0), 9.0, fill=efill, rx=1)
             pct_s = f"{epct:.1f}%".replace(".0%", "%")
-            svg.text(bar_x + bar_max + 6, ry + 8.0, f"{pct_s} {ename}", size=9.0,
-                     fill=t["text"] if is_m else t["muted"], weight="700" if is_top else ("600" if is_m else "400"), mono=is_top)
+            svg.text(bar_x + bar_max + 6, ry + 8.0, f"{pct_s} {ename}", size=8.2,
+                     fill=t["text"] if is_m else t["muted"], weight="700" if is_top else ("600" if is_m else "400"))
 
     svg.text(482, panel_y + 22, "Cross-language startup and memory", size=12.5, weight="600")
     svg.text(482, panel_y + 37, "First jump and steady/peak tree memory", size=10.5, fill=t["muted"])
 
     x_items = [
-        ("crystal", "marmennill (lavinmq, 33.4k)"),
-        ("crystal_marmennill", "marmennill (self, 32.4k)"),
-        ("go", "gopls (ergo, 36.8k)"),
-        ("rust", "rust-analyzer (ripgrep, 37.4k)"),
-        ("zig", "zls (self, 27.5k)"),
-        ("typescript", "tsserver (typedoc, 37.4k)"),
-        ("python", "pyright (pytest, 31.5k)"),
+        (key, f'{srv} {_xlang_ver(xlang_report, key)} ({proj}, {xlang_report["projects"][key]["nonblank"] / 1000:.1f}k)')
+        for key, srv, proj, _ in XLANG_WORKLOADS
     ]
     svg.text(482, panel_y + 59, "Cold first navigation (lower is better)", size=10.2, weight="600", fill=t["muted"])
     for idx, (key, label) in enumerate(x_items):
@@ -1460,13 +1488,13 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
         is_m = key.startswith("crystal")
         ms = d["cold"]["first_ms"]
         ry = panel_y + 70 + idx * 19.0
-        svg.text(626, ry + 9.5, label, size=9.0, fill=t["text"] if is_m else t["muted"],
+        svg.text(660, ry + 9.5, label, size=8.2, fill=t["text"] if is_m else t["muted"],
                  weight="600" if is_m else "400", anchor="end")
-        bx, bm = 632, 202
+        bx, bm = 666, 166
         svg.rect(bx, ry, bm, 10.5, fill=t["bar_track"], rx=1)
         svg.rect(bx, ry, max(2.0, bm * min(1.0, ms / 13000.0)), 10.5, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1)
         vtxt = f"{ms:.0f} ms" if ms < 1000 else f"{ms / 1000:.2f} s"
-        svg.text(882, ry + 9.5, vtxt, size=9.1, fill=t["text"] if is_m else t["muted"],
+        svg.text(882, ry + 9.5, vtxt, size=9.0, fill=t["text"] if is_m else t["muted"],
                  weight="700" if idx == 0 else "400", anchor="end", mono=True)
 
     base_y = panel_y + 216
@@ -1478,21 +1506,21 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
         st = d["cold"]["tree_mb"]
         pk = d["cold"]["peak_tree_mb"]
         ry = base_y + 13 + idx * 19.0
-        svg.text(626, ry + 9.5, label, size=9.0, fill=t["text"] if is_m else t["muted"],
+        svg.text(660, ry + 9.5, label, size=8.2, fill=t["text"] if is_m else t["muted"],
                  weight="600" if is_m else "400", anchor="end")
-        bx, bm = 632, 188
+        bx, bm = 666, 152
         svg.rect(bx, ry, bm, 10.5, fill=t["bar_track"], rx=1)
         svg.rect(bx, ry, max(2.0, bm * min(1.0, pk / 4000.0)), 10.5,
                  fill=t["bar_primary_peak"] if is_m else t["bar_peer_peak"],
                  stroke=t["bar_primary_stroke"] if is_m else t["bar_peer"],
                  stroke_width=0.7, rx=1, opacity=0.34)
         svg.rect(bx, ry, max(2.0, bm * min(1.0, st / 4000.0)), 10.5, fill=t["bar_primary"] if is_m else t["bar_peer"], rx=1)
-        svg.text(882, ry + 9.5, f"{st / 1000:.2f}/{pk / 1000:.2f}G", size=9.0,
+        svg.text(882, ry + 9.5, f"{st / 1000:.2f}/{pk / 1000:.2f}G", size=8.6,
                  fill=t["text"] if is_m else t["muted"], weight="600" if is_m else "400", anchor="end", mono=True)
 
     svg.text(24, height - 12,
-             "Warm disk cache and configured library entry points where supported. *Crystalline crashed on crystal-db (SIGSEGV). Full tables: RESULTS.md and CROSS_LANGUAGE.md.",
-             size=9.5, fill=t["muted"])
+             "Warm disk cache and configured library entry points where supported. *Crystalline 0.20.0 crashed on crystal-db (SIGSEGV). Full tables: RESULTS.md and CROSS_LANGUAGE.md.",
+             size=9.3, fill=t["muted"])
     return svg.finish()
 
 

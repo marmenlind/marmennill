@@ -10,142 +10,142 @@
   <text x="38.00" y="99.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">263–270 saved-file queries per repository</text>
   <text x="38.00" y="125.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700">lavinmq</text>
   <text x="38.00" y="138.00" fill="#8F887D" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.3">33.4k LOC</text>
-  <rect x="108.00" y="114.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="114.00" width="187.00" height="9.00" fill="#F7F5EF" rx="1"/>
-  <text x="312.00" y="122.00" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" font-weight="700">94.4% compiled</text>
-  <rect x="108.00" y="127.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="127.00" width="162.80" height="9.00" fill="#A39C90" rx="1"/>
-  <text x="312.00" y="135.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600">82.2% AST-only</text>
-  <rect x="108.00" y="140.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="140.00" width="161.33" height="9.00" fill="#686259" rx="1"/>
-  <text x="312.00" y="148.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">81.5% clear-ls</text>
-  <rect x="108.00" y="153.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="153.00" width="146.67" height="9.00" fill="#686259" rx="1"/>
-  <text x="312.00" y="161.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">74.1% microlite</text>
-  <rect x="108.00" y="166.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="166.00" width="69.67" height="9.00" fill="#544F47" rx="1"/>
-  <text x="312.00" y="174.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">35.2% crystalline</text>
+  <rect x="108.00" y="114.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="114.00" width="162.44" height="9.00" fill="#F7F5EF" rx="1"/>
+  <text x="286.00" y="122.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="700">94.4% marmennill 0.21.0 (compiled)</text>
+  <rect x="108.00" y="127.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="127.00" width="141.42" height="9.00" fill="#A39C90" rx="1"/>
+  <text x="286.00" y="135.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="600">82.2% marmennill 0.21.0 (AST-only)</text>
+  <rect x="108.00" y="140.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="140.00" width="140.15" height="9.00" fill="#686259" rx="1"/>
+  <text x="286.00" y="148.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">81.5% clear-ls 0.28.0</text>
+  <rect x="108.00" y="153.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="153.00" width="127.41" height="9.00" fill="#686259" rx="1"/>
+  <text x="286.00" y="161.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">74.1% microlite 0.44.1</text>
+  <rect x="108.00" y="166.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="166.00" width="60.52" height="9.00" fill="#544F47" rx="1"/>
+  <text x="286.00" y="174.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">35.2% crystalline 0.20.0</text>
   <line x1="38.00" y1="185.00" x2="438.00" y2="185.00" stroke="#2A2621" stroke-width="0.8"/>
   <text x="38.00" y="204.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700">marmennill</text>
   <text x="38.00" y="217.00" fill="#8F887D" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.3">32.4k LOC</text>
-  <rect x="108.00" y="193.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="193.00" width="187.00" height="9.00" fill="#F7F5EF" rx="1"/>
-  <text x="312.00" y="201.00" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" font-weight="700">94.4% compiled</text>
-  <rect x="108.00" y="206.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="206.00" width="159.87" height="9.00" fill="#A39C90" rx="1"/>
-  <text x="312.00" y="214.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600">80.7% AST-only</text>
-  <rect x="108.00" y="219.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="219.00" width="169.40" height="9.00" fill="#686259" rx="1"/>
-  <text x="312.00" y="227.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">85.6% clear-ls</text>
-  <rect x="108.00" y="232.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="232.00" width="166.47" height="9.00" fill="#686259" rx="1"/>
-  <text x="312.00" y="240.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">84.1% microlite</text>
-  <rect x="108.00" y="245.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="245.00" width="75.53" height="9.00" fill="#544F47" rx="1"/>
-  <text x="312.00" y="253.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">38.1% crystalline</text>
+  <rect x="108.00" y="193.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="193.00" width="162.44" height="9.00" fill="#F7F5EF" rx="1"/>
+  <text x="286.00" y="201.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="700">94.4% marmennill 0.21.0 (compiled)</text>
+  <rect x="108.00" y="206.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="206.00" width="138.87" height="9.00" fill="#A39C90" rx="1"/>
+  <text x="286.00" y="214.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="600">80.7% marmennill 0.21.0 (AST-only)</text>
+  <rect x="108.00" y="219.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="219.00" width="147.16" height="9.00" fill="#686259" rx="1"/>
+  <text x="286.00" y="227.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">85.6% clear-ls 0.28.0</text>
+  <rect x="108.00" y="232.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="232.00" width="144.61" height="9.00" fill="#686259" rx="1"/>
+  <text x="286.00" y="240.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">84.1% microlite 0.44.1</text>
+  <rect x="108.00" y="245.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="245.00" width="65.61" height="9.00" fill="#544F47" rx="1"/>
+  <text x="286.00" y="253.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">38.1% crystalline 0.20.0</text>
   <line x1="38.00" y1="264.00" x2="438.00" y2="264.00" stroke="#2A2621" stroke-width="0.8"/>
   <text x="38.00" y="283.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700">kemal</text>
   <text x="38.00" y="296.00" fill="#8F887D" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.3">1.8k LOC</text>
-  <rect x="108.00" y="272.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="272.00" width="169.39" height="9.00" fill="#F7F5EF" rx="1"/>
-  <text x="312.00" y="280.00" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" font-weight="700">85.6% compiled</text>
-  <rect x="108.00" y="285.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="285.00" width="158.10" height="9.00" fill="#A39C90" rx="1"/>
-  <text x="312.00" y="293.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600">79.8% AST-only</text>
-  <rect x="108.00" y="298.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="298.00" width="166.38" height="9.00" fill="#686259" rx="1"/>
-  <text x="312.00" y="306.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">84% clear-ls (cfg)</text>
-  <rect x="108.00" y="311.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="311.00" width="167.13" height="9.00" fill="#686259" rx="1"/>
-  <text x="312.00" y="319.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">84.4% microlite</text>
-  <rect x="108.00" y="324.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="324.00" width="58.72" height="9.00" fill="#544F47" rx="1"/>
-  <text x="312.00" y="332.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">29.7% crystalline</text>
+  <rect x="108.00" y="272.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="272.00" width="147.15" height="9.00" fill="#F7F5EF" rx="1"/>
+  <text x="286.00" y="280.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="700">85.6% marmennill 0.21.0 (compiled)</text>
+  <rect x="108.00" y="285.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="285.00" width="137.34" height="9.00" fill="#A39C90" rx="1"/>
+  <text x="286.00" y="293.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="600">79.8% marmennill 0.21.0 (AST-only)</text>
+  <rect x="108.00" y="298.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="298.00" width="144.53" height="9.00" fill="#686259" rx="1"/>
+  <text x="286.00" y="306.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">84% clear-ls 0.28.0 (cfg)</text>
+  <rect x="108.00" y="311.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="311.00" width="145.19" height="9.00" fill="#686259" rx="1"/>
+  <text x="286.00" y="319.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">84.4% microlite 0.44.1</text>
+  <rect x="108.00" y="324.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="324.00" width="51.01" height="9.00" fill="#544F47" rx="1"/>
+  <text x="286.00" y="332.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">29.7% crystalline 0.20.0</text>
   <line x1="38.00" y1="343.00" x2="438.00" y2="343.00" stroke="#2A2621" stroke-width="0.8"/>
   <text x="38.00" y="362.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700">crystal-db</text>
   <text x="38.00" y="375.00" fill="#8F887D" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.3">2.4k LOC</text>
-  <rect x="108.00" y="351.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="351.00" width="166.47" height="9.00" fill="#F7F5EF" rx="1"/>
-  <text x="312.00" y="359.00" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" font-weight="700">84.1% compiled</text>
-  <rect x="108.00" y="364.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="364.00" width="165.73" height="9.00" fill="#A39C90" rx="1"/>
-  <text x="312.00" y="372.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600">83.7% AST-only</text>
-  <rect x="108.00" y="377.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="377.00" width="148.13" height="9.00" fill="#686259" rx="1"/>
-  <text x="312.00" y="385.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">74.8% clear-ls (cfg)</text>
-  <rect x="108.00" y="390.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="390.00" width="136.40" height="9.00" fill="#686259" rx="1"/>
-  <text x="312.00" y="398.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">68.9% microlite (cfg)</text>
-  <rect x="108.00" y="403.00" width="198.00" height="9.00" fill="#2C2823" rx="1"/>
-  <rect x="108.00" y="403.00" width="21.27" height="9.00" fill="#544F47" rx="1"/>
-  <text x="312.00" y="411.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0">10.7% crystalline*</text>
+  <rect x="108.00" y="351.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="351.00" width="144.61" height="9.00" fill="#F7F5EF" rx="1"/>
+  <text x="286.00" y="359.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="700">84.1% marmennill 0.21.0 (compiled)</text>
+  <rect x="108.00" y="364.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="364.00" width="143.97" height="9.00" fill="#A39C90" rx="1"/>
+  <text x="286.00" y="372.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="600">83.7% marmennill 0.21.0 (AST-only)</text>
+  <rect x="108.00" y="377.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="377.00" width="128.68" height="9.00" fill="#686259" rx="1"/>
+  <text x="286.00" y="385.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">74.8% clear-ls 0.28.0 (cfg)</text>
+  <rect x="108.00" y="390.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="390.00" width="118.49" height="9.00" fill="#686259" rx="1"/>
+  <text x="286.00" y="398.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">68.9% microlite 0.44.1 (cfg)</text>
+  <rect x="108.00" y="403.00" width="172.00" height="9.00" fill="#2C2823" rx="1"/>
+  <rect x="108.00" y="403.00" width="18.47" height="9.00" fill="#544F47" rx="1"/>
+  <text x="286.00" y="411.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2">10.7% crystalline 0.20.0*</text>
   <text x="482.00" y="84.00" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600">Cross-language startup and memory</text>
   <text x="482.00" y="99.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">First jump and steady/peak tree memory</text>
   <text x="482.00" y="121.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="600">Cold first navigation (lower is better)</text>
-  <text x="626.00" y="141.50" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (lavinmq, 33.4k)</text>
-  <rect x="632.00" y="132.00" width="202.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="132.00" width="7.37" height="10.50" fill="#F7F5EF" rx="1"/>
-  <text x="882.00" y="141.50" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.1" font-weight="700" text-anchor="end">474 ms</text>
-  <text x="626.00" y="160.50" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (self, 32.4k)</text>
-  <rect x="632.00" y="151.00" width="202.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="151.00" width="9.54" height="10.50" fill="#F7F5EF" rx="1"/>
-  <text x="882.00" y="160.50" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.1" text-anchor="end">614 ms</text>
-  <text x="626.00" y="179.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">gopls (ergo, 36.8k)</text>
-  <rect x="632.00" y="170.00" width="202.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="170.00" width="32.20" height="10.50" fill="#686259" rx="1"/>
-  <text x="882.00" y="179.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.1" text-anchor="end">2.07 s</text>
-  <text x="626.00" y="198.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">rust-analyzer (ripgrep, 37.4k)</text>
-  <rect x="632.00" y="189.00" width="202.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="189.00" width="7.50" height="10.50" fill="#686259" rx="1"/>
-  <text x="882.00" y="198.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.1" text-anchor="end">483 ms</text>
-  <text x="626.00" y="217.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">zls (self, 27.5k)</text>
-  <rect x="632.00" y="208.00" width="202.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="208.00" width="185.88" height="10.50" fill="#686259" rx="1"/>
-  <text x="882.00" y="217.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.1" text-anchor="end">11.96 s</text>
-  <text x="626.00" y="236.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">tsserver (typedoc, 37.4k)</text>
-  <rect x="632.00" y="227.00" width="202.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="227.00" width="22.85" height="10.50" fill="#686259" rx="1"/>
-  <text x="882.00" y="236.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.1" text-anchor="end">1.47 s</text>
-  <text x="626.00" y="255.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">pyright (pytest, 31.5k)</text>
-  <rect x="632.00" y="246.00" width="202.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="246.00" width="17.31" height="10.50" fill="#686259" rx="1"/>
-  <text x="882.00" y="255.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.1" text-anchor="end">1.11 s</text>
+  <text x="660.00" y="141.50" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="600" text-anchor="end">marmennill 0.21.0 (lavinmq, 33.4k)</text>
+  <rect x="666.00" y="132.00" width="166.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="132.00" width="6.05" height="10.50" fill="#F7F5EF" rx="1"/>
+  <text x="882.00" y="141.50" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" font-weight="700" text-anchor="end">474 ms</text>
+  <text x="660.00" y="160.50" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="600" text-anchor="end">marmennill 0.21.0 (self, 32.4k)</text>
+  <rect x="666.00" y="151.00" width="166.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="151.00" width="7.84" height="10.50" fill="#F7F5EF" rx="1"/>
+  <text x="882.00" y="160.50" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">614 ms</text>
+  <text x="660.00" y="179.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="end">gopls 0.25.0 (ergo, 36.8k)</text>
+  <rect x="666.00" y="170.00" width="166.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="170.00" width="26.46" height="10.50" fill="#686259" rx="1"/>
+  <text x="882.00" y="179.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">2.07 s</text>
+  <text x="660.00" y="198.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="end">rust-analyzer 0.3.3154 (ripgrep, 37.4k)</text>
+  <rect x="666.00" y="189.00" width="166.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="189.00" width="6.16" height="10.50" fill="#686259" rx="1"/>
+  <text x="882.00" y="198.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">483 ms</text>
+  <text x="660.00" y="217.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="end">zls 0.14.0 (self, 27.5k)</text>
+  <rect x="666.00" y="208.00" width="166.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="208.00" width="152.76" height="10.50" fill="#686259" rx="1"/>
+  <text x="882.00" y="217.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">11.96 s</text>
+  <text x="660.00" y="236.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="end">tsserver 6.0.3 (typedoc, 37.4k)</text>
+  <rect x="666.00" y="227.00" width="166.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="227.00" width="18.78" height="10.50" fill="#686259" rx="1"/>
+  <text x="882.00" y="236.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">1.47 s</text>
+  <text x="660.00" y="255.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="end">pyright 1.1.414 (pytest, 31.5k)</text>
+  <rect x="666.00" y="246.00" width="166.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="246.00" width="14.23" height="10.50" fill="#686259" rx="1"/>
+  <text x="882.00" y="255.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">1.11 s</text>
   <line x1="482.00" y1="266.00" x2="882.00" y2="266.00" stroke="#2A2621" stroke-width="0.8"/>
   <text x="482.00" y="280.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="600">Process-tree memory: steady / peak (lower is better)</text>
-  <text x="626.00" y="300.50" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (lavinmq, 33.4k)</text>
-  <rect x="632.00" y="291.00" width="188.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="291.00" width="90.94" height="10.50" fill="#A8A196" rx="1" stroke="#E0DAD0" stroke-width="0.7" opacity="0.34"/>
-  <rect x="632.00" y="291.00" width="17.41" height="10.50" fill="#F7F5EF" rx="1"/>
-  <text x="882.00" y="300.50" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" font-weight="600" text-anchor="end">0.37/1.93G</text>
-  <text x="626.00" y="319.50" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" font-weight="600" text-anchor="end">marmennill (self, 32.4k)</text>
-  <rect x="632.00" y="310.00" width="188.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="310.00" width="157.56" height="10.50" fill="#A8A196" rx="1" stroke="#E0DAD0" stroke-width="0.7" opacity="0.34"/>
-  <rect x="632.00" y="310.00" width="24.88" height="10.50" fill="#F7F5EF" rx="1"/>
-  <text x="882.00" y="319.50" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" font-weight="600" text-anchor="end">0.53/3.35G</text>
-  <text x="626.00" y="338.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">gopls (ergo, 36.8k)</text>
-  <rect x="632.00" y="329.00" width="188.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="329.00" width="65.79" height="10.50" fill="#7A736A" rx="1" stroke="#686259" stroke-width="0.7" opacity="0.34"/>
-  <rect x="632.00" y="329.00" width="60.18" height="10.50" fill="#686259" rx="1"/>
-  <text x="882.00" y="338.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">1.28/1.40G</text>
-  <text x="626.00" y="357.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">rust-analyzer (ripgrep, 37.4k)</text>
-  <rect x="632.00" y="348.00" width="188.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="348.00" width="102.17" height="10.50" fill="#7A736A" rx="1" stroke="#686259" stroke-width="0.7" opacity="0.34"/>
-  <rect x="632.00" y="348.00" width="47.71" height="10.50" fill="#686259" rx="1"/>
-  <text x="882.00" y="357.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">1.02/2.17G</text>
-  <text x="626.00" y="376.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">zls (self, 27.5k)</text>
-  <rect x="632.00" y="367.00" width="188.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="367.00" width="43.55" height="10.50" fill="#7A736A" rx="1" stroke="#686259" stroke-width="0.7" opacity="0.34"/>
-  <rect x="632.00" y="367.00" width="10.96" height="10.50" fill="#686259" rx="1"/>
-  <text x="882.00" y="376.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">0.23/0.93G</text>
-  <text x="626.00" y="395.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">tsserver (typedoc, 37.4k)</text>
-  <rect x="632.00" y="386.00" width="188.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="386.00" width="33.52" height="10.50" fill="#7A736A" rx="1" stroke="#686259" stroke-width="0.7" opacity="0.34"/>
-  <rect x="632.00" y="386.00" width="33.52" height="10.50" fill="#686259" rx="1"/>
-  <text x="882.00" y="395.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">0.71/0.71G</text>
-  <text x="626.00" y="414.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="end">pyright (pytest, 31.5k)</text>
-  <rect x="632.00" y="405.00" width="188.00" height="10.50" fill="#2C2823" rx="1"/>
-  <rect x="632.00" y="405.00" width="14.71" height="10.50" fill="#7A736A" rx="1" stroke="#686259" stroke-width="0.7" opacity="0.34"/>
-  <rect x="632.00" y="405.00" width="14.71" height="10.50" fill="#686259" rx="1"/>
-  <text x="882.00" y="414.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.0" text-anchor="end">0.31/0.31G</text>
-  <text x="24.00" y="456.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.5">Warm disk cache and configured library entry points where supported. *Crystalline crashed on crystal-db (SIGSEGV). Full tables: RESULTS.md and CROSS_LANGUAGE.md.</text>
+  <text x="660.00" y="300.50" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="600" text-anchor="end">marmennill 0.21.0 (lavinmq, 33.4k)</text>
+  <rect x="666.00" y="291.00" width="152.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="291.00" width="73.52" height="10.50" fill="#A8A196" rx="1" stroke="#E0DAD0" stroke-width="0.7" opacity="0.34"/>
+  <rect x="666.00" y="291.00" width="14.08" height="10.50" fill="#F7F5EF" rx="1"/>
+  <text x="882.00" y="300.50" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.6" font-weight="600" text-anchor="end">0.37/1.93G</text>
+  <text x="660.00" y="319.50" fill="#F7F5EF" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" font-weight="600" text-anchor="end">marmennill 0.21.0 (self, 32.4k)</text>
+  <rect x="666.00" y="310.00" width="152.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="310.00" width="127.39" height="10.50" fill="#A8A196" rx="1" stroke="#E0DAD0" stroke-width="0.7" opacity="0.34"/>
+  <rect x="666.00" y="310.00" width="20.12" height="10.50" fill="#F7F5EF" rx="1"/>
+  <text x="882.00" y="319.50" fill="#F7F5EF" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.6" font-weight="600" text-anchor="end">0.53/3.35G</text>
+  <text x="660.00" y="338.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="end">gopls 0.25.0 (ergo, 36.8k)</text>
+  <rect x="666.00" y="329.00" width="152.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="329.00" width="53.19" height="10.50" fill="#7A736A" rx="1" stroke="#686259" stroke-width="0.7" opacity="0.34"/>
+  <rect x="666.00" y="329.00" width="48.66" height="10.50" fill="#686259" rx="1"/>
+  <text x="882.00" y="338.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.6" text-anchor="end">1.28/1.40G</text>
+  <text x="660.00" y="357.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="end">rust-analyzer 0.3.3154 (ripgrep, 37.4k)</text>
+  <rect x="666.00" y="348.00" width="152.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="348.00" width="82.60" height="10.50" fill="#7A736A" rx="1" stroke="#686259" stroke-width="0.7" opacity="0.34"/>
+  <rect x="666.00" y="348.00" width="38.57" height="10.50" fill="#686259" rx="1"/>
+  <text x="882.00" y="357.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.6" text-anchor="end">1.02/2.17G</text>
+  <text x="660.00" y="376.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="end">zls 0.14.0 (self, 27.5k)</text>
+  <rect x="666.00" y="367.00" width="152.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="367.00" width="35.21" height="10.50" fill="#7A736A" rx="1" stroke="#686259" stroke-width="0.7" opacity="0.34"/>
+  <rect x="666.00" y="367.00" width="8.86" height="10.50" fill="#686259" rx="1"/>
+  <text x="882.00" y="376.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.6" text-anchor="end">0.23/0.93G</text>
+  <text x="660.00" y="395.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="end">tsserver 6.0.3 (typedoc, 37.4k)</text>
+  <rect x="666.00" y="386.00" width="152.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="386.00" width="27.10" height="10.50" fill="#7A736A" rx="1" stroke="#686259" stroke-width="0.7" opacity="0.34"/>
+  <rect x="666.00" y="386.00" width="27.10" height="10.50" fill="#686259" rx="1"/>
+  <text x="882.00" y="395.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.6" text-anchor="end">0.71/0.71G</text>
+  <text x="660.00" y="414.50" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="end">pyright 1.1.414 (pytest, 31.5k)</text>
+  <rect x="666.00" y="405.00" width="152.00" height="10.50" fill="#2C2823" rx="1"/>
+  <rect x="666.00" y="405.00" width="11.89" height="10.50" fill="#7A736A" rx="1" stroke="#686259" stroke-width="0.7" opacity="0.34"/>
+  <rect x="666.00" y="405.00" width="11.89" height="10.50" fill="#686259" rx="1"/>
+  <text x="882.00" y="414.50" fill="#B8B1A6" font-family="'Noto Sans Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="8.6" text-anchor="end">0.31/0.31G</text>
+  <text x="24.00" y="456.00" fill="#B8B1A6" font-family="'Noto Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.3">Warm disk cache and configured library entry points where supported. *Crystalline 0.20.0 crashed on crystal-db (SIGSEGV). Full tables: RESULTS.md and CROSS_LANGUAGE.md.</text>
 </svg>

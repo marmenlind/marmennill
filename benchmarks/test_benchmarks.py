@@ -907,16 +907,18 @@ class ReportTest(unittest.TestCase):
                         self.assertLessEqual(min(r1, r2) - max(l1, l2), 1.5, f"{name}: collision {t1!r} vs {t2!r}")
 
         overview = generated["crystal-overview-light.svg"]
-        for needle in ("962/1,073", "183/192", "MRR 0.291", "MRR 0.210", "40/40", "16/16", "11/16", "1.2% cold", "no compiler"):
+        for needle in ("962/1,073", "183/192", "MRR 0.291", "MRR 0.210", "40/40", "16/16", "11/16", "1.2% cold", "no compiler",
+                       "marmennill 0.21.0", "clear-ls 0.28.0", "microlite 0.44.1", "crystalline 0.20.0"):
             self.assertIn(needle, overview)
         systems = generated["crystal-systems-light.svg"]
         for needle in ("Binary (MB)", "#48752C", "#A94137", "fill-rule=\"evenodd\"", "18/26", "22/26", "17/26", "12/26", "42.2", "26.9", "13.6", "16.4",
-                       "40.86 ms", "28.1× faster", "No-op save", "Edited save", "0 ms (cached)", "12.48 s", "--macros", "marmennill query", "crystal tool context"):
+                       "40.86 ms", "28.1× faster", "No-op save", "Edited save", "0 ms (cached)", "12.48 s", "--macros",
+                       "marmennill 0.21.0 query", "crystal 1.22.3 context"):
             self.assertIn(needle, systems)
         for internal in ("warm_stale", "lightweight_fallback", "compiled_snapshot"):
             self.assertNotIn(internal, systems)
         xl_feats = generated["cross-language-features-light.svg"]
-        for needle in ("#48752C", "#A94137", "fill-rule=\"evenodd\""):
+        for needle in ("#48752C", "#A94137", "fill-rule=\"evenodd\"", "0.21.0", "0.25.0", "0.3.3154", "0.14.0", "6.0.3", "1.1.414"):
             self.assertIn(needle, xl_feats)
         projects_svg = generated["crystal-projects-light.svg"]
         for needle in ("lavinmq", "marmennill", "kemal", "crystal-db", "SIGSEGV", "97.1 ms", "34.4s cold", "1.16 s"):
