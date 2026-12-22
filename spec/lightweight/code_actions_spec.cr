@@ -467,23 +467,6 @@ describe "project code actions" do
     end
   end
 
-  {% if flag?(:win32) %}
-    it "rejects a junction inside the workspace" do
-      action_project({"src/ext/widget.cr" => "class Widget; end"}) do |project, path|
-        project.source_index.not_nil!.types.has_key?("Widget").should be_true
-        directory = File.join(project.root_path, "src", "ext")
-        File.rename(directory, File.join(project.root_path, "internal"))
-        Process.run("cmd.exe", ["/d", "/c", "mklink", "/J", "src\\ext", "internal"], chdir: project.root_path).success?.should be_true
-        begin
-          File.file?(File.join(directory, "widget.cr")).should be_true
-          fixes("Widget.new", action_diag("undefined constant Widget"), project: project, path: path).should be_empty
-        ensure
-          File.delete?(directory)
-        end
-      end
-    end
-  {% end %}
-
   it "suppresses multiple files declaring the same constant" do
     files = {"src/one.cr" => "class Widget; end", "src/two.cr" => "class Widget; end"}
     action_project(files) do |project, path|

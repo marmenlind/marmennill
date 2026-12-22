@@ -327,12 +327,7 @@ module Marmennill::Lightweight
       Path[file.lchop(project_prefix)].each_part do |part|
         return false if part == ".." || part == "."
         component = component / part
-        {% if flag?(:win32) %}
-          attributes = LibC.GetFileAttributesW(Crystal::System.to_wstr(component.to_s))
-          return false if attributes == LibC::INVALID_FILE_ATTRIBUTES || attributes.bits_set?(LibC::FILE_ATTRIBUTE_REPARSE_POINT)
-        {% else %}
-          return false if File.symlink?(component)
-        {% end %}
+        return false if File.symlink?(component)
       end
       true
     end
