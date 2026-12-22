@@ -478,7 +478,7 @@ describe "project code actions" do
           File.file?(File.join(directory, "widget.cr")).should be_true
           fixes("Widget.new", action_diag("undefined constant Widget"), project: project, path: path).should be_empty
         ensure
-          Dir.delete(directory)
+          File.delete?(directory)
         end
       end
     end
