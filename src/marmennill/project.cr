@@ -159,13 +159,17 @@ class Marmennill::Project
       !path.starts_with?(Utils.directory_prefix(default_lib_path)) && !Path[path].parts.includes?(".git")
   end
 
+  def self.ignored_source_directory?(name : String, &at_root : -> Bool) : Bool
+    name.in?(".git", "node_modules", "vendor") || (name == "lib" && yield)
+  end
+
   def workspace_source_paths : Array(String)
     files = [] of String
     pending = [root_path]
     while dir = pending.pop?
       begin
         Dir.each_child(dir) do |child|
-          next if child.in?(".git", "node_modules", "vendor") || (child == "lib" && dir == root_path)
+          next if Project.ignored_source_directory?(child) { dir == root_path }
           path = File.join(dir, child)
           if File.directory?(path)
             pending << path unless File.symlink?(path) || @nested_roots.includes?(path)

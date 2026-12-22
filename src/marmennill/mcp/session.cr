@@ -68,18 +68,21 @@ module Marmennill::Mcp
     # preserve both length and mtime. Keep one revision so even the first
     # query in a previously closed file can prove its compiled baseline.
     private def scan(requested)
-      paths = @workspace.opened_documents.values.map(&.path).to_set
-      paths << requested if requested && requested.ends_with?(".cr")
-      pending = [@root]
-      while dir = pending.pop?
+      paths = @workspace.opened_documents.values.to_h { |doc| {doc.path, false} }
+      paths[requested] = false if requested && requested.ends_with?(".cr")
+      pending = [{@root, true}]
+      while item = pending.pop?
+        dir, included = item
         begin
           Dir.each_child(dir) do |child|
             next if child == ".git"
             path = File.join(dir, child)
             if File.directory?(path)
-              pending << path unless File.symlink?(path)
+              next if File.symlink?(path)
+              ignored = Project.ignored_source_directory?(child) { dir == @root || File.file?(File.join(dir, "shard.yml")) }
+              pending << {path, included && !ignored}
             elsif child.ends_with?(".cr") || child.in?("shard.yml", "shard.lock", ".marmennill.yml")
-              paths << path
+              paths[path] = included
             end
           end
         rescue File::Error
@@ -88,11 +91,11 @@ module Marmennill::Mcp
       end
       digests = {} of String => String
       sources = {} of String => String
-      paths.each do |path|
+      paths.each do |path, included|
         next unless File.file?(path)
         text = File.read(path)
         digests[path] = Digest::SHA256.hexdigest(text)
-        sources[path] = text if path.ends_with?(".cr")
+        sources[path] = text if path.ends_with?(".cr") && (@compile || included)
       rescue File::Error
         next
       end
