@@ -327,9 +327,10 @@ describe Marmennill::Lightweight::CodeActions do
   end
 end
 
-private def action_project(files, *, linked = false, &)
+private def action_project(files, *, root_links = 0, linked_ancestor = false, &)
   sandbox = File.join(Dir.tempdir, "marmennill-actions-#{Random::Secure.hex(8)}")
-  root = File.join(sandbox, "workspace")
+  parent = File.join(sandbox, "projects")
+  root = File.join(parent, "workspace")
   Dir.mkdir_p(File.join(root, "src"))
   File.write(File.join(root, "shard.yml"), "name: example\nversion: 0.1.0\n")
   files.each do |path, text|
@@ -337,8 +338,13 @@ private def action_project(files, *, linked = false, &)
     Dir.mkdir_p(File.dirname(file))
     File.write(file, text)
   end
-  if linked
-    link = File.join(sandbox, "link")
+  if linked_ancestor
+    link = File.join(sandbox, "linked-projects")
+    File.symlink(parent, link)
+    root = File.join(link, "workspace")
+  end
+  root_links.times do |i|
+    link = File.join(sandbox, "link-#{i}")
     File.symlink(root, link)
     root = link
   end
@@ -408,14 +414,28 @@ describe "project code actions" do
   end
 
   it "requires a declaration inside a symlinked workspace" do
-    action_project({"src/widget.cr" => "class Widget; end"}, linked: true) do |project, path|
+    action_project({"src/widget.cr" => "class Widget; end"}, root_links: 1) do |project, path|
+      actions = fixes("Widget.new", action_diag("undefined constant Widget"), project: project, path: path)
+      actions.map(&.title).should eq([%(Require "./widget")])
+    end
+  end
+
+  it "requires a declaration through chained workspace links" do
+    action_project({"src/widget.cr" => "class Widget; end"}, root_links: 2) do |project, path|
+      actions = fixes("Widget.new", action_diag("undefined constant Widget"), project: project, path: path)
+      actions.map(&.title).should eq([%(Require "./widget")])
+    end
+  end
+
+  it "requires a declaration under a symlinked workspace ancestor" do
+    action_project({"src/widget.cr" => "class Widget; end"}, linked_ancestor: true) do |project, path|
       actions = fixes("Widget.new", action_diag("undefined constant Widget"), project: project, path: path)
       actions.map(&.title).should eq([%(Require "./widget")])
     end
   end
 
   it "rejects a declaration linked outside a symlinked workspace" do
-    action_project({} of String => String, linked: true) do |project, path|
+    action_project({} of String => String, root_links: 1) do |project, path|
       external = File.join(File.dirname(project.root_path), "external.cr")
       File.write(external, "class Widget; end")
       File.symlink(external, File.join(project.root_path, "src", "widget.cr"))
@@ -423,6 +443,46 @@ describe "project code actions" do
       fixes("Widget.new", action_diag("undefined constant Widget"), project: project, path: path).should be_empty
     end
   end
+
+  it "rejects an indexed directory replaced by a link outside the workspace" do
+    action_project({"src/ext/widget.cr" => "class Widget; end"}) do |project, path|
+      diag = action_diag("undefined constant Widget")
+      fixes("Widget.new", diag, project: project, path: path).map(&.title).should eq([%(Require "./ext/widget")])
+      directory = File.join(project.root_path, "src", "ext")
+      external = File.join(File.dirname(project.root_path), "external")
+      File.rename(directory, external)
+      File.symlink(external, directory)
+      fixes("Widget.new", diag, project: project, path: path).should be_empty
+    end
+  end
+
+  it "rejects a symlink to another directory inside the workspace" do
+    action_project({"src/ext/widget.cr" => "class Widget; end"}) do |project, path|
+      project.source_index.not_nil!.types.has_key?("Widget").should be_true
+      directory = File.join(project.root_path, "src", "ext")
+      internal = File.join(project.root_path, "internal")
+      File.rename(directory, internal)
+      File.symlink(internal, directory)
+      fixes("Widget.new", action_diag("undefined constant Widget"), project: project, path: path).should be_empty
+    end
+  end
+
+  {% if flag?(:win32) %}
+    it "rejects a junction inside the workspace" do
+      action_project({"src/ext/widget.cr" => "class Widget; end"}) do |project, path|
+        project.source_index.not_nil!.types.has_key?("Widget").should be_true
+        directory = File.join(project.root_path, "src", "ext")
+        File.rename(directory, File.join(project.root_path, "internal"))
+        Process.run("cmd.exe", ["/d", "/c", "mklink", "/J", "src\\ext", "internal"], chdir: project.root_path).success?.should be_true
+        begin
+          File.file?(File.join(directory, "widget.cr")).should be_true
+          fixes("Widget.new", action_diag("undefined constant Widget"), project: project, path: path).should be_empty
+        ensure
+          Dir.delete(directory)
+        end
+      end
+    end
+  {% end %}
 
   it "suppresses multiple files declaring the same constant" do
     files = {"src/one.cr" => "class Widget; end", "src/two.cr" => "class Widget; end"}

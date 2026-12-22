@@ -322,6 +322,21 @@ module Marmennill::Lightweight
       end
     end
 
+    private def unlinked_source?(project_prefix, file)
+      component = Path[project_prefix]
+      Path[file.lchop(project_prefix)].each_part do |part|
+        return false if part == ".." || part == "."
+        component = component / part
+        {% if flag?(:win32) %}
+          attributes = LibC.GetFileAttributesW(Crystal::System.to_wstr(component.to_s))
+          return false if attributes == LibC::INVALID_FILE_ATTRIBUTES || attributes.bits_set?(LibC::FILE_ATTRIBUTE_REPARSE_POINT)
+        {% else %}
+          return false if File.symlink?(component)
+        {% end %}
+      end
+      true
+    end
+
     private def missing_require(diag, name, ast)
       return unless project = @project
       path = @document.path
@@ -338,7 +353,7 @@ module Marmennill::Lightweight
       return unless files.size == 1
       file = files.first
       return unless File.file?(file)
-      return unless File.realpath(file) == File.join(File.realpath(project.root_path), file.lchop(project_prefix))
+      return unless unlinked_source?(project_prefix, file)
       return unless indexed_source(file) == File.read(file)
       relative = Path[file].relative_to?(File.dirname(path)).try(&.to_posix.to_s.rchop(".cr"))
       return unless relative && relative.matches?(/\A[\w.\/-]+\z/)
