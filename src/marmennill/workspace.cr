@@ -166,18 +166,20 @@ class Marmennill::Workspace
       # compiler inputs. The open token already invalidates late replies.
       key = diagnostic_key(file_uri, parsed_uri)
       supersede_overlay_locked(key)
+      if server.client_capabilities?.try(&.ignore_diagnostics?)
+        @diagnostic_store.delete(key)
+        next closed_document
+      end
       clear_cross_overlays_locked(server, key)
       if parsed_uri.scheme != "file" || !File.file?(Utils.uri_to_path(parsed_uri))
         @diagnostic_store.delete(key)
         Diagnostics.publish(server, file_uri, [] of LSP::Diagnostic)
-      elsif @diagnostic_store.clear_on_close(key) || closed_document.unsaved? || !project_for_diagnostics(parsed_uri)
+      elsif @diagnostic_store.clear_on_close(key) || closed_document.unsaved? || !project_for_diagnostics(parsed_uri) ||
+            (!compile_enabled? && @deferred_changes.includes?(closed_document.path))
         # A close may arrive before the save worker finishes. Check the
         # actual disk bytes, including when a dirty buffer is discarded.
-        disk = closed_document.path
-        source = disk_source(disk)
-        @diagnostic_store.rebase_saved(key, source)
-        syntax = disk_syntax(disk, source) if source
-        Diagnostics.publish(server, file_uri, syntax || @diagnostic_store.saved_compiler(key))
+        path = closed_document.path
+        publish_closed_diagnostics_locked(server, file_uri, key, path, disk_source(path), closing: true)
       end
       closed_document
     end
@@ -198,6 +200,18 @@ class Marmennill::Workspace
       refresh_project_call_diagnostics(server, project, except: file_uri)
     end
     emit_project_status
+  end
+
+  private def publish_closed_diagnostics_locked(server, uri, key, path, source, *, closing = false)
+    syntax = disk_syntax(path, source) if source && source.valid_encoding?
+    if compile_enabled?
+      @diagnostic_store.rebase_saved(key, source)
+    elsif syntax
+      @diagnostic_store.set_syntax(key, syntax)
+    else
+      return unless @diagnostic_store.clear_syntax(key) || closing
+    end
+    Diagnostics.publish(server, uri, syntax || @diagnostic_store.saved_compiler(key))
   end
 
   private def disk_source(path)
@@ -233,6 +247,7 @@ class Marmennill::Workspace
   @deferred_changes = Set(String).new
 
   def did_change_watched_files(server : LSP::Server, params : LSP::DidChangeWatchedFilesParams)
+    ignore_diagnostics = server.client_capabilities?.try(&.ignore_diagnostics?)
     affected = Set(Project).new
     params.changes.each do |event|
       next unless event.type.in?(1, 2, 3)
@@ -251,7 +266,7 @@ class Marmennill::Workspace
           if event.type == 3
             supersede_overlay_locked(key)
             @diagnostic_store.delete(key)
-            Diagnostics.publish(server, event.uri, [] of LSP::Diagnostic)
+            Diagnostics.publish(server, event.uri, [] of LSP::Diagnostic) unless ignore_diagnostics
           end
           false
         end
@@ -261,8 +276,13 @@ class Marmennill::Workspace
       project.watched_source(path, deleted: event.type == 3)
       project.reference_index.invalidate(path)
       project.symbol_inventory.invalidate(path)
-      if event.type != 3 && project.workspace_source?(path) && (source = project.reference_index.read_disk_source(path))
-        project.symbol_inventory.index(project.root_path, path, source)
+      next if event.type == 3 || !project.workspace_source?(path)
+      source = project.reference_index.read_disk_source(path)
+      project.symbol_inventory.index(project.root_path, path, source) if source && source.valid_encoding?
+      unless compile_enabled? || ignore_diagnostics
+        @documents_mutex.synchronize do
+          publish_closed_diagnostics_locked(server, event.uri, key, path, source)
+        end
       end
     rescue URI::Error
       next
