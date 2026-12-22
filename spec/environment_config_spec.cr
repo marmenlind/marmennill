@@ -2,6 +2,16 @@ require "spec"
 require "file_utils"
 require "../src/marmennill/main"
 
+module Marmennill::EnvironmentConfig
+  def self.with_fresh_discovery(&)
+    previous = @@discovered_env
+    @@discovered_env = nil
+    yield
+  ensure
+    @@discovered_env = previous
+  end
+end
+
 describe Marmennill::EnvironmentConfig do
   describe ".unquote_env_value" do
     it "passes unquoted values through" do
@@ -44,7 +54,7 @@ describe Marmennill::EnvironmentConfig do
     end
 
     it "keeps the first occurrence of each search path in order" do
-      entries = ["lib", "/second path", "lib", "/third", "/second path"]
+      entries = ["", "lib", "/second path", "", "lib", "/third", "/second path", "/bin/../third", ""]
       value = entries.join(Process::PATH_DELIMITER)
       expected = ["lib", "/second path", "/third"].join(Process::PATH_DELIMITER)
       result = Marmennill::EnvironmentConfig.parse_crystal_env_output(
@@ -54,35 +64,68 @@ describe Marmennill::EnvironmentConfig do
       result["CRYSTAL_LIBRARY_PATH"].should eq(expected)
       result["CRYSTAL_OPTS"].should eq(value)
     end
+
+    it "keeps the project lib marker distinct from a relative directory" do
+      value = ["./lib", "lib", "lib"].join(Process::PATH_DELIMITER)
+      result = Marmennill::EnvironmentConfig.parse_crystal_env_output("CRYSTAL_PATH='#{value}'")
+      result["CRYSTAL_PATH"].split(Process::PATH_DELIMITER).should eq(["./lib", "lib"])
+    end
   end
 
   describe ".ensure_crystal_path!" do
-    it "populates missing paths from crystal env and respects explicit overrides" do
-      previous = ENV["CRYSTAL_PATH"]?
-      prev_lib = ENV["CRYSTAL_LIBRARY_PATH"]?
-      begin
-        ENV.delete("CRYSTAL_PATH")
-        ENV.delete("CRYSTAL_LIBRARY_PATH")
-        expected_lib = Marmennill::EnvironmentConfig.parse_crystal_env_output(`crystal env`)["CRYSTAL_LIBRARY_PATH"]?
-        Crystal::CrystalPath.expanded_paths(include_lib: false).should_not be_empty
-        ENV["CRYSTAL_PATH"]?.should_not be_nil
+    {"CRYSTAL_PATH", "CRYSTAL_LIBRARY_PATH"}.each do |key|
+      it "discovers both defaults even when #{key} is initially overridden" do
+        previous = ENV["CRYSTAL_PATH"]?
+        prev_lib = ENV["CRYSTAL_LIBRARY_PATH"]?
+        begin
+          ENV.delete("CRYSTAL_PATH")
+          ENV.delete("CRYSTAL_LIBRARY_PATH")
+          defaults = Marmennill::EnvironmentConfig.parse_crystal_env_output(`crystal env`)
+          expected_path = defaults["CRYSTAL_PATH"]
+          expected_lib = defaults["CRYSTAL_LIBRARY_PATH"].presence
 
-        ENV["CRYSTAL_PATH"] = "/custom-override-path"
-        ENV.delete("CRYSTAL_LIBRARY_PATH")
-        Marmennill::EnvironmentConfig.ensure_crystal_path!
-        ENV["CRYSTAL_PATH"].should eq("/custom-override-path")
-        if expected_lib && !expected_lib.empty?
-          ENV["CRYSTAL_LIBRARY_PATH"]?.should eq(expected_lib)
+          Marmennill::EnvironmentConfig.with_fresh_discovery do
+            ENV[key] = "custom-override"
+            Marmennill::EnvironmentConfig.ensure_crystal_path!
+            ENV[key].should eq("custom-override")
+            if key == "CRYSTAL_PATH"
+              ENV["CRYSTAL_LIBRARY_PATH"]?.should eq(expected_lib)
+            else
+              ENV["CRYSTAL_PATH"].should eq(expected_path)
+            end
+            ENV.delete(key)
+            Crystal::CrystalPath.expanded_paths(include_lib: false).should_not be_empty
+            ENV["CRYSTAL_PATH"].should eq(expected_path)
+            ENV["CRYSTAL_LIBRARY_PATH"]?.should eq(expected_lib)
+          end
+        ensure
+          ENV["CRYSTAL_PATH"] = previous
+          ENV["CRYSTAL_LIBRARY_PATH"] = prev_lib
         end
-
-        ENV.delete("CRYSTAL_PATH")
-        ENV["CRYSTAL_LIBRARY_PATH"] = "/custom-lib"
-        Marmennill::EnvironmentConfig.ensure_crystal_path!
-        ENV["CRYSTAL_LIBRARY_PATH"].should eq("/custom-lib")
-      ensure
-        ENV["CRYSTAL_PATH"] = previous
-        ENV["CRYSTAL_LIBRARY_PATH"] = prev_lib
       end
+    end
+  end
+
+  it "keeps paths stable across repeated prepends and expansion" do
+    keys = %w(CRYSTAL_PATH CRYSTAL_LIBRARY_PATH CRYSTAL_CACHE_DIR CRYSTAL_EXEC_PATH CRYSTAL_VERSION CRYSTAL_OPTS)
+    previous = keys.to_h { |key| {key, ENV[key]?} }
+    begin
+      delimiter = Process::PATH_DELIMITER
+      src = File.expand_path("custom-src")
+      library = File.expand_path("custom-lib")
+      ENV["CRYSTAL_PATH"] = "lib"
+      ENV["CRYSTAL_LIBRARY_PATH"] = library
+      3.times do
+        ENV["CRYSTAL_PATH"] = ["custom-src", ENV["CRYSTAL_PATH"]].join(delimiter)
+        ENV["CRYSTAL_LIBRARY_PATH"] = [library, ENV["CRYSTAL_LIBRARY_PATH"]].join(delimiter)
+        Marmennill::EnvironmentConfig.run
+        ENV["CRYSTAL_PATH"].split(delimiter).should eq([src, "lib"])
+        libraries = ENV["CRYSTAL_LIBRARY_PATH"].split(delimiter)
+        libraries.count(library).should eq(1)
+        libraries.should eq(libraries.uniq)
+      end
+    ensure
+      previous.each { |key, value| ENV[key] = value }
     end
   end
 
@@ -98,16 +141,23 @@ describe Marmennill::EnvironmentConfig do
         File.write(wrapper, <<-'SH')
           #!/bin/sh
           [ "$1" = env ] || exit 1
+          printf 'CRYSTAL_PATH=/embedded/bin/../src:%s\n' "$CRYSTAL_PATH"
           printf 'CRYSTAL_LIBRARY_PATH=/embedded/lib:%s\n' "$CRYSTAL_LIBRARY_PATH"
           SH
         File.chmod(wrapper, 0o755)
         ENV["PATH"] = dir
+        Marmennill::EnvironmentConfig.with_fresh_discovery do
+          ENV.delete("CRYSTAL_PATH")
+          ENV.delete("CRYSTAL_LIBRARY_PATH")
+          Marmennill::EnvironmentConfig.ensure_crystal_path!
+          ENV["CRYSTAL_PATH"].should eq("/embedded/bin/../src")
+          ENV["CRYSTAL_LIBRARY_PATH"].should eq("/embedded/lib")
+        end
         ENV["CRYSTAL_PATH"] = "lib:/custom-src"
         ENV["CRYSTAL_LIBRARY_PATH"] = "/first:/second"
         3.times do
           Marmennill::EnvironmentConfig.run
-          Marmennill::EnvironmentConfig.ensure_crystal_path!
-          ENV["CRYSTAL_PATH"].should eq("lib:/custom-src")
+          ENV["CRYSTAL_PATH"].should eq("/embedded/src:lib:/custom-src")
           ENV["CRYSTAL_LIBRARY_PATH"].should eq("/embedded/lib:/first:/second")
         end
       ensure
