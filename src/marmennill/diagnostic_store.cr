@@ -75,6 +75,7 @@ module Marmennill
       return false unless lane = @lanes[key]?
       return false if lane.syntax.nil?
       lane.syntax = nil
+      prune_if_empty(key, lane)
       true
     end
 

@@ -155,6 +155,35 @@ describe "editor lifecycle" do
     end
   end
 
+  it "defers disk syntax errors until close and tracks later disk revisions without compiling" do
+    lifecycle_project do |root, path|
+      controller, _, output = lifecycle_controller(root, JSON.parse(%({"compile":false})))
+      ws = controller.workspace
+      uri = lifecycle_open(controller, path)
+      File.write(path, "def broken(")
+      lifecycle_watch(controller, path, 2)
+      ws.current_diagnostics.should be_empty
+      lifecycle_reports(output, uri).should be_empty
+
+      lifecycle_notify(controller, "textDocument/didClose", {textDocument: {uri: uri}})
+      ws.current_diagnostics[uri].first.range.start.line.should eq(0)
+      lifecycle_reports(output, uri).last.first["range"]["start"]["line"].should eq(0)
+
+      File.write(path, "puts 42\ndef broken(")
+      lifecycle_watch(controller, path, 2)
+      ws.current_diagnostics[uri].first.range.start.line.should eq(1)
+      lifecycle_reports(output, uri).last.first["range"]["start"]["line"].should eq(1)
+
+      File.write(path, "puts 42\n")
+      lifecycle_watch(controller, path, 2)
+      ws.current_diagnostics.should be_empty
+      lifecycle_reports(output, uri).last.should be_empty
+      ws.analysis_pending?.should be_false
+    ensure
+      controller.try(&.on_shutdown)
+    end
+  end
+
   it "indexes standalone sources, honors open edits, and purges deleted symbols and diagnostics" do
     lifecycle_project do |root, path|
       controller, server, output = lifecycle_controller(root)

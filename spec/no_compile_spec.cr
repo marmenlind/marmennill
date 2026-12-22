@@ -91,6 +91,14 @@ private class RestrictedClient
     end
   end
 
+  def latest_diagnostics(uri)
+    request("workspace/symbol", {query: "Square"})
+    frame = notifications.reverse_each.find do |message|
+      message["method"] == "textDocument/publishDiagnostics" && message["params"]["uri"] == uri
+    end
+    frame.not_nil!["params"]["diagnostics"].as_a
+  end
+
   def tool(name, arguments)
     result = request("tools/call", {name: name, arguments: arguments})
     result["isError"].should eq(false), result.to_s
@@ -151,9 +159,7 @@ end
           client.request("textDocument/formatting", formatting)[0]["newText"].as_s.should contain("box = Square.new")
           [project.source + "\ndef broken(", project.source + "\nputs 1"].each_with_index do |text, index|
             client.notify("textDocument/didChange", {textDocument: doc.merge({version: index + 2}), contentChanges: [{text: text}]})
-            client.request("workspace/symbol", {query: "Square"})
-            reports = client.notifications.select { |frame| frame["method"] == "textDocument/publishDiagnostics" }
-            reports.last["params"]["diagnostics"].as_a.empty?.should eq(index == 1)
+            client.latest_diagnostics(doc[:uri]).empty?.should eq(index == 1)
           end
           File.write(project.path, project.source + "\nputs 1")
           client.notify("textDocument/didSave", base)
@@ -181,6 +187,35 @@ end
         ensure
           client.try(&.close)
         end
+      end
+    end
+
+    it "clears closed file diagnostics on external repair before and after reopen" do
+      restricted_project do |project|
+        broken = project.source + "\ndef broken("
+        File.write(project.path, broken)
+        client = RestrictedClient.new(project, ["--stdio", "--no-compile"])
+        client.request("initialize", {rootUri:      "file://#{project.root}",
+                                      capabilities: {textDocument: {publishDiagnostics: {} of String => String}}})
+        client.notify("initialized", {} of String => String)
+        uri = "file://#{project.path}"
+        doc = {uri: uri, languageId: "crystal"}
+        client.notify("textDocument/didOpen", {textDocument: doc.merge({text: broken, version: 1})})
+        client.latest_diagnostics(uri).should_not be_empty
+        client.notify("textDocument/didClose", {textDocument: {uri: uri}})
+        client.latest_diagnostics(uri).should_not be_empty
+
+        File.write(project.path, project.source)
+        client.notify("workspace/didChangeWatchedFiles", {changes: [{uri: uri, type: 2}]})
+        before_reopen = client.latest_diagnostics(uri)
+        client.notify("textDocument/didOpen", {textDocument: doc.merge({text: project.source, version: 2})})
+        after_reopen = client.latest_diagnostics(uri)
+        before_reopen.should be_empty
+        after_reopen.should be_empty
+        client.close
+        project.check_restricted
+      ensure
+        client.try(&.close)
       end
     end
 
