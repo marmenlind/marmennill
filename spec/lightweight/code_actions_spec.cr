@@ -327,8 +327,9 @@ describe Marmennill::Lightweight::CodeActions do
   end
 end
 
-private def action_project(files, &)
-  root = File.join(Dir.tempdir, "marmennill-actions-#{Random::Secure.hex(8)}")
+private def action_project(files, *, linked = false, &)
+  sandbox = File.join(Dir.tempdir, "marmennill-actions-#{Random::Secure.hex(8)}")
+  root = File.join(sandbox, "workspace")
   Dir.mkdir_p(File.join(root, "src"))
   File.write(File.join(root, "shard.yml"), "name: example\nversion: 0.1.0\n")
   files.each do |path, text|
@@ -336,9 +337,14 @@ private def action_project(files, &)
     Dir.mkdir_p(File.dirname(file))
     File.write(file, text)
   end
+  if linked
+    link = File.join(sandbox, "link")
+    File.symlink(root, link)
+    root = link
+  end
   yield Marmennill::Project.new(Marmennill::Utils.parse_file_uri(root)), File.join(root, "src/main.cr")
 ensure
-  FileUtils.rm_rf(root) if root
+  FileUtils.rm_rf(sandbox) if sandbox
 end
 
 describe "project code actions" do
@@ -398,6 +404,23 @@ describe "project code actions" do
       diag = action_diag("uninitialized constant Items::Widget")
       actions = fixes("Items::Widget.new", diag, project: project, path: File.join(File.dirname(path), "view/show.cr"))
       action_edit(actions.first).new_text.should eq("require \"../widget\"\n")
+    end
+  end
+
+  it "requires a declaration inside a symlinked workspace" do
+    action_project({"src/widget.cr" => "class Widget; end"}, linked: true) do |project, path|
+      actions = fixes("Widget.new", action_diag("undefined constant Widget"), project: project, path: path)
+      actions.map(&.title).should eq([%(Require "./widget")])
+    end
+  end
+
+  it "rejects a declaration linked outside a symlinked workspace" do
+    action_project({} of String => String, linked: true) do |project, path|
+      external = File.join(File.dirname(project.root_path), "external.cr")
+      File.write(external, "class Widget; end")
+      File.symlink(external, File.join(project.root_path, "src", "widget.cr"))
+      project.source_index.not_nil!.types.has_key?("Widget").should be_true
+      fixes("Widget.new", action_diag("undefined constant Widget"), project: project, path: path).should be_empty
     end
   end
 

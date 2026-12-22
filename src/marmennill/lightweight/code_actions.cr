@@ -326,7 +326,8 @@ module Marmennill::Lightweight
       return unless project = @project
       path = @document.path
       root = Utils.directory_prefix(File.join(project.root_path, "src"))
-      return unless path.starts_with?(Utils.directory_prefix(project.root_path))
+      project_prefix = Utils.directory_prefix(project.root_path)
+      return unless path.starts_with?(project_prefix)
       name = name.lchop("::")
       index = query(ast)
       return unless type = index.find_type_info(name)
@@ -336,7 +337,8 @@ module Marmennill::Lightweight
       files = declarations.compact_map(&.location.original_filename).select(&.starts_with?(root)).uniq
       return unless files.size == 1
       file = files.first
-      return unless File.file?(file) && File.realpath(file) == file
+      return unless File.file?(file)
+      return unless File.realpath(file) == File.join(File.realpath(project.root_path), file.lchop(project_prefix))
       return unless indexed_source(file) == File.read(file)
       relative = Path[file].relative_to?(File.dirname(path)).try(&.to_posix.to_s.rchop(".cr"))
       return unless relative && relative.matches?(/\A[\w.\/-]+\z/)
