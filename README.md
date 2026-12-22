@@ -79,11 +79,11 @@ shards build marmennill --release --no-debug
 
 ## Editors
 
-Open the directory containing `shard.yml` and disable other Crystal language servers for that workspace.
+Open the directory containing `shard.yml`, and disable other Crystal language servers for that workspace to avoid duplicate diagnostics, completions, and redundant builds.
 
 | Editor                             | Setup                                                                                                                                                                                          |
 | :--------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [VS Code](./editors/vscode/)       | Install `marmennill-0.21.0.vsix` from Releases (`code --install-extension marmennill-0.21.0.vsix`). Bundles Crystal and ECR syntax highlighting and downloads the server binary automatically. |
+| [VS Code](./editors/vscode/)       | Install `marmennill-0.21.0.vsix` from Releases (`code --install-extension marmennill-0.21.0.vsix`). Bundles Crystal and ECR syntax highlighting and downloads the server binary automatically, so disable the Crystal Language extension (`crystal-lang`) to avoid overlapping syntax and LSP features. |
 | [Neovim](./editors/neovim/)        | Copy `editors/neovim/lua/marmennill` onto your runtime path and call `require("marmennill").setup({ devbox = "auto" })`.                                                                       |
 | [Sublime Text](./editors/sublime/) | Install **LSP** and a Crystal syntax package, then merge the provided `source.crystal` entry into `LanguageServers.sublime-settings`.                                                          |
 | [Zed](./editors/zed/)              | Install Crystal syntax support, load `editors/zed` as a dev extension, and select `marmennill`.                                                                                                |
