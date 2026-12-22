@@ -169,6 +169,7 @@ jobs:
   publish-vscode:
     needs: [vscode, release]
     if: >-
+      always() &&
       needs.vscode.result == 'success' &&
       needs.release.result == 'success'
     runs-on: ubuntu-latest
