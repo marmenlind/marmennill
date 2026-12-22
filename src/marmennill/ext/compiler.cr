@@ -479,7 +479,7 @@ module Crystal
       {% if ::Marmennill.has_constant?(:EnvironmentConfig) %}
         ::Marmennill::EnvironmentConfig.ensure_crystal_path!
       {% end %}
-      default_paths.map { |path| path == DEFAULT_LIB_PATH ? path : File.expand_path(path) }.join(Process::PATH_DELIMITER)
+      default_paths.map { |path| path == DEFAULT_LIB_PATH ? path : File.expand_path(path) }.uniq!.join(Process::PATH_DELIMITER)
     end
 
     def self.expanded_paths(*, include_lib = true) : Array(String)
@@ -488,7 +488,7 @@ module Crystal
       {% end %}
       paths = default_paths
       paths.delete(DEFAULT_LIB_PATH) unless include_lib
-      paths.map! { |path| File.expand_path(path) }
+      paths.map! { |path| File.expand_path(path) }.uniq!
     end
 
     def self.default_path_without_lib : String

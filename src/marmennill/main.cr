@@ -65,8 +65,7 @@ module Marmennill
 
   module EnvironmentConfig
     @@path_mutex = Mutex.new
-    @@discovered_env_checked = false
-    @@discovered_env = {} of String => String
+    @@discovered_env : Hash(String, String)?
 
     # Populate CRYSTAL_PATH and CRYSTAL_LIBRARY_PATH from `crystal env` once
     # whenever unset so portable Crystal distributions ($ORIGIN\src and
@@ -79,11 +78,7 @@ module Marmennill
       return unless need_path || need_lib
 
       discovered = @@path_mutex.synchronize do
-        unless @@discovered_env_checked
-          @@discovered_env_checked = true
-          @@discovered_env = initialize_from_crystal_env
-        end
-        @@discovered_env
+        @@discovered_env ||= parse_crystal_env_output(crystal_env(defaults: true))
       end
       if need_path && (path = discovered["CRYSTAL_PATH"]?) && !path.empty?
         ENV["CRYSTAL_PATH"] = path unless ENV["CRYSTAL_PATH"]?.try { |v| !v.empty? }
@@ -95,15 +90,11 @@ module Marmennill
 
     # Add the `crystal env` environment variables to the current env.
     def self.run(*, preserve_cache_dir : Bool = false)
-      initialize_from_crystal_env.each do |k, v|
+      parse_crystal_env_output(crystal_env).each do |k, v|
         next if preserve_cache_dir && k == "CRYSTAL_CACHE_DIR"
         ENV[k] = v
       end
       ENV["CRYSTAL_PATH"] = Crystal::CrystalPath.normalized_path
-    end
-
-    private def self.initialize_from_crystal_env
-      parse_crystal_env_output(crystal_env)
     end
 
     # Parses `crystal env` output (bare `KEY=value` lines, values shell-
@@ -117,7 +108,15 @@ module Marmennill
       output.each_line do |line|
         key, sep, value = line.partition('=')
         next if sep.empty? || key.empty?
-        env[key] = unquote_env_value(value)
+        value = unquote_env_value(value)
+        if key == "CRYSTAL_PATH" || key == "CRYSTAL_LIBRARY_PATH"
+          entries = value.split(Process::PATH_DELIMITER, remove_empty: true)
+          entries.uniq! do |entry|
+            Path[entry].normalize unless key == "CRYSTAL_PATH" && entry == "lib"
+          end
+          value = entries.join(Process::PATH_DELIMITER)
+        end
+        env[key] = value
       end
       env
     end
@@ -149,9 +148,14 @@ module Marmennill
       nil
     end
 
-    private def self.crystal_env
+    private def self.crystal_env(*, defaults : Bool = false)
       return "" unless binary = crystal_executable
-      override = {"CRYSTAL_CACHE_DIR" => Dir.tempdir} unless ENV["CRYSTAL_CACHE_DIR"]?.try { |dir| Dir.exists?(dir) }
+      override = {} of String => String?
+      if defaults
+        override["CRYSTAL_PATH"] = nil
+        override["CRYSTAL_LIBRARY_PATH"] = nil
+      end
+      override["CRYSTAL_CACHE_DIR"] = Dir.tempdir unless ENV["CRYSTAL_CACHE_DIR"]?.try { |dir| Dir.exists?(dir) }
       String.build do |io|
         Process.run(binary, ["env"], env: override, output: io, error: Process::Redirect::Close)
       end
