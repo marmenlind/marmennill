@@ -3,7 +3,7 @@
   "displayName": "Marmennill (Crystal Language Server)",
   "version": "0.21.0",
   "publisher": "marmenlind",
-  "description": "Crystal diagnostics, completion, navigation and refactoring with Marmennill.",
+  "description": "Crystal LSP and syntax highlighting with fast, accurate full semantic analysis.",
   "license": "MIT",
   "icon": "icon.png",
   "repository": {
