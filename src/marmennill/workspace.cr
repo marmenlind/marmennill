@@ -223,7 +223,7 @@ class Marmennill::Workspace
   def syntax_diagnostics(sources : Hash(String, String))
     diagnostics = {} of String => Array(LSP::Diagnostic)
     sources.each do |path, source|
-      next unless source.valid_encoding? && projects.any?(&.workspace_source?(path))
+      next unless source.valid_encoding?
       if reports = disk_syntax(path, source)
         diagnostics[Utils.path_to_uri(path)] = reports
       end

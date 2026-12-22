@@ -298,6 +298,42 @@ end
       end
     end
 
+    it "reports standalone scripts alongside nested shards in query and MCP diagnostics" do
+      restricted_project do |project|
+        sub = File.join(project.root, "sub")
+        Dir.mkdir(sub)
+        %w(shard.yml src).each do |name|
+          File.rename(File.join(project.root, name), File.join(sub, name))
+        end
+        script = File.join(project.root, "script.cr")
+        File.write(script, "def broken(")
+        [project.root, sub].each do |root|
+          %w(lib .git vendor node_modules).each do |dir|
+            Dir.mkdir_p(File.join(root, dir))
+            File.write(File.join(root, dir, "ignored.cr"), "def ignored(")
+          end
+        end
+
+        File.symlink(File.join(sub, "lib"), File.join(project.root, "linked"))
+        project.query("diagnostics", "--no-compile", "script.cr").should contain("script.cr:1:")
+        project.query("diagnostics", "--no-compile").should contain("script.cr:1:")
+        project.query("status", "--no-compile").should contain("Diagnostics: 1 error, 0 warnings")
+
+        client = RestrictedClient.new(project, ["--mcp", "--no-compile", "--workspace", project.root])
+        client.request("initialize")
+        args = {} of String => String
+        client.tool("crystal_project_status", args).should contain("Diagnostics: 1 error, 0 warnings")
+        client.tool("crystal_diagnostics", args).should contain("script.cr:1:")
+        client.tool("crystal_diagnostics", {file: "linked/ignored.cr"}).should contain("[error]")
+        File.write(script, "puts 1")
+        client.tool("crystal_project_status", args).should contain("Diagnostics: 0 errors, 0 warnings")
+        client.close
+        project.check_restricted
+      ensure
+        client.try(&.close)
+      end
+    end
+
     it "keeps MCP restricted through disk changes and session recreation" do
       restricted_project do |project|
         client = RestrictedClient.new(project, ["--mcp", "--no-compile", "--workspace", project.root])
