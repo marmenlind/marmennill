@@ -117,7 +117,11 @@ module Marmennill
       output.each_line do |line|
         key, sep, value = line.partition('=')
         next if sep.empty? || key.empty?
-        env[key] = unquote_env_value(value)
+        value = unquote_env_value(value)
+        if key == "CRYSTAL_PATH" || key == "CRYSTAL_LIBRARY_PATH"
+          value = value.split(Process::PATH_DELIMITER).uniq.join(Process::PATH_DELIMITER)
+        end
+        env[key] = value
       end
       env
     end
