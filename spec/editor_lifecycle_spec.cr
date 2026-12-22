@@ -95,6 +95,30 @@ class LSP::Server
 end
 
 describe "editor lifecycle" do
+  it "refuses direct compiler, scheduler and cache calls in a restricted workspace" do
+    lifecycle_project do |root, path|
+      controller, server, _ = lifecycle_controller(root, JSON.parse(%({"compile":false})))
+      controller.when_ready
+      ws = controller.workspace
+      project = ws.projects.first
+      ws.compile_enabled?.should be_false
+      ws.begin_startup_restore
+      ws.restore_cached_snapshot(server, project).should be_nil
+      project.snapshot_status.cache_load.should be_nil
+      ws.recalculate_dependencies(server, project)
+      ws.reanalyze_disk(server, project)
+      [path, File.join(root, "independent.cr")].each do |source|
+        ws.compile(server, Marmennill::Utils.parse_file_uri(source)).should be_nil
+      end
+      ws.scheduler.run(gen_id: 1_u64) { fail "admitted restricted worker" }
+      ws.analysis_pending?.should be_false
+      ws.saves_pending?.should be_false
+      project.snapshot.should be_nil
+    ensure
+      controller.try(&.on_shutdown)
+    end
+  end
+
   it "applies jumped versions immediately and ignores stale edits through the notification reader" do
     lifecycle_project("🎉a\r\n") do |root, path|
       controller, _, output = lifecycle_controller(root)
@@ -396,7 +420,7 @@ describe "command line" do
     {"-h", "--help"}.each do |flag|
       code, help, _ = lifecycle_cli([flag])
       code.should eq(0)
-      %w(--version --help --log-file --log-level --doctor).each { |option| help.should contain(option) }
+      %w(--version --help --log-file --log-level --doctor --no-compile).each { |option| help.should contain(option) }
     end
     lifecycle_cli(["--version"])[1].should eq("#{Marmennill::VERSION} (Crystal #{Crystal::VERSION})\n")
     {["--invalid"], ["--log-level=trace"], ["--log-file"]}.each do |args|
@@ -425,6 +449,7 @@ describe "command line" do
       corrupt = LifecycleCache.cache_path(root, project.configuration).not_nil!
       File.write(corrupt, "bad header")
       lifecycle_cli(["--doctor", root])[1].should contain("invalid")
+      lifecycle_cli(["--doctor", root, "--no-compile"])[1].should contain("disabled (--no-compile)")
       File.read(corrupt).should eq("bad header")
       Dir.children(cache).should eq([File.basename(corrupt)])
     end

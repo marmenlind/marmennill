@@ -2,7 +2,7 @@ require "./marmennill/requires"
 require "./marmennill/*"
 
 Marmennill.binary_entrypoint = true
-if ARGV.first? != "query" && ARGV.includes?("--analyze") && !ARGV.includes?("--mcp")
+if ARGV.first? != "query" && ARGV.includes?("--analyze") && !ARGV.includes?("--mcp") && !ARGV.includes?("--no-compile")
   exit Marmennill::WorkerMain.run(ARGV)
 end
 

@@ -12,12 +12,12 @@ module Marmennill::Mcp
     @digests : Hash(String, String)?
     @sources = {} of String => String
 
-    def initialize(@root, @lsp)
+    def initialize(@root, @lsp, *, @compile : Bool = true)
       @workspace = start_workspace
     end
 
     private def start_workspace
-      controller = Controller.new(@lsp, start: false)
+      controller = Controller.new(@lsp, start: false, compile: @compile)
       controller.on_init(LSP::InitializeParams.new(root_uri: Utils.path_to_uri(@root), capabilities: LSP::ClientCapabilities.new))
       controller.when_ready
       controller.workspace
@@ -31,12 +31,18 @@ module Marmennill::Mcp
     # file-existence probes. Recheck the compiler closure before promising
     # current diagnostics or waiting for the latest disk revision.
     def check_compiler_inputs
+      return unless @workspace.compile_enabled?
       return if @workspace.analysis_pending?
       @workspace.projects.each do |project|
         next if project.snapshot_status.last_failure
         next unless (snapshot = project.snapshot) && project.compile_fingerprint.try(&.outcome.complete_semantic?)
         @workspace.reanalyze_disk(@lsp, project) unless project.current_snapshot?(snapshot)
       end
+    end
+
+    def diagnostics(document)
+      return @workspace.current_diagnostics if document || @compile
+      @workspace.syntax_diagnostics(@sources)
     end
 
     def sync(file : String?) : TextDocument?

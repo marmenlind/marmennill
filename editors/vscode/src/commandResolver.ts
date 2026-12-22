@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 
 export type DevboxMode = "auto" | "always" | "never";
 export type Command = { command: string; args: string[] };
@@ -17,7 +17,7 @@ async function executable(file: string) {
 async function onPath(name: string) {
   const filename = process.platform === "win32" ? name + ".exe" : name;
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-    if (!dir) continue;
+    if (!isAbsolute(dir)) continue;
     const candidate = resolve(dir, filename);
     if (await executable(candidate)) return candidate;
   }

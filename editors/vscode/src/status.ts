@@ -43,7 +43,7 @@ export interface ProjectStatus {
   activeCompiles: number;
   epoch: number;
   dirtyDocs: number;
-  state: "starting" | "analyzing" | "modified" | "warm_stale" | "ready" | "limited";
+  state: "starting" | "analyzing" | "modified" | "warm_stale" | "ready" | "limited" | "restricted";
 }
 
 type Lifecycle = "starting" | "running" | "stopped" | "crashed";
@@ -53,6 +53,7 @@ function view(text: string, detail: string, busy = false, severity: "Information
 }
 
 export const views = {
+  restricted: view("Crystal · Restricted", "Trust this workspace to enable compiler checks and macros"),
   external: view("Crystal · External file", "This file is outside the workspace"),
   starting: view("Crystal · Starting", "Live diagnostics active · Restoring project analysis", true),
   warm_stale: view("Crystal · Starting", "Live diagnostics active · Refreshing macro inputs", true),
@@ -104,6 +105,7 @@ export class ProjectStatuses {
       project = only;
     }
     if (!project) return views.starting;
+    if (project.state === "restricted") return views.restricted;
     if (project.activeCompiles > 0) return views.analyzing;
     if (project.lastFailure) {
       const { message, action } = project.lastFailure;
@@ -124,11 +126,13 @@ export function createStatusItem(
 ) {
   const item = vscode.languages.createLanguageStatusItem("marmennill.status", { language: "crystal" });
   item.name = "Marmennill";
-  item.command = { command: "marmennill.showMenu", title: "Marmennill actions" };
 
   function render() {
     const dirty = vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.fileName.endsWith(".cr"));
     const status = describe(dirty) ?? views.stopped;
+    item.command = status === views.restricted
+      ? { command: "workbench.trust.manage", title: "Manage Workspace Trust" }
+      : { command: "marmennill.showMenu", title: "Marmennill actions" };
     item.text = status.text;
     item.detail = status.detail;
     item.busy = status.busy;

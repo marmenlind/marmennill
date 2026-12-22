@@ -18,7 +18,7 @@ module Marmennill::Mcp
     @session : Session?
     @root : String
 
-    def self.run(root, log_file, log_level)
+    def self.run(root, log_file, log_level, *, compile : Bool = true)
       output = ProcessStreams.isolate_stdout
       input : IO
       {% if flag?(:win32) %}
@@ -27,13 +27,13 @@ module Marmennill::Mcp
         input = STDIN
         IO::FileDescriptor.set_blocking(input.fd, false)
       {% end %}
-      new(input, output, root, log_file, log_level).run
+      new(input, output, root, log_file, log_level, compile: compile).run
     ensure
       output.try(&.close)
     end
 
     def initialize(@input : IO, @output : IO, @explicit_root : String? = nil,
-                   log_file : IO? = nil, log_level : ::Log::Severity = :info)
+                   log_file : IO? = nil, log_level : ::Log::Severity = :info, *, @compile : Bool = true)
       @root = @explicit_root || Dir.current
       @lsp = Server.silent_lsp(log_file, log_level)
     end
@@ -127,7 +127,7 @@ module Marmennill::Mcp
                  {tools: Schema::TOOLS.map(&.schema)}
                when "tools/call"
                  name, args = Schema.call(params)
-                 session = @session ||= Session.new(@root, @lsp)
+                 session = @session ||= Session.new(@root, @lsp, compile: @compile)
                  Tools.new(session).call(name, args) { @frames.closed? }
                else
                  return error(id, -32601, "Method not found")

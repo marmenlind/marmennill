@@ -3,8 +3,8 @@ import * as vscode from "vscode";
 import {
   CloseAction, ErrorAction, InitializeParams, LanguageClient, RevealOutputChannelOn, State,
 } from "vscode-languageclient/node";
-import { DevboxMode, resolveBinary, resolveCommand } from "./commandResolver";
-import { initializationOptions } from "./settings";
+import { resolveBinary, resolveCommand } from "./commandResolver";
+import { launchSettings } from "./settings";
 import { install } from "./installer";
 import { createStatusItem, ProjectStatus, ProjectStatuses, views } from "./status";
 import { InlayHintsCache } from "./inlayHintsCache";
@@ -34,15 +34,17 @@ export function activate(context: vscode.ExtensionContext) {
     const doc = activeDocument();
     const { folder, useClient, statusPath } = route(doc);
     if (!useClient && doc?.uri.scheme === "file") return views.external;
-    return folder && sessions.get(folder.uri.fsPath)?.statuses.describe(statusPath, dirty);
+    const current = folder && sessions.get(folder.uri.fsPath)?.statuses.describe(statusPath, dirty);
+    if (!current || vscode.workspace.isTrusted) return current;
+    return [views.crashed, views.stopped, views.external].includes(current) ? current : views.restricted;
   });
   const version = context.extension.packageJSON.version as string;
 
-  async function command(root: string, config: vscode.WorkspaceConfiguration, args: string[]) {
+  async function command(root: string, settings: ReturnType<typeof launchSettings>, args = settings.args) {
     const download = () => install(context.globalStorageUri.fsPath, version, line => output.info(line));
-    const binary = await resolveBinary(root, config.get("server.path", ""),
-      config.get("server.autoDownload", true) ? download : undefined);
-    return resolveCommand(root, binary, args, config.get<DevboxMode>("devbox.mode", "auto"));
+    const binary = await resolveBinary(root, settings.binary,
+      settings.autoDownload ? download : undefined);
+    return resolveCommand(root, binary, args, settings.devbox);
   }
 
   function report(error: unknown) {
@@ -60,10 +62,8 @@ export function activate(context: vscode.ExtensionContext) {
     status.render();
     try {
       const config = vscode.workspace.getConfiguration("marmennill", folder.uri);
-      const args = ["--stdio", "--log-level", config.get("logLevel", "info")];
-      const logFile = config.get<string>("logFile");
-      if (logFile) args.push("--log-file", logFile);
-      const server = await command(root, config, args);
+      const settings = launchSettings(config, vscode.workspace.isTrusted);
+      const server = await command(root, settings);
       output.info(`Starting in ${root} with ${server.command}`);
       const fileEvents = ["**/*.cr", "**/shard.yml", "**/shard.lock", "**/.marmennill.yml"].map(
         glob => vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, glob)),
@@ -84,7 +84,7 @@ export function activate(context: vscode.ExtensionContext) {
         documentSelector: documentSelector(folder, vscode.workspace.workspaceFolders),
         outputChannel: output,
         revealOutputChannelOn: RevealOutputChannelOn.Never,
-        initializationOptions: initializationOptions(config),
+        initializationOptions: settings.initializationOptions,
         synchronize: { fileEvents },
         middleware: {
           provideInlayHints: async (document, viewPort, token, next) => {
@@ -165,7 +165,10 @@ export function activate(context: vscode.ExtensionContext) {
     const root = folder?.uri.fsPath ?? process.cwd();
     try {
       const config = vscode.workspace.getConfiguration("marmennill", folder?.uri);
-      const cmd = await command(root, config, ["--doctor", root]);
+      const trusted = vscode.workspace.isTrusted;
+      const args = ["--doctor", root];
+      if (!trusted) args.push("--no-compile");
+      const cmd = await command(root, launchSettings(config, trusted), args);
       await new Promise<void>(resolve => {
         execFile(cmd.command, cmd.args, { cwd: root }, (error, stdout, stderr) => {
           output.append(stdout + stderr);
@@ -192,6 +195,7 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     vscode.workspace.onDidOpenTextDocument(open),
     vscode.workspace.onDidChangeWorkspaceFolders(restart),
+    vscode.workspace.onDidGrantWorkspaceTrust(restart),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration("marmennill")) return restart();
     }),

@@ -49,7 +49,7 @@ test("a stdlib file shows the ready status of its single workspace", () => {
   assert.deepEqual({ text: status.text, busy: status.busy }, { text: "$(check) Crystal", busy: false });
 });
 
-test("an unserved multi-root stdlib file shows External file with the first folder unopened", t => {
+test("multi-root status with no active sessions", async t => {
   const item = {} as import("vscode").LanguageStatusItem;
   let render = () => {};
   const listen = () => {};
@@ -60,6 +60,7 @@ test("an unserved multi-root stdlib file shows External file with the first fold
       onDidChangeActiveTextEditor: (fn: () => void) => { render = fn; },
     },
     workspace: {
+      isTrusted: true, onDidGrantWorkspaceTrust: listen,
       ...workspace([app, lib]), textDocuments: [], onDidOpenTextDocument: listen,
       onDidChangeTextDocument: listen, onDidSaveTextDocument: listen, onDidCloseTextDocument: listen,
       onDidChangeWorkspaceFolders: listen, onDidChangeConfiguration: listen,
@@ -77,9 +78,23 @@ test("an unserved multi-root stdlib file shows External file with the first fold
   });
   const extension: typeof import("../src/extension") = require("../src/extension");
   extension.activate({ subscriptions: [], extension: { packageJSON: {} } } as unknown as import("vscode").ExtensionContext);
-  render();
-  assert.equal(item.text, "Crystal · External file");
-  assert.equal(item.busy, false);
+  for (const trusted of [true, false]) {
+    host.workspace.isTrusted = trusted;
+    await t.test(`an unserved file stays external with trust=${trusted}`, () => {
+      host.window.activeTextEditor.document = stdlib;
+      render();
+      assert.equal(item.text, "Crystal · External file");
+      assert.equal(item.busy, false);
+      assert.equal(item.command?.command, "marmennill.showMenu");
+    });
+    await t.test(`a workspace without a server shows stopped with trust=${trusted}`, () => {
+      host.window.activeTextEditor.document = doc("/app/main.cr");
+      render();
+      assert.equal(item.text, "Crystal · Stopped");
+      assert.equal(item.severity, 1);
+      assert.equal(item.command?.command, "marmennill.showMenu");
+    });
+  }
 });
 
 test("a stdlib file follows the only child project when /repo has no shard.yml", () => {

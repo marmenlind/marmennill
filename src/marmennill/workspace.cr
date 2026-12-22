@@ -36,7 +36,8 @@ class Marmennill::Workspace
   # Guards @opened_documents against the background query warm-up, which runs
   # on the compile execution context while the main context mutates the map.
   @documents_mutex = Mutex.new
-  getter scheduler = CompileScheduler.new
+  getter scheduler : CompileScheduler
+  getter? compile_enabled : Bool
   @background_analysis = Atomic(Int32).new(0)
   @full_dispatches = {} of String => UInt64
   @snapshot_saves = WaitGroup.new
@@ -52,7 +53,9 @@ class Marmennill::Workspace
   @status_seq = 0_i64
   @startup_complete = false
 
-  def initialize(@server : LSP::Server, root_uri : String?, *, @emit_project_status = false, settings = Project::Settings.new)
+  def initialize(@server : LSP::Server, root_uri : String?, *, @emit_project_status = false, settings = Project::Settings.new, compile : Bool = true)
+    @compile_enabled = compile
+    @scheduler = CompileScheduler.new(enabled: compile)
     @scheduler.on_activity = -> { emit_project_status() } if @emit_project_status
     if (@root_uri = root_uri.try &->URI.parse(String))
       @projects = Project.find_in_workspace_root(@root_uri.not_nil!, settings)
@@ -203,6 +206,17 @@ class Marmennill::Workspace
     nil
   end
 
+  def syntax_diagnostics(sources : Hash(String, String))
+    diagnostics = {} of String => Array(LSP::Diagnostic)
+    sources.each do |path, source|
+      next unless source.valid_encoding? && projects.any?(&.workspace_source?(path))
+      if reports = disk_syntax(path, source)
+        diagnostics[Utils.path_to_uri(path)] = reports
+      end
+    end
+    diagnostics
+  end
+
   private def disk_syntax(path, source)
     parser = Crystal::Parser.new(source)
     parser.filename = path
@@ -273,15 +287,16 @@ class Marmennill::Workspace
     dispatch = @documents_mutex.synchronize do
       project.entry_point?.try { |uri| @compile_invalidations[uri.to_s] = Time.instant }
       project.disk_changed(config)
-      capture_dispatch_locked(project, entry || project.root_uri)
+      capture_dispatch_locked(project, entry || project.root_uri) if compile_enabled?
     end
     clear_query_caches(clear_hierarchies: true)
-    schedule_disk_compile(server, project, entry, dispatch) if entry
+    schedule_disk_compile(server, project, entry, dispatch) if entry && dispatch
   end
 
   # Keep the installed generation for certified reads until the new disk
   # compilation passes the same dispatch and input checks as a save.
   def reanalyze_disk(server, project)
+    return unless compile_enabled?
     return unless entry = project.entry_point?
     project.clear_source_index
     dispatch = @documents_mutex.synchronize do
@@ -332,7 +347,7 @@ class Marmennill::Workspace
     # Never trust the optional editor text as evidence of what is on disk.
     disk = disk_source(path) if uri.scheme == "file" && File.file?(path)
     config = project.try(&.read_configuration)
-    unchanged = !project.try(&.snapshot_status.last_failure) && before && disk && (params.text || before.contents) == disk &&
+    unchanged = compile_enabled? && !project.try(&.snapshot_status.last_failure) && before && disk && (params.text || before.contents) == disk &&
                 config && fingerprint &&
                 fingerprint.matches?(config, path, disk, snapshot: snapshot, allow_opaque_commands: path.ends_with?(".cr")) &&
                 config.entry_point.try { |entry| Utils.uri_to_path(entry) } == project.try(&.diagnostic_target(path))
@@ -348,6 +363,9 @@ class Marmennill::Workspace
         if (text = params.text) && document.contents != text
           @diagnostic_store.clear_syntax(key)
           document.contents = text
+          if !compile_enabled? && (reports = disk_syntax(path, text))
+            @diagnostic_store.set_syntax(key, reports)
+          end
         end
         document.mark_saved(disk)
         @dirty_reuse.close(path) unless document.unsaved?
@@ -361,6 +379,11 @@ class Marmennill::Workspace
         nil
       else
         project.disk_changed(config) if project && config && config != project.configuration
+        @diagnostic_store.clear_on_save(key)
+        unless compile_enabled?
+          publish_effective_locked(server, key, raw_uri) unless server.client_capabilities?.try(&.ignore_diagnostics?)
+          next
+        end
         target = project.try(&.diagnostic_target(path)) || path
         primary = config.try(&.entry_point).try { |entry| Utils.uri_to_path(entry) } == target
         if project && (primary || document.try(&.project?).same?(project))
@@ -368,12 +391,11 @@ class Marmennill::Workspace
           project.epoch += 1_u64
           project.compile_fingerprint = nil
         end
-        @diagnostic_store.clear_on_save(key)
         publish_effective_locked(server, key, raw_uri) if rebased
         capture_dispatch_locked(project, uri, target)
       end
     end
-    if dispatch
+    if dispatch || !compile_enabled?
       invalidate_document_caches(raw_uri, uri, document, clear_source_index: true)
     end
     dispatch
@@ -447,7 +469,7 @@ class Marmennill::Workspace
 
   def begin_startup_restore : Nil
     emit_project_status
-    return unless Lightweight::SnapshotCache.enabled?
+    return unless compile_enabled? && Lightweight::SnapshotCache.enabled?
     @documents_mutex.synchronize do
       @projects.each { |project| @startup_restores[project] = Channel(Nil).new }
     end
@@ -483,6 +505,7 @@ class Marmennill::Workspace
   end
 
   def restore_cached_snapshot(server : LSP::Server, project : Project) : Lightweight::SnapshotCache::RestoreKind?
+    return unless compile_enabled?
     key = coalesce_key_for_project(project, project.root_uri)
     initial_epoch, snapshot_id = @documents_mutex.synchronize do
       return nil if @full_dispatches.has_key?(key) || project.snapshot
@@ -534,6 +557,7 @@ class Marmennill::Workspace
 
   # Run a top level semantic analysis to compute dependencies.
   def recalculate_dependencies(server, project)
+    return unless compile_enabled?
     key = coalesce_key_for_project(project, project.root_uri)
     config, target, dispatch = @documents_mutex.synchronize do
       return if @full_dispatches.has_key?(key)
@@ -602,6 +626,7 @@ class Marmennill::Workspace
     priority : CompilerQueue::Priority = CompilerQueue::Priority::Save,
     dispatch : DiagnosticStore::DispatchSnapshot? = nil,
   ) : CompileSummary?
+    return unless compile_enabled?
     project = project_for_file(file_uri, require_dependency: false) || project_for_file(file_uri)
     path = Utils.uri_to_path(file_uri)
     target_path = dispatch.try(&.entry_point) || project.try(&.diagnostic_target(path)) || path
@@ -1010,6 +1035,7 @@ class Marmennill::Workspace
     if project && document.unsaved? && document.path.starts_with?(File.join(project.root_path, "src", ""))
       publish_project_call_diagnostics(server, file_uri, document, project, ast)
     end
+    return unless compile_enabled?
     version = document.version?
     token = document.open_token
     dispatch, overrides = @documents_mutex.synchronize do

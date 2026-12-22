@@ -63,6 +63,15 @@ ensure
 end
 
 describe "marmennill query" do
+  it "rejects a value for --no-compile before or after the command" do
+    with_query_project do |project|
+      [["status", "--no-compile=true"], ["--no-compile=false", "status"]].each do |args|
+        result = JSON.parse(project.run(args[0], args[1], "--json", code: 2))
+        result["output"].should eq("--no-compile takes no value")
+      end
+    end
+  end
+
   it "saves a cold compilation and restores it in separate one-shot commands" do
     with_query_project do |project|
       status = project.run("status", "--wait", "--timeout-ms", "40000", monitor: true)

@@ -26,7 +26,16 @@
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": false
+      "supported": "limited",
+      "description": "Navigation, syntax checks and formatting remain available. Trust the workspace to enable compiler checks, macro execution and Devbox.",
+      "restrictedConfigurations": [
+        "marmennill.server.path",
+        "marmennill.devbox.mode",
+        "marmennill.logFile",
+        "marmennill.flags",
+        "marmennill.main",
+        "marmennill.target"
+      ]
     },
     "virtualWorkspaces": {
       "supported": false
@@ -107,7 +116,7 @@
         "marmennill.server.path": {
           "type": "string",
           "default": "",
-          "scope": "machine-overridable",
+          "scope": "machine",
           "description": "Server executable. Leave empty to search PATH first."
         },
         "marmennill.server.autoDownload": {
@@ -143,7 +152,7 @@
           "type": "string",
           "default": "",
           "description": "Optional path for server logs. Leave empty to log to the Marmennill output channel.",
-          "scope": "machine-overridable"
+          "scope": "machine"
         },
         "marmennill.maxSnapshotMB": {
           "type": "integer",
