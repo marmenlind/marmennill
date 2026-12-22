@@ -30,6 +30,9 @@ module Marmennill::Mcp::QueryCLI
       return 0
     end
     json = argv.includes?("--json")
+    if argv.any?(&.starts_with?("--no-compile="))
+      raise InvalidParams.new("--no-compile takes no value")
+    end
     compile = !argv.delete("--no-compile")
     command = argv.shift? || raise InvalidParams.new("Expected a query command. See query --help.")
     name = COMMANDS[command]? || raise InvalidParams.new("Unknown query '#{command}'. See query --help.")

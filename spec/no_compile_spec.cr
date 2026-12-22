@@ -184,6 +184,31 @@ end
       end
     end
 
+    it "counts syntax errors in unopened files in MCP project status" do
+      restricted_project do |project|
+        File.write(project.path, project.source + "\ndef broken(")
+        client = RestrictedClient.new(project, ["--mcp", "--no-compile", "--workspace", project.root])
+        client.request("initialize")
+        args = {} of String => String
+        client.tool("crystal_project_status", args).should contain("Diagnostics: 1 error, 0 warnings")
+        client.tool("crystal_diagnostics", args).should contain("[error]")
+        File.write(project.path, project.source)
+        client.tool("crystal_project_status", args).should contain("Diagnostics: 0 errors, 0 warnings")
+        client.close
+        project.check_restricted
+      ensure
+        client.try(&.close)
+      end
+    end
+
+    it "counts syntax errors in unopened files in query status" do
+      restricted_project do |project|
+        File.write(project.path, project.source + "\ndef broken(")
+        project.query("status", "--no-compile").should contain("Diagnostics: 1 error, 0 warnings")
+        project.check_restricted
+      end
+    end
+
     it "keeps MCP restricted through disk changes and session recreation" do
       restricted_project do |project|
         client = RestrictedClient.new(project, ["--mcp", "--no-compile", "--workspace", project.root])

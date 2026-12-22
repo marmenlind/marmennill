@@ -1,9 +1,44 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 import { resolveBinary, resolveCommand } from "../src/commandResolver";
+import { launchSettings } from "../src/settings";
+
+test("Restricted Mode skips empty and relative PATH entries when launching marmennill", async t => {
+  const cwd = process.cwd();
+  const path = process.env.PATH;
+  const root = await mkdtemp(join(tmpdir(), "marmennill-path-"));
+  t.after(async () => {
+    process.chdir(cwd);
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
+    await rm(root, { force: true, recursive: true });
+  });
+  const repo = join(root, "repo");
+  const trusted = join(root, "trusted");
+  const name = process.platform === "win32" ? "marmennill.exe" : "marmennill";
+  await mkdir(join(repo, "bin"), { recursive: true });
+  await mkdir(trusted);
+  for (const dir of [repo, join(repo, "bin")]) {
+    await writeFile(join(dir, name), "#!/bin/sh\necho unsafe > ran\n", { mode: 0o755 });
+  }
+  await writeFile(join(trusted, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  process.chdir(repo);
+  const config = { inspect: () => undefined } as unknown as import("vscode").WorkspaceConfiguration;
+  const settings = launchSettings(config, false);
+  process.env.PATH = [".", "", "./bin", trusted].join(delimiter);
+  const binary = await resolveBinary(repo, settings.binary);
+  const server = await resolveCommand(repo, binary, settings.args, settings.devbox);
+  if (process.platform !== "win32") execFileSync(server.command, server.args);
+  assert.equal(existsSync(join(repo, "ran")), false);
+  assert.equal(server.command, join(trusted, name));
+  process.env.PATH = ["", "./bin"].join(delimiter);
+  await assert.rejects(resolveBinary(repo, settings.binary), /Install marmennill/);
+});
 
 test("Devbox auto needs the manifest, missing host Crystal and available Devbox", async t => {
   const root = await mkdtemp(join(tmpdir(), "crystal project "));

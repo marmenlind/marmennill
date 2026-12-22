@@ -31,11 +31,12 @@ export function activate(context: vscode.ExtensionContext) {
   const sessions = new Map<string, Session>();
   const activeDocument = () => vscode.window.activeTextEditor?.document;
   const status = createStatusItem(vscode, dirty => {
-    if (!vscode.workspace.isTrusted) return views.restricted;
     const doc = activeDocument();
     const { folder, useClient, statusPath } = route(doc);
     if (!useClient && doc?.uri.scheme === "file") return views.external;
-    return folder && sessions.get(folder.uri.fsPath)?.statuses.describe(statusPath, dirty);
+    const current = folder && sessions.get(folder.uri.fsPath)?.statuses.describe(statusPath, dirty);
+    if (!current || vscode.workspace.isTrusted) return current;
+    return [views.crashed, views.stopped, views.external].includes(current) ? current : views.restricted;
   });
   const version = context.extension.packageJSON.version as string;
 

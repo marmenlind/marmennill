@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 import type * as vscode from "vscode";
 import { launchSettings } from "../src/settings";
+import type { ProjectStatus } from "../src/status";
 
 const globalSettings: Record<string, unknown> = {
   "server.path": process.execPath, logFile: resolve("user.log"), "devbox.mode": "always",
@@ -40,7 +41,7 @@ test("Restricted Mode locks execution settings and excludes folder overrides", (
   });
 });
 
-test("granting workspace trust disposes the restricted client and restarts the same folder", async t => {
+test("Restricted Mode status and restart on workspace trust", async t => {
   const folder = { uri: { fsPath: "/app" } };
   const doc = { fileName: "/app/main.cr", uri: { scheme: "file" }, languageId: "crystal", isDirty: true };
   const item = {} as vscode.LanguageStatusItem;
@@ -49,6 +50,9 @@ test("granting workspace trust disposes the restricted client and restarts the s
   const actions = new Map<string, () => Promise<void>>();
   const commands: string[][] = [];
   const events: string[] = [];
+  const State = { Starting: 1, Running: 2, Stopped: 3 };
+  let transition!: (event: { newState: number }) => void;
+  let update!: (status: ProjectStatus) => void;
   let grant!: () => Promise<void>;
   let started!: () => void;
   const startup = new Promise<void>(resolve => { started = resolve; });
@@ -65,7 +69,7 @@ test("granting workspace trust disposes the restricted client and restarts the s
   };
   const host = {
     workspace, Uri: {}, RelativePattern: class {}, Disposable: { from: listen },
-    languages: { createLanguageStatusItem: () => item }, LanguageStatusSeverity: { Information: 0 },
+    languages: { createLanguageStatusItem: () => item }, LanguageStatusSeverity: { Information: 0, Warning: 1, Error: 2 },
     commands: { registerCommand: (id: string, action: () => Promise<void>) => actions.set(id, action) },
     window: {
       activeTextEditor: { document: doc }, onDidChangeActiveTextEditor: listen,
@@ -77,8 +81,8 @@ test("granting workspace trust disposes the restricted client and restarts the s
       assert.equal(server.command, process.execPath);
       commands.push(server.args);
     }
-    onNotification = listen;
-    onDidChangeState = listen;
+    onNotification(_method: string, callback: typeof update) { update = callback; return disposable; }
+    onDidChangeState(callback: typeof transition) { transition = callback; return disposable; }
     needsStop = () => true;
     async start() { events.push("start"); started(); }
     async dispose() { events.push("dispose"); }
@@ -87,7 +91,7 @@ test("granting workspace trust disposes the restricted client and restarts the s
   const doctor: string[][] = [];
   t.mock.method(Module.prototype, "require", function (this: Module, id: string) {
     if (id === "vscode") return host;
-    if (id === "vscode-languageclient/node") return { LanguageClient: Client, RevealOutputChannelOn: {} };
+    if (id === "vscode-languageclient/node") return { LanguageClient: Client, RevealOutputChannelOn: {}, State };
     if (id === "node:child_process") return {
       execFile: (binary: string, args: string[], _options: unknown, done: Function) => {
         doctor.push([binary, ...args]);
@@ -100,10 +104,32 @@ test("granting workspace trust disposes the restricted client and restarts the s
   extension.activate({ subscriptions: [], extension: { packageJSON: { version: "1" } } } as unknown as vscode.ExtensionContext);
   await startup;
   assert.ok(commands[0].includes("--no-compile"));
-  assert.match(item.text, /Restricted/);
-  assert.match(item.detail ?? "", /Trust/);
-  assert.equal(item.busy, false);
-  assert.equal(item.command?.command, "workbench.trust.manage");
+  function assertRestricted() {
+    assert.equal(item.text, "Crystal · Restricted");
+    assert.match(item.detail ?? "", /Trust/);
+    assert.equal(item.busy, false);
+    assert.equal(item.severity, 0);
+    assert.equal(item.command?.command, "workbench.trust.manage");
+  }
+  await t.test("starting and running clients offer workspace trust", () => {
+    assertRestricted();
+    transition({ newState: State.Starting });
+    assertRestricted();
+    transition({ newState: State.Running });
+    assertRestricted();
+    let seq = 0;
+    for (const state of ["restricted", "limited", "modified"] as const) {
+      doc.isDirty = state === "modified";
+      update({ root: "/app", seq: ++seq, dirtyDocs: 0, activeCompiles: 0, epoch: 1, state });
+      assertRestricted();
+    }
+  });
+  await t.test("an unexpected server exit offers logs and restart", () => {
+    transition({ newState: State.Stopped });
+    assert.equal(item.text, "Crystal · Crashed");
+    assert.equal(item.severity, 2);
+    assert.equal(item.command?.command, "marmennill.showMenu");
+  });
   await actions.get("marmennill.runDoctor")!();
   assert.deepEqual(doctor, [[process.execPath, "--doctor", "/app", "--no-compile"]]);
   workspace.isTrusted = true;

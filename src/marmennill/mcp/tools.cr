@@ -149,7 +149,7 @@ module Marmennill::Mcp
     end
 
     private def project_status
-      reports = workspace.current_diagnostics.values.flatten
+      reports = @session.diagnostics(nil).values.flatten
       errors = reports.count { |report| report.severity == 1 }
       warnings = reports.count { |report| report.severity == 2 }
       rows = ["Workspace: #{@session.root}"]
