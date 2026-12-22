@@ -190,6 +190,60 @@ end
       end
     end
 
+    it "respects omitted diagnostic support across deferred changes and reopen" do
+      restricted_project do |project|
+        client = RestrictedClient.new(project, ["--stdio", "--no-compile"])
+        client.request("initialize", {rootUri: "file://#{project.root}", capabilities: {} of String => String})
+        client.notify("initialized", {} of String => String)
+        doc = {uri: "file://#{project.path}"}
+        open_doc = doc.merge({text: project.source, languageId: "crystal"})
+        watch = {changes: [doc.merge({type: 2})]}
+        client.notify("textDocument/didOpen", {textDocument: open_doc.merge({version: 1})})
+        client.request("workspace/symbol", {query: "Square"})
+
+        File.write(project.path, "def broken(")
+        client.notify("workspace/didChangeWatchedFiles", watch)
+        client.notify("textDocument/didClose", {textDocument: doc})
+        client.request("workspace/symbol", {query: "Square"})
+
+        File.write(project.path, project.source)
+        client.notify("workspace/didChangeWatchedFiles", watch)
+        client.notify("textDocument/didOpen", {textDocument: open_doc.merge({version: 2})})
+        client.notify("textDocument/didClose", {textDocument: doc})
+        client.request("shutdown", nil)
+        client.notifications.select { |frame| frame["method"] == "textDocument/publishDiagnostics" }.should be_empty
+        client.close
+        project.check_restricted
+      ensure
+        client.try(&.close)
+      end
+    end
+
+    it "only publishes an empty list for an unopened file when clearing an error" do
+      restricted_project do |project|
+        client = RestrictedClient.new(project, ["--stdio", "--no-compile"])
+        client.request("initialize", {rootUri:      "file://#{project.root}",
+                                      capabilities: {textDocument: {publishDiagnostics: {} of String => String}}})
+        client.notify("initialized", {} of String => String)
+        uri = "file://#{project.path}"
+        watch = {changes: [{uri: uri, type: 2}]}
+        client.notify("workspace/didChangeWatchedFiles", watch)
+        client.request("workspace/symbol", {query: "Square"})
+        client.notifications.select { |frame| frame["method"] == "textDocument/publishDiagnostics" }.should be_empty
+
+        File.write(project.path, "def broken(")
+        client.notify("workspace/didChangeWatchedFiles", watch)
+        client.latest_diagnostics(uri).should_not be_empty
+        File.write(project.path, project.source)
+        client.notify("workspace/didChangeWatchedFiles", watch)
+        client.latest_diagnostics(uri).should be_empty
+        client.close
+        project.check_restricted
+      ensure
+        client.try(&.close)
+      end
+    end
+
     it "clears closed file diagnostics on external repair before and after reopen" do
       restricted_project do |project|
         broken = project.source + "\ndef broken("
