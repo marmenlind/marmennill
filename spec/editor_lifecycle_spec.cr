@@ -690,7 +690,7 @@ describe Marmennill::SnapshotLimits do
         ws.compile(server, uri, wants_doc: true).should be_nil
         observed = lifecycle_status(output).last["lastFailure"]["observedBytes"].as_i64
         Dir.exists?(File.join(root, "snapshots")).should be_false
-        Dir.glob(File.join(root, "xdg", "marmennill", "attempt-*.json")).should be_empty
+        Dir.glob(Path[root, "xdg", "marmennill", "attempt-*.json"]).should be_empty
 
         lifecycle_notify(controller, "workspace/didChangeConfiguration", {settings: {marmennill: {maxSnapshotMB: 64}}})
         deadline = Time.instant + 30.seconds
@@ -705,7 +705,7 @@ describe Marmennill::SnapshotLimits do
         ready["bodySeeds"]["status"].should eq("disabled")
         ready["cacheSave"]["status"].should eq("disabled")
         Dir.exists?(File.join(root, "snapshots")).should be_false
-        Dir.glob(File.join(root, "xdg", "marmennill", "attempt-*.json")).should be_empty
+        Dir.glob(Path[root, "xdg", "marmennill", "attempt-*.json"]).should be_empty
       ensure
         controller.on_shutdown
       end
@@ -728,7 +728,7 @@ describe Marmennill::SnapshotLimits do
       response = JSON.parse(text)
       response["ok"].should eq(true)
       response["output"].as_s.should contain("Last failure: snapshot_too_large")
-      attempts = Dir.glob(File.join(root, "marmennill", "attempt-*.json"))
+      attempts = Dir.glob(Path[root, "marmennill", "attempt-*.json"])
       attempts.size.should eq(1)
       File.read(attempts.first).should_not contain(canary)
       doctor = lifecycle_cli(["--doctor", root], env: env.merge({"MARMENNILL_MAX_SNAPSHOT_MB" => "128"}))[1]

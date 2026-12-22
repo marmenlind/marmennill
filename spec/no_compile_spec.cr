@@ -51,7 +51,7 @@ private class RestrictedProject
   def check_restricted
     File.exists?(File.join(root, "workers")).should be_false
     File.exists?(File.join(root, "macro")).should be_false
-    Dir.glob(File.join(root, "snapshots", "snap-*.bin")).should be_empty
+    Dir.glob(Path[root, "snapshots", "snap-*.bin"]).should be_empty
   end
 end
 
@@ -369,7 +369,7 @@ end
         project.query("status", "--wait").should contain("(ready)")
         File.read(File.join(project.root, "workers")).should contain("--analyze")
         File.exists?(File.join(project.root, "macro")).should be_true
-        Dir.glob(File.join(project.root, "snapshots", "snap-*.bin")).should_not be_empty
+        Dir.glob(Path[project.root, "snapshots", "snap-*.bin"]).should_not be_empty
         File.delete(File.join(project.root, "macro"))
         File.delete(File.join(project.root, "workers"))
         status = project.query("status", "--wait", "--no-compile")
