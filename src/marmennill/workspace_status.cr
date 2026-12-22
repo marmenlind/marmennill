@@ -15,7 +15,9 @@ class Marmennill::Workspace
         snapshot = project.try(&.snapshot)
         status = project.try(&.snapshot_status) || SnapshotStatus.new
         limits = project.try(&.configuration.limits) || SnapshotLimits.new
-        state = if active > 0
+        state = if !compile_enabled?
+                  "restricted"
+                elsif active > 0
                   "analyzing"
                 elsif dirty > 0
                   "modified"
@@ -69,6 +71,7 @@ class Marmennill::Workspace
   # One consumer and at most one waiting buffer per project. Replacing a
   # waiting job drops its buffer immediately, even while disk IO is blocked.
   private def schedule_snapshot_save(project, config, outcome, snapshot, data, bytes, seeds)
+    return unless compile_enabled?
     start = @save_lock.synchronize do
       if previous = @pending_saves[project]?
         LSP::Log.info { "Superseded snapshot save #{previous.snapshot.id} for #{project.root_path}" }

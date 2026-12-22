@@ -99,6 +99,7 @@ module Marmennill::Mcp
     @read = Lightweight::ReadProvenance.new
 
     private def freshness(doc, read = nil)
+      return :restricted unless workspace.compile_enabled?
       projects = workspace.projects
       if doc
         project = doc.project? || Project.best_fit_for_file(projects, doc.uri, require_dependency: false)
@@ -152,11 +153,14 @@ module Marmennill::Mcp
       errors = reports.count { |report| report.severity == 1 }
       warnings = reports.count { |report| report.severity == 2 }
       rows = ["Workspace: #{@session.root}"]
+      rows << "Restricted mode: compilation disabled (--no-compile)." unless workspace.compile_enabled?
       workspace.projects.each do |project|
         config = project.configuration
         snapshot = project.snapshot
         status = project.snapshot_status
-        state = if status.last_failure
+        state = if !workspace.compile_enabled?
+                  "restricted"
+                elsif status.last_failure
                   "degraded"
                 elsif project.warm_stale?
                   "warm_stale"
@@ -188,7 +192,7 @@ module Marmennill::Mcp
 
     private def diagnostic_text(document, analysis)
       rows = [] of String
-      workspace.current_diagnostics.each do |uri, reports|
+      @session.diagnostics(document).each do |uri, reports|
         path = Utils.uri_to_path(uri)
         next if document && document.path != path
         reports.each do |report|

@@ -13,7 +13,7 @@ module Marmennill::Mcp::QueryCLI
       marmennill query inspect <file[:start[-end]]> [--start-line S --end-line E | --symbol NAME [--line L] [--occurrence N]]
 
     Positions use --symbol NAME [--line L] [--occurrence N] or --line L --column C (1-based).
-    All commands accept --workspace DIR, --wait, --timeout-ms MS and --json.
+    All commands accept --no-compile, --workspace DIR, --wait, --timeout-ms MS and --json.
     The nearest shard.yml or .marmennill.yml selects the workspace. Diagnostics wait by default.
     HELP
 
@@ -30,12 +30,13 @@ module Marmennill::Mcp::QueryCLI
       return 0
     end
     json = argv.includes?("--json")
+    compile = !argv.delete("--no-compile")
     command = argv.shift? || raise InvalidParams.new("Expected a query command. See query --help.")
     name = COMMANDS[command]? || raise InvalidParams.new("Unknown query '#{command}'. See query --help.")
     args, root = parse(command, argv)
     Schema::TOOLS.find(&.name.==(name)).not_nil!.validate(args)
     output = ProcessStreams.isolate_stdout
-    session = Session.new(root, Server.silent_lsp)
+    session = Session.new(root, Server.silent_lsp, compile: compile)
     result = Tools.new(session).call(name, args) { false }
     ok = !result[:isError]
     text = result[:content].first[:text]

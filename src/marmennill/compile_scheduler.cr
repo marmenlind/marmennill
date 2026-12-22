@@ -44,6 +44,9 @@ class Marmennill::CompileScheduler
     end
   {% end %}
 
+  def initialize(*, @enabled : Bool = true)
+  end
+
   def pending_count
     @mutex.synchronize { @waiting.size }
   end
@@ -97,6 +100,7 @@ class Marmennill::CompileScheduler
   end
 
   def run(*, gen_id : UInt64, priority : Priority = Priority::Save, coalesce_key : String? = nil, &)
+    return unless @enabled
     entry = Entry.new(gen_id, coalesce_key, priority)
     nested = @mutex.synchronize do
       if stale?(coalesce_key, gen_id)

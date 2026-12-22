@@ -13,6 +13,7 @@ module Marmennill::CLI
 
       -h, --help                         Show this help
           --stdio                        Run LSP over stdio (default; editor compatibility)
+          --no-compile                   Use source-only analysis without compiler workers or snapshots
           --mcp                          Run Model Context Protocol (MCP) server over stdio
           --workspace <dir>              Project root directory for --mcp (defaults to current working directory)
           --version                      Show Marmennill and Crystal versions
@@ -26,6 +27,7 @@ module Marmennill::CLI
 
   def self.run(args : Array(String)) : Int32
     return Mcp::QueryCLI.run(args.skip(1)) if args.first? == "query"
+    compile = true
     mcp = args.includes?("--mcp")
     if mcp && args.includes?("--analyze")
       raise ArgumentError.new("--mcp cannot be combined with --analyze")
@@ -38,6 +40,9 @@ module Marmennill::CLI
       case name
       when "--mcp"
         raise ArgumentError.new("--mcp takes no value") unless separator.empty?
+      when "--no-compile"
+        raise ArgumentError.new("--no-compile takes no value") unless separator.empty?
+        compile = false
       when "--stdio"
         # Default transport; accepted for Helix / vscode-languageclient / Crystalline compatibility.
       when "-h", "--help"
@@ -70,7 +75,7 @@ module Marmennill::CLI
       raise ArgumentError.new("Invalid --log-level #{level.inspect}. Expected debug, info, warn or error.")
     end
     if dir
-      doctor(File.expand_path(dir))
+      doctor(File.expand_path(dir), compile)
     else
       if path
         Dir.mkdir_p(File.dirname(path))
@@ -78,9 +83,9 @@ module Marmennill::CLI
       end
       severity = ::Log::Severity.parse(level)
       if mcp
-        Mcp::Server.run(root, file, severity)
+        Mcp::Server.run(root, file, severity, compile: compile)
       else
-        Marmennill.init(log_file: file, log_level: severity)
+        Marmennill.init(log_file: file, log_level: severity, compile: compile)
       end
     end
     0
@@ -117,9 +122,9 @@ module Marmennill::CLI
     nil
   end
 
-  private def self.doctor(dir)
+  private def self.doctor(dir, compile)
     ::Log.setup(LSP::Log.source, :warn, ::Log::IOBackend.new(STDERR, dispatcher: :sync))
-    binary = Process.find_executable("crystal")
+    binary = EnvironmentConfig.crystal_executable
     env = crystal_environment(binary)
     ENV["CRYSTAL_PATH"] ||= env.try(&.["CRYSTAL_PATH"]?)
     root = dir
@@ -148,8 +153,6 @@ module Marmennill::CLI
     count = Dir.children(lib_dir).count { |child| Dir.exists?(File.join(lib_dir, child)) } if Dir.exists?(lib_dir)
     cache = Lightweight::SnapshotCache
     path = cache.cache_path(root, config)
-    report = cache.load(root, config, epoch: 0_u64, read_only: true)
-    restored = report.restored
     puts "Marmennill #{Marmennill::VERSION} (built with Crystal #{Crystal::VERSION})"
     puts "crystal          #{binary || "MISSING — install Crystal or launch editor inside devbox/nix shell"}"
     puts "CRYSTAL_PATH     #{env.try(&.["CRYSTAL_PATH"]?) || ENV["CRYSTAL_PATH"]? || "unknown"}"
@@ -163,6 +166,12 @@ module Marmennill::CLI
     puts "lib/             #{count ? "present (#{count} #{count == 1 ? "shard" : "shards"})" : "missing"}"
     puts "Snapshot cache   #{path || cache.store_dir || "unavailable"}"
     puts "Snapshot limit: #{config.limits.description}"
+    unless compile
+      puts "Cached snapshot  disabled (--no-compile)"
+      return
+    end
+    report = cache.load(root, config, epoch: 0_u64, read_only: true)
+    restored = report.restored
     label = case report.status
             when "exact", "warm_stale" then "valid (#{report.status})"
             when "miss"                then "missing"

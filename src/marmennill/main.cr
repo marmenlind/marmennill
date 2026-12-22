@@ -139,8 +139,18 @@ module Marmennill
       value
     end
 
+    def self.crystal_executable : String?
+      ENV["PATH"]?.try &.split(Process::PATH_DELIMITER).each do |dir|
+        next unless Path[dir].absolute?
+        if binary = Process.find_executable(File.join(dir, "crystal"))
+          return binary
+        end
+      end
+      nil
+    end
+
     private def self.crystal_env
-      return "" unless binary = Process.find_executable("crystal")
+      return "" unless binary = crystal_executable
       override = {"CRYSTAL_CACHE_DIR" => Dir.tempdir} unless ENV["CRYSTAL_CACHE_DIR"]?.try { |dir| Dir.exists?(dir) }
       String.build do |io|
         Process.run(binary, ["env"], env: override, output: io, error: Process::Redirect::Close)
@@ -150,7 +160,7 @@ module Marmennill
     end
   end
 
-  def self.init(*, input : IO = STDIN, output : IO = STDOUT, log_file : IO? = nil, log_level : ::Log::Severity = :info)
+  def self.init(*, input : IO = STDIN, output : IO = STDOUT, log_file : IO? = nil, log_level : ::Log::Severity = :info, compile : Bool = true)
     {% if flag?(:win32) %}
       input = Win32NonBlockingStdin.new if input.same?(STDIN)
     {% end %}
@@ -162,7 +172,7 @@ module Marmennill
     end
     EnvironmentConfig.run
     default_crystal_flags
-    Controller.new(server)
+    Controller.new(server, compile: compile)
   rescue ex
     LSP::Log.error(exception: ex) { %(#{ex.message || "Unknown error during init."}\n#{ex.backtrace.join('\n')}) }
   end

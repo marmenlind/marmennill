@@ -60,6 +60,7 @@ test("an unserved multi-root stdlib file shows External file with the first fold
       onDidChangeActiveTextEditor: (fn: () => void) => { render = fn; },
     },
     workspace: {
+      isTrusted: true, onDidGrantWorkspaceTrust: listen,
       ...workspace([app, lib]), textDocuments: [], onDidOpenTextDocument: listen,
       onDidChangeTextDocument: listen, onDidSaveTextDocument: listen, onDidCloseTextDocument: listen,
       onDidChangeWorkspaceFolders: listen, onDidChangeConfiguration: listen,

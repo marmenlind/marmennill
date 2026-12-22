@@ -11,15 +11,18 @@ class Marmennill::Controller
   # Used to process certain requests synchronously.
   @documents_lock = Mutex.new
 
-  def initialize(@server : LSP::Server, *, start : Bool = true)
+  def initialize(@server : LSP::Server, *, start : Bool = true, @compile : Bool = true)
     @server.start(self) if start
   end
 
   def on_init(init_params : LSP::InitializeParams) : Nil
     options = init_params.initialization_options.try(&.as_h?)
+    nested = options.try(&.["marmennill"]?).try(&.as_h?)
+    compile = @compile && options.try(&.["compile"]?).try(&.as_bool?) != false &&
+              nested.try(&.["compile"]?).try(&.as_bool?) != false
     emit_status = options.try(&.["projectStatus"]?).try(&.as_bool?) == true ||
-                  options.try(&.["marmennill"]?).try(&.as_h?).try(&.["projectStatus"]?).try(&.as_bool?) == true
-    @workspace = Workspace.new(@server, init_params.root_uri, emit_project_status: emit_status,
+                  nested.try(&.["projectStatus"]?).try(&.as_bool?) == true
+    @workspace = Workspace.new(@server, init_params.root_uri, emit_project_status: emit_status, compile: compile,
       settings: Project::Settings.from_lsp(init_params.initialization_options))
   end
 
@@ -28,6 +31,7 @@ class Marmennill::Controller
   end
 
   def when_ready : Nil
+    return workspace.startup_restored unless workspace.compile_enabled?
     workspace.begin_startup_restore
     workspace.spawn_analysis do
       # Restore every project before a cold dependency pass can occupy the worker.
