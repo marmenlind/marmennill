@@ -1,6 +1,6 @@
 id = "marmennill"
 name = "Marmennill"
-version = "0.21.0"
+version = "0.21.1"
 schema_version = 1
 authors = ["Olle Marmenlind"]
 description = "Use the Marmennill language server with Crystal."

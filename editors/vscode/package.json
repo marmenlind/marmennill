@@ -1,7 +1,7 @@
 {
   "name": "marmennill",
   "displayName": "Marmennill (Crystal Language Server)",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "publisher": "marmenlind",
   "description": "Crystal LSP and syntax highlighting with fast, accurate full semantic analysis.",
   "license": "MIT",
