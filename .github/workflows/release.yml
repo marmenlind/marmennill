@@ -6,15 +6,32 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.21.0)"
+        description: "Release tag (e.g. v0.21.1)"
         type: string
         required: false
+      linux:
+        description: "Build Linux binary"
+        type: boolean
+        default: true
+      windows:
+        description: "Build Windows binary"
+        type: boolean
+        default: true
+      macos:
+        description: "Build macOS binary"
+        type: boolean
+        default: true
+      vscode:
+        description: "Build VS Code VSIX"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
   macos:
+    if: github.event_name == 'push' || inputs.macos
     strategy:
       matrix:
         include:
@@ -47,6 +64,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    if: github.event_name == 'push' || inputs.linux
     runs-on: ubuntu-latest
     outputs:
       crystal_version: ${{ steps.crystal_ver.outputs.version }}
@@ -73,6 +91,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    if: github.event_name == 'push' || inputs.windows
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -98,6 +117,7 @@ jobs:
           if-no-files-found: error
 
   vscode:
+    if: github.event_name == 'push' || inputs.vscode
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -121,6 +141,12 @@ jobs:
 
   release:
     needs: [macos, linux, windows, vscode]
+    if: >-
+      always() &&
+      (github.event_name == 'push' || inputs.tag != '') &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      contains(needs.*.result, 'success')
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -131,23 +157,20 @@ jobs:
           path: ./artifacts
           merge-multiple: true
       - name: Create GitHub release
-        if: github.event_name == 'push' || inputs.tag != ''
         uses: softprops/action-gh-release@v3.0.0
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           target_commitish: ${{ github.sha }}
           fail_on_unmatched_files: true
-          body: "Built with Crystal ${{ needs.linux.outputs.crystal_version }}"
-          generate_release_notes: true
-          files: |
-            ./artifacts/marmennill-x86_64-unknown-linux-musl.tar.gz
-            ./artifacts/marmennill-arm64-apple-darwin.tar.gz
-            ./artifacts/marmennill-x86_64-pc-windows-msvc.zip
-            ./artifacts/marmennill-*.vsix
+          body: ${{ needs.linux.outputs.crystal_version != '' && format('Built with Crystal {0}', needs.linux.outputs.crystal_version) || '' }}
+          generate_release_notes: ${{ needs.linux.outputs.crystal_version != '' }}
+          files: ./artifacts/*
 
   publish-vscode:
-    needs: [release]
-    if: github.event_name == 'push' || inputs.tag != ''
+    needs: [vscode, release]
+    if: >-
+      needs.vscode.result == 'success' &&
+      needs.release.result == 'success'
     runs-on: ubuntu-latest
     environment: marketplace
     permissions:
