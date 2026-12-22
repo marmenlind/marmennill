@@ -86,6 +86,23 @@ ICON_CANCEL = (
     "M12 2A10 10 0 1 0 12 22A10 10 0 1 0 12 2Z"
     "M8.4 17L7 15.6L10.6 12L7 8.4L8.4 7L12 10.6L15.6 7L17 8.4L13.4 12L17 15.6L15.6 17L12 13.4Z"
 )
+LOGO_MASCOT = (
+    "M145 18C179.5 18 205 42 206.5 72L228 62L219.5 80.5L223.5 95L204.5 92"
+    "C200 114 188 128 172 136C188 149 205 154 222 147C230.5 143 237 150 233 158.5"
+    "C226 172 204 177.5 180 167.5C184 210 157 240 116 240C76 240 50 214 46 175"
+    "L26 162L18 128L53 151L85 127L79 161L61 175C63 191 74 201 88 201"
+    "C102.5 201 113 187 115 170C105 179 92 184 82.5 182C73.5 180 72.5 171 80.5 167"
+    "C98 157 107 142 121.5 136C104 129 92 115 86.5 94L61 98L67 81L57 62L83.5 72"
+    "C85 42 110.5 18 145 18ZM135 75C139.2 75 142.6 78.4 142.6 82.6V93.4"
+    "C142.6 97.6 139.2 101 135 101C130.8 101 127.4 97.6 127.4 93.4V82.6"
+    "C127.4 78.4 130.8 75 135 75ZM184.5 75C188.2 75 191.2 78 191.2 81.7V94.3"
+    "C191.2 98 188.2 101 184.5 101C180.8 101 177.8 98 177.8 94.3V81.7"
+    "C177.8 78 180.8 75 184.5 75Z"
+)
+LOGO_DIAMOND = (
+    "M231.7 105.4L239.2 125.4L224.3 140.6L216.8 120.6L231.7 105.4Z"
+    "M229.8 110.1L220.4 121.4L224.4 135.5L229.8 110.1Z"
+)
 
 CRYSTAL_COLS = [
     ("marmennill (disk cache)", "marmennill", "compiled", "disk cache"),
@@ -283,6 +300,15 @@ class SvgBuilder:
             f'<path d="{path}" fill="{fill}" fill-rule="evenodd" '
             f'transform="translate({tx:.2f} {ty:.2f}) scale({scale:.4f})"/>'
         )
+
+    def logo(self, x, y, size=38.0):
+        scale = size / 256.0
+        fill = self.t["text"]
+        for path in (LOGO_MASCOT, LOGO_DIAMOND):
+            self.add(
+                f'<path d="{path}" fill="{fill}" fill-rule="evenodd" clip-rule="evenodd" '
+                f'transform="translate({x:.2f} {y:.2f}) scale({scale:.5f})"/>'
+            )
 
     def finish(self):
         body = "\n  ".join(self.els)
@@ -519,8 +545,9 @@ def render_crystal_overview(crystal_report, theme_name):
 
     svg.text(24, 32, "Crystal LSP overview", size=16.5, weight="700")
     svg.text(24, 51, "1,265 compiler-sampled probes across LavinMQ, Marmennill, Kemal, and crystal-db (suite v2, seed 20261217)", size=11.0, fill=t["muted"])
-    draw_legend_pill(svg, 716, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
-    draw_legend_pill(svg, 838, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    draw_legend_pill(svg, 684, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
+    draw_legend_pill(svg, 806, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    svg.logo(width - 24 - 38, 14, 38)
 
     svg.rect(24, panel_y, 448, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
     svg.rect(488, panel_y, 448, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
@@ -767,8 +794,9 @@ def render_crystal_systems(crystal_report, theme_name):
 
     svg.text(24, 32, "Capabilities, diagnostics, saves, configs, and CLI", size=16.2, weight="700")
     svg.text(24, 51, "26 tracked LSP capabilities, release binary sizes, diagnostic and save timings, library configs, and CLI hover (suite v2)", size=10.8, fill=t["muted"])
-    draw_legend_pill(svg, 716, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
-    draw_legend_pill(svg, 838, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    draw_legend_pill(svg, 684, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
+    draw_legend_pill(svg, 806, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    svg.logo(width - 24 - 38, 14, 38)
 
     svg.rect(24, sec_a_y, 912, sec_a_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
     svg.text(38, sec_a_y + 22, "Advertised capabilities and binary size", size=12.5, weight="600")
@@ -1124,8 +1152,9 @@ def render_crystal_projects(crystal_report, theme_name):
 
     svg.text(24, 32, "Per-repository breakdown", size=16.5, weight="700")
     svg.text(24, 51, "Opening, saved-file, and edit latency, core accuracy, build timing, and memory per repository (suite v2, seed 20261217)", size=10.8, fill=t["muted"])
-    draw_legend_pill(svg, 716, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
-    draw_legend_pill(svg, 838, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    draw_legend_pill(svg, 684, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
+    draw_legend_pill(svg, 806, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    svg.logo(width - 24 - 38, 14, 38)
 
     col_specs = [(title, mode_lbl, sub_lbl) for _, title, mode_lbl, sub_lbl in crystal_cols]
     table_bottom = draw_scorecard_table(
@@ -1194,8 +1223,9 @@ def render_cross_language_scorecard(xlang_report, theme_name):
 
     svg.text(24, 32, "Cross-language performance and memory", size=16.0, weight="700")
     svg.text(24, 51, "Seven codebases across six languages — offline seccomp run, verified-only latency, Linux /proc RSS", size=11.0, fill=t["muted"])
-    draw_legend_pill(svg, 676, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
-    draw_legend_pill(svg, 798, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    draw_legend_pill(svg, 644, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
+    draw_legend_pill(svg, 766, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    svg.logo(width - 24 - 38, 14, 38)
 
     svg.rect(24, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
     svg.rect(468, panel_y, 428, panel_h, fill=t["panel_bg"], stroke=t["border"], rx=2)
@@ -1332,8 +1362,9 @@ def render_cross_language_features(xlang_report, theme_name):
 
     svg.text(24, 32, "Cross-language repositories, response gate, and editor features", size=15.5, weight="700")
     svg.text(24, 51, "Pinned source trees (27.5k–37.4k nonblank LOC), 30-probe validity gate, diagnostics, capabilities, and disk size", size=10.8, fill=t["muted"])
-    draw_legend_pill(svg, 676, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
-    draw_legend_pill(svg, 798, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    draw_legend_pill(svg, 644, 31, t["accent_fill"], t["accent_border"], "Marmennill best")
+    draw_legend_pill(svg, 766, 31, t["peer_win_fill"], t["group_rule"], "Peer best")
+    svg.logo(width - 24 - 38, 14, 38)
 
     col_specs = [(srv, lang, proj) for (_, srv, proj, lang) in XLANG_WORKLOADS]
     table_bottom = draw_scorecard_table(
@@ -1356,6 +1387,7 @@ def render_readme_overview(crystal_report, xlang_report, theme_name):
 
     svg.text(24, 30, "Marmennill 0.21.0 benchmark overview", size=16.5, weight="700")
     svg.text(24, 48, "1,265 seeded Crystal LSP probes (suite v2) and six-language startup and memory", size=11.0, fill=t["muted"])
+    svg.logo(width - 24 - 38, 13, 38)
 
     panel_y = 62
     panel_h = 374
