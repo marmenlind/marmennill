@@ -42,7 +42,8 @@ This project's benchmarking suite compares four Crystal language servers (Marmen
 
 The [cross-language comparison](./benchmarks/CROSS_LANGUAGE.md) compares startup, verified latency, and whole-tree memory across seven 27.5k–37.4k nonblank LOC projects in six languages. The standalone audit fuzzer and benchmark suite also live in the separate [marmennill-lsp-bench](https://github.com/marmenlind/marmennill-lsp-bench) repo.
 
-## Install
+## Install (standalone server)
+If you just want to use this in vscode, keep scrolling down to <a href="#editors">editors</a> or go to vscode <a href="https://marketplace.visualstudio.com/items?itemName=marmenlind.marmennill">marketplace</a> directly.
 
 | Crystal                   | Marmennill |
 | :------------------------ | :--------- |
