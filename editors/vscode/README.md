@@ -27,7 +27,7 @@ Because Crystal compilation can run project macros and shell commands, Marmennil
 
 ## Quick start
 
-1. Install **Marmennill** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=marmenlind.marmennill) (`code --install-extension marmenlind.marmennill`), or download `marmennill-0.21.0.vsix` from [GitHub Releases](https://github.com/marmenlind/marmennill/releases) and install via **Extensions: Install from VSIX...** or `code --install-extension marmennill-0.21.0.vsix`.
+1. Install **Marmennill** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=marmenlind.marmennill) (`code --install-extension marmenlind.marmennill`), or download the latest `.vsix` from [GitHub Releases](https://github.com/marmenlind/marmennill/releases/latest) and install via **Extensions: Install from VSIX...** or `code --install-extension marmennill-*.vsix`.
 2. Open the folder containing `shard.yml`, with Crystal and your shards installed locally or in Devbox.
 3. Open a `.cr` file and run **Marmennill: Run Environment Doctor** to check the compiler, active target, flags, and snapshot cache status in the Marmennill output channel.
 

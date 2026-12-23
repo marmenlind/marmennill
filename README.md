@@ -46,33 +46,33 @@ The [cross-language comparison](./benchmarks/CROSS_LANGUAGE.md) compares startup
 
 | Crystal                   | Marmennill |
 | :------------------------ | :--------- |
-| 1.22.x (tested on 1.22.3) | 0.21.0     |
+| 1.22.x (tested on 1.22.3) | 0.21.x     |
 
 Keep Marmennill and your local Crystal compiler on the same minor series.
 
 ### Linux x64 and macOS Apple silicon
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/marmenlind/marmennill/v0.21.0/scripts/install.sh -o install.sh
-sh install.sh --version v0.21.0
+curl -fsSL https://raw.githubusercontent.com/marmenlind/marmennill/main/scripts/install.sh -o install.sh
+sh install.sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
 ### Windows x64 (PowerShell 5.1+)
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/marmenlind/marmennill/v0.21.0/scripts/install.ps1 -OutFile install.ps1
-.\install.ps1 -Version v0.21.0
+Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/marmenlind/marmennill/main/scripts/install.ps1 -OutFile install.ps1
+.\install.ps1
 ```
 
-Prebuilt archives are published on [GitHub Releases](https://github.com/marmenlind/marmennill/releases/tag/v0.21.0) (on Windows, keep the companion `.dll` files next to `marmennill.exe`). See [editors/README.md](./editors/README.md) for offline installs and installer flags.
+Prebuilt archives are published on [GitHub Releases](https://github.com/marmenlind/marmennill/releases/latest) (on Windows, keep the companion `.dll` files next to `marmennill.exe`). See [editors/README.md](./editors/README.md) for offline installs and installer flags.
 
 ### Build from source
 
 Requires Crystal 1.22.x (tested on 1.22.3), Shards, and matching LLVM development files. Building takes a few minutes because it embeds the Crystal compiler. On macOS, point `LLVM_CONFIG` to Homebrew's `llvm-config` if it is not on `PATH`.
 
 ```sh
-git clone --branch v0.21.0 https://github.com/marmenlind/marmennill.git
+git clone https://github.com/marmenlind/marmennill.git
 cd marmennill
 shards install
 shards build marmennill --release --no-debug

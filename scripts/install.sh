@@ -13,7 +13,7 @@ while [ "$#" -gt 0 ]; do
     --version) version=${2:?--version requires a release tag}; shift 2 ;;
     --from-archive) archive=${2:?--from-archive requires a tar.gz file}; shift 2 ;;
     -h|--help)
-      echo 'Usage: install.sh [--version v0.21.0] [--from-archive path.tar.gz]'
+      echo 'Usage: install.sh [--version TAG] [--from-archive path.tar.gz]'
       exit 0 ;;
     *) fail "Unknown option $1. Try --help." ;;
   esac
