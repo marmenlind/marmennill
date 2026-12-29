@@ -77,7 +77,7 @@ describe Marmennill::CompilerQueue do
     spawn do
       queue.run(
         priority: Marmennill::CompilerQueue::Priority::Interactive,
-        stale: ->{ is_stale },
+        stale: -> { is_stale },
       ) do
         order << "stale_should_not_run"
       end
