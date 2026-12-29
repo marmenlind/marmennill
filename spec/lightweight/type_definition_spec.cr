@@ -49,7 +49,7 @@ describe Marmennill::Lightweight::TypeDefinition do
       targets.call(row, "parts").should be_empty, lines[row]
     end
     { {5, "head"}, {5, "options"}, {7, "parts"}, {7, "parts)"}, {11, "parts"},
-      {17, "parts"}, {17, "label"}, {18, "parts"}, {20, "parts"}, {21, "parts"} }.each do |row, token|
+     {17, "parts"}, {17, "label"}, {18, "parts"}, {20, "parts"}, {21, "parts"} }.each do |row, token|
       targets.call(row, token).should be_empty, lines[row]
     end
     targets.call(13, "values").should eq([0])
@@ -82,7 +82,7 @@ describe Marmennill::Lightweight::TypeDefinition do
       source = files["main.cr"]
       line = source.lines(chomp: false).index(&.strip.==("params")).not_nil!
       column = source.lines(chomp: false)[line].index("params").not_nil!
-      scope = ->{ Set{json_file} }
+      scope = -> { Set{json_file} }
       declarations = query.type_declarations("Hash(String, String)", scope).not_nil!
       declarations.map(&.location.original_filename).should eq([json_file])
 
@@ -137,55 +137,55 @@ describe Marmennill::Lightweight::TypeDefinition do
     file = File.join(Dir.tempdir, "tdef_contract_#{Random::Secure.hex(4)}.cr")
     File.write(file, src)
     begin
-    uri = Marmennill::Utils.parse_file_uri(file)
-    idx = Marmennill::Lightweight::Index.from_source(src, file).not_nil!
-    query = Marmennill::Lightweight::Query.new(idx, secondary: prelude)
-    lines = src.lines(chomp: false)
+      uri = Marmennill::Utils.parse_file_uri(file)
+      idx = Marmennill::Lightweight::Index.from_source(src, file).not_nil!
+      query = Marmennill::Lightweight::Query.new(idx, secondary: prelude)
+      lines = src.lines(chomp: false)
 
-    # Row 1: written alias name (`alias Payload = ...`) -> alias declaration line
-    alias_line = lines.index(&.includes?("alias Payload")).not_nil!
-    alias_col = lines[alias_line].index("Payload").not_nil!
-    r_alias = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, alias_line, alias_col, query, filename: file).not_nil!
-    r_alias.map(&.range.start.line).should eq([alias_line])
+      # Row 1: written alias name (`alias Payload = ...`) -> alias declaration line
+      alias_line = lines.index(&.includes?("alias Payload")).not_nil!
+      alias_col = lines[alias_line].index("Payload").not_nil!
+      r_alias = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, alias_line, alias_col, query, filename: file).not_nil!
+      r_alias.map(&.range.start.line).should eq([alias_line])
 
-    # Row 2: value read of alias (`p` inside body) -> underlying arms RecordA & RecordB
-    use_line = lines.index(&.strip.==("p")).not_nil!
-    use_col = lines[use_line].index("p").not_nil!
-    rec_a_line = lines.index(&.includes?("struct RecordA")).not_nil!
-    rec_b_line = lines.index(&.includes?("struct RecordB")).not_nil!
-    r_val = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, use_line, use_col, query, filename: file).not_nil!
-    r_val.map(&.range.start.line).sort.should eq([rec_a_line, rec_b_line].sort)
+      # Row 2: value read of alias (`p` inside body) -> underlying arms RecordA & RecordB
+      use_line = lines.index(&.strip.==("p")).not_nil!
+      use_col = lines[use_line].index("p").not_nil!
+      rec_a_line = lines.index(&.includes?("struct RecordA")).not_nil!
+      rec_b_line = lines.index(&.includes?("struct RecordB")).not_nil!
+      r_val = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, use_line, use_col, query, filename: file).not_nil!
+      r_val.map(&.range.start.line).sort.should eq([rec_a_line, rec_b_line].sort)
 
-    # Row 3: Array(RecordA) -> clicking Array jumps to stdlib Array, clicking RecordA jumps to RecordA
-    sig_line = lines.index(&.includes?("def inspect_vals")).not_nil!
-    arr_col = lines[sig_line].index("Array").not_nil!
-    rec_col = lines[sig_line].index("RecordA").not_nil!
-    r_arr = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, sig_line, arr_col, query, filename: file).not_nil!
-    r_arr.any? { |l| l.uri.ends_with?("array.cr") }.should be_true
-    r_rec = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, sig_line, rec_col, query, filename: file).not_nil!
-    r_rec.map(&.range.start.line).should eq([rec_a_line])
+      # Row 3: Array(RecordA) -> clicking Array jumps to stdlib Array, clicking RecordA jumps to RecordA
+      sig_line = lines.index(&.includes?("def inspect_vals")).not_nil!
+      arr_col = lines[sig_line].index("Array").not_nil!
+      rec_col = lines[sig_line].index("RecordA").not_nil!
+      r_arr = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, sig_line, arr_col, query, filename: file).not_nil!
+      r_arr.any? { |l| l.uri.ends_with?("array.cr") }.should be_true
+      r_rec = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, sig_line, rec_col, query, filename: file).not_nil!
+      r_rec.map(&.range.start.line).should eq([rec_a_line])
 
-    # Row 5: Int32? (`count`) -> Int32 (Nil stripped) vs `nothing = nil` -> Nil
-    count_col = lines[sig_line].index("count").not_nil!
-    r_nilable = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, sig_line, count_col, query, filename: file).not_nil!
-    r_nilable.any? { |l| l.uri.ends_with?("nil.cr") }.should be_false
-    r_nilable.any? { |l| l.uri.ends_with?("primitives.cr") || l.uri.ends_with?("int.cr") }.should be_true
+      # Row 5: Int32? (`count`) -> Int32 (Nil stripped) vs `nothing = nil` -> Nil
+      count_col = lines[sig_line].index("count").not_nil!
+      r_nilable = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, sig_line, count_col, query, filename: file).not_nil!
+      r_nilable.any? { |l| l.uri.ends_with?("nil.cr") }.should be_false
+      r_nilable.any? { |l| l.uri.ends_with?("primitives.cr") || l.uri.ends_with?("int.cr") }.should be_true
 
-    nil_line = lines.index(&.includes?("nothing = nil")).not_nil!
-    nil_col = lines[nil_line].index("nil").not_nil!
-    r_nil = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, nil_line, nil_col, query, filename: file).not_nil!
-    r_nil.any? { |l| l.uri.ends_with?("nil.cr") }.should be_true
+      nil_line = lines.index(&.includes?("nothing = nil")).not_nil!
+      nil_col = lines[nil_line].index("nil").not_nil!
+      r_nil = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, nil_line, nil_col, query, filename: file).not_nil!
+      r_nil.any? { |l| l.uri.ends_with?("nil.cr") }.should be_true
 
-    # Row 6: numeric/bool literals -> stdlib Int32 / Bool; string/comment -> []
-    num_line = lines.index(&.includes?("num = 42")).not_nil!
-    num_col = lines[num_line].index("42").not_nil!
-    r_num = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, num_line, num_col, query, filename: file).not_nil!
-    r_num.any? { |l| l.uri.ends_with?("int.cr") || l.uri.ends_with?("primitives.cr") }.should be_true
+      # Row 6: numeric/bool literals -> stdlib Int32 / Bool; string/comment -> []
+      num_line = lines.index(&.includes?("num = 42")).not_nil!
+      num_col = lines[num_line].index("42").not_nil!
+      r_num = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, num_line, num_col, query, filename: file).not_nil!
+      r_num.any? { |l| l.uri.ends_with?("int.cr") || l.uri.ends_with?("primitives.cr") }.should be_true
 
-    str_line = lines.index(&.includes?("hello")).not_nil!
-    str_col = lines[str_line].index("hello").not_nil!
-    r_str = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, str_line, str_col, query, filename: file).not_nil!
-    r_str.should be_empty
+      str_line = lines.index(&.includes?("hello")).not_nil!
+      str_col = lines[str_line].index("hello").not_nil!
+      r_str = Marmennill::Lightweight::TypeDefinition.type_definitions(src, uri, str_line, str_col, query, filename: file).not_nil!
+      r_str.should be_empty
     ensure
       File.delete(file) if File.exists?(file)
     end

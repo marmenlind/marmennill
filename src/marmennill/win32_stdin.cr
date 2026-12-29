@@ -8,7 +8,7 @@
         nBufferSize : LibC::DWORD,
         lpBytesRead : LibC::DWORD*,
         lpTotalBytesAvail : LibC::DWORD*,
-        lpBytesLeftThisMessage : LibC::DWORD*
+        lpBytesLeftThisMessage : LibC::DWORD*,
       ) : LibC::BOOL
     end
 

@@ -5,6 +5,10 @@ cd "$(dirname "$0")/.."
 export MARMENNILL_WORKER_BIN="${MARMENNILL_WORKER_BIN:-$PWD/bin/marmennill}"
 export LC_ALL=C
 
+if (($# > 0)); then
+  exec crystal spec --no-debug "$@"
+fi
+
 run_batches() {
   local parts=$1 start end i
   shift

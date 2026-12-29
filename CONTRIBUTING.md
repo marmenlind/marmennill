@@ -27,14 +27,22 @@ Read [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) before making structural cha
 - Do not edit `CHANGELOG.md` in pull requests; release entries are collected from PR `### Changelog` sections at release time.
 - Put reviewer-only notes, test output, screenshots, and AI tool disclosure in a PR comment so the squash commit message stays focused.
 
-Keep pull requests focused and run the verification suite locally before submitting:
+Keep pull requests focused. For day-to-day changes, build the analysis worker without `-O2`, run targeted specs for the areas you changed, and check formatting (excluding line-numbered `spec/fixtures/`):
 
 ```sh
-shards install
+shards install --ignore-crystal-version
 mkdir -p bin
-crystal build src/marmennill.cr -o bin/marmennill -O2 --no-debug
+crystal build src/marmennill.cr -o bin/marmennill --no-debug
+bash scripts/spec-batches.sh spec/lightweight/references_spec.cr
+crystal tool format --check src spec/*.cr spec/lightweight
+```
+
+Use `-O2` only for release or benchmark builds. On Windows, invoke `crystal spec --no-debug <spec files>` directly with `MARMENNILL_WORKER_BIN` set to `bin\marmennill.exe`.
+
+For broad or cross-cutting changes and release verification, run the full 5-batch suite (`.github/workflows/specs.yml` is triggered manually via `workflow_dispatch`, not automatically on pull requests):
+
+```sh
 bash scripts/spec-batches.sh
-crystal tool format --check src spec
 ```
 
 If you change `editors/vscode/`, also run:

@@ -60,7 +60,6 @@ describe Marmennill::Lightweight::Query do
       method.return_type.should eq("Int32")
     end
   end
-
 end
 
 class Marmennill::Lightweight::Query
