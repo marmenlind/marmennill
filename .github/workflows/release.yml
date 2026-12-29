@@ -151,6 +151,34 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        if: needs.linux.outputs.crystal_version != ''
+        uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: 0
+      - name: Prepare release notes
+        id: notes
+        if: needs.linux.outputs.crystal_version != ''
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          CRYSTAL_VERSION: ${{ needs.linux.outputs.crystal_version }}
+        run: |
+          SECTION="$(python3 scripts/changelog.py extract "$TAG")"
+          if [ -n "$SECTION" ]; then
+            {
+              printf 'Built with Crystal %s\n\n' "$CRYSTAL_VERSION"
+              printf '%s\n' "$SECTION"
+              PREV_TAG="$(git describe --tags --abbrev=0 "${TAG}~" 2>/dev/null || git tag --sort=-v:refname | grep -Fxv "$TAG" | head -n1 || true)"
+              if [ -n "$PREV_TAG" ]; then
+                printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$GITHUB_REPOSITORY" "$PREV_TAG" "$TAG"
+              fi
+            } > /tmp/release-notes.md
+            echo "body_path=/tmp/release-notes.md" >> "$GITHUB_OUTPUT"
+            echo "generate=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "body_path=" >> "$GITHUB_OUTPUT"
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Download artifacts
         uses: actions/download-artifact@v8.0.1
         with:
@@ -162,8 +190,9 @@ jobs:
           tag_name: ${{ inputs.tag || github.ref_name }}
           target_commitish: ${{ github.sha }}
           fail_on_unmatched_files: true
-          body: ${{ needs.linux.outputs.crystal_version != '' && format('Built with Crystal {0}', needs.linux.outputs.crystal_version) || '' }}
-          generate_release_notes: ${{ needs.linux.outputs.crystal_version != '' }}
+          body: ${{ steps.notes.outputs.body_path == '' && needs.linux.outputs.crystal_version != '' && format('Built with Crystal {0}', needs.linux.outputs.crystal_version) || '' }}
+          body_path: ${{ steps.notes.outputs.body_path }}
+          generate_release_notes: ${{ steps.notes.outputs.generate == 'true' }}
           files: ./artifacts/*
 
   publish-vscode:
