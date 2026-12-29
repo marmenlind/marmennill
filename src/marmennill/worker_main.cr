@@ -106,11 +106,11 @@ module Marmennill::WorkerMain
     return reply unless snapshot = reply.snapshot
     io = IO::Memory.new(Math.min(limits.snapshot_bytes, 16 * 1024 * 1024).to_i)
     stats = snapshot.serialize(io, limits.snapshot_bytes)
-    reply.copy_with(snapshot_bytes: io.to_slice, body_seeds: stats.body_seeds)
+    reply.copy_with(snapshot_bytes: SnapshotBuffer.new(io.to_slice), body_seeds: stats.body_seeds)
   end
 
   private def self.send_result(reply, rx, tx, limits)
-    blob = reply.snapshot_bytes || reply.prelude_bytes || Bytes.empty
+    blob = reply.snapshot_bytes.try(&.to_slice) || reply.prelude_bytes || Bytes.empty
     if blob.size > limits.snapshot_bytes
       raise SnapshotError.new(SnapshotIssue.size("snapshot_too_large", "worker_encode", blob.size, limits.snapshot_bytes))
     end

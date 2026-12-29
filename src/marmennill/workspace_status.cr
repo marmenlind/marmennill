@@ -58,7 +58,7 @@ class Marmennill::Workspace
 
   private record SaveJob, config : Project::Configuration, outcome : CompileOutcome,
     snapshot : Lightweight::ProjectSnapshot, data : Project::CompileFingerprintData,
-    bytes : Bytes?, seeds : BodySeeds?
+    bytes : SnapshotBuffer?, seeds : BodySeeds?
 
   @save_lock = Mutex.new
   @pending_saves = {} of Project => SaveJob
@@ -71,9 +71,13 @@ class Marmennill::Workspace
   # One consumer and at most one waiting buffer per project. Replacing a
   # waiting job drops its buffer immediately, even while disk IO is blocked.
   private def schedule_snapshot_save(project, config, outcome, snapshot, data, bytes, seeds)
-    return unless compile_enabled?
+    unless compile_enabled?
+      bytes.try(&.close)
+      return
+    end
     start = @save_lock.synchronize do
       if previous = @pending_saves[project]?
+        previous.bytes.try(&.close)
         LSP::Log.info { "Superseded snapshot save #{previous.snapshot.id} for #{project.root_path}" }
       end
       @pending_saves[project] = SaveJob.new(config, outcome, snapshot, data, bytes, seeds)
@@ -98,8 +102,12 @@ class Marmennill::Workspace
 
   private def save_snapshot(project, job)
     current = -> { project.snapshot_status.generation == job.snapshot.id && project.current_snapshot?(job.snapshot) }
-    report = Lightweight::SnapshotCache.save(project.root_path, job.config, job.outcome, job.snapshot, job.data,
-      snapshot_bytes: job.bytes, body_seeds: job.seeds, current: current)
+    report = begin
+      Lightweight::SnapshotCache.save(project.root_path, job.config, job.outcome, job.snapshot, job.data,
+        snapshot_bytes: job.bytes.try(&.to_slice), body_seeds: job.seeds, current: current)
+    ensure
+      job.bytes.try(&.close)
+    end
     if project.save_completed(job.snapshot.id, report)
       emit_project_status unless @scheduler.active_count > 0
     end

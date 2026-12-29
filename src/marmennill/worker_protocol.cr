@@ -251,7 +251,7 @@ module Marmennill
         advance
       end
 
-      def read : Frame
+      def read(snapshot_tail : Bytes? = nil) : Frame
         raise ArgumentError.new("Trailing worker frames") if @terminal
         raise ArgumentError.new("Bad magic") unless @io.read_string(4) == MAGIC
         version = @io.read_bytes(UInt16, FORMAT)
@@ -265,7 +265,12 @@ module Marmennill
         raise ArgumentError.new("Bad sequence") unless @io.read_bytes(UInt32, FORMAT) == @seq
         size = @io.read_bytes(UInt32, FORMAT)
         check(kind, size)
-        bytes = Bytes.new(size.to_i)
+        bytes = if kind.snapshot_chunk? && snapshot_tail
+                  raise ArgumentError.new("Snapshot exceeds declared length") if size > snapshot_tail.size
+                  snapshot_tail[0, size]
+                else
+                  Bytes.new(size.to_i)
+                end
         @io.read_fully(bytes)
         Frame.new(kind, advance, bytes)
       end

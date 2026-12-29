@@ -54,7 +54,11 @@ describe Marmennill::WorkerClient do
       result.diagnostics.values.flatten.should be_empty
       client.stderr_tail.size.should eq(64)
       snap = result.snapshot.not_nil!
-      result.snapshot_bytes.not_nil!.should_not be_empty
+      buffer = result.take_snapshot_bytes.not_nil!
+      result.snapshot_bytes.should be_nil
+      buffer.should_not be_empty
+      buffer.close
+      expect_raises(IO::Error) { buffer.to_slice }
       snap.index.types.has_key?("SampleWorker").should be_true
       snap.generation.epoch.should eq(17)
       config = Marmennill::Project::Configuration.new(nil, :test, [] of String, "", nil, nil)
@@ -185,6 +189,34 @@ private def worker_client_header(io, size = 1_u32, seq = 0_u32, kind = Wire::Msg
 end
 
 describe Marmennill::WorkerProtocol do
+  it "reads snapshot chunks directly into successive slices without overwriting them with metadata" do
+    io = IO::Memory.new
+    tx = Wire::Stream.new(io, 123_u64, true)
+    tx.write(:snapshot_chunk, Bytes[1, 2, 3])
+    tx.write(:snapshot_chunk, Bytes[4])
+    tx.write(:commit_snapshot, Bytes[1, 5])
+    io.rewind
+    rx = Wire::Stream.new(io, 123_u64, true)
+    buffer = Marmennill::SnapshotBuffer.new
+    bytes = buffer.allocate(4)
+    first = rx.read(bytes)
+    first.payload.to_unsafe.should eq(bytes.to_unsafe)
+    rx.read(bytes[first.payload.size..]).payload.should eq(Bytes[4])
+    rx.read(bytes[4..]).payload.should eq(Bytes[1, 5])
+    buffer.to_slice.should eq(Bytes[1, 2, 3, 4])
+  ensure
+    buffer.try(&.close)
+  end
+
+  it "rejects a snapshot chunk larger than the remaining space before reading it" do
+    io = IO::Memory.new
+    worker_client_header(io, 2_u32)
+    io.rewind
+    expect_raises(ArgumentError, /exceeds declared length/) do
+      Wire::Stream.new(io, 123_u64, true).read(Bytes.new(1))
+    end
+  end
+
   it "rejects bad magic, version, kind, generation, sequence and excessive length before reading payloads" do
     {0, 4, 6, 8, 16, 23}.each do |offset|
       io = IO::Memory.new
