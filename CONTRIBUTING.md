@@ -22,7 +22,12 @@ Marmennill is built with heavy AI assistance, so AI-assisted pull requests are w
 
 ## Local development and pull requests
 
-Read [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) before making structural changes, and open an issue before starting large features. Keep pull requests focused and run the verification suite locally before submitting:
+Read [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) before making structural changes, and open an issue before starting large features. Fill in the pull request template (`Why`, `What`, and `Changelog`):
+
+- Do not edit `CHANGELOG.md` in pull requests; release entries are collected from PR `### Changelog` sections at release time.
+- Put reviewer-only notes, test output, screenshots, and AI tool disclosure in a PR comment so the squash commit message stays focused.
+
+Keep pull requests focused and run the verification suite locally before submitting:
 
 ```sh
 shards install
