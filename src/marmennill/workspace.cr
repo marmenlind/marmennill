@@ -744,7 +744,7 @@ class Marmennill::Workspace
             snapshot_installed(server, project, snapshot)
             if !top_level && outcome.complete_semantic? && snapshot.generation.mode.full_semantic? && config && (data = result.fingerprint_data) &&
                Lightweight::SnapshotCache.enabled? && Lightweight::SnapshotCache.store_dir
-              schedule_snapshot_save(project, config, outcome, snapshot, data, result.snapshot_bytes, result.body_seeds)
+              schedule_snapshot_save(project, config, outcome, snapshot, data, result.take_snapshot_bytes, result.body_seeds)
             end
           elsif project && diagnostics.completed?
             refresh_project_call_diagnostics(server, project, force_publish: true)
@@ -753,6 +753,7 @@ class Marmennill::Workspace
           summary = CompileSummary.new(outcome, snapshot.try(&.id), committed: true)
           "Completed successfully."
         ensure
+          result.try(&.snapshot_bytes).try(&.close)
           rollback_and_republish_provisional(server, generation.id) unless committed
         end
       end || "Cancelled."

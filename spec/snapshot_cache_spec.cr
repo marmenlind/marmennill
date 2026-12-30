@@ -74,6 +74,12 @@ class Marmennill::Workspace
   def restored_sites(uri)
     request_state(@opened_documents[uri.to_s]).sites
   end
+
+  def flush_pending_save_for_spec(project)
+    job = @pending_saves.delete(project).not_nil!
+    @saving.delete(project)
+    save_snapshot(project, job)
+  end
 end
 
 private def edit_snap_doc(workspace, server, uri, text, version)
@@ -109,6 +115,32 @@ private def with_cached_target(files, &)
 end
 
 describe Marmennill::Lightweight::SnapshotCache do
+  it "releases the superseded buffer immediately and the replacement after persisting it" do
+    with_snap_project({"src/sample.cr" => "class Original\nend\n"}) do |root, _|
+      server = snap_test_server
+      ws = Marmennill::Workspace.new(server, Marmennill::Utils.path_to_uri(root))
+      project = ws.projects.first
+      uri = project.entry_point?.not_nil!
+      ws.@saving.add(project)
+      ws.compile(server, uri).not_nil!.committed.should be_true
+      first = ws.@pending_saves[project].bytes.not_nil!
+      first.size.should eq(project.snapshot_status.snapshot_bytes)
+
+      File.write(File.join(root, "src/sample.cr"), "class Replacement\nend\n")
+      ws.compile(server, uri, ignore_cached_result: true).not_nil!.committed.should be_true
+      expect_raises(IO::Error) { first.to_slice }
+      second = ws.@pending_saves[project].bytes.not_nil!
+      second.size.should eq(project.snapshot_status.snapshot_bytes)
+      ws.flush_pending_save_for_spec(project)
+      expect_raises(IO::Error) { second.to_slice }
+      project.snapshot_status.cache_save.not_nil!.status.should eq("saved")
+      restored = SnapCache.load(root, project.configuration, epoch: project.epoch).restored.not_nil!
+      restored.snapshot.index.types.has_key?("Replacement").should be_true
+    ensure
+      ws.try(&.shutdown)
+    end
+  end
+
   it "rechecks the positional rest binding after an exact restore and signature edits" do
     source = <<-'CRYSTAL'
       class Packet
